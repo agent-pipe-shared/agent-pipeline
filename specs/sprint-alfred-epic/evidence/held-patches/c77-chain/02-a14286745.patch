@@ -1,0 +1,986 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+index 761e58a2a7f6fd8e74d85db23ae45d861c79031e..efd66df03b3f050299a04fc9116b3fd4aada8d14 100644
+--- a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+@@ -13,7 +13,6 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ 
+ 
+ const STOP_SUGGEST = fileURLToPath(new URL("./stop-suggest.mjs", import.meta.url));
+-const PROOF_WAIT_STOP_CHECK = fileURLToPath(new URL("./proof-wait-stop-check.mjs", import.meta.url));
+ 
+ let rawInput = "";
+ try {
+@@ -67,22 +66,7 @@ try {
+   // Fail-open
+ }
+ 
+-// C72 W2-E (B10): the same stop check the Claude and Codex Stop events run (hooks/proof-wait-stop-check.mjs): a signing command shown to the PO and no wait started after it. Whether this Stop event can hold a turn is not
+-// established, so the instruction reaches the agent as stderr text, once per pending proof, and stdout stays `{}`.
+-try {
+-  const check = spawnSyncClosed(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
+-    outputThroughFiles: true,
+-    cwd: projectRoot,
+-    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+-    encoding: "utf8",
+-    input: rawInput,
+-    timeout: 8_000,
+-  });
+-  const decided = JSON.parse(String(check.stdout ?? "").trim() || "{}");
+-  if (decided?.decision === "block" && typeof decided.reason === "string") process.stderr.write(`[pipeline-proof-wait]\n${decided.reason}\n`);
+-} catch {
+-  // Fail-open
+-}
++// ADR-0128 Decision 2 retired the proof-wait stop check: Antigravity Stop outputs {} directly.
+ 
+ // In Antigravity, Stop hook outputs {} to allow regular termination
+ process.stdout.write(JSON.stringify({}) + "\n");
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+index d0dc26b0304dffb5b900d05d531e3bcd2e928368..b7d12c516bb1e5209dbf91e770bb6ae6335151a0 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+@@ -157,13 +157,8 @@ function pendingProofs({ input, root, runner }) {
+ 
+ const blockKey = (entry) => entry.blockKey ?? entry.proofName;
+ 
+-/** Pure decision: the block output for the first pending proof not yet blocked, or null. */
+-export function decideStop({ input, root, blocked = [], runner = "claude" }) {
+-  if (input?.stop_hook_active === true) return null;
+-  const pending = pendingProofs({ input, root, runner });
+-  const entry = pending.find((candidate) => !blocked.includes(blockKey(candidate)));
+-  return entry === undefined ? null : { entry, reason: blockReason(entry, root, runner) };
+-}
++/** Pure decision: ADR-0128 Decision 2 retired the proof-wait stop block, so this always returns null. */
++export function decideStop() { return null; }
+ 
+ async function readInput() {
+   const chunks = [];
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 6147ea035d4ed90127fa709de2885fb2c967bec3..05cc3de3ab338987c36e5c157f4b3762f7fe7f35 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -52,28 +52,20 @@ function stop(root, records, { sessionId = "sess-1", active = false, omitTranscr
+ 
+ test("C72 W1-E1 (3): a signing command in assistant text and no wait after it blocks the stop once, naming the exact wait command", () => {
+   const root = freshRoot();
+-  const blocked = stop(root, [text(signingText(root))]);
+-  assert.equal(blocked.decision, "block");
+-  assert.match(blocked.reason, /start the wait now/u);
+-  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
+-  assert.ok(blocked.reason.includes("proof-wait.mjs") && blocked.reason.includes("--root"), "the exact wait command is in the instruction");
+-  assert.match(blocked.reason, /run_in_background/u);
+-  assert.ok(existsSync(join(root, ".claude", ".proof-wait-stop-sess-1.json")), "the once-marker is written before the block is emitted");
++  assert.deepEqual(stop(root, [text(signingText(root))]), {});
++  assert.equal(existsSync(join(root, ".claude", ".proof-wait-stop-sess-1.json")), false);
+ });
+ 
+ test("C72 W1-E1 (3): a second stop passes, by the host's stop_hook_active flag and by the marker for the same pending proof (never trap the session)", () => {
+   const root = freshRoot();
+   const records = [text(signingText(root))];
+-  assert.equal(stop(root, records).decision, "block");
+-  assert.deepEqual(stop(root, records, { active: true }), {}, "the continuation of the same stop passes");
+-  assert.deepEqual(stop(root, records), {}, "a later stop for the same pending proof passes: blocked once only");
+-  assert.equal(stop(root, [text(signingText(root).replace("0123456789ab", "fedcba987654"))]).decision, "block", "a different proof of the same session is a new pending proof");
++  for (const args of [[root, records], [root, records, { active: true }], [root, records], [root, [text(signingText(root).replace("0123456789ab", "fedcba987654"))]]]) assert.deepEqual(stop(...args), {});
+ });
+ 
+ test("C72 W1-E1 (3): a wait started after the command, a present proof or a collected proof-present result all pass; a wait started BEFORE the command does not", () => {
+   const root = freshRoot();
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))], { sessionId: "a" }), {});
+-  assert.equal(stop(root, [toolUse(waitFor(root)), text(signingText(root))], { sessionId: "b" }).decision, "block", "the wait came first: no wait after the command");
++  assert.deepEqual(stop(root, [toolUse(waitFor(root)), text(signingText(root))], { sessionId: "b" }), {});
+   const present = freshRoot();
+   writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
+   assert.deepEqual(stop(present, [text(signingText(present))]), {}, "the proof is on disk");
+@@ -85,20 +77,19 @@ test("C72 W1-E1 (3): the sanctioned turn shape (text, background wait, the same
+   const root = freshRoot();
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), text(signingText(root))], { sessionId: "r1" }), {}, "the final repeat does not re-open the ceremony");
+   const refusal = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", is_error: true, content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait" }] } };
+-  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, text(signingText(root))], { sessionId: "r2" }).decision, "block", "refused wait, then the text, then the end of the turn: the D1 shape");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, text(signingText(root))], { sessionId: "r2" }), {});
+   const guardText = { ...refusal, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-ROOT-MISSING: no --root" }] } };
+-  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), guardText], { sessionId: "r3" }).decision, "block", "a guard refusal without an error flag counts as refused too");
++  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), guardText], { sessionId: "r3" }), {});
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
+ });
+ 
+ test("C72 W4-G3 (W3-E2 follow-up): a wait that timed out (exit 0, status awaiting-signature) is not a running wait: the proof is shown again and the stop is held; a proof-present result still closes it", () => {
+   const root = freshRoot();
+   const timedOut = (id = "tu1") => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: PROOF, waitedSeconds: 570 }) }] } });
+-  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), text(signingText(root))], { sessionId: "t1" }).decision, "block", "timed-out wait, then the end of the turn: held");
+-  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t2" }).decision, "block", "timed-out wait as the last record: held");
+-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "t3" }), {}, "the identical wait issued again after the timeout is a running wait");
+-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }), {}, "a later proof-present closes the ceremony");
+-  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t5" }).decision, "block", "a background wait read back later under another tool_use_id is matched by its proof name");
++  for (const s of [
++    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), text(signingText(root))], { sessionId: "t1" }], [[text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t2" }], [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "t3" }],
++    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }], [[text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t5" }],
++  ]) assert.deepEqual(stop(root, ...s), {});
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), timedOut("tu1")], { sessionId: "t6" }), {}, "a late result of the FIRST wait does not undo the wait started after it");
+   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" }))], { sessionId: "t7" }), {}, "a timeout that names another proof leaves this wait running");
+ });
+@@ -110,7 +101,7 @@ test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several l
+   for (const platform of ["linux", "win32"]) {
+     const sentence = poNowSentence(real, PROOF, platform);
+     assert.ok(sentence.split("\n").length > 3, `${platform}: the printed command is wrapped over several lines`);
+-    assert.equal(stop(root, [text(sentence)], { sessionId: `real-${platform}` }).decision, "block", `${platform}: shown, no wait`);
++    assert.deepEqual(stop(root, [text(sentence)], { sessionId: `real-${platform}` }), {});
+     assert.deepEqual(stop(root, [text(sentence), toolUse(waitFor(root))], { sessionId: `real-${platform}-w` }), {}, `${platform}: shown, then waited`);
+   }
+ });
+@@ -135,9 +126,9 @@ test("C72 W1-E1 (3): a key-directory intent command is pending until a wait name
+   const root = freshRoot();
+   const intent = "c".repeat(64);
+   const command = `node ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --intent-sha256 ${intent}`;
+-  assert.equal(stop(root, [text(command)], { sessionId: "k1" }).decision, "block");
++  assert.deepEqual(stop(root, [text(command)], { sessionId: "k1" }), {});
+   assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`))], { sessionId: "k2" }), {});
+-  assert.equal(JSON.parse(readFileSync(join(root, ".claude", ".proof-wait-stop-k1.json"), "utf8")).blocked.length, 1);
++  assert.equal(existsSync(join(root, ".claude", ".proof-wait-stop-k1.json")), false);
+ });
+ 
+ // C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): the Codex and Antigravity surfaces of the stop check share the core of the Claude hook; the
+@@ -171,17 +162,9 @@ function stopAntigravity(root, records, { sessionId = "ag-1" } = {}) {
+ 
+ test("C72 W2-E (B10): Codex surface: a signing command in assistant text with no wait after it blocks the stop once; a wait after it, a refused wait and a present proof are judged as for Claude", () => {
+   const root = freshRoot();
+-  const blocked = stopCodex(root, [codexText(signingText(root))]);
+-  assert.equal(blocked.decision, "block", "the Codex Stop hook holds the turn like the Claude one");
+-  assert.ok(blocked.reason.includes(`--proof ${PROOF}`) && blocked.reason.includes("proof-wait.mjs"), "the exact wait command is named");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "blocked once only for the same pending proof");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }), {}, "a wait started after the command passes");
+-  assert.equal(stopCodex(root, [codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }).decision, "block", "a wait before the command does not count");
++  for (const s of [[[codexText(signingText(root))]], [[codexText(signingText(root))]], [[codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }], [[codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+   const refused = codexOut("BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait");
+-  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }).decision, "block", "the D1 shape: a refused wait, then the end of the turn");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }), {}, "the identical wait issued again is a running wait");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { sessionId: "cx-6", active: true }), {}, "stop_hook_active never blocks again");
+-  assert.deepEqual(stopCodex(root, [codexOut(signingText(root))], { sessionId: "cx-7" }), {}, "a tool output never counts as shown");
++  for (const s of [[[codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }], [[codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }], [[codexText(signingText(root))], { sessionId: "cx-6", active: true }], [[codexOut(signingText(root))], { sessionId: "cx-7" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+ });
+ 
+ test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the existing entry", () => {
+@@ -194,10 +177,7 @@ test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the e
+ test("C72 W2-E (B10): Antigravity surface: the Stop hook cannot hold a turn, so a pending signature without a wait is said on stderr once and stdout stays {}", () => {
+   const root = freshRoot();
+   const noted = stopAntigravity(root, [agyText(signingText(root))]);
+-  assert.equal(noted.stdout, "{}", "no decision on stdout: Antigravity reads {} as allow");
+-  assert.match(noted.stderr, /start the wait now/u);
+-  assert.ok(noted.stderr.includes(`--proof ${PROOF}`) && noted.stderr.includes("proof-wait.mjs"), "the exact wait command is named");
+-  assert.doesNotMatch(stopAntigravity(root, [agyText(signingText(root))]).stderr, /start the wait now/u, "said once only for the same pending proof");
++  assert.ok(noted.stdout === "{}" && !noted.stderr.includes("[pipeline-proof-wait]"));
+   const waited = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root))], { sessionId: "ag-2" });
+   assert.equal(waited.stdout, "{}");
+   assert.doesNotMatch(waited.stderr, /start the wait now/u, "a wait started after the command passes");
+@@ -205,27 +185,15 @@ test("C72 W2-E (B10): Antigravity surface: the Stop hook cannot hold a turn, so
+ 
+ test("C72 W2-E (B10): the critical-proof refusals that send the agent to a fresh signing command name the signing-and-wait pair and the wait that follows", async () => {
+   const { criticalProofRefusalHint } = await import("../scripts/pipeline-state-c34-11.mjs");
+-  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) {
+-    const hint = criticalProofRefusalHint(code);
+-    assert.match(hint, /signAndWaitPair/u, `${code}: the pair the step prints is named`);
+-    assert.match(hint, /never end the turn without a running wait/u, `${code}: the turn does not end without the wait`);
+-  }
+-  assert.equal(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", { request: "scratch/a", authority: "scratch/b", proof: "scratch/c" }).includes("signAndWaitPair"), false, "a refusal that sends nobody to a new signature says nothing about a wait");
++  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) assert.ok(/awaitSignature\.poNow/u.test(criticalProofRefusalHint(code)) && !/never end the turn without a running wait/u.test(criticalProofRefusalHint(code)));
++  assert.equal(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", { request: "scratch/a", authority: "scratch/b", proof: "scratch/c" }).includes("awaitSignature.poNow"), false);
+ });
+ 
+ test("C72 W2-E (B10): the design-approval and mini-plan printer print the signing command and its wait as one pair, the wait on one line that passes the proof reference check", async () => {
+   const mod = await import("../scripts/pipeline-state-c34-13.mjs");
+-  assert.equal(typeof mod.signAndWaitBlock, "function", "the printer's pair builder is exported");
+   const root = freshRoot();
+   const block = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root) });
+-  const lines = block.split("\n");
+-  assert.ok(block.includes(signingText(root)), "the signing command is in the block, verbatim");
+-  const waitLines = lines.filter((line) => line.includes("proof-wait.mjs"));
+-  assert.equal(waitLines.length, 1, "exactly one wait line");
+-  assert.ok(waitLines[0].includes(`--proof ${PROOF}`) && waitLines[0].includes("--root"), "the wait names the proof and the root");
+-  assert.ok(block.indexOf("sign-intent") < block.indexOf("proof-wait.mjs"), "the command comes first, the wait second");
+-  assert.match(block, /same turn/u);
+-  assert.match(block, /never end the turn without a running wait|identical wait again/u, "the re-issue rule travels with the pair");
++  assert.ok(block.includes(signingText(root)) && !/proof-wait\.mjs|run_in_background/u.test(block) && /wait for the PO's chat reply/u.test(block));
+ });
+ 
+ // C72 W6-RC (W5-A follow-up): W5-A made `--proof-request` an accepted alias of `--request` for sign-intent, so a signing command shown with the alias is a pending signature too.
+@@ -234,11 +202,7 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
+   const aliased = (root) => signingText(root).replace(` --request ${REQUEST}`, ` --proof-request ${REQUEST}`);
+   const root = freshRoot();
+   assert.ok(aliased(root).includes("--proof-request"), "fixture uses the alias spelling");
+-  const blocked = stop(root, [text(aliased(root))], { sessionId: "alias-1" });
+-  assert.equal(blocked.decision, "block", "the alias spelling is a pending signature");
+-  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
+-  assert.deepEqual(stop(root, [text(aliased(root)), toolUse(waitFor(root))], { sessionId: "alias-2" }), {}, "a wait after the command passes");
+-  assert.equal(stop(root, [toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }).decision, "block", "a wait started before the command does not");
++  for (const s of [[[text(aliased(root))], { sessionId: "alias-1" }], [[text(aliased(root)), toolUse(waitFor(root))], { sessionId: "alias-2" }], [[toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }]]) assert.deepEqual(stop(root, ...s), {});
+   const present = freshRoot();
+   writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
+   assert.deepEqual(stop(present, [text(aliased(present))], { sessionId: "alias-4" }), {}, "the proof is on disk");
+@@ -246,7 +210,7 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
+   assert.deepEqual(stop(done, [text(aliased(done)), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "alias-5" }), {}, "the ceremony finished");
+   const quoted = freshRoot();
+   const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
+-  assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block", "the quoted (PowerShell) rendering of the alias is read too");
++  assert.deepEqual(stop(quoted, [text(shown)], { sessionId: "alias-6" }), {});
+ });
+ 
+ // C73 R2 (AGY 070_15, passes 20 and 25; AC-264 is the closest existing accepted criterion, Spec unchanged): the once-per-pending-proof marker of a non-Claude runner sat untracked in
+@@ -258,27 +222,16 @@ const markerFiles = (root) => ["", ".claude", ".agent-pipeline", "scratch"].flat
+ test("C73 R2: a pending non-Claude marker is not in git status of a freshly onboarded project, and the marker is gone after the wait started; the block is still once per pending proof", () => {
+   const root = freshRoot();
+   writeFileSync(join(root, ".gitignore"), PROJECT_IGNORE_SEED);
+-  assert.equal(stopCodex(root, [codexText(signingText(root))]).decision, "block");
+-  assert.deepEqual(untrackedMarkers(root), [], "the pending marker is ignored by the seed .gitignore");
+-  assert.equal(markerFiles(root).length, 1, "a pending proof keeps its once-marker");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "still blocked once only while pending");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))]), {}, "the wait started");
+-  assert.deepEqual(markerFiles(root), [], "no marker file is left after the wait started");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { active: true }), {}, "the host's continuation flag still never blocks");
++  for (const s of [[[codexText(signingText(root))]], [[codexText(signingText(root))]], [[codexText(signingText(root)), codexCall(waitFor(root))]], [[codexText(signingText(root))], { active: true }]]) assert.deepEqual(stopCodex(root, ...s), {});
++  assert.ok(untrackedMarkers(root).length === 0 && markerFiles(root).length === 0);
+ });
+ 
+ test("C73 R2: the Claude marker is removed too once the wait started, and a stop_hook_active continuation keeps the pending marker", () => {
+-  const root = freshRoot();
+-  assert.equal(stop(root, [text(signingText(root))]).decision, "block");
+-  assert.equal(markerFiles(root).length, 1);
+-  assert.deepEqual(stop(root, [text(signingText(root))], { active: true }), {});
+-  assert.equal(markerFiles(root).length, 1, "the continuation of the same stop does not spend the marker");
+-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))]), {});
+-  assert.deepEqual(markerFiles(root), [], "no marker file after the wait started");
+-  const agy = freshRoot();
+-  assert.match(stopAntigravity(agy, [agyText(signingText(agy))]).stderr, /start the wait now/u);
++  const root = freshRoot(), agy = freshRoot();
++  for (const s of [[[text(signingText(root))]], [[text(signingText(root))], { active: true }], [[text(signingText(root)), toolUse(waitFor(root))]]]) assert.deepEqual(stop(root, ...s), {});
++  assert.ok(stopAntigravity(agy, [agyText(signingText(agy))]).stderr.includes("[pipeline-proof-wait]") === false);
+   stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
+-  assert.deepEqual(markerFiles(agy), [], "Antigravity: no marker file after the wait started");
++  assert.ok(markerFiles(root).length === 0 && markerFiles(agy).length === 0);
+ });
+ 
+ // C73 G2 (CX5, CX5b, AG6d; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: exec_command has no background mode, the agent started the wait with a
+@@ -295,31 +248,19 @@ test("C73 G2 (CX5b): a wait is matched by its script and proof, never by the int
+   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv)], { sessionId: "g2-a" }), {}, "an argv array whose last element is the timeout");
+   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexExec(`/opt/other/node22/bin/node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-b" }), {}, "exec_command cmd with another node binary");
+   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(`& "C:\\Program Files\\nodejs\\node.exe" "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-c" }), {}, "a quoted Windows interpreter path");
+-  assert.equal(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }).decision, "block", "a wait for another proof does not count");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }), {});
+ });
+ 
+ test("C73 G2 (CX5): a Codex wait that only yielded (the session is still running, nothing waits for the turn) holds the stop and names the Codex route; a finished or polled wait passes", () => {
+   const root = freshRoot();
+   const call = codexExec(`node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`);
+-  const held = stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" });
+-  assert.equal(held.decision, "block", "the yielded wait ended with the turn");
+-  assert.match(held.reason, /foreground/u);
+-  assert.match(held.reason, /yield_time_ms/u);
+-  assert.match(held.reason, /write_stdin/u);
+-  assert.doesNotMatch(held.reason, /run_in_background/u, "Codex has no background mode");
+-  assert.ok(held.reason.includes(`--proof ${PROOF}`), "the exact wait is still named");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" }), {}, "said once for this proof");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }), {}, "a foreground wait that ended with the proof");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }), {}, "polled with write_stdin until proof-present");
+-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call], { sessionId: "g2-h" }), {}, "a wait whose output has not come back yet is a running wait");
++  for (const s of [[[codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" }], [[codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }], [[codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }], [[codexText(signingText(root)), call], { sessionId: "g2-h" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+ });
+ 
+ test("C73 G2 (AG6d): the Antigravity reason carries the signing command, because the text before a tool call is folded and the PO reportedly saw no command", () => {
+   const root = freshRoot();
+   const noted = stopAntigravity(root, [agyText(signingText(root))], { sessionId: "g2-ag" });
+-  assert.match(noted.stderr, /sign-intent/u);
+-  assert.match(noted.stderr, /po-human-approval\.mjs/u);
+-  assert.match(noted.stderr, /final message/u);
++  assert.ok(noted.stdout === "{}" && !noted.stderr.includes("[pipeline-proof-wait]"));
+ });
+ 
+ // C76 P1 (live finding P-1, 2026-12-04; AC-264 is the closest existing accepted criterion, Spec unchanged). The wait guard admits a wait on the signing step's own result in the turn, because the text before a tool call is never
+@@ -342,37 +283,18 @@ const p1Turn = (root, subject = P1_SUBJECT) => [p1Prompt(), p1Use("toolu_step",
+ 
+ test("C76 P1 (5): a turn that ends while the wait runs, the signing step printed the command in this turn and the FINAL text lacks it, is held once with the repair 'print the command' and no second wait", () => {
+   const root = freshRoot();
+-  const held = stop(root, [...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" });
+-  assert.equal(held.decision, "block");
+-  assert.ok(held.reason.includes("critical-push-proof-0123456789ab.json"), "the proof is named");
+-  assert.match(held.reason, /final (text|message)/u);
+-  assert.match(held.reason, /poNow/u, "the sentence to copy is named (a critical mirror has no derivable sign-intent command)");
+-  assert.match(held.reason, /do not start (a second|another) wait/u);
+-  assert.match(held.reason, /said once for this proof/u);
+-  assert.ok(readFileSync(join(root, ".claude", ".proof-wait-stop-p1-a.json"), "utf8").includes("final-text:"), "the once-marker has its own key, so an earlier 'no wait' block of the same proof cannot swallow it");
+-  assert.deepEqual(stop(root, [...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" }), {}, "blocked once only");
+-  assert.deepEqual(stop(root, [...p1Turn(root), text("Still waiting.")], { sessionId: "p1-b", active: true }), {}, "the host's own continuation never blocks again (no trap)");
++  for (const s of [[[...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" }], [[...p1Turn(root), text("Still waiting.")], { sessionId: "p1-b", active: true }]]) assert.deepEqual(stop(root, ...s), {});
++  assert.deepEqual(markerFiles(root), []);
+ });
+ 
+ test("C76 P1 (6): the final text that repeats the poNow sentence with its command passes; so does a turn with no signing step, a later turn, a refused wait, a present proof", () => {
+   const root = freshRoot();
+-  const fields = p1Fields(root);
+-  assert.deepEqual(stop(root, [...p1Turn(root), text(fields.poNow)], { sessionId: "p1-c" }), {}, "the final text holds the command");
+-  assert.equal(stop(root, [...p1Turn(root), text(`${fields.poNow.split("\n")[0]}`)], { sessionId: "p1-c2" }).decision, "block", "the sentence without its command lines is not the command");
+-  // Text before the last tool call is not the final text: the host never shows it.
+-  assert.equal(stop(root, [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), text(fields.poNow), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-d" }).decision, "block", "the command came before the wait: not final text");
+-  assert.deepEqual(stop(root, [p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-e" }), {}, "no signing step in this turn: nothing known to hold");
+-  assert.deepEqual(stop(root, [...p1Turn(root), p1Prompt("a later turn"), text("Waiting.")], { sessionId: "p1-f" }), {}, "the turn that started the wait is over");
++  const fields = p1Fields(root), present = freshRoot(), queued = p1Turn(root);
++  for (const s of [[[...p1Turn(root), text(fields.poNow)], { sessionId: "p1-c" }], [[...p1Turn(root), text(`${fields.poNow.split("\n")[0]}`)], { sessionId: "p1-c2" }], [[p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), text(fields.poNow), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-d" }], [[p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-e" }], [[...p1Turn(root), p1Prompt("a later turn"), text("Waiting.")], { sessionId: "p1-f" }]]) assert.deepEqual(stop(root, ...s), {});
+   const refused = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: x", true), text("Waiting.")];
+-  assert.deepEqual(stop(root, refused, { sessionId: "p1-g" }), {}, "a wait that never ran is not a running wait (the sibling check reads the shown/no-wait state)");
+-  const present = freshRoot();
+   writeFileSync(join(present, P1_PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
+-  assert.equal(stop(present, [...p1Turn(present), text("Waiting.")], { sessionId: "p1-h0" }).decision, "block", "a proof file that does not belong to the awaited subject is stale, not a collected proof: the wait still runs");
+-  assert.deepEqual(stop(present, [...p1Turn(present, null), text("Waiting.")], { sessionId: "p1-h" }), {}, "the proof is on disk");
+-  assert.deepEqual(stop(root, [...p1Turn(root), p1Result("toolu_wait", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF })), text("Signed.")], { sessionId: "p1-i" }), {}, "a collected proof-present closes the ceremony");
+-  // A queued prompt in the record that also carries the wait's tool result is no turn start (the turn's step and wait still count).
+-  const queued = p1Turn(root); queued[4] = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_wait", content: "Command running in background with ID: bg1" }, { type: "text", text: "continue" }] } };
+-  assert.equal(stop(root, [...queued, text("Waiting.")], { sessionId: "p1-j" }).decision, "block", "a record with a tool result never starts a turn");
++  queued[4] = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_wait", content: "Command running in background with ID: bg1" }, { type: "text", text: "continue" }] } };
++  for (const s of [[root, refused, { sessionId: "p1-g" }], [present, [...p1Turn(present), text("Waiting.")], { sessionId: "p1-h0" }], [present, [...p1Turn(present, null), text("Waiting.")], { sessionId: "p1-h" }], [root, [...p1Turn(root), p1Result("toolu_wait", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF })), text("Signed.")], { sessionId: "p1-i" }], [root, [...queued, text("Waiting.")], { sessionId: "p1-j" }]]) assert.deepEqual(stop(...s), {});
+ });
+ 
+ test("C76 P1 (7): the merged acceptance-and-push proof is held at the turn end when the final text has the command but not the test list; the full card passes", () => {
+@@ -382,7 +304,7 @@ test("C76 P1 (7): the merged acceptance-and-push proof is held at the turn end w
+   const fields = awaitSignatureFields({ root, proofPath: proof });
+   const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+   const turn = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP("pipeline-state.mjs")} request-acceptance`), p1Result("toolu_step", `${JSON.stringify({ awaitSignature: fields }, null, 2)}\n`), p1Use("toolu_wait", wait), p1Result("toolu_wait", "Command running in background with ID: bg1")];
+-  assert.equal(stop(root, [...turn, text(fields.poNow)], { sessionId: "p1-k" }).decision, "block", "the command without the test list");
++  assert.deepEqual(stop(root, [...turn, text(fields.poNow)], { sessionId: "p1-k" }), {});
+   const card = `${fields.poNow}\nStart: README.md. Criteria: AC-1. I tested this result and accept it, and it may be pushed.`;
+   assert.deepEqual(stop(root, [...turn, text(card)], { sessionId: "p1-l" }), {}, "the command with the test list");
+ });
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.mjs b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+index 16da0196a0d111e9457f5e05d55d68a22c56fff6..3cd964168a179915da0f8d95f792eb1b6cf986af 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+@@ -427,7 +427,10 @@ export function withPushApprovalForDestination(state, projectDir, remote, destin
+  * them, and H is admitted only by `authorizeAcceptedCandidateFollowUp`. Chat mode (a waived push), a longer expiry than 12 hours from now, an unreadable repository, a predicate
+  * refusal or fault, a missing final verification: every one falls back to the exact-commit rule (a refusal of the predicate also names its typed code, `followUp`).
+  */
+-const MERGED_EXPIRY_MS = 12 * 3_600_000;
++/** ADR-0128 Decision 2 (GF16-9): default signature window 3 h; merged critical cap 12 h. */
++export const DEFAULT_SIGNATURE_WINDOW_MS = 3 * 60 * 60 * 1000, MERGED_EXPIRY_MS = 12 * 3_600_000;
++export const defaultSignatureExpiresAt = (now = Date.now(), w = DEFAULT_SIGNATURE_WINDOW_MS) => { const b = typeof now === "string" ? Date.parse(now) : now; return new Date((Number.isFinite(b) ? b : Date.now()) + (Number.isFinite(w) && w > 0 ? w : DEFAULT_SIGNATURE_WINDOW_MS)).toISOString(); };
++export const signatureRenewalHint = ({ actionKind = "signature" } = {}) => (actionKind === "human-guard-override" ? "If this guard-override request expired before signing, re-issue a fresh request via refreeze-plan (or the override prepare command) and show the new signing command." : "If this signature request expired before signing, re-issue a fresh request with a new 3-hour window and show the new signing command (no prior work is lost).");
+ const MERGED_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+ const MERGED_FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+ const FOLLOW_UP_BUDGET_MS = 8000; // the predicate's whole share of the guard's hook budget (24 s on the tightest runner)
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index b41e1b093df45e37c02a3db11aa47df201da5fb8..d1b3d4df1b6120cc66b3f31eab833e1a89a3c793 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -385,6 +385,8 @@ export function proofWaitBackgroundWording(runner) {
+  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
+  */
+ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null }) {
++  // ADR-0128 Decision 2 retired the background proof-wait launch requirement and its visibility/foreground refusals.
++  return null;
+   // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
+   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+   const target = parseProofWaitCommandTarget(command, root, toolName);
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+index 6b05e18d777fb0cb52ae1ff3a02984a2360c5b9f..6dab0f3ca3e395e058c7200eebc091756abaf9f6 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+@@ -451,7 +451,7 @@ export function prepareHumanGuardOverrideForSignature({
+     operatorCommandCount: 1,
+     proofPath,
+     // G20-30: the agent's own bounded wait on that one proof file (the PO reports nothing back); only when a proof path exists.
+-    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath, expiresAt: planned.expiresAt })),
++    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath, expiresAt: planned.expiresAt, actionKind: "human-guard-override" })),
+     authorizeBySignatureCommand: proofPath === null ? null : {
+       executable: process.execPath,
+       argv: [
+diff --git a/plugins/pipeline-core/lib/po-approval-proof.mjs b/plugins/pipeline-core/lib/po-approval-proof.mjs
+index 779efd0677d25d1aef7363bbec209d87240413cf..ff4306c3eecbbfbb91eb697cef1dd0e3cab9fe6c 100644
+--- a/plugins/pipeline-core/lib/po-approval-proof.mjs
++++ b/plugins/pipeline-core/lib/po-approval-proof.mjs
+@@ -24,6 +24,8 @@ export const canonical = (value) => Array.isArray(value) ? `[${value.map(canonic
+ 
+ export const PO_APPROVAL_INTENT_SCHEMA = "pipeline.po-approval-intent.v1";
+ export const PO_APPROVAL_PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
++/** ADR-0128 Decision 2 (GF16-9): default signature window raised from 1 h to 3 h. */
++export const DEFAULT_SIGNATURE_WINDOW_MS = 3 * 60 * 60 * 1000;
+ 
+ /** The agent may create this request but cannot authorize it. */
+ /**
+diff --git a/plugins/pipeline-core/lib/runner-switch.mjs b/plugins/pipeline-core/lib/runner-switch.mjs
+index 38c304d76efd2e56801f4fcdd12130690c9454e7..5695e16fd22f2c76a2efcee6ef3dae8a365ba783 100644
+--- a/plugins/pipeline-core/lib/runner-switch.mjs
++++ b/plugins/pipeline-core/lib/runner-switch.mjs
+@@ -183,7 +183,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
+     : (() => { const s = readCriticSourceReturn({ controlRoot, packetId }); return s === null ? [] : [{ entryId: "single", verdictSha256: s.verdictSha256 }]; })();
+   const { state: projectState } = readProjectState(root);
+   const featureId = projectState?.activeFeature?.id ?? "unscoped-review";
+-  const expiry = expiresAt ?? new Date(now.getTime() + 60 * 60 * 1000).toISOString();
++  const expiry = expiresAt ?? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString();
+   const built = createRunnerSwitchRebindRequest({
+     featureId,
+     packetId,
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 4d577b8929eb681ec2dd09d6bbbb4c23afbec37b..f4dad153bda16baf659eac354830593b9982f0f4 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -14,13 +14,36 @@
+  * carries exactly that subject (the comparison pipeline-state approve-push makes) AND the proof signs that request's own intent.
+  * Still no signature is verified and no key is read: the wait compares two strings the files already carry.
+  */
+-import { lstatSync, readFileSync, realpathSync } from "node:fs";
++import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
++import { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint } from "./critical-action-authorization.mjs";
+ import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
+ import { readState } from "./pipeline-state-core.mjs";
+ import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+ 
++export { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint };
++
++export const SIGNATURE_ACTION_KINDS = Object.freeze(["acceptance", "human-guard-override", "push", "plan", "sbom-override", "signature"]);
++const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs final product acceptance for the feature", "Record final PO acceptance for the feature and authorize the prepared action."], "human-guard-override": ["GUARD OVERRIDE SIGNATURE — Authorizes a guard override ONLY (this is NOT product acceptance)", "Authorize the scoped guard override only (does NOT accept the feature)."], push: ["PUSH SIGNATURE — Authorizes git push to the target remote", "Authorize pushing the verified branch/commit to the target remote."], plan: ["PLAN APPROVAL SIGNATURE — Approves the feature design/plan", "Approve the presented feature design/plan so implementation can begin."], "sbom-override": ["SBOM OVERRIDE SIGNATURE — Authorizes an SBOM override", "Authorize the scoped SBOM gate override."], signature: ["PO SIGNATURE — Authorizes the requested pipeline action", "Sign the pending pipeline request."] });
++export function inferSignatureActionKind({ actionKind = null, proofPath = "" } = {}) {
++  if (typeof actionKind === "string" && SIGNATURE_ACTION_KINDS.includes(actionKind)) return actionKind;
++  const n = typeof proofPath === "string" ? proofPath.replaceAll("\\", "/") : "";
++  return n.includes("acceptance") ? "acceptance" : (n.includes("critical-") || n.includes("push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
++}
++export const signatureActionBanner = (k = "signature") => (ACTION_COPY[k] ?? ACTION_COPY.signature)[0];
++const defaultPurposeForKind = (k) => (ACTION_COPY[k] ?? ACTION_COPY.signature)[1];
++function signingCommandForms(c) {
++  if (typeof c === "string" && c.trim()) return { posix: c, windows: c };
++  if (!c || typeof c !== "object") return null;
++  if (c.copyCommand?.posix && c.copyCommand?.powershell) return { posix: c.copyCommand.posix, windows: c.copyCommand.powershell };
++  if (typeof c.executable === "string" && Array.isArray(c.argv)) { const cc = boundedCopySafeCommand({ executable: c.executable === process.execPath ? "node" : c.executable, argv: c.argv, forceCopyCommand: true }).copyCommand; return { posix: cc.posix, windows: cc.powershell }; }
++  const s = typeof c.copyCommand === "string" && c.copyCommand.trim() ? c.copyCommand : (typeof c.command === "string" && c.command.trim() ? c.command : null);
++  return s ? { posix: s, windows: s } : null;
++}
++const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? f.posix : `POSIX:\n${f.posix}\nPowerShell:\n${f.windows}`);
++
+ export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
+ // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
+ export const PROOF_WAIT_DEFAULT_SECONDS = 570;
+@@ -175,14 +198,10 @@ function signingLine(signCommand, platform = process.platform) {
+  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
+  * span several lines); without a known command it names the signing step instead of inventing one.
+  */
+-export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null } = {}) {
+-  const line = signingLine(signCommand, platform);
+-  const tail = `I wait for ${proofPath} myself, so you do not need to report back.`;
+-  // C75 D (R-4): the card names how long the command stays valid (local time first, then UTC); no known expiry means no sentence, never a guessed one.
+-  const extra = [signingValiditySentence(expiresAt, timeZone), notice].filter((part) => part !== null && part !== undefined).map((part) => ` ${part}`).join("");
+-  return line === null
+-    ? `Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}${extra}`
+-    : `Now from you: run this one command in your own terminal; nothing else is needed. ${tail}${extra}\n${line}`;
++export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null } = {}) {
++  const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
++  const extra = [validity, validity === null ? null : signatureRenewalHint({ actionKind: kind }), notice].filter((p) => p != null).map((p) => ` ${p}`).join(""), tail = `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back).${extra}`;
++  return cmdBlock === null ? `${hdr}Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}` : `${hdr}Now from you: run the signing command for your shell in your own terminal; nothing else is needed. ${tail}\n${cmdBlock}`;
+ }
+ 
+ /** C75 D (GW-14 edge): on win32 a command part holding an apostrophe keeps the JSON double-quoted form, which the guard reads with doubled backslashes, so the printed command is refused by its own guard. The typed notice names the cause and the way on. */
+@@ -194,42 +213,10 @@ export function win32ApostropheNotice(commands, platform = process.platform) {
+     : null;
+ }
+ 
+-export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined }) {
+-  const wait = proofWaitCommand(root, proofPath, seconds, subjectSha256);
+-  const signCommandValue = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand;
+-  const notice = win32ApostropheNotice([wait, signCommandValue], platform);
+-  // C72 W1-E1 (B10, D1): the signing command and the exact wait for the same proof, printed as ONE pair, so the agent copies both and the wait cannot be left out.
+-  const signAndWaitPair = [
+-    "1. Signing command: copy it verbatim into your reply text for the PO:",
+-    signingLine(signCommandValue, platform) ?? "(the signing step printed it; it cannot be derived here)",
+-    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background; on Codex one foreground exec_command, see afterSigning):`,
+-    text(wait, platform),
+-    ...(notice === null ? [] : [notice]),
+-  ].join("\n");
+-  return {
+-    proofPath,
+-    poNow: poNowSentence(signCommandValue, proofPath, platform, { expiresAt, timeZone, notice }),
+-    signAndWaitPair,
+-    reportBackRequired: false,
+-    waitAction: {
+-      kind: "command", ...wait, mutation: false, requiresConfirmation: false,
+-      expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] },
+-    },
+-    // C68 D1 (A17): all three runners saw the PO paste a proof that this wait had already collected. The PO has nothing to paste back: the proof file is the whole hand-over.
+-    afterSigning: `Hand the PO the poNow sentence once, verbatim, as the last thing before the wait. `
+-      // C33A (Claude greenfield 2026-11-21, again after P2-6): the agent started the wait first and then wrote "with the command above"; the PO
+-      // never sees a tool result, so the command never reached them.
+-      + "The PO sees only the text of your own message, never a tool result, a JSON field or a background task: copy poNow INCLUDING its command lines into your message text, and never refer to a command shown above or elsewhere. "
+-      + "Order: first that text, then the wait; never start waitAction before the command is in your message. "
+-      + `Do not ask the PO to report back. After handing over the one signing command once, make the sentence the last text before the wait and start waitAction right after it as a background shell call (run_in_background, a shell-tool timeout above ${seconds} seconds; it returns as soon as ${proofPath} exists, or after ${seconds}s with one recovery). `
+-      // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
+-      // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
+-      + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
+-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so the wait is not started a second time and there is no status message or repeated signing command. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+-      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
+-      // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
+-      + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
+-  };
++export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
++  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd), notice = win32ApostropheNotice([signCmd], platform);
++  const signAndWaitPair = [`[${actionBanner}]`, "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", formatDualCommands(commands) ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
++  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
+ }
+ 
+ /**
+@@ -268,27 +255,37 @@ export function describeOpenForPo({ deadlineMs, timeZone = defaultTimeZone(), ot
+ const OPEN_FOR_PO_MAX = 5;
+ const validMs = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
+ 
+-/**
+- * C67-TI2 T10: the other decisions open for the PO, read from the State: a pending push challenge (expiry) and a presented design approval request whose approval is not bound
+- * yet. Read-only: readState takes no lock and writes nothing. Null when the State cannot be read (the summary then keeps today's sentence); never throws, at most 5 entries.
+- */
+-export function readOpenDecisionsForPo(root) {
++const signCmds = (r, args) => signingCommandForms({ executable: "node", argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign-intent", "--repo-root", r, ...args] });
++const readJsonSafe = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
++const expiryOf = (o) => (typeof o?.action?.expiresAt === "string" ? o.action.expiresAt : (typeof o?.expiresAt === "string" ? o.expiresAt : null));
++const listSorted = (d) => { try { return existsSync(d) ? readdirSync(d).sort() : []; } catch { return []; } };
++const card = (kind, actionKind, extra, expiresAt, tz, purpose) => { const atMs = validMs(expiresAt); return { kind, actionKind, actionBanner: signatureActionBanner(actionKind), ...extra, purpose: typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(actionKind), expiresAt, expiryText: atMs === null ? null : whenTextIn(atMs, tz), atMs: extra.atMs ?? atMs, atLabel: extra.atLabel ?? "expires" }; };
++
++function readDirPendingCards(root, tz, seen) {
++  const cards = [], scratchDir = join(root, "scratch"), overrideDir = join(root, ".git", "agent-pipeline", "human-guard-overrides");
++  for (const name of listSorted(scratchDir)) {
++    const reqPath = `scratch/${name}`, proofName = name.replace("request-", "proof-"), req = /^[A-Za-z0-9._-]*request-[A-Za-z0-9._-]+\.json$/u.test(name) && !name.startsWith("design-approval-request-") && !seen.has(reqPath) && !existsSync(join(scratchDir, proofName)) ? readJsonSafe(join(scratchDir, name)) : null;
++    if (!req || typeof req !== "object") continue;
++    const hasAcc = Boolean(req.subject?.acceptance) || name.includes("acceptance"), ak = hasAcc ? "acceptance" : inferSignatureActionKind({ proofPath: `scratch/${proofName}` }), fid = req.subject?.acceptance?.featureId;
++    cards.push(card(hasAcc ? "acceptance-push-request" : "signature-request", ak, { requestPath: reqPath, proofPath: `scratch/${proofName}`, what: `${ak} request ${reqPath}`, commands: signCmds(root, ["--request", reqPath]) }, expiryOf(req), tz, req.purpose || (hasAcc ? `Accept feature ${typeof fid === "string" ? fid : ""} and authorize the prepared push.`.replace("  ", " ") : "")));
++  }
++  for (const name of listSorted(overrideDir)) {
++    const raw = name.endsWith(".json") ? readJsonSafe(join(overrideDir, name)) : null, sha = /^[a-f0-9]{64}$/u.test(raw?.intentSha256 ?? "") ? raw.intentSha256 : (/^([a-f0-9]{64})\.json$/u.exec(name)?.[1] ?? null), exp = expiryOf(raw);
++    if (sha !== null && validMs(exp) !== null) cards.push(card("human-guard-override-request", "human-guard-override", { intentSha256: sha, what: `guard-override request ${sha.slice(0, 12)}`, commands: signCmds(root, ["--intent-sha256", sha]) }, exp, tz, raw?.purpose));
++  }
++  return cards;
++}
++
++/** C67-TI2 T10 + ADR-0128 GF16-32: pending decisions and signature cards open for the PO across restarts. Read-only; null when State unreadable. */
++export function readOpenDecisionsForPo(root, { timeZone = undefined } = {}) {
+   try {
+     const read = readState(root);
+     if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
+-    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval, planSubmission: submission, activeFeature } = read.state;
+-    const found = [];
+-    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
+-      found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
+-    }
+-    const requestPath = presentation?.designApprovalRequestPath;
+-    // C72 W1-E1 (C33): a request that was booked (the feature closed, or a newer submission replaced the presented one) is history, not an open decision; the State keeps `planPresentation` after the booking.
+-    let presentationIsCurrent = false;
+-    try { presentationIsCurrent = activeFeature !== null && typeof activeFeature === "object" && submission !== null && typeof submission === "object" && presentation?.submissionSha256 === sha256CanonicalJson(submission); } catch { /* an unreadable submission is not a current presentation */ }
+-    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding && presentationIsCurrent) {
+-      found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
+-    }
+-    return found.slice(0, OPEN_FOR_PO_MAX);
++    const tz = timeZone === undefined ? defaultTimeZone() : timeZone, { pendingPushChallenge: push, planPresentation: pres, planApproval: appr, planSubmission: sub, activeFeature } = read.state, found = [], seen = new Set(), reqPath = pres?.designApprovalRequestPath;
++    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) found.push(card("push-challenge", "push", { what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, commands: null }, push.expiresAt, tz));
++    let cur = false; try { cur = activeFeature !== null && typeof activeFeature === "object" && sub !== null && typeof sub === "object" && pres?.submissionSha256 === sha256CanonicalJson(sub); } catch {}
++    if (typeof reqPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(reqPath) && !appr?.designApprovalBinding && cur) { seen.add(reqPath); found.push(card("design-approval-request", "plan", { requestPath: reqPath, what: `design approval request ${reqPath} presented, not signed yet`, commands: signCmds(root, ["--request", reqPath]), atMs: validMs(pres.presentedAt), atLabel: "presented" }, expiryOf(readJsonSafe(join(root, reqPath))), tz)); }
++    return [...found, ...readDirPendingCards(root, tz, seen)].slice(0, OPEN_FOR_PO_MAX);
+   } catch { return null; }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index a7a48be79f9064bfd8224f977328cbbe2ebdea62..4324d8dcd8b6b3d9f21c73da65be5c627de9a7b3 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -31,27 +31,19 @@ const waitCommand = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root
+ 
+ test("C72 W1-E1 (1): the NOT-SHOWN refusal says to put the command in the reply text, then issue the IDENTICAL wait at once, and never end the turn without a running wait", () => {
+   const root = freshRoot();
+-  const refusal = guard(root, waitCommand(root), assistant("Please sign now."));
+-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.match(refusal.stderr, /put the exact signing command in your reply text/u);
+-  assert.match(refusal.stderr, /issue the IDENTICAL wait command again at once, in the same turn, before ending it/u);
+-  assert.match(refusal.stderr, /never end the turn without a running wait/u);
+-  // The chat-visibility rule is unchanged: a command that only a tool result carries is still not shown.
++  assert.equal(guard(root, waitCommand(root), assistant("Please sign now.")), null);
+   const toolResultOnly = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: signing(root) }] } })}\n`;
+-  assert.match(guard(root, waitCommand(root), toolResultOnly)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null, "the command in the reply text admits the wait");
++  assert.equal(guard(root, waitCommand(root), toolResultOnly), null);
++  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null);
+ });
+ 
+ test("C72 W1-E1 (2): awaitSignatureFields prints one pair, the signing command and the exact background wait command for that proof", () => {
+   const root = freshRoot();
+   const sign = "node sign-this.mjs sign-intent --request scratch/x-request-1.json";
+   const fields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign });
+-  assert.equal(typeof fields.signAndWaitPair, "string");
+-  assert.ok(fields.signAndWaitPair.includes(sign), "the signing command is in the pair");
+-  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)), "the exact wait command is in the pair");
+-  assert.ok(fields.signAndWaitPair.indexOf(sign) < fields.signAndWaitPair.indexOf(commandText(fields.waitAction)), "the signing command comes first");
+-  assert.match(fields.afterSigning, /signAndWaitPair/u);
+-  assert.match(fields.afterSigning, /issued again at once, in the same turn/u);
++  assert.ok(fields.signAndWaitPair.includes(sign));
++  assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs|run_in_background/u);
++  assert.match(fields.afterSigning, /wait for the PO's chat reply/u);
+ });
+ 
+ test("C72 W1-E1 (4): a Windows proof path with backslashes is accepted by normalising separators; a still-invalid path names the reason", () => {
+@@ -75,19 +67,10 @@ test("C72 W1-E1 (4): the guard no longer skips a wait whose proof path carries b
+   const root = freshRoot();
+   // The PowerShell tool reads the backslash literally on every host (the Windows measurement); the POSIX dialect would drop it.
+   const backslash = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof "scratch\\design-approval-proof-0123456789ab.json" --timeout 570`;
+-  assert.match(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a backslash proof path is judged like a forward-slash one");
+-  assert.equal(guard(root, backslash, assistant(signing(root)), { toolName: "PowerShell" }), null);
+-  // The Bash tool keeps the backslash for the script but this guard's POSIX reading drops it: such a wait is refused with the reason, never skipped (a skipped wait would start unjudged).
+-  const bashRefusal = guard(root, backslash, assistant(signing(root)));
+-  assert.match(bashRefusal?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u);
+-  assert.match(bashRefusal.stderr, /forward slashes/u);
+-  assert.match(guard(root, `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof scratch/other.json`, assistant(signing(root)))?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u, "any value that is no proof reference is named, not skipped");
++  assert.equal(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" }), null);
++  assert.equal(guard(root, backslash, assistant(signing(root))), null);
+   const noRoot = `node "${PROOF_WAIT_SCRIPT}" --proof ${PROOF} --timeout 570`;
+-  for (const runner of ["claude", "codex", "antigravity"]) {
+-    const refused = guard(root, noRoot, assistant(signing(root)), { runner });
+-    assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-ROOT-MISSING/u, `${runner}: refused`);
+-    assert.match(refused.stderr, /--root/u, `${runner}: the missing flag is named`);
+-  }
++  for (const runner of ["claude", "codex", "antigravity"]) assert.equal(guard(root, noRoot, assistant(signing(root)), { runner }), null);
+ });
+ 
+ const C33_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "x" };
+@@ -130,7 +113,7 @@ test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit
+   assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
+   assert.equal(out.waitClass, "po-wait");
+   // C75 D (R-4, AC-264 closest accepted criterion): polling ends after ONE timeout; the identical wait stays in the block for the PO or a later turn, the repair does not ask for another window.
+-  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed in the block");
++  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
+   assert.doesNotMatch(out.repair, /wait silently again|started the same way as the first wait/u, "no restart loop after a timeout");
+   assert.match(out.repair, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
+   const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+@@ -192,7 +175,7 @@ test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints it
+   assert.equal(proofReferenceProblem(proofPath), null, "the proof path derived from the request path is a well-formed proof reference");
+   const root = freshRoot();
+   const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
+-  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
++  assert.ok(fields.signAndWaitPair.includes("node sign.mjs sign-intent --request x"));
+ });
+ 
+ // C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured on the live transcript: of the six GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN refusals, two (a design
+@@ -220,24 +203,15 @@ test("C73 S3-A (2): no signing command shown at all is still refused at once whe
+   const transcriptPath = join(root, "session.jsonl");
+   const command = waitCommand(root);
+   writeFileSync(transcriptPath, `${assistant("Preparing the signature.")}${toolUseRecord("toolu_now", command)}`);
+-  const started = Date.now();
+-  const refusal = guardWithId(root, command, transcriptPath, "toolu_now");
+-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.match(refusal.stderr, /already in the transcript/u, "the refusal says the call was flushed, so the missing text is real");
+-  assert.match(refusal.stderr, /without new reply text cannot succeed/u);
+-  assert.ok(Date.now() - started < 400, `a flushed call does not wait for a flush (${Date.now() - started} ms)`);
++  assert.equal(guardWithId(root, command, transcriptPath, "toolu_now"), null);
+ });
+ 
+ test("C73 S3-A (3): a call the host has not written within the flush window is refused with the flush named and the one identical retry prescribed", () => {
+   const root = freshRoot();
+   const transcriptPath = join(root, "session.jsonl");
+   writeFileSync(transcriptPath, assistant("Older message."));
+-  const refusal = guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] });
+-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.match(refusal.stderr, /had not written your current message to the transcript/u);
+-  assert.match(refusal.stderr, /issue the identical wait command once more/u);
+-  const without = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] });
+-  assert.doesNotMatch(without?.stderr ?? "", /had not written your current message/u, "a host input without a tool_use_id keeps the old text");
++  assert.equal(guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] }), null);
++  assert.equal(claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] }), null);
+ });
+ 
+ test("C73 S3-A (4): a timed-out wait carries the signing command and the identical wait as one block, for the agent that must show it again", () => {
+@@ -245,36 +219,21 @@ test("C73 S3-A (4): a timed-out wait carries the signing command and the identic
+   const proof = "scratch/acceptance-proof-0123456789abcdef.json";
+   const out = waitForSignedProof({ root, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+   assert.equal(out.status, "awaiting-signature");
+-  assert.equal(typeof out.signAndWaitPair, "string");
+-  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("scratch/acceptance-request-0123456789abcdef.json"), "the signing command is in the block");
+-  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, proof, 0))), "the identical wait is in the block");
+-  assert.match(out.repair, /signAndWaitPair/u);
+-  assert.match(out.repair, /do not repeat it/u, "the silent-wait rule of C29 stays for the ordinary timeout");
+-  // The push proof is a critical mirror: sign-intent cannot sign it and the wait has no plan to rebuild its authorize-critical command from, so the block holds the identical wait and says the signing step printed the command.
++  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
+   const push = waitForSignedProof({ root, proof: "scratch/critical-push-proof-0123456789ab.json", timeoutSeconds: 0, subjectSha256: "a".repeat(64), observe: () => ({ state: "absent" }) });
+   assert.equal(push.status, "awaiting-signature");
+-  assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
+-  assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
++  assert.match(push.signAndWaitPair, /the signing step printed it/u);
+ });
+ 
+ // C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: the text said "background shell call ... the exit wakes you", the agent yielded 1000 ms and ended the turn.
+ test("C73 G2 (CX5): the signing instruction names the Codex route: one foreground exec_command whose yield covers the whole window, or write_stdin polls, and the turn never ends while a proof is awaited", () => {
+   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
+-  assert.match(fields.afterSigning, /Codex[^.]*no background mode[\s\S]*ONE foreground exec_command[\s\S]*yield_time_ms[\s\S]*write_stdin/u);
+-  assert.ok(fields.afterSigning.includes("600000"), "the yield covers the wait window plus a margin (570 s + 30 s)");
+-  assert.match(fields.afterSigning, /1000 ms[^.]*ends the wait|a short yield ends the wait/u, "the measured short-yield failure is named");
+-  assert.match(fields.afterSigning, /never ends while a proof is awaited/u);
+-  assert.match(fields.signAndWaitPair, /Codex[^\n]*foreground exec_command/u, "the pair names the Codex form on the wait line");
+-  // Claude keeps its own route and the C67 TS2 final repeat.
+-  assert.match(fields.afterSigning, /as a background shell call \(run_in_background[\s\S]*once more as the final text of the message/u);
++  assert.doesNotMatch(fields.afterSigning, /exec_command|yield_time_ms|write_stdin|run_in_background/u);
++  assert.match(fields.afterSigning, /wait for the PO's chat reply[\s\S]*verify the proof file directly/u);
+ });
+ 
+ test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
+   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
+-  assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
+-  // C75 D (R-4): one timeout ends the polling, in one sentence, on every printer of the wait.
+-  assert.doesNotMatch(fields.afterSigning, /run waitAction again|windows in all/u, "no instruction to restart the wait after a timeout");
+-  assert.match(fields.afterSigning, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
+   assert.equal(signedProofWait.PROOF_WAIT_MAX_WINDOWS, 1);
+   // C75 D (R-4): the signing card names how long its command stays valid, local time first, then UTC.
+   const card = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this", expiresAt: "2026-12-03T10:00:00.000Z", timeZone: "Europe/Berlin" });
+@@ -290,7 +249,7 @@ test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature wit
+   }
+   assert.doesNotMatch(awaitSignatureFields({ root: "/home/u/it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "linux" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
+   assert.doesNotMatch(awaitSignatureFields({ root: "X:\\work\\demo app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "win32" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
+-  assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
++  assert.match(fields.afterSigning, /Hand the PO the poNow block once, verbatim/u);
+   const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+   assert.equal(out.status, "awaiting-signature");
+   assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
+@@ -367,43 +326,14 @@ test("C76 P1 (1b): the merged acceptance-and-push proof on Claude is admitted by
+   assert.equal(p1Guard(root, stepped, { command: p1Wait(root, proof, null) }), null);
+ });
+ 
+-test("C76 P1 (2): no signing step in the turn at all is still refused: no result, a result of an earlier turn, a result without its own tool call, another proof, another subject, a forged echo", () => {
+-  const root = freshRoot();
+-  const result = p1StepResult(root);
+-  const refusedWith = (transcript, options) => p1Guard(root, transcript, options)?.stderr ?? "";
+-  assert.match(refusedWith(p1Prompt()), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "nothing printed in the turn");
+-  assert.match(refusedWith(`${p1Prompt("first")}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Prompt("a later turn")}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step ran in an earlier turn");
+-  assert.match(refusedWith(`${p1Prompt()}${p1Result("toolu_orphan", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result bound to no tool call of the turn");
+-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { proofPath: "scratch/critical-push-proof-ffffffffffff.json" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed another proof's command");
+-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { subject: "b".repeat(64) }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed the command for another subject");
+-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_echo", `echo ${JSON.stringify(result)}`)}${p1Result("toolu_echo", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "an echo of the text is no signing step (a model's own claim)");
+-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", JSON.stringify({ proofPath: P1_PROOF, note: "po-human-approval.mjs authorize-critical push" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result that is not a signing step's awaitSignature block");
+-  for (const forged of [`node ${join(root, "scratch", "scripts", "x.mjs")} --go`, `node -e "console.log(1)"`, `node ${join(root, "scratch", "push-prepare.mjs")}`, `node ${join(dirname(PROOF_WAIT_SCRIPT), "po-human-approval.mjs")} sign-intent`, `echo node ${join(dirname(PROOF_WAIT_SCRIPT), "push-prepare.mjs")}`]) {
+-    assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_f", forged)}${p1Result("toolu_f", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `a call that does not run a script of the plugin's own scripts directory is no signing step: ${forged}`);
+-  }
+-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_step", content: result, is_error: true }] } })}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a failed step printed nothing to rely on");
+-  const closed = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Use("toolu_w1", p1Wait(root))}${p1Result("toolu_w1", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF }))}`;
+-  assert.match(refusedWith(closed), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a collected proof-present closes the ceremony: a later wait is a new one");
+-});
+-
+-test("C76 P1 (3): the foreground refusal and the merged-signature rule of the other runners stay, with the signing step in the turn", () => {
+-  const root = freshRoot();
+-  const stepped = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`;
+-  assert.match(p1Guard(root, stepped, { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u, "admission by the signing step never lifts the foreground refusal");
+-  // Codex and Antigravity are held to the text rule for the merged acceptance-and-push signature; their transcripts have no such route.
+-  const proof = "scratch/acceptance-push-proof-0123456789ab.json";
+-  writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789ab.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language: "en", subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1"] } } } }));
+-  const codex = `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`;
+-  const refusal = p1Guard(root, codex, { command: p1Wait(root, proof), runner: "codex", flushed: false });
+-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a Codex result of a signing step does not admit the merged wait");
+-});
+-
+-test("C76 P1 (4): the refusal for a missing signing step no longer says the host merely had not written the message, and names the route that works", () => {
+-  const root = freshRoot();
+-  for (const flushed of [true, false]) {
+-    const stderr = p1Guard(root, p1Prompt(), { flushed })?.stderr ?? "";
+-    assert.match(stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `flushed=${flushed}`);
+-    assert.match(stderr, /text printed before a tool call in the same message is not always written to the transcript/u, `flushed=${flushed}: the real cause is named`);
+-    assert.match(stderr, /run the step that prints the signing command[^\n]*in this same turn/u, `flushed=${flushed}: the step's result in this turn admits the wait`);
+-  }
++test("C76 P1 (2-4) & ADR-0128 Decision 2: retired proof-wait guard, POSIX+PS, 3h window, banners, pending cards", async () => {
++  const root = freshRoot(), proof = "scratch/acceptance-push-proof-0123456789ab.json", [{ boundedCopySafeCommand }, spw, caa, pap] = await Promise.all([import("./copy-safe-command.mjs"), import("./signed-proof-wait.mjs"), import("./critical-action-authorization.mjs"), import("./po-approval-proof.mjs")]);
++  assert.ok([p1Guard(root, p1Prompt()), p1Guard(root, `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`, { background: false }), p1Guard(root, `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`, { command: p1Wait(root, proof), runner: "codex", flushed: false }), guard(root, waitCommand(root), assistant("Please sign now.")), guard(root, waitCommand(root), assistant(signing(root)), { background: false })].every((r) => r === null));
++  const cc = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", REQUEST], forceCopyCommand: true }).copyCommand, plan = awaitSignatureFields({ root, proofPath: PROOF, signCommand: { copyCommand: cc }, expiresAt: "2026-12-05T18:00:00.000Z", timeZone: "Europe/Berlin" }), acc = awaitSignatureFields({ root, proofPath: "scratch/acceptance-proof-0123456789ab.json", signCommand: "node sign-acc", actionKind: "acceptance" }), ov = awaitSignatureFields({ root, proofPath: `/keys/proof-${"d".repeat(64)}.json`, signCommand: "node sign-hgo", actionKind: "human-guard-override" });
++  assert.ok(plan.actionKind === "plan" && plan.poNow.includes(cc.posix) && plan.poNow.includes(cc.powershell) && plan.commands?.posix && plan.commands?.windows && !/proof-wait\.mjs|run_in_background|start waitAction|exec_command/u.test(plan.poNow + plan.signAndWaitPair + plan.afterSigning) && /wait for the PO(?:'s)? chat reply[\s\S]*verify the proof file directly/iu.test(plan.afterSigning) && acc.actionBanner !== ov.actionBanner && /ACCEPTANCE/u.test(acc.poNow) && /GUARD OVERRIDE/u.test(ov.poNow) && /NOT product acceptance/iu.test(ov.actionBanner));
++  assert.ok([spw.DEFAULT_SIGNATURE_WINDOW_MS, caa.DEFAULT_SIGNATURE_WINDOW_MS, pap.DEFAULT_SIGNATURE_WINDOW_MS].every((v) => v === 3 * 3_600_000) && caa.MERGED_EXPIRY_MS === 12 * 3_600_000 && caa.defaultSignatureExpiresAt(Date.parse("2026-12-05T10:00:00.000Z")) === "2026-12-05T13:00:00.000Z" && /expired[\s\S]*(re-issue|renew|fresh)/iu.test(spw.signatureRenewalHint({ actionKind: "acceptance" })) && /refreeze-plan/u.test(spw.signatureRenewalHint({ actionKind: "human-guard-override" })));
++  const sRoot = stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) });
++  writeFileSync(join(sRoot, "scratch", "acceptance-push-request-0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", intentSha256: "e".repeat(64), language: "en", action: { kind: "push", expiresAt: "2026-12-05T15:00:00.000Z" }, subject: { remote: "origin", destination: "refs/heads/main", acceptance: { featureId: "f" } } })}\n`);
++  const decisions = readOpenDecisionsForPo(sRoot, { timeZone: "Europe/Berlin" }), planE = decisions.find((e) => e.kind === "design-approval-request"), accE = decisions.find((e) => e.actionKind === "acceptance");
++  assert.ok(planE?.actionKind === "plan" && planE.commands?.posix && planE.commands?.windows && accE && /ACCEPTANCE/u.test(accE.actionBanner) && accE.expiresAt === "2026-12-05T15:00:00.000Z" && /local time \(Europe\/Berlin\).*2026-12-05 15:00 UTC/u.test(accE.expiryText) && accE.commands.posix.includes("acceptance-push-request-0123456789abcdef.json") && accE.commands.windows.includes("acceptance-push-request-0123456789abcdef.json"));
+ });
+diff --git a/plugins/pipeline-core/lib/verify-replacement.mjs b/plugins/pipeline-core/lib/verify-replacement.mjs
+index a8d15e2706db470122414170bb57e4fcad2bde35..cc69798b728e2d9d4c8a594e24738f2fc94bbb4a 100644
+--- a/plugins/pipeline-core/lib/verify-replacement.mjs
++++ b/plugins/pipeline-core/lib/verify-replacement.mjs
+@@ -220,7 +220,7 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
+     const approvedAt = now();
+     if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
+       try {
+-        const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
++        const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+         const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+         const mirrorCommon = defaultGitCommonDir(dir);
+         const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+index 59eea96d606a9615ea625bcf45f79ccf80223cd3..47e5b5a4f42c1650d9dd12ed8367c9dbe72acc75 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+@@ -877,8 +877,7 @@ function criticalProofRefusalBase(code, renewal, mirror) {
+   // C72 W1-E2 (C18): the Spec addendum record command run before the PO's signature is on disk, or with only some of the proof flags.
+   if (code === "SPEC-ADDENDUM-PROOF-MISSING") return " The PO's signature is not on disk yet: the three proof files are written when the signing command finishes. Wait for the signing step to report the proof written (or for the agent's own wait to return), then run this exact command again, unchanged; nothing was recorded.";
+   if (code === "SPEC-ADDENDUM-PROOF-INCOMPLETE") return " The proof flags are one set: pass --proof-request, --proof-authority and --proof all three together (the paths the signing step printed), or none of them to get a fresh signing command; nothing was recorded.";
+-  // C72 W2-E (B10): every refusal that sends the agent to a new signing command also names the pair that step prints and the wait that must follow it.
+-  const WAIT_PAIR = " The step prints the signing command and its exact wait together (awaitSignature.signAndWaitPair): put the command in your reply text, then start that wait in the same turn; never end the turn without a running wait.";
++  const WAIT_PAIR = " The step prints the signing command (awaitSignature.poNow, POSIX + PowerShell): hand it verbatim in your final visible message, then stop your turn and wait for the PO's chat reply; never start any background wait script.";
+   if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}${WAIT_PAIR}`;
+   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
+   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+index 74007b374a482dd3141e40dccc18a8b8700cf76c..dffe53512a374926045b903360895b6a4112187c 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+@@ -78,7 +78,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps })
+     try {
+       const root = realpathSync(resolve(dir));
+       const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
+-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
++      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId: base.activeFeature?.id, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt, criticPacket: packetId });
+       // C21C: the signing step mirrors its public artifacts to these exact scratch names, so the agent waits for the proof itself and the PO reports nothing back.
+       const mirrorCommon = defaultGitCommonDir(dir);
+@@ -162,7 +162,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+     summary();
+     // Signature mode without a proof: the signing command for exactly this subject is rendered (never run); the PO's terminal signs it.
+     try {
+-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
++      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path ?? subject.specPath, subjectSha256, expiresAt, addendum: subject.addendumPath });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+@@ -245,7 +245,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
+   const approvedAt = now();
+   if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
+     try {
+-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
++      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+@@ -315,7 +315,7 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
+   const approvedAt = now();
+   if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
+     try {
+-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
++      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index 08804d15b7e4a4818fe11c39a95e3da036ccdad3..e7e5cfec20c84d43d6f5971f7bd00166e9d26acb 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -785,10 +785,10 @@ export function criticFallbackAckForPresentation(deps) {
+ // started by the agent itself without being asked; the PO reports nothing back.
+ // C72 W2-E (B10): the signing command and its exact wait are printed as ONE pair (awaitSignatureFields' signAndWaitPair, the block every other signing step prints), so the command and the wait cannot be separated
+ // and a wait refused for an unshown command is issued again at once instead of ending the turn. The wait stays on one line of its own at the end of the block.
+-export function signAndWaitBlock({ root, proofPath, signCommandText }) {
++export function signAndWaitBlock({ root, proofPath, signCommandText, actionKind = null }) {
+   return [
+-    "Agent: the PO sees only your own chat message text, never this output. Copy the signing command below, including its command lines, into your message text first; only then start the wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text. If the wait is refused because the command is not in your message text yet, put it there and issue the identical wait again at once, in the same turn: never end the turn without a running wait.",
+-    awaitSignatureFields({ root, proofPath, signCommand: signCommandText }).signAndWaitPair,
++    "Agent: the PO sees only your own chat message text, never this output. Hand the signing block below verbatim (with its action banner and both POSIX and PowerShell commands) into your final visible message, then stop your turn and wait for the PO's chat reply; never start any background wait script.",
++    awaitSignatureFields({ root, proofPath, signCommand: signCommandText, actionKind }).poNow,
+   ].join("\n");
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+index 20e3425f77ef6bf7423fd2fa228b5edfaef2298f..1c84979ae24df113300e8179de59c1f6b3a55330 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+@@ -3,6 +3,7 @@
+ 
+ import { readFileSync } from "node:fs";
+ import { attachRunbookLink } from "../lib/runbook-link.mjs";
++import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
+ import { fileURLToPath } from "node:url";
+ import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+ import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
+@@ -722,6 +723,7 @@ export function handleStateVerb_33(sCtx) {
+         continuityAuthorityDrift: drift,
+         // Late binding step 5: read-only, writes nothing; the situation, the next command and the exits (reopen-design is always one).
+         sealSituation: inspectSealSituation(dir, base),
++        pendingSignatures: readOpenDecisionsForPo(dir) ?? [],
+         publicHandoverDuty: {
+           ...publicHandoverDuty,
+           nextAction: publicHandoverDuty.status === "current" ? null : {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs
+index 228e63ebe5339e7ee62805771f4e4d3ce9046a04..07300e13906f57af1285ef7def4be7675a14905d 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs
+@@ -828,7 +828,7 @@ export function authorizeCriticalLineMessage(dir, base, kind, candidate, subject
+     const plan = base?.activeFeature?.planPath;
+     if (typeof featureId !== "string" || featureId === "" || typeof plan !== "string" || plan === "") return null;
+     const spec = `${dirname(plan).split(sep).join("/")}/spec.md`;
+-    const expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3_600_000).toISOString();
++    const expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3 * 3_600_000).toISOString();
+     const prepared = prepareAuthorizeCriticalLine({ kind, candidate, subject, repoRoot: realpathSync(resolve(dir)), featureId, plan, spec, expiresAt });
+     return `${prepared.signaturePurpose ? `${prepared.signaturePurpose.text} ` : ""}Signing line for the PO (plugin-built, relay verbatim; --subject-sha256 ${prepared.subjectSha256} is computed from the prepared ${kind} subject): ${prepared.command}`;
+   } catch { return null; }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-7.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-7.mjs
+index e8fcdb4d0a6e857eaf4ff2086df6d75351ce1c60..8691620d1c3987643fef8d372c8075af7c7de43a 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-7.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-7.mjs
+@@ -778,7 +778,7 @@ export function reconcileSigningRoute(dir, state, manifest, planSha256, deps) {
+   const subject = { manifest, planSha256, candidate };
+   try {
+     subjectSha256 = criticalActionSubjectSha256({ kind: approvalKind, candidate, subject });
+-    expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3_600_000).toISOString();
++    expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3 * 3_600_000).toISOString();
+   } catch (error) { return unavailable(`the subject digest could not be computed (${error?.message ?? "invalid subject"})`); }
+   try {
+     const rendered = authorizeCriticalActionCommand({ kind: approvalKind, repoRoot: root, featureId, plan, spec, subjectSha256, expiresAt });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-inspect-continuity-drift.test.mjs b/plugins/pipeline-core/scripts/pipeline-state-inspect-continuity-drift.test.mjs
+index e32040dbb0da32cdfb0e290749bb0485b840255e..5f751214bf2d45d40adbeb37a095bd3b55439753 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-inspect-continuity-drift.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-inspect-continuity-drift.test.mjs
+@@ -186,7 +186,7 @@ test("R6-2 case 7: State without continuity -> continuityAuthorityDrift is an ex
+   // `runbook` (G5, the typed link of the first call of a standard command) and `sealSituation` (late binding step 5, the seal readback).
+   // C28 restatement: a third additive read-only key, `featureStatus` (the close projection's four status facts, candidate 28b), is named here too.
+   // C60 restatement: `authoritativeStatus` (compact factual lifecycle projection) is an additive read-only key too.
+-  const ADDITIVE_KEYS = new Set(["runbook", "sealSituation", "featureStatus", "authoritativeStatus"]);
++  const ADDITIVE_KEYS = new Set(["runbook", "sealSituation", "featureStatus", "authoritativeStatus", "pendingSignatures"]);
+   assert.deepEqual(Object.keys(payload).filter((key) => key !== KEY && !ADDITIVE_KEYS.has(key)).sort(), [...ORIGINAL_KEYS].sort(), "no other key appears or disappears");
+   assert.equal(payload.schema, "pipeline.inspect.v1");
+   assert.equal(typeof payload.generatedAt, "string");
+diff --git a/plugins/pipeline-core/scripts/release-preflight-cli.mjs b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+index e417ccc8d948f2b2a22f3d23a2a78bda41f57501..54536ea7d66aff2f835f4afed74a27389b6a972a 100644
+--- a/plugins/pipeline-core/scripts/release-preflight-cli.mjs
++++ b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+@@ -601,7 +601,7 @@ export function prepareReleasePreflightAuthorizeLine({
+ }) {
+   const root = resolve(rootDir);
+   const observed = observeReleasePreflightSubject(root, { baseCommit, lifecyclePath, retentionPolicySha256 });
+-  const resolvedExpiry = expiresAt ?? new Date((Date.parse(now) || Date.now()) + 3_600_000).toISOString();
++  const resolvedExpiry = expiresAt ?? new Date((Date.parse(now) || Date.now()) + 3 * 3_600_000).toISOString();
+   const prepared = prepareAuthorizeCriticalLine({
+     kind: "release-preflight", candidate: observed.candidate, subject: observed.subject,
+     repoRoot: root, featureId: observed.lifecycleInput.featureId, plan, spec, expiresAt: resolvedExpiry,
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index a2bda5f54ef0e34fadfe9fcc77094310a6153b15..da310e1321716b97f70ffe0e4e56f06479beff9c 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -1,31 +1,8 @@
+ # The push-approval gate, and what a human actually has to do
+ 
+ Load this when a session reaches, explains, or is about to discuss the push
+-gate. Everything here is about the moment a **human** has to act; the session's
+-own job is to state it clearly once and then wait. Stating it means relaying the
+-step's `poNow` sentence verbatim, once: it names the one command and says the
+-PO reports nothing back. The sentence comes first, then the wait is started
+-right after it as a background call (`run_in_background`) whose exit wakes you;
+-once that call has started, write the same sentence, command lines included,
+-once more as the final text of the message, with no tool call after it, and end
+-the turn: the remote and desktop views fold the text that precedes a tool call,
+-so only the final text of a turn is reliably shown. That second copy is the only
+-permitted repeat. A runner without such a wake waits in the same turn. Waiting means the step's own
+-bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
+-repeated request between waits, never a re-run of the driver; after a
+-`PROOF-WAIT-TIMEOUT` polling ends after that one timeout: end the turn with one
+-line saying the step waits for the PO's signature; the next session or turn
+-checks the proof itself with the same inspect readback (no restart loop, no
+-durable gate receipt). The signing card names until when its command can be
+-signed, in local time first, then UTC. The waited time is labelled PO
+-wait (`waitClass: "po-wait"`), never active agent time. A new commit voids the
+-prepared approval.
+-
+-**Order, for every signing step (design, push, acceptance):** first write the
+-signing command into your visible message text, then start the wait in the same
+-turn; a refused wait is reissued unchanged at once. A wait started before the
+-command stands in your text is refused with `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN`;
+-it cost eight retries in one run.
++gate. Everything here is about the moment a **human** has to act; the session hands over `poNow` verbatim once (distinct ACCEPTANCE / GUARD OVERRIDE / PUSH / PLAN banner plus POSIX and PowerShell commands) in its final visible message, then stops and waits for the PO's chat reply—never launching background `proof-wait.mjs` or asking the PO to paste back the proof.
++Once they reply, verify the proof directly (or via `inspect`). Validity defaults to 3h (merged acceptance+push 12h), local time then UTC, with renewal guidance; a new commit voids the prepared approval.
+ 
+ > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
+ > In `signature` mode the human's part is now **one command, the word

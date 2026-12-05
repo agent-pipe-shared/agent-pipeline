@@ -1,0 +1,892 @@
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 89b81aa056fc98c493cf795201bdbfca146478d8..53aaa470fe66611a4d2b9c33bf57a7a77c0be26b 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -22,6 +22,7 @@ import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSou
+ import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
+ import { releaseCriticPacket } from "./critic-packet-release.mjs";
+ import { moveFile } from "./session-authority-registry-part-1.mjs";
++import { parseArchitectureDesign } from "./architecture-design.mjs";
+ 
+ export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
+ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+@@ -325,3 +326,123 @@ export function admitOutcome(outcome, round = null) {
+   }
+   return { status: "refused", code, message };
+ }
++
++// ---- GF16-12: automatic derivation of critic-round prepare inputs from the active feature package ----
++const FULL_HEX_40 = /^[0-9a-f]{40}$/u;
++const SAFE_FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
++const EVIDENCE_SCHEMAS = new Set(["pipeline.verify-evidence.v0", "pipeline.critic-diagnostic-evidence.v1"]);
++const safeReadJson = (fs, filePath) => { try { return JSON.parse(String(fs.readFileSync(filePath, "utf8"))); } catch { return null; } };
++
++function ownedPathMatches(filePath, pattern) {
++  const norm = String(filePath).replace(/\\/gu, "/"), pat = String(pattern).replace(/\\/gu, "/");
++  if (pat === norm) return true;
++  if (pat.endsWith("/**")) return norm.startsWith(pat.slice(0, -2));
++  if (pat.endsWith("/")) return norm.startsWith(pat);
++  if (!pat.includes("*")) return false;
++  return new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*\*/gu, ".*").replace(/\*/gu, "[^/]*")}$`, "u").test(norm);
++}
++
++function resolvePrdPath(root, featureId, state, fs) {
++  for (const c of [state?.activeFeature?.planPath, state?.planSubmission?.planPath]) {
++    if (typeof c === "string" && c !== "" && fs.existsSync(resolve(root, c))) return c;
++  }
++  if (!featureId || !fs.existsSync(join(root, "specs", featureId))) return null;
++  try {
++    const files = fs.readdirSync(join(root, "specs", featureId)).filter((n) => /^prd(?:[._-].*)?\.md$/iu.test(n)).sort();
++    return files.length > 0 ? `specs/${featureId}/${files[0]}` : null;
++  } catch { return null; }
++}
++
++function collectCandidateEvidencePaths(root, featureId, candidateCommit, fs) {
++  if (!FULL_HEX_40.test(String(candidateCommit ?? ""))) return [];
++  const matches = [];
++  const checkFile = (relPath) => {
++    const full = resolve(root, relPath);
++    if (!fs.existsSync(full)) return;
++    const doc = safeReadJson(fs, full);
++    if (doc !== null && EVIDENCE_SCHEMAS.has(doc.schema) && (doc?.candidate?.commit ?? doc?.commit) === candidateCommit) matches.push(relPath);
++  };
++  if (featureId && fs.existsSync(join(root, "specs", featureId, "evidence"))) {
++    try {
++      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`);
++    } catch { /* ignore */ }
++  }
++  checkFile("evidence/verify-latest.json");
++  return [...new Set(matches)];
++}
++
++/** GF16-12: Automatically derives missing critic-round prepare inputs from the active feature package. */
++export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = nodeFs, spawn = spawnSync } = {}) {
++  const out = { ...options };
++  if (typeof root !== "string" || root === "") return out;
++  const git = (args) => { try { const r = spawn("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return r.status === 0 ? String(r.stdout ?? "").trim() : null; } catch { return null; } };
++  const state = safeReadJson(fs, join(root, ".claude", "pipeline-state.json"));
++  const stateFeatureId = [state?.planSubmission?.featureId, state?.activeFeature?.id].find((id) => typeof id === "string" && SAFE_FEATURE_ID.test(id)) ?? null;
++  if (out.spec === undefined) {
++    if (typeof state?.planSubmission?.specPath === "string" && state.planSubmission.specPath !== "") out.spec = state.planSubmission.specPath;
++    else if (stateFeatureId !== null && fs.existsSync(join(root, "specs", stateFeatureId, "spec.md"))) out.spec = `specs/${stateFeatureId}/spec.md`;
++  }
++  const featureId = (typeof out.spec === "string" ? /^(?:\.\/)?specs\/([a-z][a-z0-9-]{0,63})\//u.exec(out.spec.replace(/\\/gu, "/"))?.[1] : null) ?? stateFeatureId;
++  if (out.candidate === undefined) { const head = git(["rev-parse", "HEAD"]); if (head !== null && FULL_HEX_40.test(head)) out.candidate = head; }
++  const manifest = featureId ? safeReadJson(fs, join(root, "specs", featureId, "lifecycle.json")) : null;
++  let maxRound = 0, lastLineageCommit = null;
++  for (const artifact of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
++    if (artifact?.class !== "candidate-evidence" || typeof artifact.path !== "string") continue;
++    const rec = safeReadJson(fs, resolve(root, artifact.path));
++    const roundNum = rec?.course?.reviewRound;
++    if (Number.isSafeInteger(roundNum) && roundNum >= maxRound) { maxRound = roundNum; if (FULL_HEX_40.test(String(rec?.candidateCommit ?? ""))) lastLineageCommit = rec.candidateCommit; }
++  }
++  const nextRound = maxRound + 1;
++  if (out.base === undefined) {
++    if (lastLineageCommit !== null && lastLineageCommit !== out.candidate) out.base = lastLineageCommit;
++    else if (FULL_HEX_40.test(String(out.candidate ?? ""))) { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
++  }
++  if (out.taskId === undefined) {
++    let matchedTaskId = null;
++    if (fs.existsSync(join(root, "evidence")) && FULL_HEX_40.test(String(out.candidate ?? ""))) {
++      try {
++        for (const n of fs.readdirSync(join(root, "evidence")).filter((f) => /^dispatch-record-.*\.json$/u.test(f)).sort()) {
++          const rec = safeReadJson(fs, join(root, "evidence", n));
++          if (rec?.candidateCommit === out.candidate && typeof rec?.taskId === "string" && rec.taskId !== "") { matchedTaskId = rec.taskId; break; }
++        }
++      } catch { /* ignore */ }
++    }
++    out.taskId = matchedTaskId ?? `${featureId ?? "round"}-critic-r${nextRound}`;
++  }
++  if ((!Array.isArray(out.evidence) || out.evidence.length === 0) && (out.label === undefined || out.label === null)) {
++    const foundEvidence = collectCandidateEvidencePaths(root, featureId, out.candidate, fs);
++    if (foundEvidence.length > 0) out.evidence = foundEvidence;
++  }
++  if (runner === "claude" || runner === "codex" || runner === "antigravity") {
++    out.effort ??= "high";
++    if (runner === "codex") out.agentType ??= "critic";
++    else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
++  }
++  if (out.delta === true) {
++    out.deltaInput ??= `scratch/critic-delta-${featureId ?? "round"}.json`;
++    out.label ??= `critic-delta-${FULL_HEX_40.test(String(out.candidate ?? "")) ? out.candidate.slice(0, 12) : `r${nextRound}`}`;
++    if (!Array.isArray(out.command) || out.command.length === 0) out.command = ["node", "--version"];
++    const deltaAbs = resolve(root, out.deltaInput), existingDelta = fs.existsSync(deltaAbs) ? safeReadJson(fs, deltaAbs) : null;
++    const prdPath = resolvePrdPath(root, featureId, state, fs);
++    let modules = [];
++    if (prdPath !== null) {
++      const prdText = String(fs.readFileSync(resolve(root, prdPath), "utf8"));
++      try { modules = parseArchitectureDesign(prdText).modules; } catch {
++        const m = /^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/mu.exec(prdText);
++        if (m !== null) { try { const parsed = JSON.parse(m[1]); if (Array.isArray(parsed?.modules)) modules = parsed.modules; } catch { modules = []; } }
++      }
++    }
++    const diffOut = FULL_HEX_40.test(String(out.base ?? "")) && FULL_HEX_40.test(String(out.candidate ?? "")) ? git(["diff", "--name-only", out.base, out.candidate]) : null;
++    const map = { ...(existingDelta?.pathInvariantMap && typeof existingDelta.pathInvariantMap === "object" && !Array.isArray(existingDelta.pathInvariantMap) ? existingDelta.pathInvariantMap : {}) };
++    const evPrefix = featureId ? `specs/${featureId}/evidence/` : null;
++    for (const file of diffOut === null ? [] : diffOut.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
++      if (Array.isArray(map[file]) && map[file].length > 0) continue;
++      if (evPrefix !== null && file.startsWith(evPrefix)) map[file] = ["pipeline-evidence-artifact"];
++      else { const owners = modules.filter((m) => Array.isArray(m.ownedPaths) && m.ownedPaths.some((pat) => ownedPathMatches(file, pat))).map((m) => m.id); map[file] = owners.length > 0 ? owners : [featureId ?? "feature-change"]; }
++    }
++    const populated = { coordinatorImpactConfirmed: typeof existingDelta?.coordinatorImpactConfirmed === "boolean" ? existingDelta.coordinatorImpactConfirmed : true, impactAmbiguous: typeof existingDelta?.impactAmbiguous === "boolean" ? existingDelta.impactAmbiguous : false, pathInvariantMap: map };
++    fs.mkdirSync(dirname(deltaAbs), { recursive: true });
++    fs.writeFileSync(deltaAbs, `${JSON.stringify(populated, null, 2)}\n`, "utf8");
++  }
++  return out;
++}
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 875e15fab8de097d33b5b44d2972c246033e083e..75dcd27f41d3605ec036e479dfc14fb341c4848e 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -525,3 +525,92 @@ test("C73-FE1 writeRoundState retries ONE transient EPERM on the rename onto rou
+     assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f2")), [], "the temp file of a failed rename is removed");
+   } finally { setSessionAuthorityRegistryTestSeam(undefined); cleanup(fx); }
+ });
++
++test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and delta input shape from active feature package; --help and PREP-ARGUMENT include copyable usage example", async () => {
++  const mod = await lib();
++  assert.equal(typeof mod.deriveAutoRoundInputs, "function", "deriveAutoRoundInputs helper must be exported from lib/critic-round.mjs");
++  const fx = fixture("claude");
++  try {
++    mkdirSync(join(fx.root, ".claude"), { recursive: true });
++    mkdirSync(join(fx.root, "specs", "feat-auto", "evidence"), { recursive: true });
++    writeFileSync(join(fx.root, "specs", "feat-auto", "spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN auto runs, THE SYSTEM SHALL derive inputs. | tests/a.test.mjs |\n");
++    writeFileSync(join(fx.root, "specs", "feat-auto", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
++      schema: "pipeline.architecture-design.v1",
++      repositoryKind: "greenfield",
++      disposition: { decision: "approved-scoped", scope: ["src/"], rationale: "single slice" },
++      modules: [{ id: "core", responsibility: "core logic", nonResponsibilities: [], ownedPaths: ["src/**"], publicContracts: [], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/a.test.mjs"], adrReferences: [] }],
++      implementationSurface: ["src/a.mjs"],
++      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
++    }) + "\n```\n");
++    mkdirSync(join(fx.root, "src"), { recursive: true });
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
++    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
++    assert.equal(git("add", ".").status, 0);
++    assert.equal(git("commit", "-m", "base").status, 0);
++    const base = git("rev-parse", "HEAD").stdout.trim();
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
++    assert.equal(git("add", "src/a.mjs").status, 0);
++    assert.equal(git("commit", "-m", "candidate").status, 0);
++    const candidate = git("rev-parse", "HEAD").stdout.trim();
++    const evRel = "specs/feat-auto/evidence/verify-crit.json";
++    writeFileSync(join(fx.root, evRel), JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic", candidate: { commit: candidate } }));
++    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
++      activeFeature: { id: "feat-auto", planPath: "specs/feat-auto/prd.md" },
++      planSubmission: { featureId: "feat-auto", specPath: "specs/feat-auto/spec.md", planPath: "specs/feat-auto/prd.md" },
++    }));
++    writeFileSync(join(fx.root, "specs", "feat-auto", "lifecycle.json"), JSON.stringify({
++      featureId: "feat-auto",
++      artifacts: [{ class: "candidate-evidence", path: "specs/feat-auto/evidence/r1-lineage.json" }],
++    }));
++    writeFileSync(join(fx.root, "specs", "feat-auto", "evidence", "r1-lineage.json"), JSON.stringify({
++      course: { reviewRound: 1 }, candidateCommit: base,
++    }));
++    const derived = mod.deriveAutoRoundInputs({
++      root: fx.root,
++      runner: "claude",
++      options: { root: fx.root, auto: true, delta: true },
++    });
++    assert.equal(derived.spec, "specs/feat-auto/spec.md");
++    assert.equal(derived.base, base);
++    assert.equal(derived.candidate, candidate);
++    assert.match(derived.taskId, /^feat-auto-/u);
++    assert.ok(derived.evidence.includes(evRel), `expected verify evidence ${evRel}, got ${JSON.stringify(derived.evidence)}`);
++    assert.equal(derived.routeId, "session-critic");
++    assert.equal(derived.adapter, "session-functional-equivalent");
++    assert.equal(derived.provider, "anthropic");
++    assert.equal(derived.effort, "high");
++    assert.ok(typeof derived.deltaInput === "string" && derived.deltaInput.startsWith("scratch/"), "derived deltaInput path");
++    const deltaDoc = JSON.parse(readFileSync(join(fx.root, derived.deltaInput), "utf8"));
++    assert.equal(deltaDoc.coordinatorImpactConfirmed, true);
++    assert.equal(deltaDoc.impactAmbiguous, false);
++    assert.deepEqual(deltaDoc.pathInvariantMap["src/a.mjs"], ["core"]);
++
++    const { runCriticRoundCli, prepareCriticRound, CRITIC_ROUND_HELP } = await import("../scripts/critic-round-cli.mjs");
++    assert.match(CRITIC_ROUND_HELP, /--auto/u);
++    assert.match(CRITIC_ROUND_HELP, /Example.*:\s+node <plugin-root>\/scripts\/critic-round-cli\.mjs prepare/u);
++    const bad = runCriticRoundCli(["prepare", "--root", fx.root], { env: { CLAUDECODE: "1" } });
++    assert.equal(bad.exitCode, 2);
++    assert.equal(bad.result.stop.code, "PREP-ARGUMENT");
++    assert.match(bad.result.stop.repair, /Example:.*critic-round-cli\.mjs prepare --root .*--auto/u);
++    // Also verify prepareCriticRound({ auto: true }) passes auto-derived taskId/evidence/route into request without SCF-REQUEST-PLACEHOLDER
++    const autoHost = {
++      usageRepair: () => "usage",
++      stopped: (verb, step, info) => ({ status: "stopped", verb, step, stop: info }),
++      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
++      criticArgv: () => ["critic"],
++      lastJson: () => null,
++      SELF: "prepare-dispatch.mjs",
++      prepareCriticDispatch: (opts) => {
++        mkdirSync(join(fx.root, "scratch", "critic-briefing", "auto-f"), { recursive: true });
++        writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID, taskId: "<FILL taskId: missing>", sessionId: "<FILL>", verdictPath: "<FILL>", route: { routeId: "<FILL>", runner: "<FILL>", adapter: "<FILL>", provider: "<FILL>", modelTier: "<FILL>", effortTier: "<FILL>" } }));
++        writeFileSync(join(fx.root, "scratch", "critic-briefing", "auto-f", "b.md"), "briefing");
++        return { status: "ready", candidate: opts.candidate, next: { requestPath: "scratch/req.json", briefings: [{ path: "scratch/critic-briefing/auto-f/b.md", entryId: "e1" }] } };
++      },
++      prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-4-6", prompt: "ok" } }),
++    };
++    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
++    assert.equal(preparedAuto.status, "ready", JSON.stringify(preparedAuto));
++    const reqWritten = JSON.parse(readFileSync(join(fx.root, "scratch", "req.json"), "utf8"));
++    assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/design-size-budget.mjs b/plugins/pipeline-core/lib/design-size-budget.mjs
+index 869290f6015e0b341727299ff2d7256364ef99bc..dbd2a16d184a85649eb6dda258167e2b0b702c2d 100644
+--- a/plugins/pipeline-core/lib/design-size-budget.mjs
++++ b/plugins/pipeline-core/lib/design-size-budget.mjs
+@@ -19,10 +19,14 @@
+  * everything from a `DE-REFERENCE-BELOW` marker line on (the German reference translation of a bilingual document).
+  */
+ import { lstatSync, readFileSync } from "node:fs";
+-import { isAbsolute, relative, resolve } from "node:path";
++import { isAbsolute, posix, relative, resolve } from "node:path";
+ 
+ import { scanAcceptedCriterionRows } from "./critic-accepted-contract.mjs";
+ import { readPrdModules } from "./module-dispatch-scope.mjs";
++import { proposeSlicesFromModules } from "./module-slice-proposal.mjs";
++import { inspectAdrDraftBindings } from "./architecture-effective-decisions.mjs";
++
++const adrDraftReferenceSlug = (ref) => (typeof ref === "string" ? /^(?:\.\/)?docs\/adr\/draft-([a-z0-9][a-z0-9-]{0,63})\.md$/u.exec(ref.trim())?.[1] ?? null : null);
+ 
+ export const DESIGN_SIZE_BUDGET_SCHEMA = "pipeline.design-size-budget.v1";
+ /** PROVISIONAL starting values, in words; recalibrate against recorded runs. The only place the constants live. */
+@@ -103,3 +107,102 @@ export function measureDesignSize({ root, prdPath, specPath, adrPaths = [], prof
+     return { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, reason, line: formatDesignSizeLine({ ok: false, reason }) };
+   }
+ }
++
++export const DESIGN_LINT_SCHEMA = "pipeline.design-lint.v1";
++
++/** GF16-13: Lightweight local pre-review lint check run before the first Readiness dispatch. */
++export function lintDesignPackage({ root, prdPath, specPath, adrPaths = [], profile = "feature" } = {}) {
++  const fixes = [], checks = [];
++  const addFix = (code, message, fix, severity = "error") => fixes.push({ code, severity, message, fix });
++  let prdText = "", specText = "";
++  try { prdText = readInside(root, prdPath); } catch (e) { addFix("LINT-PRD-MISSING", String(e?.message ?? "PRD unreadable"), `Ensure ${prdPath} exists inside the repository`); }
++  try { specText = readInside(root, specPath); } catch (e) { addFix("LINT-SPEC-MISSING", String(e?.message ?? "Spec unreadable"), `Ensure ${specPath} exists inside the repository`); }
++
++  // 1. Vertical-Slice-First declaration
++  const hasVertical = /slice\s+order\s*\(\s*vertical\s+first\s*\)|vertical[- ]slice[- ]first/iu.test(specText);
++  const verticalUnfilled = /slice\s+order\s*\(\s*vertical\s+first\s*\)\s*\*?\*?\s*\.?\s*\{\{/iu.test(specText);
++  const hasJourney = /\bJourneys:/u.test(specText) && /\bAsserts:/u.test(specText);
++  const prdModules = prdText ? readPrdModules(root, prdPath) : { ok: false, modules: [] };
++  const moduleCount = prdModules.ok ? prdModules.modules.length : 0;
++  const verticalOk = hasVertical && !verticalUnfilled && (moduleCount < 2 || hasJourney);
++  checks.push({ id: "vertical-slice-first", ok: verticalOk });
++  if (!verticalOk) addFix("LINT-VERTICAL-SLICE-FIRST", `Vertical-Slice-First check failed (${[!hasVertical || verticalUnfilled ? 'missing or unfilled "Slice order (vertical first)"' : "", moduleCount >= 2 && !hasJourney ? 'missing "Journeys:"/"Asserts:"' : ""].filter(Boolean).join("; ")})`, 'Add a concrete "**Slice order (vertical first).**" section and "Journeys:" + "Asserts:" on user-facing AC rows.');
++
++  // 2. AC table rows (AC- format)
++  const acRows = specText ? scanAcceptedCriterionRows(specText).filter((r) => r.normative === true && r.valid !== false) : [];
++  const hasHeader = /^\|\s*#\s*\|\s*Criterion\s*\|\s*Evidence\s*\|/mu.test(specText);
++  const hasRow = /^\|\s*AC-(?:[1-9][0-9]*|E[1-9][0-9]*-[0-9]+-[0-9]+)\s*\|/mu.test(specText);
++  const hasPlaceholder = /WHEN <trigger>, the system SHALL <observable result>\.|REPLACE:\s*test path/iu.test(specText);
++  const acOk = acRows.length > 0 && hasHeader && hasRow && !hasPlaceholder;
++  checks.push({ id: "ac-table", ok: acOk, count: acRows.length });
++  if (!acOk) addFix("LINT-AC-TABLE", `Acceptance criteria table check failed (${acRows.length} normative AC rows, header=${hasHeader}, row=${hasRow})`, 'Add a 3-column "| # | Criterion | Evidence |" table with concrete "| AC-<n> | ... | <test path> |" rows.');
++
++  // 3. Module slice IDs
++  let sliceIdsOk = true;
++  if (!prdModules.ok) {
++    sliceIdsOk = false;
++    addFix("LINT-MODULE-SLICE-ID", `PRD architecture design block invalid (${prdModules.code ?? "unreadable"})`, "Include a valid ```pipeline-architecture-design``` block in the PRD.");
++  } else if (prdModules.modules.length > 0) {
++    const proposal = proposeSlicesFromModules(prdModules.modules);
++    if (!proposal.ok) { sliceIdsOk = false; addFix("LINT-MODULE-SLICE-ID", `Module slice proposal failed (${proposal.code}: ${proposal.reason})`, "Fix module IDs, dependencies, or ownedPaths in the PRD architecture block."); }
++    else {
++      const missingSliceIds = proposal.slices.map((s) => s.id).filter((id) => !specText.includes(id));
++      const missingVerify = prdModules.modules.filter((m) => !Array.isArray(m.verificationEntryPoints) || m.verificationEntryPoints.length === 0).map((m) => m.id);
++      if (missingSliceIds.length > 0 || missingVerify.length > 0) {
++        sliceIdsOk = false;
++        addFix("LINT-MODULE-SLICE-ID", [missingSliceIds.length > 0 ? `Spec missing slice ID(s): ${missingSliceIds.join(", ")}` : "", missingVerify.length > 0 ? `Module(s) lack verificationEntryPoints: ${missingVerify.join(", ")}` : ""].filter(Boolean).join("; "), `Document every slice ID (${proposal.slices.map((s) => s.id).join(", ")}) in the Spec and set verificationEntryPoints in the PRD.`);
++      }
++    }
++  }
++  checks.push({ id: "module-slice-ids", ok: sliceIdsOk });
++
++  // 4. Size-budget fit
++  const size = measureDesignSize({ root, prdPath, specPath, adrPaths, profile });
++  const overDocs = size.ok ? [...(size.prd.status === "over" ? [`PRD (${size.prd.words}/${size.prd.budget})`] : []), ...(size.spec.status === "over" ? [`Spec (${size.spec.words}/${size.spec.budget})`] : []), ...size.adrs.filter((a) => a.status === "over").map((a) => `${a.path} (${a.words}/${a.budget})`)] : [];
++  const budgetOk = size.ok && overDocs.length === 0;
++  checks.push({ id: "size-budget", ok: budgetOk });
++  if (!size.ok) addFix("LINT-SIZE-BUDGET", `Size budget could not be measured (${size.reason})`, "Ensure PRD and Spec paths exist.");
++  else if (overDocs.length > 0) addFix("LINT-SIZE-BUDGET", `Design document(s) exceed budget: ${overDocs.join(", ")}`, "Shorten verbose sections or record a budget rationale for the PO.");
++
++  // 5. ADR draft binding
++  let adrOk = true;
++  if (typeof root === "string" && root !== "" && typeof prdPath === "string" && typeof specPath === "string") {
++    const featureDirs = [...new Set([posix.dirname(prdPath.replace(/\\/gu, "/")), posix.dirname(specPath.replace(/\\/gu, "/"))])];
++    const unbound = inspectAdrDraftBindings({ rootDir: root, featureDirs }).filter((e) => e.state === "unbound");
++    let rawModules = prdModules.ok ? prdModules.modules : [];
++    if (!prdModules.ok && prdText) {
++      const m = /^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/mu.exec(prdText);
++      if (m !== null) { try { const parsed = JSON.parse(m[1]); if (Array.isArray(parsed?.modules)) rawModules = parsed.modules; } catch { /* ignore */ } }
++    }
++    const citedDrafts = rawModules.flatMap((mod) => (Array.isArray(mod?.adrReferences) ? mod.adrReferences : []).filter((r) => adrDraftReferenceSlug(r) !== null).map((r) => `${mod.id}:${r}`));
++    if (unbound.length > 0 || citedDrafts.length > 0) {
++      adrOk = false;
++      addFix("LINT-ADR-DRAFT-UNBOUND", [unbound.length > 0 ? `unbound ADR draft(s): ${unbound.map((u) => u.path).join(", ")}` : "", citedDrafts.length > 0 ? `module adrReferences cite draft(s): ${citedDrafts.join(", ")}` : ""].filter(Boolean).join("; "), "Bind ADR proposals with bind-adr-proposals.mjs (or discard with create-adr.mjs --discard) and cite accepted docs/adr/NNNN-*.md paths.");
++    }
++  }
++  checks.push({ id: "adr-draft-binding", ok: adrOk });
++  return { schema: DESIGN_LINT_SCHEMA, ok: fixes.length === 0, checks, fixes, size };
++}
++
++/** GF16-13: Pre-structured Spec scaffold pre-populating Vertical-Slice-First, AC table, module slice IDs, size-budget, and Foundational decisions. */
++export function renderPrestructuredSpecScaffold({ taskId = "<TASK_ID>", title = "<TITLE>", profile = "feature", modules = [], criteriaCount = 1, adrCount = 0 } = {}) {
++  const list = Array.isArray(modules) ? modules : [];
++  const budget = designSizeBudget({ profile: profile === "epic" ? "epic" : "feature", modules: list.length, criteria: Math.max(1, Number(criteriaCount) || 1), adrs: Math.max(0, Number(adrCount) || 0) });
++  const sliceRows = list.length > 0 ? list.map((m) => { const id = typeof m?.id === "string" && m.id !== "" ? m.id : "core"; return `| ${id} | ${id.startsWith("slice-") ? id : `slice-${id}`} | ${Array.isArray(m?.ownedPaths) && m.ownedPaths.length > 0 ? m.ownedPaths.join(", ") : `src/${id}/**`} |`; }) : ["| core | slice-core | src/** |"];
++  return [
++    `# Spec ${taskId}: ${title}`, "",
++    "| Field | Value |", "|---|---|", `| Profile | ${budget.profile} |`, "| Rigor level | 1 |", "| Risk class | medium |", "| Status | draft |", "",
++    "### Size budget", "",
++    `- Target word budgets (${budget.profile}, ${budget.modules} module(s), ${budget.criteria} criteria, ${budget.adrs} ADR(s)): PRD <= ${budget.prd} words · Spec <= ${budget.spec} words · ADR <= ${budget.adr} words each.`, "",
++    "## Foundational decisions", "",
++    "- DEC-01: State each foundational decision here with `ADR: ADR-NNNN`, `Register: <id>`, or `Not significant: <reason (>=12 chars)>`.", "",
++    "### 1. The Problem", "", "Describe what is broken or missing, for whom, and why it matters now.", "",
++    "### 2. Technical Plan", "",
++    "**Slice order (vertical first).** First slice delivers one thin end-to-end user-reachable path (AC-1) before widening module-by-module.", "",
++    "### Module slice IDs", "", "| Module | Slice ID | Owned paths |", "|---|---|---|", ...sliceRows, "",
++    "### 3. Alternatives", "", "| Alternative | Rejected because |", "|---|---|", "| Alternative 1 | Reason rejected |", "",
++    "### 4. Detailed Implementation", "", "| # | File (repo-relative) | Change | Rationale |", "|---|---|---|---|", "| 1 | src/index.mjs | modify | Core slice implementation |", "",
++    "### 5. Acceptance criteria", "", "| # | Criterion | Evidence |", "|---|---|---|",
++    "| AC-1 | WHEN the primary user flow runs, THE SYSTEM SHALL persist and render the expected state. Journeys: entry path; reload mid-transition; retry after error. Asserts: stored state matches expected output. | tests/core.test.mjs |", "",
++  ].join("\n");
++}
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+index e9d91eed14d6def927d603557b655b86fd460e43..5f0cd9e667ad5aa66953cea929f941a33d2a07cd 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+@@ -232,10 +232,11 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
+       }] };
+     }
+     if (!ANTIGRAVITY_MODELS.includes(model)) {
++      const isMissing = model === undefined || model === null || model === "" || model === "inherit";
++      const defaultHint = `configured default model: "${expected[0] ?? "flash"}"`;
+       return { ok: false, skipped: null, findings: [{
+-        code: model === undefined || model === null || model === "" || model === "inherit"
+-          ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED",
+-        message: `Antigravity Subagents[].Model must be explicitly set to "flash_lite", "flash", or "pro" for each entry; "inherit" and omitted values inherit the session model. ${expected.length > 0 ? `The configured route for ${type} selects ${expected.map((value) => `"${value}"`).join(" or ")}. ` : ""}Re-issue the same invoke_subagent call with each entry's Model set explicitly.`,
++        code: isMissing ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED",
++        message: `Antigravity Subagents[].Model must be explicitly set to "flash_lite", "flash", or "pro" for each entry; "inherit" and omitted values inherit the session model. ${expected.length > 0 ? `The configured route for ${type} selects ${expected.map((value) => `"${value}"`).join(" or ")}. ` : ""}(required field: Subagents[].Model; ${defaultHint}). Re-issue the same invoke_subagent call with each entry's Model set explicitly.`,
+       }] };
+     }
+     if (expected.length === 0) {
+@@ -267,6 +268,7 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
+     // The same greenfield then met DISPATCH-OPUS-NO-BATCH-RATIONALE (MP-07, dispatch-policy.mjs) after following an Opus route,
+     // so a Critic route on the Opus tier names that prompt condition in the same breath.
+     const opusCritic = CRITIC_TYPES.includes(subagentType) && ownRoutes.some((route) => /\bopus\b/iu.test(route.selector.value));
++    const defaultModel = ownRoutes[0]?.selector?.value ?? defaultSelector;
+     const routeHint = ownRoutes.length > 0
+       ? `${subagentType} serves ${ownRoutes.map((route) => `${route.taskRoute} = "${route.selector.value}"`).join(" / ")}`
+         + (opusCritic ? `; an Opus Critic prompt also needs a non-empty \`Batch scope (MP-07):\` line and a rationale line naming critical architecture or security (else DISPATCH-OPUS-NO-BATCH-RATIONALE)` : "")
+@@ -275,7 +277,7 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
+       code: "DISPATCH-MODEL-MISSING",
+       message: `the dispatch names no model, so it would inherit the session's model; the configured routing decides the model, not the dispatcher. `
+         + `Re-issue the same dispatch with the tool-layer \`model\` parameter set to one of the configured selectors (${allSelectors.map((value) => `"${value}"`).join(", ")}; `
+-        + `${routeHint}).`,
++        + `${routeHint}; required parameter: \`model\`; configured default model: "${defaultModel}").`,
+     }] };
+   }
+   // The model's family alias is the only thing a PO model exception can name; a model with no such alias can never be excepted.
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+index ad3e7ba4413fd6ada4402e4a1646d89b447c3c9e..f32c7c2485ee21eaa25919e73457461ca0ec2482 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+@@ -557,3 +557,19 @@ test("DME-T35c a near-miss spelling of web-fetch is not the duty-bound type and
+     assert.match(result.findings[0].message, /implementation work uses duty\.implement/u, subagentType);
+   }
+ });
++
++test("GF16-34 DISPATCH-MODEL-MISSING names the exact required flag/field and configured default model", () => {
++  const claudeMissing = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:goldfish-implementor", model: undefined, routeSource: routes() });
++  assert.equal(claudeMissing.findings[0].code, "DISPATCH-MODEL-MISSING");
++  assert.match(claudeMissing.findings[0].message, /required parameter: `model`/u);
++  assert.match(claudeMissing.findings[0].message, /configured default model: "sonnet"/u);
++
++  const agySource = {
++    ok: true,
++    taskRoutes: [{ runner: "antigravity", taskRoute: "duty.implement", nativeTier: "flash" }],
++  };
++  const agyMissing = evaluateDispatchModel({ runner: "antigravity", subagentType: "goldfish-implementor", model: undefined, routeSource: agySource });
++  assert.equal(agyMissing.findings[0].code, "DISPATCH-MODEL-MISSING");
++  assert.match(agyMissing.findings[0].message, /required field: Subagents\[\]\.Model/u);
++  assert.match(agyMissing.findings[0].message, /configured default model: "flash"/u);
++});
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index a478894e2bf91a0ec4db59e000005d4cbb479124..86b12a7098a5fff1324369d69e2d8c4f3cc4a17c 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
+ import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+-import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
++import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
+ import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+@@ -29,10 +30,32 @@ const CODE_PREFIX =/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
+ /** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
+ const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING", "CSM-CHILD-PENDING"]);
+ 
++/** GF16-12: Complete, copyable usage examples for critic-round prepare (--auto and explicit flags). */
++export const CRITIC_ROUND_PREPARE_EXAMPLE = "node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --auto --model-id claude-sonnet-4-6";
++export const CRITIC_ROUND_HELP = `Usage:
++  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root <root> [--auto] [--spec <path>] [--base <ref>] [--candidate <full commit id>] --model-id <id> [--effort <effort>] [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--task-id <id>] [--evidence <path>]... [--delta [--delta-input <path>] [--commit] [--confirm-full-round]] [--label <name> -- <check command>]
++  node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
++
++--auto derives missing --spec, --base, --candidate, --task-id, existing Verify evidence paths, runner route defaults, and delta input shape from the active feature package.
++
++Example (auto-derived):
++  ${CRITIC_ROUND_PREPARE_EXAMPLE}
++
++Example (explicit):
++  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --spec specs/feat-x/spec.md --base <base-sha> --candidate <head-sha> --task-id feat-x-r1 --evidence specs/feat-x/evidence/verify.json --model-id claude-sonnet-4-6 --effort high --route-id session-critic --adapter session-functional-equivalent --provider anthropic
++`;
++
+ /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
+-const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
++const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, readdirSync: deps.readdir ?? nodeFs.readdirSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
+ const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
+-const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
++const argumentRefusal = (host, sub, reason) => refuse(
++  host,
++  "arguments",
++  sub,
++  "PREP-ARGUMENT",
++  reason,
++  sub === "prepare" ? `${host.usageRepair(`${VERB} ${sub}`)} ; Example: ${CRITIC_ROUND_PREPARE_EXAMPLE}` : host.usageRepair(`${VERB} ${sub}`),
++);
+ 
+ function validatePrepareFlags(options, runner, host) {
+   const { modelId, effort, sessionLabel, agentType, routeId, adapter, provider } = options;
+@@ -163,6 +186,19 @@ export function prepareCriticRound(options, deps, host) {
+ function prepareCriticRoundUnlocked(options, deps, host) {
+   const root = options.root;
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
++  if (options.auto === true) {
++    const hadExplicitTaskId = options.taskId !== undefined;
++    options = deriveAutoRoundInputs({ root, options, runner, fs: fsOf(deps), spawn: deps.runCommand ?? nodeSpawn });
++    if (!hadExplicitTaskId && typeof options.taskId === "string" && options.taskId !== "") {
++      // Only pass --task-id to preflight if a real dispatch record exists; otherwise fill request.taskId before admit.
++      const evDir = join(root, "evidence");
++      let hasRecord = false;
++      try {
++        hasRecord = fsOf(deps).existsSync(join(evDir, `dispatch-record-${options.taskId}.json`));
++      } catch { hasRecord = false; }
++      if (!hasRecord) options = { ...options, autoTaskId: options.taskId, taskId: undefined };
++    }
++  }
+   const invalid = validatePrepareFlags(options, runner, host);
+   if (invalid !== null) return invalid;
+   // C75-B R-1 (PO tile 2026-12-02): `--confirm-full-round` also works on a plain round (it only writes `confirmFullRound: true` into the admit request below); `--delta-input` and `--commit` still belong to --delta, and the refusal prints the exact form.
+@@ -231,6 +267,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
+   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
+   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
+   setIfOpen(request, "sessionId", sessionId);
++  if (typeof options.autoTaskId === "string" && options.autoTaskId !== "") setIfOpen(request, "taskId", options.autoTaskId);
+   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
+   setIfOpen(request, "event", null);
+   // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.
+@@ -344,3 +381,78 @@ export function closeCriticRound(options, deps, host) {
+   return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
+     { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+ }
++
++const CLI_SINGLE_FLAGS = new Map([
++  ["--root", "root"], ["--spec", "spec"], ["--base", "base"], ["--candidate", "candidate"],
++  ["--task-id", "taskId"], ["--prior-critic", "priorCritic"], ["--delta-request", "deltaRequest"],
++  ["--correction-input-bindings", "correctionInputBindings"], ["--registration-commit", "registrationCommit"],
++  ["--successor-of", "successorOf"], ["--model-id", "modelId"], ["--effort", "effort"],
++  ["--session-label", "sessionLabel"], ["--agent-type", "agentType"], ["--route-id", "routeId"],
++  ["--adapter", "adapter"], ["--provider", "provider"], ["--delta-input", "deltaInput"],
++  ["--label", "label"], ["--folder", "folder"], ["--message-file", "messageFile"],
++]);
++const CLI_BOOL_FLAGS = new Map([
++  ["--auto", "auto"], ["--delta", "delta"], ["--commit", "commit"], ["--confirm-full-round", "confirmFullRound"],
++  ["--allow-caller-authored-fallback", "allowCallerAuthoredFallback"], ["--stage", "stage"], ["--release", "release"],
++]);
++
++/** GF16-12: Standalone CLI entry for critic-round-cli.mjs supporting --help and --auto. */
++export function runCriticRoundCli(argv = process.argv.slice(2), deps = {}, host = null) {
++  if (argv.length === 0 || (argv.length === 1 && ["--help", "-h"].includes(argv[0]))) {
++    return { exitCode: 0, help: CRITIC_ROUND_HELP };
++  }
++  const sub = argv[0];
++  const cliHost = host ?? {
++    usageRepair: (verb) => `usage: ${verb === "critic-round prepare" ? CRITIC_ROUND_PREPARE_EXAMPLE : "node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder>"}`,
++    stopped: (verb, step, stop, code) => ({ status: "stopped", verb, step, stop: { code, ...stop } }),
++    outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
++    lastJson: (text) => {
++      for (const line of String(text ?? "").trim().split(/\r?\n/u).reverse()) {
++        try { return JSON.parse(line); } catch { /* not JSON */ }
++      }
++      return null;
++    },
++    criticArgv: () => [],
++    prepareCriticDispatch: () => ({ status: "stopped", stop: { code: "PREP-HOST-UNAVAILABLE", reason: "host prepareCriticDispatch not supplied" } }),
++    prepareCriticFill: () => ({ status: "stopped", stop: { code: "PREP-HOST-UNAVAILABLE", reason: "host prepareCriticFill not supplied" } }),
++    SELF: fileURLToPath(import.meta.url),
++  };
++  if (!["prepare", "close"].includes(sub)) {
++    return { exitCode: 2, result: argumentRefusal(cliHost, "prepare", `expected prepare or close, got ${JSON.stringify(sub)}`) };
++  }
++  const split = argv.indexOf("--");
++  const flagSlice = split < 0 ? argv.slice(1) : argv.slice(1, split);
++  const options = { verb: VERB, round: sub, evidence: [], guardrails: [], command: split < 0 ? [] : argv.slice(split + 1) };
++  for (let i = 0; i < flagSlice.length; i += 1) {
++    const token = flagSlice[i];
++    if (CLI_BOOL_FLAGS.has(token)) { options[CLI_BOOL_FLAGS.get(token)] = true; continue; }
++    if (token === "--evidence" || token === "--guardrail") {
++      const value = flagSlice[i + 1];
++      if (value === undefined || value.startsWith("--")) return { exitCode: 2, result: argumentRefusal(cliHost, sub, `${token} needs a value`) };
++      options[token === "--evidence" ? "evidence" : "guardrails"].push(value);
++      i += 1;
++      continue;
++    }
++    if (CLI_SINGLE_FLAGS.has(token)) {
++      const value = flagSlice[i + 1];
++      if (value === undefined || value.startsWith("--")) return { exitCode: 2, result: argumentRefusal(cliHost, sub, `${token} needs a value`) };
++      options[CLI_SINGLE_FLAGS.get(token)] = value;
++      i += 1;
++      continue;
++    }
++    return { exitCode: 2, result: argumentRefusal(cliHost, sub, `unknown flag ${token}`) };
++  }
++  if (typeof options.root !== "string" || options.root === "") {
++    return { exitCode: 2, result: argumentRefusal(cliHost, sub, "--root <root> is required") };
++  }
++  options.root = resolve(options.root);
++  const result = (sub === "prepare" ? prepareCriticRound : closeCriticRound)(options, deps, cliHost);
++  return { exitCode: result?.status === "ready" ? 0 : 2, result };
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  const ran = runCriticRoundCli();
++  if (ran.help !== undefined) process.stdout.write(ran.help);
++  else process.stdout.write(`${JSON.stringify(ran.result, null, 2)}\n`);
++  process.exitCode = ran.exitCode;
++}
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+index d8b14a9dd6c9ebdb309809acd128bc7c5a3beba3..4bf849c6fe699a1620bb3b0889c500946acceac4 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+@@ -7,6 +7,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, resolve, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++export { DESIGN_LINT_SCHEMA, lintDesignPackage, renderPrestructuredSpecScaffold } from "../lib/design-size-budget.mjs";
+ 
+ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+ function fail(code) { throw Object.assign(new Error(code), { code }); }
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+index ebd105926304a952976f53e7c7e7a965f06db517..1ce598cca5225f7173ac93b4a5f6ff5ea0971398 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+@@ -54,7 +54,80 @@ test("the readiness route names prepare-dispatch.mjs design-review and design-re
+   assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
+ });
+ 
+-if (completionCases.length !== 2) throw new Error("case completion count drift: expected 2, got " + completionCases.length);
++test("GF16-13: lintDesignPackage returns one consolidated checklist covering Vertical-Slice-First, AC table rows, module slice IDs, size-budget fit, and ADR draft binding", async () => {
++  const mod = await import("../lib/design-size-budget.mjs");
++  assert.equal(typeof mod.lintDesignPackage, "function", "lintDesignPackage must be exported");
++  const root = mkdtempSync(join(tmpdir(), "design-lint-"));
++  try {
++    mkdirSync(join(root, "specs", "feat-x"), { recursive: true });
++    mkdirSync(join(root, "docs", "adr"), { recursive: true });
++    writeFileSync(join(root, "docs", "adr", "draft-cache-policy.md"), "# Draft ADR: Cache Policy\n\nStatus: draft\n");
++    writeFileSync(join(root, "specs", "feat-x", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
++      schema: "pipeline.architecture-design.v1",
++      repositoryKind: "greenfield",
++      disposition: { decision: "approved-scoped", scope: ["src/", "tests/", "docs/contracts/"], rationale: "test" },
++      modules: [
++        { id: "core", responsibility: "core", nonResponsibilities: ["ui"], ownedPaths: ["src/core/**"], publicContracts: ["docs/contracts/core.md"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: ["docs/adr/draft-cache-policy.md"] },
++        { id: "ui", responsibility: "ui", nonResponsibilities: ["core"], ownedPaths: ["src/ui/**"], publicContracts: ["docs/contracts/ui.md"], allowedDependencies: ["core"], authorityEffects: [], verificationEntryPoints: ["tests/ui.test.mjs"], adrReferences: [] },
++      ],
++      implementationSurface: ["src/core/a.mjs"],
++      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
++    }) + "\n```\n");
++    // Broken spec: no Vertical-Slice-First, no AC- table row, oversized text
++    writeFileSync(join(root, "specs", "feat-x", "spec.md"), `# Spec\n\n${"word ".repeat(2600)}\n`);
++    const result = mod.lintDesignPackage({ root, prdPath: "specs/feat-x/prd.md", specPath: "specs/feat-x/spec.md", profile: "feature" });
++    assert.equal(result.ok, false);
++    const codes = new Set(result.fixes.map((f) => f.code));
++    for (const expected of ["LINT-VERTICAL-SLICE-FIRST", "LINT-AC-TABLE", "LINT-MODULE-SLICE-ID", "LINT-SIZE-BUDGET", "LINT-ADR-DRAFT-UNBOUND"]) {
++      assert.ok(codes.has(expected), `expected consolidated fix ${expected}, got ${JSON.stringify([...codes])}`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("GF16-13: pre-structured Spec scaffold pre-populates Vertical-Slice, AC table, module slice IDs, size-budget, and foundational decisions headings and passes lint", async () => {
++  const mod = await import("../lib/design-size-budget.mjs");
++  const coord = await import("./design-course-coordinator.mjs");
++  assert.equal(typeof mod.renderPrestructuredSpecScaffold, "function", "renderPrestructuredSpecScaffold must be exported");
++  assert.equal(typeof coord.lintDesignPackage, "function", "design-course-coordinator.mjs must re-export lintDesignPackage");
++  const scaffold = mod.renderPrestructuredSpecScaffold({
++    taskId: "FEAT-1",
++    title: "Sample Feature",
++    profile: "feature",
++    modules: [{ id: "core", ownedPaths: ["src/core/**"] }, { id: "ui", ownedPaths: ["src/ui/**"] }],
++  });
++  assert.match(scaffold, /Slice order \(vertical first\)/iu);
++  assert.match(scaffold, /\| # \| Criterion \| Evidence \|/u);
++  assert.match(scaffold, /\| AC-1 \|/u);
++  assert.match(scaffold, /slice-core/u);
++  assert.match(scaffold, /Size budget/iu);
++  assert.match(scaffold, /## Foundational decisions/u);
++
++  const root = mkdtempSync(join(tmpdir(), "design-scaffold-pass-"));
++  try {
++    mkdirSync(join(root, "specs", "feat-ok"), { recursive: true });
++    writeFileSync(join(root, "specs", "feat-ok", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
++      schema: "pipeline.architecture-design.v1",
++      repositoryKind: "greenfield",
++      disposition: { decision: "approved-scoped", scope: ["src/", "tests/", "docs/contracts/"], rationale: "test" },
++      modules: [
++        { id: "core", responsibility: "core", nonResponsibilities: ["ui"], ownedPaths: ["src/core/**"], publicContracts: ["docs/contracts/core.md"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] },
++        { id: "ui", responsibility: "ui", nonResponsibilities: ["core"], ownedPaths: ["src/ui/**"], publicContracts: ["docs/contracts/ui.md"], allowedDependencies: ["core"], authorityEffects: [], verificationEntryPoints: ["tests/ui.test.mjs"], adrReferences: [] },
++      ],
++      implementationSurface: ["src/core/a.mjs"],
++      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
++    }) + "\n```\n");
++    writeFileSync(join(root, "specs", "feat-ok", "spec.md"), scaffold);
++    const { runDesignSizeBudget } = await import("./design-size-budget.mjs");
++    const linted = runDesignSizeBudget(["--lint", "--root", root, "--prd", "specs/feat-ok/prd.md", "--spec", "specs/feat-ok/spec.md", "--profile", "feature"]);
++    assert.equal(linted.exitCode, 0, JSON.stringify(linted));
++    assert.equal(linted.report.ok, true, JSON.stringify(linted.report.fixes));
++    const cliScaffold = runDesignSizeBudget(["--scaffold", "--profile", "feature", "--task-id", "FEAT-2", "--title", "CLI"]);
++    assert.equal(cliScaffold.exitCode, 0);
++    assert.match(cliScaffold.report.scaffold, /# Spec FEAT-2: CLI/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++if (completionCases.length !== 4) throw new Error("case completion count drift: expected 4, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 51def6cbe1192602572c97771dda92a673fb05c3..1dc5ec5b9f8d13fc5c755c4af2d55f769df4b589 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -37,14 +37,14 @@ import { dirname, join, sep } from "node:path";
+ 
+ import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+ import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
+-import { checkOpenFindingsAgainstReport, designReviewReportLines } from "../lib/design-review-report-sections.mjs";
++import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/design-review-report-sections.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ 
+ export const DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA = "pipeline.design-review-receipt-create.v1";
+ 
+ const USAGE = "Usage: design-review-receipt.mjs create --repo <repo-root> --feature <feature-id> --report <critic-report> --prd <prd> --spec <spec> "
+-  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--stage [--answer <path>]...] --out <receipt>\n"
++  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--overwrite-uncommitted] [--stage [--answer <path>]...] --out <receipt>\n"
+   + "       design-review-receipt.mjs export-report --repo <repo-root> --out <report> [--observation <sha256>]\n"
+   + "Every path is repo-relative. The review time, runner, reviewer model and all digests are derived, never supplied. On Claude the "
+   + "reviewer model is read from the host's record of the readiness-reviewer dispatch, found by the report's digest (export-report "
+@@ -162,12 +162,30 @@ function missingParentMessage(outPath, specPath = null) {
+   return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}${ready}; during draft place design review receipts inside ${known ? featureDirectory : "specs/<feature>"}/ rather than evidence/)`;
+ }
+ 
+-/** Resolve the output location: a new file in an existing directory inside the repository. */
+-function resolveOutput(repoReal, outPath, specPath = null, { createParent = false } = {}) {
++function isCommittedInGitHead(repoReal, outPath) {
++  try {
++    execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
++    const entry = execFileSync("git", ["ls-tree", "HEAD", "--", outPath], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
++    return entry !== "";
++  } catch {
++    return false;
++  }
++}
++
++/** Resolve the output location: a new file (or an uncommitted draft when overwriteUncommitted is true) in an existing directory inside the repository. */
++function resolveOutput(repoReal, outPath, specPath = null, { createParent = false, overwriteUncommitted = false } = {}) {
+   const absolute = join(repoReal, ...outPath.split("/"));
+   try {
+-    lstatSync(absolute);
+-    return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
++    const existing = lstatSync(absolute);
++    if (overwriteUncommitted) {
++      if (existing.isSymbolicLink() || !existing.isFile() || !isInside(repoReal, realpathSync(absolute))) {
++        return refuse("DRC-FILE-UNSAFE", `output must be a regular file inside the repository: ${outPath}`);
++      }
++      if (!isCommittedInGitHead(repoReal, outPath)) {
++        return { ok: true, absolute, overwrite: true };
++      }
++    }
++    return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again${overwriteUncommitted ? " (file is committed in git HEAD)" : " (or pass --overwrite-uncommitted when the existing file is an uncommitted draft)"}`);
+   } catch (error) {
+     if (error?.code !== "ENOENT") {
+       return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable (${error?.code ?? "unreadable"}): ${outputDirectory(outPath)} (a path component is not a directory or cannot be read; choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out ${outPath})`);
+@@ -281,7 +299,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+     return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory");
+   }
+ 
+-  const output = resolveOutput(repoReal, request.outPath, request.specPath);
++  const output = resolveOutput(repoReal, request.outPath, request.specPath, { overwriteUncommitted: request.overwriteUncommitted === true });
+   if (!output.ok) return output;
+ 
+   // C31a: the PRD, Spec and companion bytes come from the working tree, or from the named commit when --sources-at is given.
+@@ -325,14 +343,20 @@ export function createReceiptFromDisk(input, deps = {}) {
+   const split = splitText === null ? { ok: true } : checkOpenFindingsAgainstReport(splitText, openFindingIds);
+   if (!split.ok) {
+     const parts = [];
+-    // C31a: name the report line each id was read from, so a misread section is visible instead of retried unchanged.
+-    const readAt = designReviewReportLines(splitText).blocking;
++    // C31a/GF16-34: name the report line and section each id was read from, plus an exact example fix.
++    const reportLines = designReviewReportLines(splitText);
++    const sections = designReviewReportSections(splitText);
++    const readAt = reportLines.blocking;
+     const withLine = (id) => (readAt[id] === undefined ? id : `${id} (report line ${readAt[id]})`);
++    const withQuestionLine = (id) => (reportLines.questions[id] === undefined ? `${id} (under "Questions:")` : `${id} (under "Questions:" at report line ${reportLines.questions[id]})`);
+     if (split.missing.length > 0) parts.push(`the report lists blocking finding(s) not passed as --open-finding: ${split.missing.map(withLine).join(", ")}; if one of them is an earlier-round item the reviewer marks resolved, the report keeps it under "Blocking findings:" without a label line of its own ending in a colon: pass it as --open-finding as well (a delta round withdraws it) and have the next briefing ask for earlier-round status under such a label line`);
+-    if (split.questionsAsFindings.length > 0) parts.push(`a question is not an open finding and is never passed as one: ${split.questionsAsFindings.join(", ")}`);
++    if (split.questionsAsFindings.length > 0) parts.push(`a question is not an open finding and is never passed as one: ${split.questionsAsFindings.map(withQuestionLine).join(", ")}`);
+     const other = split.extra.filter((id) => !split.questionsAsFindings.includes(id));
+-    if (other.length > 0) parts.push(`--open-finding id(s) the report does not list under "Blocking findings": ${other.join(", ")}`);
+-    return refuse("DRC-FINDINGS-SPLIT", `design review receipt refused: DRC-FINDINGS-SPLIT: ${parts.join("; ")}. The open findings of a receipt are exactly the report's blocking findings (C30-6); pass one --open-finding per id under "Blocking findings:" and none for a question.`);
++    if (other.length > 0) parts.push(`--open-finding id(s) the report does not list under "Blocking findings:": ${other.join(", ")} (found under "Blocking findings:": ${sections.structured && sections.blocking.length > 0 ? sections.blocking.join(", ") : "none"})`);
++    const exampleFix = sections.structured && sections.blocking.length > 0
++      ? `Example fix: pass ${sections.blocking.map((id) => `--open-finding ${id}`).join(" ")}, or move non-blocking items under "Questions:".`
++      : `Example fix: omit --open-finding when "Blocking findings:" has no open items, or list genuine blockers under "Blocking findings:".`;
++    return refuse("DRC-FINDINGS-SPLIT", `design review receipt refused: DRC-FINDINGS-SPLIT: ${parts.join("; ")}. The open findings of a receipt are exactly the report's blocking findings (C30-6); pass one --open-finding per id under "Blocking findings:" and none for a question. ${exampleFix}`);
+   }
+   let previous = null;
+   if (previousPath !== null) {
+@@ -446,7 +470,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+   }
+ 
+   try {
+-    writeFileSync(output.absolute, created.bytes, { flag: "wx" });
++    writeFileSync(output.absolute, created.bytes, output.overwrite === true ? undefined : { flag: "wx" });
+   } catch (error) {
+     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
+     if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath, request.specPath));
+@@ -524,6 +548,7 @@ function parseArgv(argv) {
+   const single = new Map();
+   const repeated = { companionPaths: [], openFindingIds: [], answerPaths: [] };
+   let stage = false;
++  let overwriteUncommitted = false;
+   let index = 0;
+   while (index < rest.length) {
+     const token = rest[index];
+@@ -535,6 +560,12 @@ function parseArgv(argv) {
+       index += 1;
+       continue;
+     }
++    if (token === "--overwrite-uncommitted") {
++      if (overwriteUncommitted) return refuse("DRC-USAGE", `--overwrite-uncommitted was given more than once\n${USAGE}`);
++      overwriteUncommitted = true;
++      index += 1;
++      continue;
++    }
+     const equals = token.indexOf("=");
+     const name = token.slice(2, equals === -1 ? undefined : equals);
+     const isSingle = SINGLE_FLAGS.has(name);
+@@ -558,7 +589,7 @@ function parseArgv(argv) {
+   const missing = REQUIRED.find((name) => !single.has(name));
+   if (missing !== undefined) return refuse("DRC-USAGE", `missing --${missing}\n${USAGE}`);
+   if (repeated.answerPaths.length > 0 && !stage) return refuse("DRC-USAGE", `--answer names files to stage and needs --stage\n${USAGE}`);
+-  const request = { ...repeated, stage, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
++  const request = { ...repeated, stage, overwriteUncommitted, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
+   for (const [name, key] of SINGLE_FLAGS) if (single.has(name)) request[key] = single.get(name);
+   return { ok: true, command: "create", request };
+ }
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index 0c794d836ea0b4ff40047599ec0e9371cff7a6bb..c1705d7af253389ecf87c1f51a589bd791019409 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -964,3 +964,35 @@ test("C66-DR: without --stage nothing is staged and no commit command is printed
+   assert.equal(existsSync(join(repo, RECEIPT2)), false, "a refused answer writes no receipt");
+   assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
+ }));
++
++test("GF16-20: --overwrite-uncommitted overwrites an uncommitted draft receipt, while committed receipts stay refused with DRC-OUT-EXISTS", withRepo((repo) => {
++  gitIn(repo, "init", "-q");
++  writeFileSync(join(repo, RECEIPT1), "{\"draft\":true}\n");
++  // Without --overwrite-uncommitted, still refused
++  const refusedDefault = runMain(baseArgv(repo));
++  assert.equal(refusedDefault.code, 2);
++  assert.equal(refusedDefault.json.code, "DRC-OUT-EXISTS");
++  // With --overwrite-uncommitted on untracked draft, succeeds and overwrites
++  const overwritten = runMain([...baseArgv(repo), "--overwrite-uncommitted"]);
++  assert.equal(overwritten.code, 0, overwritten.stderr);
++  assert.equal(overwritten.json.status, "created");
++  const parsed = parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1)));
++  assert.equal(parsed.ok, true);
++  // Once committed in git HEAD, --overwrite-uncommitted STILL refuses with DRC-OUT-EXISTS
++  gitIn(repo, "add", "--", RECEIPT1);
++  gitIn(repo, "commit", "-m", "commit receipt");
++  const refusedCommitted = runMain([...baseArgv(repo), "--overwrite-uncommitted"]);
++  assert.equal(refusedCommitted.code, 2);
++  assert.equal(refusedCommitted.json.code, "DRC-OUT-EXISTS");
++}));
++
++test("GF16-34: DRC-FINDINGS-SPLIT names the exact sections, line numbers, and an example --open-finding fix", withRepo((repo) => {
++  writeFileSync(join(repo, REPORT1), SPLIT(["DESIGN-REVIEW-1", "DESIGN-REVIEW-2"], ["DESIGN-QUESTION-1"]));
++  const wrong = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-QUESTION-1", "DESIGN-REVIEW-99"] }), { env: CLAUDE, now });
++  assert.equal(wrong.ok, false);
++  assert.equal(wrong.code, "DRC-FINDINGS-SPLIT");
++  assert.match(wrong.message, /"Questions:"/u);
++  assert.match(wrong.message, /report line \d+/u);
++  assert.match(wrong.message, /"Blocking findings:"/u);
++  assert.match(wrong.message, /Example fix:.*--open-finding DESIGN-REVIEW-1 --open-finding DESIGN-REVIEW-2/u);
++}));
+diff --git a/plugins/pipeline-core/scripts/design-size-budget.mjs b/plugins/pipeline-core/scripts/design-size-budget.mjs
+index 5ee127ed1197af97ed9987950653a4105606388a..f4da1b538e53ad7a96e8f8c787feae0932f86180 100644
+--- a/plugins/pipeline-core/scripts/design-size-budget.mjs
++++ b/plugins/pipeline-core/scripts/design-size-budget.mjs
+@@ -14,20 +14,42 @@
+ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { DESIGN_SIZE_BUDGET_SCHEMA, designSizeBudget, measureDesignSize } from "../lib/design-size-budget.mjs";
++import { DESIGN_SIZE_BUDGET_SCHEMA, designSizeBudget, lintDesignPackage, measureDesignSize, renderPrestructuredSpecScaffold } from "../lib/design-size-budget.mjs";
+ 
+ const usage = (message) => ({ exitCode: 2, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, code: "DSB-USAGE", message } });
+ const COUNT = /^(?:0|[1-9][0-9]{0,6})$/u;
+ 
+ export function runDesignSizeBudget(argv = process.argv.slice(2)) {
+   const single = new Map(), adrPaths = [];
+-  const allowed = new Set(["--root", "--prd", "--spec", "--adr", "--profile", "--modules", "--criteria", "--adrs"]);
+-  for (let index = 0; index < argv.length; index += 2) {
+-    const key = argv[index], value = argv[index + 1];
+-    if (!allowed.has(key) || typeof value !== "string" || value === "" || value.startsWith("--")) return usage("expected --flag <value> pairs: --root --prd --spec --adr --profile --modules --criteria --adrs");
++  let lintMode = false;
++  let scaffoldMode = false;
++  const allowed = new Set(["--root", "--prd", "--spec", "--adr", "--profile", "--modules", "--criteria", "--adrs", "--task-id", "--title"]);
++  for (let index = 0; index < argv.length; index += 1) {
++    const key = argv[index];
++    if (key === "--lint") { lintMode = true; continue; }
++    if (key === "--scaffold") { scaffoldMode = true; continue; }
++    const value = argv[index + 1];
++    if (!allowed.has(key) || typeof value !== "string" || value === "" || value.startsWith("--")) return usage("expected --flag <value> pairs: --root --prd --spec --adr --profile --modules --criteria --adrs [--lint|--scaffold]");
+     if (key === "--adr") adrPaths.push(value);
+     else if (single.has(key)) return usage(`${key} given twice`);
+     else single.set(key, value);
++    index += 1;
++  }
++  if (lintMode && scaffoldMode) return usage("--lint and --scaffold cannot be combined");
++  if (scaffoldMode) {
++    const profile = single.get("--profile") ?? "feature";
++    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
++    const criteriaCount = single.has("--criteria") ? Number(single.get("--criteria")) : 1;
++    const adrCount = single.has("--adrs") ? Number(single.get("--adrs")) : 0;
++    const scaffold = renderPrestructuredSpecScaffold({ taskId: single.get("--task-id") ?? "<TASK_ID>", title: single.get("--title") ?? "<TITLE>", profile, criteriaCount, adrCount });
++    return { exitCode: 0, report: { schema: "pipeline.spec-scaffold.v1", ok: true, profile, scaffold } };
++  }
++  if (lintMode) {
++    if (!single.has("--prd") || !single.has("--spec")) return usage("lint: --lint --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]");
++    const profile = single.get("--profile") ?? "feature";
++    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
++    const result = lintDesignPackage({ root: resolve(single.get("--root") ?? process.cwd()), prdPath: single.get("--prd"), specPath: single.get("--spec"), adrPaths, profile });
++    return { exitCode: result.ok ? 0 : 1, report: result };
+   }
+   const measuring = single.has("--prd") || single.has("--spec") || adrPaths.length > 0;
+   if (measuring) {

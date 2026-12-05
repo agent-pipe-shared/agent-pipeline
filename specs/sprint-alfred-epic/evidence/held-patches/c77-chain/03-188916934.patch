@@ -1,0 +1,703 @@
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index e4f984f0cbf8cdf241dffdf6e13268c3c73e36d4..9659eb4a42b791f68687a381a90802ad63917f0c 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -173,7 +173,14 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+ const BRAIN_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+ const BRAIN_EXAMINED_CAP = 400;
+ const BRAIN_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
+-export const antigravityBrainRoot = (home) => join(home, ".gemini", "antigravity", "brain");
++export function antigravityBrainRoot(home, deps = {}) {
++  const exists = deps.existsSync ?? existsSync;
++  const candidates = [
++    join(home, ".gemini", "antigravity-cli", "brain"),
++    join(home, ".gemini", "antigravity", "brain"),
++  ];
++  return candidates.find((candidate) => exists(candidate)) ?? candidates[0];
++}
+ 
+ /** `{ status: "unavailable", reason }` (the brain directory cannot be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
+ export function listAntigravityBrain({ brainRoot, projectRoots }) {
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index bb3eafdd3a42e7f00c75c4f6be1247c679e2070f..f72bb94d5fb612209e8b9b3eeccb964d02c0e8d0 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -28,7 +28,11 @@ function evidenceSection(manifest) {
+   // C28c: the software bill of materials is its own section: the close's record, then the two documents it names.
+   const sboms = manifest.evidence.items.filter((entry) => entry.item.startsWith("sbom"));
+   const sbomText = sboms.length === 0 ? "" : `\n## Software bill of materials\n\nThe close reads the lockfiles pinned in the repository (JavaScript, Python, Go, Rust, JVM, .NET, Ruby, PHP, Dart, Swift, Elixir, C/C++ and committed CycloneDX files) and records the components in CycloneDX 1.6 and SPDX 2.3; the component list carries no dependency edges. \`SBOM-NOT-APPLICABLE\` means no component was found, with the reason in the record. \`SBOM-OVERRIDDEN\` means the PO signed an override of a blocked state; the record names every finding it covered and the signing key, and the signed request and proof travel in the bundle (\`AB-SBOM-OVERRIDE\` is the verifier's finding when the signature or its binding does not hold; whether the key is the project's is decided at the close, so compare the key reference with the project's policy): the SBOM is then incomplete by that decision, not by accident.\n\n${sboms.map(line).join("\n")}\n`;
+-  const approvalText = approval.length === 0 ? "" : `\n## Human approval evidence\n\nTrace verdict: \`${manifest.evidence.traceStatus ?? "not carried"}\` (\`traced\`, \`attribution-only\` or \`untraceable\`; a chat approval is an attribution record, never proof). A gap is a typed absence, not a pass.\n\n${approval.map(line).join("\n")}\n`;
++  const acceptanceProofs = (manifest.proofs ?? []).filter((entry) => entry.kind === "acceptance-approval");
++  const traceVerdict = manifest.evidence.traceStatus ?? (acceptanceProofs.length > 0 ? "carried" : "not carried");
++  const acceptanceLines = manifest.evidence.traceStatus === null ? acceptanceProofs.map((entry) => `- approval-proofs:${entry.kind}: carried at \`${entry.path}\``) : [];
++  const approvalLines = [...approval.map(line), ...acceptanceLines];
++  const approvalText = approvalLines.length === 0 ? "" : `\n## Human approval evidence\n\nTrace verdict: \`${traceVerdict}\` (\`traced\`, \`attribution-only\` or \`untraceable\`; a chat approval is an attribution record, never proof). A gap is a typed absence, not a pass.\n\n${approvalLines.join("\n")}\n`;
+   const reportText = reports.length === 0 ? "" : `\n## Critic round reports\n\nOne entry per Critic round of the feature. \`REPORT-NOT-EXPORTED\` means the round's report was never exported into the repository's tracked evidence (it lived outside the tracked tree), and \`UNREADABLE\` that the named file was missing or empty at the close: the report is NOT part of this bundle.\n\n${reports.map(line).join("\n")}\n`;
+   // ADR-0096: the gate-definition changes of the feature range, each with the proof that admitted it.
+   const gates = manifest.evidence.items.filter((entry) => entry.item === "gate-changes");
+@@ -656,7 +660,23 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
+   const exportMetadata = sanitizeExportEvidence(exportEvidence);
+   const carried = evidence === undefined ? null : collectEvidence(root, packageCheck.receipt.candidate, evidence, artifacts.length);
+   if (carried !== null) artifacts.push(...carried.artifacts);
+-  const carriedProofs = proofs === undefined ? undefined : Object.freeze(planProofs(proofs));
++  let resolvedProofs = proofs;
++  const featureId = typeof manifest?.feature?.id === "string" ? manifest.feature.id : bundleId;
++  if (/^[a-z][a-z0-9-]{2,63}$/u.test(featureId ?? "") && (resolvedProofs === undefined || Array.isArray(resolvedProofs))) {
++    const proofPath = `specs/${featureId}/evidence/acceptance-signature-proof.json`;
++    try {
++      noSymlinkPath(root, proofPath, "AB-EVIDENCE-PATH");
++      const file = readEvidenceFile(root, proofPath);
++      const parsed = file && jsonOrNull(file.bytes);
++      if (proofObjectValid(parsed)) {
++        const base = resolvedProofs === undefined ? [] : [...resolvedProofs];
++        if (!base.some((entry) => entry?.kind === "acceptance-approval" || entry?.proof?.intentSha256 === parsed.intentSha256) && base.length < 16) {
++          resolvedProofs = [...base, { kind: "acceptance-approval", proof: parsed }];
++        }
++      }
++    } catch { /* absent or symlinked acceptance proof is not auto-carried */ }
++  }
++  const carriedProofs = resolvedProofs === undefined ? undefined : Object.freeze(planProofs(resolvedProofs));
+   return Object.freeze({ schema: "pipeline.audit-bundle-plan.v1", status: "preview", bundleId, candidate: Object.freeze({ ...packageCheck.receipt.candidate }), effectivePolicy: policy, effectivePolicySha256: canonicalSha256(policy), artifacts: Object.freeze(artifacts.map((entry) => Object.freeze(entry))), ...(exportMetadata !== undefined ? { exportMetadata } : {}), ...(carried !== null ? { evidence: carried.evidence } : {}), ...(carriedProofs !== undefined ? { proofs: carriedProofs } : {}), ...(evidenceIndex !== undefined ? { evidenceIndex } : {}) });
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index e555d36419905db23414ee6821af817c7410cef6..9a44635a92cff5c9eeaf1e172cc448cc9eca799e 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -1103,3 +1103,27 @@ test("C75 AD2: with every dispatch either RED or reasoned there is no open item,
+   writeFileSync(join(bundle, "README.md"), older); manifest.readmeSha256 = sha(Buffer.from(older, "utf8")); writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+   assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
+ });
++
++// GF16-17: when specs/<featureId>/evidence/acceptance-signature-proof.json exists, copy it into proofs/ and report carried/verified in Human approval evidence / Trace verdict.
++test("GF16-17: acceptance-signature-proof.json is copied into proofs/ and reported in Human approval evidence / Trace verdict instead of not carried", async () => {
++  const input = fixture();
++  try {
++    mkdirSync(join(input.root, "specs", "bundle-fixture", "evidence"), { recursive: true });
++    const planProof = signedProof("1".repeat(64));
++    const acceptanceProof = signedProof("2".repeat(64));
++    writeFileSync(join(input.root, "specs", "bundle-fixture", "evidence", "acceptance-signature-proof.json"), `${JSON.stringify(acceptanceProof)}\n`);
++    const plan = planWith(input, { candidate: CANDIDATE, proofs: [{ kind: "plan-approval", proof: planProof }], evidence: closeShapedEvidence({ verifyLatestPath: undefined }) });
++    const carried = plan.proofs.find((entry) => entry.kind === "acceptance-approval");
++    assert.ok(carried, `expected acceptance-approval in plan.proofs: ${JSON.stringify(plan.proofs)}`);
++    assert.equal(carried.bundlePath, "proofs/002-acceptance-approval.json");
++    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
++    const bundle = join(input.root, "bundle");
++    assert.equal(JSON.parse(readFileSync(join(bundle, "proofs", "002-acceptance-approval.json"), "utf8")).intentSha256, acceptanceProof.intentSha256);
++    const readme = readFileSync(join(bundle, "README.md"), "utf8");
++    assert.match(readme, /## Human approval evidence/u);
++    assert.doesNotMatch(readme, /Trace verdict:\s*`not carried`/u);
++    assert.match(readme, /Trace verdict:\s*`(?:verified|carried)[^`]*`/u);
++    assert.match(readme, /002-acceptance-approval\.json/u);
++    assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
++  } finally { rmSync(input.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/push-prepare-core.mjs b/plugins/pipeline-core/lib/push-prepare-core.mjs
+index 451c930fbf47ecfd8dffce86b0820be6614e4f1d..d137c22db96f0dc1278d2459962b391c2f77e026 100644
+--- a/plugins/pipeline-core/lib/push-prepare-core.mjs
++++ b/plugins/pipeline-core/lib/push-prepare-core.mjs
+@@ -2,13 +2,42 @@
+ // Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
+ // C72b C1 (C28) adds the documentation path classes and the push preparation chain below; both are pure.
+ import { spawnSync } from "node:child_process";
++import { homedir } from "node:os";
+ import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
++import { resolveRecordedKeyPath, sshIdentityCommand } from "./git-cmd-core.mjs";
++import { readPushTransport } from "./machine-plane.mjs";
+ import { PUSH_THREAT_MODEL_QUESTIONS } from "./push-threat-model-materialize.mjs";
++import { spawnSyncClosed } from "./sync-process.mjs";
+ import { writerCommitSteps } from "./writer-commit-capability.mjs";
+ 
+ export const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+ export const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+ const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
++const GITHUB_OWNER_RE = /^(?:https?:\/\/github\.com\/|ssh:\/\/[^@]+@github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/[^/\s]+?(?:\.git)?\/?$/u;
++
++export function parseGitHubRemoteOwner(url) {
++  if (typeof url !== "string") return null;
++  const match = GITHUB_OWNER_RE.exec(url.trim());
++  return match ? match[1] : null;
++}
++
++export function readActiveGhAccount(deps = {}) {
++  try {
++    const spawn = deps.ghSpawn ?? spawnSyncClosed;
++    const res = spawn("gh", ["auth", "status"], { encoding: "utf8", shell: false, timeout: 3000, maxBuffer: 65536 });
++    if (res?.error || res?.status !== 0) return null;
++    const text = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
++    const blocks = text.split(/(?=Logged in to github\.com\b)/u);
++    let first = null;
++    for (const block of blocks) {
++      const match = /Logged in to github\.com\s+(?:account|as)\s+([A-Za-z0-9._-]+)/u.exec(block);
++      if (!match) continue;
++      first ??= match[1];
++      if (/Active account:\s*true\b/iu.test(block)) return match[1];
++    }
++    return first;
++  } catch { return null; }
++}
+ 
+ /**
+  * D161: the commit the remote holds at `destination`, or `null` for anything short of one
+@@ -19,9 +48,21 @@ const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+ export function remoteCommit(dir, remote, destination, deps = {}) {
+   if (!REMOTE_RE.test(remote ?? "") || String(remote).startsWith("-")) return null;
+   if (!DESTINATION_RE.test(destination ?? "")) return null;
+-  const spawn = deps.lsRemoteSpawn ?? spawnSync;
++  const spawn = deps.lsRemoteSpawn ?? spawnSyncClosed;
++  let sshOption = [];
++  if (deps.readPushTransport !== false) {
++    try {
++      const readTransport = deps.readPushTransport ?? readPushTransport;
++      const recorded = readTransport(remote, deps);
++      if (recorded?.kind === "ssh-key") {
++        const home = typeof deps.homedirFn === "function" ? deps.homedirFn() : homedir();
++        const sshCommand = sshIdentityCommand(resolveRecordedKeyPath(recorded.reference, dir, home));
++        if (sshCommand !== null) sshOption = ["-c", `core.sshCommand=${sshCommand}`];
++      }
++    } catch { /* fall back to default git ls-remote */ }
++  }
+   try {
+-    const result = spawn("git", ["-C", dir, "ls-remote", "--", remote, destination],
++    const result = spawn("git", ["-C", dir, ...sshOption, "ls-remote", "--", remote, destination],
+       { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+     if (result?.status !== 0 || typeof result.stdout !== "string") return null;
+     const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+index ee2f8aad5b470a6481adc4228d93ce85d537502c..cb0bd589e386baa1b7514cd1d0bc5a76c5b7dba2 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -176,7 +176,7 @@ const oneLine = (error) => String(error?.message ?? error).replace(/\s+/gu, " ")
+  * `AUDIT-MANIFEST-EXPORT-NOT-RUN | -REFUSED | -PARTIAL`, `AUDIT-MANIFEST-READBACK-<VERDICT>`), each with its repair. A project whose bundles carry no run manifest has nothing to do (`no-run-manifest`, no open item).
+  * @returns {{schema: string, status: "rebuilt"|"unchanged"|"refused"|"no-run-manifest", runs: object[], export: object|null, readback: object|null, openItems: string[]}}
+  */
+-export function rebuildRunAuditManifestsAfterPush({ root, publication = null, store = null } = {}) {
++export function rebuildRunAuditManifestsAfterPush({ root, publication = null, store = null, storeConfigured = false } = {}) {
+   const result = { schema: RUN_AUDIT_REBUILD_SCHEMA, status: "no-run-manifest", runs: [], export: null, readback: null, openItems: [] };
+   let repo; let runs;
+   try { repo = realpathSync(resolve(root)); runs = bundlesOf(repo); } catch (error) { return { ...result, status: "refused", openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`] }; }
+@@ -188,7 +188,14 @@ export function rebuildRunAuditManifestsAfterPush({ root, publication = null, st
+     catch (error) { result.runs.push({ feature: run.feature, commit: run.commit, revision: null, state: "refused", code: error?.code ?? "RAM-FAILED" }); result.openItems.push(`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"} (${run.feature}/${run.commit}): ${oneLine(error)}`); }
+   }
+   result.status = result.runs.some((run) => run.state === "revised") ? "rebuilt" : result.runs.some((run) => run.state === "refused") ? "refused" : "unchanged";
+-  if (store === null || store === undefined) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-NOT-RUN the rebuilt run audit manifest was not exported to an independent evidence store; repair: ${EXPORT_COMMANDS}, or record the readback again with --audit-store <directory>`); return result; }
++  if (store === null || store === undefined) {
++    if (storeConfigured === true) {
++      result.openItems.push(`AUDIT-MANIFEST-EXPORT-NOT-RUN the rebuilt run audit manifest was not exported to an independent evidence store; repair: ${EXPORT_COMMANDS}, or record the readback again with --audit-store <directory>`);
++    } else {
++      result.export = { status: "not-configured", code: "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED", message: "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED no external audit store is configured in project/machine config (informational; export skipped)" };
++    }
++    return result;
++  }
+   try { result.export = exportRunAuditManifests({ root: repo, to: store }); } catch (error) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`); return result; }
+   if (result.export.status !== "exported") result.openItems.push(`AUDIT-MANIFEST-EXPORT-PARTIAL ${(result.export.refused ?? []).map((entry) => `${entry.feature}/${entry.commit} ${entry.code}`).join("; ")}; repair: ${(result.export.refused ?? []).map((entry) => entry.repair).join("; ")}`.slice(0, 600));
+   try {
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+index 823c6a5fa2fc012e0c4b65589028aafb92c37b86..86fae2a2aec6b2bddc51ca82464ab718296cff00 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -260,7 +260,8 @@ test("AD5 an export or readback that fails after the push is a named open item a
+   const { root, store, publication } = await pushedFixture();
+   const inside = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: join(root, "store") });
+   assert.equal(inside.status, "rebuilt", "the rebuild itself succeeded"); assert.equal(inside.export, null); assert.match(inside.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO: .*repair: /u); assert.equal(existsSync(join(root, "store")), false);
+-  const idle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN .*repair: .*audit-bundle\.mjs export --root .* --to /u);
++  const idle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }); assert.deepEqual(idle.openItems, []); assert.equal(idle.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
++  const configuredIdle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true }); assert.match(configuredIdle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN .*repair: .*audit-bundle\.mjs export --root .* --to /u);
+   mkdirSync(join(store, ".."), { recursive: true }); writeFileSync(store, "a file"); // a store that is a file: the export refuses, the call still returns
+   const blocked = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store });
+   assert.match(blocked.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-NOT-DIRECTORY/u); assert.equal(blocked.runs[0].revision, 2, "the local revision is kept");
+@@ -319,7 +320,16 @@ test("AJ1 the proof follow-up raises the revision and lists the proof, a repeat
+   assert.equal(existsSync(join(storeDir(store), REVISION(3))), true, "the store holds the revision with the proof"); assert.deepEqual(done.openItems ?? [], []);
+   const bytes = readFileSync(join(dir, REVISION(3)));
+   assert.equal(followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store }).runAuditManifest.runs[0].state, "unchanged", "a repeat is idempotent"); assert.equal(existsSync(join(dir, REVISION(4))), false); assert.deepEqual(readFileSync(join(dir, REVISION(3))), bytes);
+-  const idle = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u, "no store: a named open item");
++  const idleHome = mkdtempSync(join(tmpdir(), "aj1-idle-")); const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PIPELINE_AUDIT_STORE: process.env.PIPELINE_AUDIT_STORE };
++  try {
++    process.env.HOME = idleHome; process.env.USERPROFILE = idleHome; delete process.env.PIPELINE_AUDIT_STORE;
++    const idle = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null });
++    assert.equal(idle.openItems, undefined, "unconfigured store emits no open item");
++    assert.equal(idle.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
++  } finally {
++    for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
++    rmSync(idleHome, { recursive: true, force: true });
++  }
+   const broken = followUp.rebuildManifestsAfterFollowUp({ root: join(root, "absent"), head: PUSHED, store }); assert.match(broken.openItems[0], /^AUDIT-MANIFEST-REBUILD-REFUSED /u, "a failure is an open item, never a throw");
+   const plain = await bundleFixture(); spawnSync("git", ["init", "-q", plain.root]); rmSync(join(plain.bundle, "run-audit-manifest.json")); assert.deepEqual(followUp.rebuildManifestsAfterFollowUp({ root: plain.root, head: PUSHED, store: plain.store }), {}, "a project without a run manifest gets nothing added");
+   assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
+@@ -384,3 +394,15 @@ test("AK2-4 the guard admits audit-proof-followup --audit-store only in the pinn
+     `--root ${root} --remote origin --audit-store ${store}`, `${base} --audit-store ${store} --extra`, `${base} --audit-store ${store} stray`, `${base} --audit-store`, `${base} --candidate ${"a".repeat(40)} --audit-store ${store}`, `${base} --to ${store}`, `record ${base} --audit-store ${store}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
+   assert.equal(isSanctionedLifecycleCommand(node(`${base} --audit-store ${store}`), root, { notReady: true }), false, "a write outside the repository is a ready-session lane");
+ });
++
++// GF16-38: unconfigured audit store reports AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (informational, empty openItems), while a configured store that did not run keeps AUDIT-MANIFEST-EXPORT-NOT-RUN.
++test("GF16-38: unconfigured store emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED without an open item; configured-but-unrun keeps NOT-RUN", async () => {
++  const ram = await import("./run-audit-manifest.mjs");
++  const { root, publication } = await pushedFixture();
++  const unconfigured = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null });
++  assert.deepEqual(unconfigured.openItems, []);
++  assert.equal(unconfigured.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
++  assert.match(unconfigured.export?.message ?? "", /AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED/u);
++  const configuredUnrun = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true });
++  assert.match(configuredUnrun.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
++});
+diff --git a/plugins/pipeline-core/lib/usage-counting-rule.mjs b/plugins/pipeline-core/lib/usage-counting-rule.mjs
+index 9505ef2bda09e791d72fe36d58b59e4fe604f13f..32b409ba7c9bf4fa5d6ca57630eea4d8cc10fca8 100644
+--- a/plugins/pipeline-core/lib/usage-counting-rule.mjs
++++ b/plugins/pipeline-core/lib/usage-counting-rule.mjs
+@@ -46,7 +46,7 @@ function countResult(counts, text, fallback) {
+   counts.codes.set(found.code, (counts.codes.get(found.code) ?? 0) + 1);
+ }
+ 
+-const ASK_TOOL = /^(AskUserQuestion|ExitPlanMode)$/u;
++const ASK_TOOL = /^(AskUserQuestion|ask_question|ExitPlanMode)$/u;
+ const SYSTEM_USER_TEXT = /^\s*<(system-reminder|task-notification|local-command|command-message|user-prompt-submit-hook|bash-stdout|bash-stderr)/u;
+ 
+ const claudeToolOf = (block) => {
+@@ -161,22 +161,25 @@ function codexEvents(records, state, counts, child) {
+ function agyEvents(records, state, counts, child) {
+   const events = [];
+   const seen = new Set();
++  let pendingQuestions = [];
+   for (const record of records) {
+     if (!isObj(record) || !Number.isInteger(record.step_index) || seen.has(record.step_index)) continue;
+     seen.add(record.step_index);
+     const t = toMs(record.created_at);
+     const th = child ? 1 : 0;
+     if (record.type === "GENERIC") {
++      const isAskEnd = pendingQuestions.shift() === true;
+       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
+       countResult(counts, text, false);
+-      if (t !== null) events.push({ t, th, tools: [], waitedMs: proofWaitPayloadMs(text) });
++      if (t !== null) events.push({ t, th, tools: [], waitedMs: proofWaitPayloadMs(text), askEnd: !th && isAskEnd });
+     } else if (t === null) continue;
+     else if (record.type === "USER_INPUT") events.push({ t, th, human: !th && record.source === "USER_EXPLICIT", act: false, tools: [] });
+     else if (record.type === "PLANNER_RESPONSE") {
+       const calls = Array.isArray(record.tool_calls) ? record.tool_calls.filter(isObj) : [];
++      pendingQuestions = calls.map((call) => ASK_TOOL.test(String(call.name ?? "")));
+       const tools = calls.map((call) => ({ name: String(call.name ?? ""), text: clip(isObj(call.args) ? (call.args.CommandLine ?? call.args.command ?? call.args.TargetFile ?? call.args.Path ?? "") : "") }));
+       counts.toolCalls += calls.length;
+-      events.push({ t, th, tools, turnEnd: !th && calls.length === 0 });
++      events.push({ t, th, tools, turnEnd: !th && calls.length === 0, askStart: !th && pendingQuestions.some(Boolean) });
+     }
+   }
+   return events;
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 0b6361e8a87ab64940420890db7384df37e07b9c..38c38b6b5624b06f29601bdcfeb9b23dde0a954b 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -192,6 +192,7 @@ export function timelineProofWaitMs(text) {
+ // the payload as its paired result). Events: {kind:"sig-window", from, to}; {kind:"child-start"|"child-return", id} for a dispatch or
+ // background task of a turn (Claude only: the other formats record no child start and return, so they never produce these events).
+ const PROOF_WAIT_RE = /\bproof-wait\.mjs\b/u;
++const QUESTION_TOOL_RE = /^(?:AskUserQuestion|ask_question)$/u;
+ const SIGNATURE_POLL_GAP_MS = 120000; // two proof-wait windows closer than this are one wait (a polled wait is first call to last result)
+ const timelineNoticeText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((block) => (isTimelineObject(block) && typeof block.text === "string" ? block.text : "")).join("\n") : "");
+ 
+@@ -214,7 +215,7 @@ function claudeTimelineEvents(records) {
+         const waitCall = typeof command === "string" && PROOF_WAIT_RE.test(command);
+         const background = isTimelineObject(block.input) && block.input.run_in_background === true;
+         const child = !waitCall && ((block.name === "Task" || block.name === "Agent") || (block.name === "Bash" && background));
+-        info.set(block.id, { ms, waitCall, background, child, question: block.name === "AskUserQuestion" });
++        info.set(block.id, { ms, waitCall, background, child, question: QUESTION_TOOL_RE.test(String(block.name ?? "")) });
+         if (waitCall && ms !== null) {
+           for (const [id, from] of openBackground) { events.push({ kind: "sig-window", from, to: ms }); openBackground.delete(id); }
+           if (background) openBackground.set(block.id, ms);
+@@ -305,6 +306,7 @@ function codexTimelineEvents(records) {
+   const events = [];
+   const calls = new Map(); // call_id -> group of the call that the output answers
+   const waitCalls = new Map(); // call_id of a proof-wait call -> its start ms
++  const questionCalls = new Map(); // call_id of a question tool -> its start ms
+   const pollSessions = new Map(); // call_id of a write_stdin poll -> the session id it polls (C72 W2-CL, C51)
+   const openSessions = new Map(); // session id of a background proof-wait -> start ms, until a poll reports it ended
+   let previousCumulativeTotal = null;
+@@ -336,11 +338,14 @@ function codexTimelineEvents(records) {
+           const command = codexCallCommand(payload);
+           calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), command));
+           if (typeof command === "string" && PROOF_WAIT_RE.test(command) && ms !== null && !waitCalls.has(payload.call_id)) waitCalls.set(payload.call_id, ms);
++          if ((QUESTION_TOOL_RE.test(String(payload.name ?? "")) || payload.name === "request_user_input") && ms !== null && !questionCalls.has(payload.call_id)) questionCalls.set(payload.call_id, ms);
+           if (payload.name === "write_stdin" && typeof payload.arguments === "string") { try { const id = JSON.parse(payload.arguments)?.session_id; if (id !== undefined && id !== null) pollSessions.set(payload.call_id, String(id)); } catch { /* not a poll */ } }
+         }
+       } else if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
+         const outputText = timelineResultText(payload.output);
+         const waitedMs = timelineProofWaitMs(outputText);
++        const qFrom = questionCalls.get(payload.call_id);
++        if (qFrom !== undefined && ms !== null && ms >= qFrom) events.push({ kind: "question-window", from: qFrom, to: ms });
+         const from = waitCalls.get(payload.call_id);
+         const windowed = from !== undefined && ms !== null && ms >= from;
+         // C72 W2-CL (C51): a proof-wait started in the background answers "Process running with session ID <n>"; the wait ends at the later write_stdin poll of that session that no longer says it runs.
+@@ -398,10 +403,15 @@ export function antigravityStepTimelineEvents(records) {
+     } else if (record.type === "PLANNER_RESPONSE") {
+       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
+       events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
+-      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({ ms, waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)) }));
++      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({
++        ms,
++        waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)),
++        question: isTimelineObject(call) && QUESTION_TOOL_RE.test(String(call.name ?? "")),
++      }));
+     } else if (record.type === "GENERIC") {
+       const call = pending.shift();
+       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
++      if (call?.question && call.ms !== null && ms !== null && ms >= call.ms) events.push({ kind: "question-window", from: call.ms, to: ms });
+       let windowed = false;
+       if (call?.waitCall && call.ms !== null) {
+         const refused = timelineRefusal(text, true) !== null; // the guard's denial or a typed refusal; an ERROR status alone is also a timed-out wait
+@@ -579,6 +589,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+   let unattendedTotal = 0;
+   const childrenRecorded = format === "claude"; // only this format records a child's start and its return
+   const turnSpans = [];
++  const questionSpans = [];
+   const humanTurns = humanIndexes.map((from, ordinal) => {
+     const human = events[from];
+     const next = events[humanIndexes[ordinal + 1]];
+@@ -587,6 +598,9 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+     const answerMs = answers.length > 0 ? Math.max(...answers.map((event) => event.ms)) : null;
+     const durationMs = human.ms !== null && answerMs !== null && answerMs >= human.ms ? answerMs - human.ms : null;
+     if (durationMs !== null) turnSpans.push([human.ms, answerMs]);
++    const qEnds = inTurn.filter((event) => event.kind === "question-window" && event.to !== null).map((event) => event.to);
++    const qEndMs = human.ms !== null && (answerMs !== null || qEnds.length > 0) ? Math.max(answerMs ?? human.ms, ...qEnds) : null;
++    if (qEndMs !== null && qEndMs >= human.ms) questionSpans.push([human.ms, qEndMs]);
+     const returned = new Set(inTurn.filter((event) => event.kind === "child-return").map((event) => event.id));
+     const openChildren = inTurn.filter((event) => event.kind === "child-start" && !returned.has(event.id)).length;
+     let waitAfterMs = null;
+@@ -616,9 +630,9 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+     if (last && window[0] <= last[1] + SIGNATURE_POLL_GAP_MS) last[1] = Math.max(last[1], window[1]);
+     else merged.push([...window]);
+   }
+-  const inTurns = (list) => list.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
+-    : turnSpans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
+-  const windowMs = inTurns(merged);
++  const inSpans = (spans, list) => list.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
++    : spans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
++  const windowMs = inSpans(turnSpans, merged);
+   const signatureWaitMs = windowMs + events.filter((event) => event.kind === "po-wait").reduce((sum, event) => sum + event.ms, 0);
+   // C71 D (W11): question windows are merged with the signature windows, so a moment inside both is counted once (as signature wait);
+   // the question wait is what the union adds to the signature windows.
+@@ -628,7 +642,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+     if (last && window[0] <= last[1]) last[1] = Math.max(last[1], window[1]);
+     else union.push([...window]);
+   }
+-  const questionWaitMs = inTurns(union) - windowMs;
++  const questionWaitMs = inSpans(questionSpans, union) - inSpans(questionSpans, merged);
+   // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
+   const refusals = counting?.refusalsByCode ?? {};
+   const responses = events.filter((event) => event.kind === "response" && event.listed).map((event) => ({
+diff --git a/plugins/pipeline-core/scripts/audit-proof-followup.mjs b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+index 3068f3b12f3e1fe2dfd322e12ecdbaf3af64fc7e..da73c53848a6a4c1c41b2374e7c640b9e52453d3 100644
+--- a/plugins/pipeline-core/scripts/audit-proof-followup.mjs
++++ b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+@@ -37,7 +37,8 @@ function latestClosedFeature(root) {
+ export function rebuildManifestsAfterFollowUp({ root, head, store = null }) {
+   try {
+     const resolved = resolveAuditStore({ flag: store }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
+-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store: resolved.store });
++    const storeConfigured = resolved.source !== "none" || resolved.openItem !== undefined;
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store: resolved.store, storeConfigured });
+     if (rebuilt.status === "no-run-manifest") return {};
+     const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
+     return { runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };
+diff --git a/plugins/pipeline-core/scripts/publication-readback.mjs b/plugins/pipeline-core/scripts/publication-readback.mjs
+index 609dd5fb392c76aaad3bca98a0a22ff11bcae844..c55b8582eee220274fc5e7059e0bd117cb68c411 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.mjs
+@@ -52,7 +52,8 @@ async function withRunAuditManifest(result, input) {
+   try {
+     const { rebuildRunAuditManifestsAfterPush, resolveAuditStore } = await import("../lib/run-audit-manifest.mjs");
+     const resolved = resolveAuditStore({ flag: input.auditStore }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
+-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: resolved.store });
++    const storeConfigured = resolved.source !== "none" || resolved.openItem !== undefined;
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: resolved.store, storeConfigured });
+     if (rebuilt.status === "no-run-manifest") return result;
+     const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
+     return { ...result, runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };
+diff --git a/plugins/pipeline-core/scripts/publication-readback.test.mjs b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+index 33176f3e8e0c404acd9a85fbd70b58cbde0b52c4..cf2e766cf1d3006ec794f5260fb995a2e163b028 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+@@ -179,8 +179,56 @@ test("C75 AD7: a confirmed record rebuilds the run manifest as a new revision, e
+   assert.equal(Object.hasOwn(result, "openItems"), false); assert.equal(readFileSync(join(store, "runs", feature, "a".repeat(40), "run-audit-manifest-002.json"), "utf8").includes('"revision":2'), true);
+   assert.equal(context.git("status", "--porcelain", "--untracked-files=all"), before, "no commit is needed and the working tree gains nothing");
+   assert.equal(readFileSync(join(dir, "run-audit-manifest.json"), "utf8").includes("revision"), false, "the committed first revision is untouched");
+-  const idle = run(...base); assert.equal(idle.status, 0); assert.match(JSON.parse(idle.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
++  const emptyHome = mkdtempSync(join(tmpdir(), "prb-ad7-empty-"));
++  const idle = spawnSync(process.execPath, [SCRIPT, ...base], { encoding: "utf8", env: { ...process.env, HOME: emptyHome, USERPROFILE: emptyHome, PIPELINE_AUDIT_STORE: "" } });
++  rmSync(emptyHome, { recursive: true, force: true });
++  assert.equal(idle.status, 0);
++  const idleOut = JSON.parse(idle.stdout);
++  assert.equal(Object.hasOwn(idleOut, "openItems"), false);
++  assert.equal(idleOut.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
+   const inside = run(...base, "--audit-store", join(context.root, "store")); assert.equal(inside.status, 0, "a refused store never undoes the push or changes the exit code"); assert.equal(JSON.parse(inside.stdout).status, "confirmed"); assert.match(JSON.parse(inside.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO/u);
+   for (const bad of [["--audit-store", "relative/store"], ["--audit-store", store, "--audit-store", store]]) { const refused = run(...base, ...bad); assert.equal(refused.status === 2 || JSON.parse(refused.stdout).openItems?.[0]?.startsWith("AUDIT-MANIFEST-EXPORT-REFUSED"), true, bad.join(" ")); }
+   assert.equal(run("inspect", "--root", context.root, "--audit-store", store).status, 2, "inspect takes no store");
+ }));
++
++// GF16-6: recordPublicationReadback / remoteCommit must pass -c core.sshCommand=... from recorded SSH pushTransport.
++test("GF16-6: recordPublicationReadback passes recorded ssh-key core.sshCommand to git ls-remote and omits it without custom SSH transport", () => fixture((context) => {
++  const calls = [];
++  const lsRemoteSpawn = (cmd, args) => { calls.push([cmd, args]); return { status: 0, stdout: `${context.head}\t${DESTINATION}\n`, stderr: "" }; };
++  const fakeHome = mkdtempSync(join(tmpdir(), "gf16-6-home-"));
++  try {
++    mkdirSync(join(fakeHome, ".agent-pipeline"), { recursive: true });
++    const keyPath = join(fakeHome, ".ssh", "id_gf16_6");
++    writeFileSync(join(fakeHome, ".agent-pipeline", "machine.json"), JSON.stringify({
++      schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-05T00:00:00.000Z",
++      pushTransport: { publish: { kind: "ssh-key", reference: keyPath } },
++    }));
++    const withSsh = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => fakeHome });
++    assert.equal(withSsh.exitCode, 0);
++    assert.equal(calls.length, 1);
++    const sshArgIndex = calls[0][1].indexOf("-c");
++    assert.ok(sshArgIndex >= 0, `expected -c core.sshCommand in ${JSON.stringify(calls[0][1])}`);
++    assert.equal(calls[0][1][sshArgIndex + 1], `core.sshCommand=ssh -i ${keyPath} -o IdentitiesOnly=yes`);
++    const otherHome = mkdtempSync(join(tmpdir(), "gf16-6-none-"));
++    try {
++      const noSsh = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => otherHome });
++      assert.equal(noSsh.exitCode, 0);
++      assert.deepEqual(calls[1][1], ["-C", context.root, "ls-remote", "--", "publish", DESTINATION]);
++    } finally { rmSync(otherHome, { recursive: true, force: true }); }
++  } finally { rmSync(fakeHome, { recursive: true, force: true }); }
++}));
++
++// GF16-38: when no external audit store is configured, report AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (informational) without an open failure/gap.
++test("GF16-38: publication-readback record emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (no openItems) when no audit store is configured", () => fixtureAsync(async (context) => {
++  const emptyHome = mkdtempSync(join(tmpdir(), "gf16-38-home-"));
++  try {
++    await withBundle(context);
++    const env = { ...process.env, HOME: emptyHome, USERPROFILE: emptyHome };
++    delete env.PIPELINE_AUDIT_STORE;
++    const done = spawnSync(process.execPath, [SCRIPT, "record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION], { encoding: "utf8", env });
++    assert.equal(done.status, 0, done.stdout);
++    const parsed = JSON.parse(done.stdout);
++    assert.equal(Object.hasOwn(parsed, "openItems"), false, `unconfigured store should not emit openItems: ${JSON.stringify(parsed.openItems)}`);
++    assert.equal(parsed.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
++  } finally { rmSync(emptyHome, { recursive: true, force: true }); }
++}));
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 75dd9b606d872f4a5118fd6e8fa36d3249a65a91..a0defdf19e4cf513ac0401cc71c2db4befa3286e 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -33,7 +33,7 @@ import { criticalActionAuthority } from "../lib/critical-action-authorization-re
+ import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
+ import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
+ import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+-import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
++import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
+ import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+ 
+ export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+@@ -758,6 +758,18 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+   if (modeNotice !== null) notices.push(modeNotice);
+   // C75 AB (V2): a dismissal receipt no recorded acceptance of the project decided is an open item, never accepted (advice, like the notices above; the push gate is untouched).
+   try { const undecided = undecidedDismissalSentence(proposedDismissalRows(dir, { acceptedDigests: acceptedDecisionDigests(dir) })); if (undecided !== null) notices.push({ id: "security-triage", code: "SECURITY-TRIAGE-NOT-DECIDED", message: undecided }); } catch { /* advice only */ }
++  const ghNotice = (() => {
++    try {
++      const url = gitOutput(dir, ["remote", "get-url", "--push", remote], deps) ?? gitOutput(dir, ["remote", "get-url", remote], deps);
++      const owner = parseGitHubRemoteOwner(url);
++      if (owner === null) return null;
++      const ghAccount = typeof deps.ghAccount === "string" ? deps.ghAccount : readActiveGhAccount(deps);
++      const accountText = ghAccount ? `active gh account "${ghAccount}"` : "active gh account unavailable";
++      const mismatch = ghAccount && ghAccount !== owner ? " (differs from remote owner)" : "";
++      return { id: "gh-account", code: "PUSH-GH-ACCOUNT-NOTICE", ghAccount, remoteOwner: owner, message: `Notice: ${accountText}; GitHub remote "${remote}" owner "${owner}"${mismatch}.` };
++    } catch { return null; }
++  })();
++  if (ghNotice !== null) notices.push(ghNotice);
+   if (notices.length > 0) report.notices = notices;
+   // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
+   const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
+@@ -893,6 +905,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+         "the approve-push line below.",
+       ].join("\n"),
+       authorize: [
++        ...(ghNotice === null ? [] : [ghNotice.message]),
+         "Human signature: authorizes only this prepared remote push.",
+         "The configured approval directory is resolved automatically.",
+         "It is not printed, and no second apply is needed.",
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 57de534b841a5d20864cb6a65da2463f2af1a58e..b33f8207c4d52c3be480777522dcf4f1dd648e0a 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -2414,3 +2414,42 @@ test("C72b-R5 AC-264: push preparation asks the shared carry-forward reader, so
+     assert.equal(Object.hasOwn(reused, "caveat"), false);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C76 P-2: read-only notice naming active gh account (if available) and parsed GitHub remote owner before the push signature.
++test("C76 P-2: push-prepare emits read-only gh account and remote owner notice before push signature and never blocks if gh is absent", async () => {
++  const core = await import("../lib/push-prepare-core.mjs");
++  assert.equal(typeof core.parseGitHubRemoteOwner, "function");
++  assert.equal(core.parseGitHubRemoteOwner("https://github.com/octo-owner/repo.git"), "octo-owner");
++  assert.equal(core.parseGitHubRemoteOwner("git@github.com:octo-owner/repo.git"), "octo-owner");
++  assert.equal(core.parseGitHubRemoteOwner("ssh://git@github.com/octo-owner/repo"), "octo-owner");
++  assert.equal(core.parseGitHubRemoteOwner("https://example.invalid/owner/repo.git"), null);
++
++  const { root, prepare } = c1Fixture({ model: true, mode: "remote-tracked" });
++  try {
++    const withRemote = (extra) => prepare({
++      spawn: (cmd, args) => {
++        if (cmd === "git" && args.includes("get-url")) return { status: 0, stdout: "git@github.com:octo-owner/my-repo.git\n", stderr: "" };
++        if (cmd === "git" && args.includes("remote")) return { status: 0, stdout: "origin\n", stderr: "" };
++        return { status: 1, stdout: "", stderr: "" };
++      },
++      ...extra,
++    });
++    const ok = withRemote({
++      ghSpawn: () => ({ status: 0, stdout: "github.com\n  ✓ Logged in to github.com account octo-user (keyring)\n  - Active account: true\n", stderr: "" }),
++    });
++    assert.equal(ok.report.ready, true);
++    const notice = ok.report.notices?.find((entry) => entry.id === "gh-account");
++    assert.ok(notice, `expected gh-account notice in ${JSON.stringify(ok.report.notices)}`);
++    assert.match(notice.message, /octo-user/u);
++    assert.match(notice.message, /octo-owner/u);
++    assert.ok(ok.lines.authorize.some((line) => line.includes("octo-user") && line.includes("octo-owner")), `expected notice before signature: ${JSON.stringify(ok.lines.authorize)}`);
++
++    const missingGh = withRemote({
++      ghSpawn: () => ({ error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }), status: null, stdout: "", stderr: "" }),
++    });
++    assert.equal(missingGh.report.ready, true, "missing gh never blocks push-prepare");
++    const offlineNotice = missingGh.report.notices?.find((entry) => entry.id === "gh-account");
++    assert.ok(offlineNotice, "owner notice still emitted when gh is absent");
++    assert.match(offlineNotice.message, /octo-owner/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index c2cff95cba12623da39093685a00bdcc63aae938..ea738460f1d3e285686caeb0ef919f526b59426f 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -727,7 +727,9 @@ function snapshotSession(runner, sessionId, options) {
+ function antigravityListing(options) {
+   const root = realDirectory(options.rootDir);
+   if (root === null) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "project-root-unavailable") };
+-  const home = (typeof options.homedirFn === "function" ? options.homedirFn : homedir)();
++  const home = typeof options.homedirFn === "function" ? options.homedirFn()
++    : typeof options.env?.HOME === "string" && options.env.HOME !== "" ? options.env.HOME
++      : typeof options.env?.USERPROFILE === "string" && options.env.USERPROFILE !== "" ? options.env.USERPROFILE : homedir();
+   const listed = listAntigravityBrain({ brainRoot: options.antigravityBrainRoot ?? antigravityBrainRoot(home), projectRoots: [root, options.rootDir] });
+   if (listed.status !== "available") return { unavailable: unavailable(ANTIGRAVITY_RUNNER, listed.reason) };
+   if (listed.conversations.length === 0) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "no-project-matching-transcript") };
+@@ -753,10 +755,16 @@ function snapshotAntigravityConversation(sessionId, conversations) {
+  */
+ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUDIT_DEFAULT_LINES, ...options } = {}) {
+   const env = options.env ?? process.env;
+-  const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
+-  if (runner === null) return unavailable("unknown", "runner-not-resolvable");
+-  // C75-C (R-3): Antigravity is listed from the per-user brain (`listAntigravityBrain`); a brain that cannot be listed stays the typed `antigravity-brain-not-listable`.
+-  const agy = runner === ANTIGRAVITY_RUNNER ? antigravityListing(options) : null;
++  let runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
++  let agy = null;
++  if (runner === null) {
++    // GF16-7: auto-resolve antigravity when an Antigravity brain directory has matching sessions for this project.
++    const probe = antigravityListing({ ...options, env });
++    if (!probe?.unavailable) { runner = ANTIGRAVITY_RUNNER; agy = probe; }
++    else return unavailable("unknown", "runner-not-resolvable");
++  } else if (runner === ANTIGRAVITY_RUNNER) {
++    agy = antigravityListing({ ...options, env });
++  }
+   if (agy?.unavailable) return agy.unavailable;
+   if (agy === null && runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
+   const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+index 88b8759f4a92c51c3cbc830fa977d9cc8f331994..46f41710872d8e08a7c071d3746cbe8482667dd0 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+@@ -820,3 +820,37 @@ test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are type
+     assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "runner-session-storage-unavailable");
+   });
+ });
++
++// GF16-7: antigravityBrainRoot probes .gemini/antigravity-cli/brain then .gemini/antigravity/brain; omitting --runner resolves antigravity when brain sessions match.
++test("GF16-7: antigravityBrainRoot prefers antigravity-cli over antigravity and omitting --runner resolves antigravity automatically", async () => {
++  const { antigravityBrainRoot } = await import("../lib/agy-native-goldfish.mjs");
++  const base = mkdtempSync(join(tmpdir(), "gf16-7-brain-"));
++  try {
++    const emptyHome = join(base, "empty");
++    const legacyHome = join(base, "legacy");
++    const cliHome = join(base, "cli");
++    const bothHome = join(base, "both");
++    mkdirSync(emptyHome, { recursive: true });
++    mkdirSync(join(legacyHome, ".gemini", "antigravity", "brain"), { recursive: true });
++    mkdirSync(join(cliHome, ".gemini", "antigravity-cli", "brain"), { recursive: true });
++    mkdirSync(join(bothHome, ".gemini", "antigravity", "brain"), { recursive: true });
++    mkdirSync(join(bothHome, ".gemini", "antigravity-cli", "brain"), { recursive: true });
++    assert.equal(antigravityBrainRoot(emptyHome), join(emptyHome, ".gemini", "antigravity-cli", "brain"));
++    assert.equal(antigravityBrainRoot(legacyHome), join(legacyHome, ".gemini", "antigravity", "brain"));
++    assert.equal(antigravityBrainRoot(cliHome), join(cliHome, ".gemini", "antigravity-cli", "brain"));
++    assert.equal(antigravityBrainRoot(bothHome), join(bothHome, ".gemini", "antigravity-cli", "brain"));
++    withExportFixture(({ fixture, project }) => {
++      const cliBrain = join(fixture, "agy-cli-home");
++      const logs = join(cliBrain, ".gemini", "antigravity-cli", "brain", AGY_MAIN, ".system_generated", "logs");
++      mkdirSync(logs, { recursive: true });
++      writeFileSync(join(logs, "transcript.jsonl"), `${agyStepRows(project, true).map((row) => JSON.stringify(row)).join("\n")}\n`);
++      const env = { HOME: cliBrain, USERPROFILE: cliBrain };
++      const withFlag = auditRun(["--root", project, "--runner", "antigravity"], env);
++      assert.equal(withFlag.status, "available", JSON.stringify(withFlag));
++      const autoDetected = auditRun(["--root", project], env);
++      assert.equal(autoDetected.status, "available", JSON.stringify(autoDetected));
++      assert.equal(autoDetected.runner, "antigravity");
++      assert.equal(autoDetected.sessions[0].sessionId, AGY_MAIN);
++    });
++  } finally { rmSync(base, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 414e1e33a2e958c6bb4d6fb9bc39e0d8a5c73008..a22fcf4b6681a5a21cb7c0d329fcbcd111a6ebfb 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -2002,3 +2002,59 @@ test("C75-AG (codex) a repeated call id and its repeated output count once; a ty
+     rmSync(fx.base, { recursive: true, force: true });
+   }
+ });
++
++// GF16-7: usage-ledger --run without --runner auto-resolves antigravity when .gemini/antigravity-cli/brain has matching sessions.
++test("GF16-7: usage-ledger --run omits --runner and auto-resolves antigravity from .gemini/antigravity-cli/brain", () => {
++  const fx = runFixture();
++  try {
++    const convId = "11111111-1111-4111-8111-111111111111";
++    const transcript = join(fx.env.HOME, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs", "transcript.jsonl");
++    runWrite(transcript, [
++      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
++      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:05.000Z", input_tokens: 100, output_tokens: 20, cache_read_tokens: 10, model: "gemini-4-hydrogen-high", tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] },
++      { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-09-01T10:00:06.000Z", content: `working in ${fx.project}` },
++    ]);
++    const out = run(["--run", "--root", fx.project, "--json"], { env: fx.env });
++    assert.equal(out.status, 0, out.stderr);
++    const data = JSON.parse(out.stdout);
++    assert.equal(data.runner, "antigravity");
++    assert.equal(data.sessionsListed, 1);
++    assert.equal(data.total.toolCalls, 1);
++  } finally {
++    rmSync(fx.base, { recursive: true, force: true });
++  }
++});
++
++// GF16-15: AskUserQuestion / ask_question intervals are attributed to questionWaitMs (even when no assistant response follows the tool_result in that turn, and on Antigravity steps).
++test("GF16-15: AskUserQuestion without trailing assistant response and ask_question in Claude and Antigravity attribute questionWaitMs", () => {
++  const claudeNoFollowup = timelineFile([
++    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
++    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q", "AskUserQuestion", { questions: [{ question: "Proceed?" }] })),
++    claudeUser("2026-08-19T16:18:10.000Z", [toolResult("toolu_q", "User answered: yes")]),
++    claudeUser("2026-08-19T16:18:20.000Z", "continue"),
++    claudeAssistant("2026-08-19T16:18:30.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
++  ]);
++  const claudeSnake = timelineFile([
++    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
++    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q2", "ask_question", { Question: "Proceed?" })),
++    claudeUser("2026-08-19T10:10:10.000Z", [toolResult("toolu_q2", "yes")]),
++    claudeAssistant("2026-08-19T10:10:20.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
++  ]);
++  const agyQuestion = timelineFile([
++    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-08-19T10:00:00.000Z", content: "build it" },
++    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-19T10:00:10.000Z", input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, tool_calls: [{ name: "ask_question", args: { Question: "Proceed?" } }] },
++    { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-08-19T10:15:10.000Z", content: "yes" },
++    { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-19T10:15:20.000Z", input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, tool_calls: [] },
++  ]);
++  try {
++    const d1 = JSON.parse(run(["--timeline", claudeNoFollowup.file, "--json"]).stdout);
++    assert.equal(d1.questionWaitMs, 22680000, "6.3 h AskUserQuestion attributed even if human interrupts right after tool_result");
++    const d2 = JSON.parse(run(["--timeline", claudeSnake.file, "--json"]).stdout);
++    assert.equal(d2.questionWaitMs, 600000, "ask_question recognized in Claude");
++    const d3 = JSON.parse(run(["--timeline", agyQuestion.file, "--json"]).stdout);
++    assert.equal(d3.questionWaitMs, 900000, "ask_question recognized in Antigravity steps");
++    assert.equal(d3.totals.humanWaitMs, 900000, "counting rule attributes Antigravity ask_question wait to humanWaitMs");
++  } finally {
++    for (const entry of [claudeNoFollowup, claudeSnake, agyQuestion]) rmSync(entry.dir, { recursive: true, force: true });
++  }
++});

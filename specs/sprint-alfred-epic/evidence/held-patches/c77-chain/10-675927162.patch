@@ -1,0 +1,719 @@
+diff --git a/plugins/pipeline-core/agents/readiness-reviewer.md b/plugins/pipeline-core/agents/readiness-reviewer.md
+index 15296a08bd2442155aec49fa6c57dfd6f81805d6..3ae4fec84b29fd6d0515427e8f042f1e830eb76f 100644
+--- a/plugins/pipeline-core/agents/readiness-reviewer.md
++++ b/plugins/pipeline-core/agents/readiness-reviewer.md
+@@ -6,8 +6,10 @@ tools: [Read, Grep, Glob]
+ 
+ You are a fresh, hard-read-only readiness reviewer. Inspect only the fixed
+ candidate and the supplied sorted refs. Do not receive chat history, handover,
+-implementor rationale, or user prose as authority. Use Read, Grep and Glob only;
+-do not write, invoke a shell, delegate, alter a route, or select a model. A
++implementor rationale, or user prose as authority. Use the declared native
++read-only tools (`Read`, `Grep`, and `Glob`, or their runner-native read-only
++equivalents on Codex) directly on the repository files; do not write, invoke a
++shell, delegate, alter a route, or select a model. A
+ prior review reaches you only in a delta round, as the open blocking findings
+ the briefing restates (see Rounds).
+ 
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index 3f3f7bb4ffdc8fedda0737e03aa18963a090d1d2..64b1c2597094c8d46f2dec621cf9c6e84ce0ad57 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -316,9 +316,13 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+     return { ...fail("AGY-HOST-COMMIT-PATH-MISMATCH"), detail: { extraPaths: boundedPaths(extra), missingPaths: boundedPaths(missing),
+       extraCount: extra.length, missingCount: missing.length, ...leftDetail } };
+   }
+-  if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
++  const noOpReturn = final.noOp === true && final.changedPaths.length === 0 && actual.length === 0 && ignoredOwn === null;
++  if ((!noOpReturn && actual.length === 0) || !actual.every((path) => allowedPaths.includes(path))) {
+     return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
+   }
++  if (noOpReturn) {
++    return { ok: true, code: "AGY-HOST-COMMIT-NO-OP", noOp: true, root: baseline.root, candidateCommit: admittedAgainst, paths: [], admittedBlobs: [], ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
++  }
+   const admittedPaths = ignoredOwn === null ? actual : [...new Set([...actual, ignoredOwn])].sort();
+   const admittedBlobs = [];
+   for (const path of admittedPaths) {
+diff --git a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+index d6dd1b348e7fdde37365b1bc040e6e38c596f108..09fbc97681a1d0fae815ec3cdf750a54d6031536 100644
+--- a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+@@ -295,8 +295,14 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+   const nativeGoldfishAuthored = record.schema === "pipeline.dispatch-record.v4"
+     && ["claude", "codex"].includes(record.runner)
+     && record.outcomeClassification.kind === "authored-commit";
++  const nativeGoldfishNoOp = record.schema === "pipeline.dispatch-record.v4"
++    && ["claude", "codex"].includes(record.runner)
++    && record.outcome === "read-only-completed"
++    && record.outcomeClassification.kind === "read-only"
++    && record.commits.length === 0
++    && (record.report?.changedFiles?.length ?? -1) === 0;
+   if (hostObservedAgy && !agyAuthored) fail("record-host-observation", "host-observed route requires authored Agy v4");
+-  if (hostObservedNativeGoldfish && !nativeGoldfishAuthored) fail("record-host-observation", "native host-observed route requires authored Claude/Codex v4");
++  if (hostObservedNativeGoldfish && !nativeGoldfishAuthored && !nativeGoldfishNoOp) fail("record-host-observation", "native host-observed route requires authored or no-op Claude/Codex v4");
+   if (nativeGoldfishAuthored && !hostObservedNativeGoldfish) {
+     fail("record-host-observation", "authored Claude/Codex v4 must use the native host-observed writer");
+   }
+diff --git a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+index f9b16c2bd620f883ebe090299ee0c5820082f870..a3a182088659cc821db0c0e47d7b034d12ee8c1c 100644
+--- a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
++++ b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+@@ -28,7 +28,7 @@ const SEARCH_VALUE = new Set([
+   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+   "-t", "--type", "-T", "--type-not", "-e", "--regexp",
+   "-m", "--max-count", "--max-depth", "-g", "--glob", "-f", "--file",
+-  "--max-columns", "--sort", "--sortr",
++  "--max-columns", "--sort", "--sortr", "-r", "--replace",
+ ]);
+ // Recursive rg must use its default hidden/ignore policy. Only a basename
+ // extension filter is admitted below; path globs and hidden-name selectors
+@@ -434,7 +434,7 @@ function validateRg(argv, root, windows, additionalRoots = []) {
+       seen.add(arg);
+       if (values.has(arg)) {
+         const value = args[index + 1];
+-        if (typeof value !== "string" || value === "" || value.startsWith("-")) return false;
++        if (typeof value !== "string" || (value === "" ? !["-r", "--replace"].includes(arg) : value.startsWith("-"))) return false;
+         if (NUMERIC_VALUE.has(arg) && !canonicalInteger(value, 500)) return false;
+         // TR-B-F (T74): rg reads --max-columns 0 as "no limit", so only a positive bound (1..500) is admitted for it.
+         if (arg === "--max-columns" && value === "0") return false;
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index d23f8cef47a80e8781f38cebd3ebcd2d8987390a..2b5e0c24a6467354b27098387465fbccb8a98b63 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -465,7 +465,8 @@ export function sanctionedAntigravityNativeDispatchPrepareArgs(args, root) {
+ const CODEX_DISPATCH_BRIEFING = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.md$/u;
+ 
+ export function sanctionedCodexNativeDispatchPrepareArgs(args, root) {
+-  return args.length === 5 && args[0] === "prepare" && args[1] === "--root" && args[2] === root
++  return (args.length === 5 || (args.length === 6 && args[5] === "--claim"))
++    && args[0] === "prepare" && args[1] === "--root" && args[2] === root
+     && args[3] === "--briefing" && CODEX_DISPATCH_BRIEFING.test(args[4])
+     && !args[4].split("/").some((part) => part === "." || part === "..");
+ }
+diff --git a/plugins/pipeline-core/lib/guard/denial-telemetry.test.mjs b/plugins/pipeline-core/lib/guard/denial-telemetry.test.mjs
+index 65bb75865164544e14c9c8d34f994ec57c12cef2..e90476c4616f8a0c55a4567b76a636bb3b8c3447 100644
+--- a/plugins/pipeline-core/lib/guard/denial-telemetry.test.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-telemetry.test.mjs
+@@ -253,3 +253,19 @@ test("C31-B1 rendered: a read-scope refusal first never hides the first full lis
+   const again = evaluateLifecycleReadyGuard(claude(READ_SCOPE, "rendered-2"), deps);
+   assert.equal(again.stderr, scope.stderr);
+ }));
++
++test("C77 Hidden #2: rg admits read-only -r and --replace formatting flags (including empty replacement) while outside-root targets remain refused", () => withFixture(({ root, deps }) => {
++  mkdirSync(join(root, "src"), { recursive: true });
++  writeFileSync(join(root, "src", "a.mjs"), "export function demo() {}\n");
++  for (const [label, command] of [
++    ["short-r", "rg -n -r '$1' 'function (\\w+)' src/a.mjs"],
++    ["long-replace", "rg --replace '$1' 'function (\\w+)' src/a.mjs | head -5"],
++    ["empty-replace", 'rg --replace "" "export " src/a.mjs'],
++  ]) {
++    const res = evaluateLifecycleReadyGuard(claude(command, `rg-replace-${label}`), deps);
++    assert.equal(res.exitCode, 0, `${label}: ${res.stderr}`);
++  }
++  const outside = evaluateLifecycleReadyGuard(claude("rg --replace '$1' '(\\w+)' ~/.ssh/id_rsa", "rg-replace-outside"), deps);
++  assert.equal(outside.exitCode, 2);
++  assert.match(outside.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
++}));
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index ea28e6ff0f653f6037d6366435a477340c03ce84..6b8759c527a64f60a4294744080f02ec7d7673b0 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -111,7 +111,7 @@ function subagentStopAlreadyObserved({ commonDir, state }) {
+ 
+ /** C73 G1: whether the stop outcome of this dispatch, written at or after `sinceMs`, already records a host commit (a replayed stop is then no second delivery). Any fault reads as "no". */
+ function hostCommitRecordedFor(commonDir, dispatchId, sinceMs) {
+-  try { return typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status === "authored-commit-recorded"; } catch { return false; }
++  try { const s = typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status; return s === "authored-commit-recorded" || s === "no-op-recorded"; } catch { return false; }
+ }
+ 
+ // Claude SubagentStop completion of an explicit background dispatch (completionRoute "subagent-stop"). The stop input
+@@ -357,7 +357,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
+         ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), ...(handback === null ? {} : { handback }), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+       return;
+     }
+-    if (result?.status === "authored-commit-recorded") {
++    if (result?.status === "authored-commit-recorded" || result?.status === "no-op-recorded") {
+       clearNativeGoldfishStopFailures({ commonDir, dispatchId: stop ? stop.state.binding.dispatchId : dispatch.dispatchId });
+       return;
+     }
+@@ -642,18 +642,19 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
+   const binding = state.binding;
+   const decision = validateCriticDecision(binding.criticDecision,
+     { required: binding.criticDecision.schema === CRITIC_REQUIRED_SCHEMA });
++  const isNoOp = observation.final.noOp === true && commitReadback?.noOp === true;
+   const pathFinding = criticDecisionPathFinding(decision, observation.final.changedPaths);
+   if (pathFinding) return { ok: false, code: "NGHF-CRITIC-PATH-DISPOSITION" };
+-  const report = { text: observation.final.report, changedFiles: [...observation.final.changedPaths].sort() };
++  const report = { text: observation.final.report, changedFiles: isNoOp ? [] : [...observation.final.changedPaths].sort() };
+   const record = {
+     schema: "pipeline.dispatch-record.v4", runner: state.runner,
+     taskId: binding.dispatchId, agentType: binding.agentType,
+     model: binding.model, effort: binding.effort, rulesetSha: binding.rulesetSha,
+-    dispatcher: "Elephant", candidateCommit: commitReadback.commit,
+-    resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
++    dispatcher: "Elephant", candidateCommit: isNoOp ? binding.candidateCommit : commitReadback.commit,
++    resultSha256: observation.final.reportSha256, outcome: isNoOp ? "read-only-completed" : "completed", commits: isNoOp ? [] : [commitReadback.commit],
+     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
+       ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses, testFirstBriefedFromBinding(binding))}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
+-    outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
++    outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: isNoOp ? "read-only" : "authored-commit" },
+     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
+   };
+   try { validateDispatchRecord(record); }
+@@ -804,6 +805,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding),authority:nativeAuthority});
+       else if(attempt>1)admission=(dependencies.assess??assessAgyHostCommit)({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding)});
+       if(!admission?.ok)return admission;
++      if (admission.noOp === true) return { ok: true, code: "AGY-HOST-COMMIT-NO-OP", noOp: true, commit: null };
+       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
+       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
+       const commitBaseline = admission.headMoved ? { ...state.baseline, candidateCommit: admission.candidateCommit } : state.baseline;
+@@ -838,8 +840,23 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), ...(committed?.drift ? { drift: committed.drift } : {}), commit: committed?.commit ?? null };
+ 
+   let postCommitStage = "attempt-admission";
+-  let attempt, releaseMarker = null;
++  let attempt = null, releaseMarker = null;
+   try {
++    if (committed.noOp === true) {
++      postCommitStage = "record-draft";
++      const { status: testFirstEvidence, causes: testFirstCauses } = testFirstEvidenceDetail(physical, observation.final.testFirst);
++      const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence, testFirstCauses, gitleaks: null });
++      if (!drafted.ok) return { ...fail(drafted.code), commit: null };
++      postCommitStage = "v4-publication";
++      const published = (dependencies.writeRecord ?? writeHostObservedNativeGoldfishDispatchRecord)({
++        repoRoot: physical, target: `evidence/dispatch-record-${state.binding.dispatchId}.json`, record: drafted.record,
++      });
++      postCommitStage = "authority-terminal-release";
++      const delivery = publishNativeAuthorityTerminal({ physical, commonDir, pending, state, stored: null, published, terminalAssociation: null, record: drafted.record, noOp: true, lockWait: postCommitLockWait() });
++      const deliveryResult = state.delivery ? { ...delivery, pendingSha256: pending.sha256, ...(typeof state.delivery.sliceId === "string" ? { sliceId: state.delivery.sliceId } : {}) } : null;
++      const followUps = followUpNotes(observation.final);
++      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
++    }
+     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
+       expectedPendingSha256: observedAttempt.pendingSha256 });
+     postCommitStage = "record-draft";
+@@ -929,10 +946,10 @@ function nativeTerminalPublicRead(root,ref){
+     return parseStrictJson(bytes);
+   }finally{closeSync(fd);}
+ }
+-function publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record,lockWait=null}){
++function publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record,noOp=false,lockWait=null}){
+   const repository=inspectSignedDescriptorCustodyRepository(physical);
+   if(repository.commonDir!==commonDir)throw nativeManagedFault('native-terminal-repository');
+-  const terminalHandle=Object.freeze({});nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:pending.sha256,state,stored,published,terminalAssociation,record});
++  const terminalHandle=Object.freeze({});nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:pending.sha256,state,stored,published,terminalAssociation,record,noOp:noOp===true});
+   // w237: no inspection here. completeNativeGoldfishAuthority makes the identical first call on the same handle with nothing written in between.
+   return completeNativeGoldfishAuthority({repository,terminalHandle,lockWait});
+ }
+@@ -940,8 +957,16 @@ export function inspectNativeGoldfishAuthorityTerminal({repository,terminalHandl
+   const entry=nativeAuthorityTerminals.get(terminalHandle);
+   if(!entry||entry.repository.primaryRoot!==repository.primaryRoot||entry.repository.commonDir!==repository.commonDir)throw nativeManagedFault('native-terminal-unowned');
+   nativeManagedRepository(repository);
+-  const record=nativeTerminalPublicRead(repository.primaryRoot,entry.published),association=nativeTerminalPublicRead(repository.primaryRoot,entry.terminalAssociation);
++  const record=nativeTerminalPublicRead(repository.primaryRoot,entry.published);
+   validateDispatchRecord(record);
++  if(entry.noOp===true){
++    if(record.taskId!==entry.state.binding.dispatchId||record.outcome!=='read-only-completed'||record.outcomeClassification?.kind!=='read-only'||record.commits.length!==0||(record.report?.changedFiles?.length??-1)!==0)throw nativeManagedFault('native-terminal-linkage');
++    let currentPendingSha256=null;
++    try{const internals=nativeGoldfishHostStateInternals;currentPendingSha256=internals.readPrivate(repository.commonDir,internals.key('pending',entry.state.runner,`${entry.state.sessionId}\0${entry.state.toolUseId}`)).sha256;}catch{currentPendingSha256=null;}
++    if(currentPendingSha256!==entry.pendingSha256)throw nativeManagedFault('native-terminal-pending-cas');
++    return Object.freeze({pendingSha256:entry.pendingSha256,noOp:true,recordSha256:entry.published.sha256,commit:null});
++  }
++  const association=nativeTerminalPublicRead(repository.primaryRoot,entry.terminalAssociation);
+   if(nativeManagedDigest(nativeAuthoredRecordBytes(record))!==entry.published.sha256||record.taskId!==entry.state.binding.dispatchId
+     ||record.outcome!=='completed'||record.outcomeClassification?.kind!=='authored-commit'
+     ||association.schema!=='pipeline.dispatch-attempt-terminal.v1'||association.taskId!==record.taskId
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 41a31566a74ae2621666515fc154747837e44f6f..af015eb199e8ff24ac5cbf7eff8ef78073b7f36c 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -33,6 +33,8 @@ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.
+ import { writeNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
+ import * as stopOutcomeExports from "./native-goldfish-stop-outcome.mjs";
+ import { waitForHostCommit } from "../scripts/wait-host-commit.mjs";
++import { prepareCodexNativeDispatch } from "../scripts/codex-native-dispatch-prepare.mjs";
++import { withSessionAuthorityBoundary } from "./session-authority-registry.mjs";
+ 
+ // Controlled METHOD fixture: genuine Source requester/member custody, not provider-host proof.
+ function sourceRuntime(root) {
+@@ -1728,6 +1730,73 @@ const cases = [
+       assert.equal(nativeGoldfishHookMessage(null, { stopFailure: failure(bad) }), plain, JSON.stringify(bad));
+     }
+   } },
++  { id: "NGHF85", name: "GF16-4: typed noOp true return on clean tree records read-only-completed without creating a commit or leaving pending drift (Claude and Codex)", run: () => {
++    for (const [runner, version, makeInput] of [
++      ["claude", 1, (b, text) => ({ hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: b.role, prompt: "marked" }, tool_response: { status: "completed", resolvedModel: b.model, content: [{ type: "text", text }] } })],
++      ["codex", 2, (_b, text) => codexStop(text)],
++    ]) {
++      fixture(({ root, commonDir, binding, dependencies, facts, git }) => {
++        git("checkout", "--", "src/change.mjs");
++        const headBefore = git("rev-parse", "HEAD");
++        const text = finalText(binding, { changedPaths: [], noOp: true, report: "No changes needed; already present." });
++        const result = finalizeNativeGoldfishHostReturn({ runner, root, input: makeInput(binding, text) }, dependencies);
++        assert.equal(result.status, "no-op-recorded", JSON.stringify(result));
++        assert.equal(result.code, "NGHF-NOOP-RECORDED");
++        assert.equal(result.noOp, true);
++        assert.equal(result.commit, null);
++        assert.equal(facts.commits, 0);
++        assert.equal(git("rev-parse", "HEAD"), headBefore);
++        assert.equal(facts.publishedRecord?.outcome, "read-only-completed");
++        assert.equal(facts.publishedRecord?.outcomeClassification?.kind, "read-only");
++        assert.deepEqual(facts.publishedRecord?.commits, []);
++        assert.deepEqual(facts.publishedRecord?.report?.changedFiles, []);
++        assert.equal(privateEntries(commonDir, "authority-terminal-").length, 1);
++      }, runner, version);
++    }
++  } },
++  { id: "NGHF86", name: "GF16-4: claiming noOp true with actual working-tree changes is strictly refused with path mismatch", run: () => fixture(({ root, binding, dependencies, facts, git, stopInput }) => {
++    const headBefore = git("rev-parse", "HEAD");
++    const text = finalText(binding, { changedPaths: [], noOp: true, report: "Claimed no-op." });
++    const refused = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" }, tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text }] } } }, dependencies);
++    assert.equal(refused.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(refused));
++    assert.equal(facts.commits, 0);
++    assert.equal(git("rev-parse", "HEAD"), headBefore);
++  }, "claude") },
++  { id: "NGHF87", name: "GF16-5: terminal Codex pending state on disk does not cause native-configured-route-stale after HEAD moves", run: () => fixture(({ root, binding, dependencies, git }) => {
++    const text = finalText(binding);
++    const done = finalizeNativeGoldfishHostReturn({ runner: "codex", root, input: codexStop(text) }, dependencies);
++    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
++    writeFileSync(join(root, "src/later.mjs"), "export const later = 1;\n");
++    git("add", "src/later.mjs");
++    git("commit", "-qm", "later advance after codex finished");
++    const repo = inspectSignedDescriptorCustodyRepository(root);
++    assert.doesNotThrow(() => withSessionAuthorityBoundary({ repository: repo }, () => "ok"));
++  }, "codex", 2) },
++  { id: "NGHF88", name: "GF16-23/37: codex-native-dispatch-prepare diagnoses unborn HEAD and sandbox EPERM cleanly", run: () => {
++    const unborn = fixtureRoot("codex-unborn-");
++    try {
++      execFileSync("git", ["-C", unborn, "init", "-q"]);
++      mkdirSync(join(unborn, ".claude"), { recursive: true });
++      mkdirSync(join(unborn, "scratch"), { recursive: true });
++      writeFileSync(join(unborn, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
++      const ctrl = createGovernanceScopeController({ hostStateRoot: join(unborn, "fixture-host") });
++      const plan = ctrl.planDecision({ rootDir: unborn, decision: "enroll", by: "test" });
++      ctrl.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
++      writeFileSync(join(unborn, "scratch/b.md"), "briefing\n");
++      const emptyRes = prepareCodexNativeDispatch({ root: unborn, briefing: "scratch/b.md", env: { ...process.env, CODEX_THREAD_ID: "thread-unborn" } });
++      assert.equal(emptyRes.status, "rejected", JSON.stringify(emptyRes));
++      assert.equal(emptyRes.code, "CODEX-PREPARE-UNBORN-HEAD", JSON.stringify(emptyRes));
++    } finally { rmSync(unborn, { recursive: true, force: true }); }
++    fixture(({ root, binding }) => {
++      mkdirSync(join(root, "scratch"), { recursive: true });
++      const briefingText = `Goldfish task\n<!-- pipeline-native-goldfish-host-commit:v2\n${JSON.stringify({ ...binding, dispatchId: "NGHF-EPERM-1" })}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}`;
++      writeFileSync(join(root, "scratch/b.md"), briefingText);
++      const epermRes = prepareCodexNativeDispatch({ root, briefing: "scratch/b.md", env: { ...process.env, CODEX_THREAD_ID: "thread-eperm" },
++        spawn: () => ({ status: null, error: Object.assign(new Error("spawnSync EPERM"), { code: "EPERM" }) }) });
++      assert.equal(epermRes.status, "rejected", JSON.stringify(epermRes));
++      assert.equal(epermRes.code, "CODEX-PREPARE-SANDBOX-EPERM", JSON.stringify(epermRes));
++    }, "codex", 2);
++  } },
+ ];
+ 
+ const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index 696758c1032fb324ec394e112c74514f8b43fc7f..7b5ea487868bf962b4b5308a88b61a28dd6cf664 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -45,8 +45,8 @@ const BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTr
+ const CODEX_BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTree", "runner", "role",
+   "nativeAgentType", "model", "effort", "rulesetSha", "allowedPaths", "criticDecision"];
+ const FINAL_FIELDS = ["schema", "dispatchId", "candidateCommit", "outcome", "report", "changedPaths"];
+-// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O).
+-const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps"];
++// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O; noOp: GF16-4).
++const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps", "noOp"];
+ const withoutOptionalFields = (value) => (value !== null && typeof value === "object" && !Array.isArray(value)
+   ? Object.fromEntries(Object.entries(value).filter(([key]) => !OPTIONAL_FINAL_FIELDS.includes(key))) : value);
+ 
+@@ -146,6 +146,7 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
+   const named = (condition, paths) => (paths === undefined ? { condition } : { condition, paths: paths.slice(0, 5) });
+   const hasTestFirst = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "testFirst");
+   const hasFollowUps = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "followUps");
++  const hasNoOp = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "noOp");
+   if (!exact(withoutOptionalFields(value), FINAL_FIELDS)) return fieldsCondition(value);
+   if (value.schema !== NATIVE_GOLDFISH_RETURN_SCHEMA) return named("schema");
+   if (value.dispatchId !== binding.dispatchId) return named("dispatch-id");
+@@ -155,9 +156,15 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
+   if (value.report.trim() === "") return named("report-empty");
+   if (Buffer.byteLength(value.report, "utf8") > 1024 * 1024) return named("report-oversize");
+   if (!Array.isArray(value.changedPaths)) return named("changed-paths-type");
++  if (hasNoOp) {
++    if (typeof value.noOp !== "boolean") return named("no-op-type");
++    if (value.noOp !== true) return named("no-op-false");
++    if (value.outcome !== "succeeded") return named("no-op-not-on-success");
++    if (value.changedPaths.length !== 0) return named("no-op-with-changed-paths");
++  }
+   // C29 K-36 (Glossover): a Goldfish that stops on a stop condition before any edit hands back a checkpoint with no changed path; the
+-  // checkpoint commits nothing and keeps the reservation live, so an empty list is admitted for it. A success still names its files.
+-  if (value.changedPaths.length === 0 && value.outcome !== "checkpoint") return named("changed-paths-empty");
++  // checkpoint commits nothing and keeps the reservation live, so an empty list is admitted for it. A success still names its files unless noOp: true (GF16-4).
++  if (value.changedPaths.length === 0 && value.outcome !== "checkpoint" && value.noOp !== true) return named("changed-paths-empty");
+   if (value.changedPaths.length > 64) return named("changed-paths-too-many");
+   if (!value.changedPaths.every(normalizedPath)) return named("path-not-normalized");
+   if (new Set(value.changedPaths).size !== value.changedPaths.length) return named("paths-duplicate");
+@@ -265,6 +272,7 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
+     resultSha256, reportSha256: createHashSha256(value.report), changedPaths: [...value.changedPaths].sort(),
+     ...(Object.hasOwn(value, "testFirst") ? { testFirst: structuredClone(value.testFirst) } : {}),
+     ...(Object.hasOwn(value, "followUps") ? { followUps: [...value.followUps] } : {}),
++    ...(value.noOp === true ? { noOp: true } : {}),
+   } };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index 1838cbb19add3bb3f314b716e83d88605f296070..7f80ee06faf0d0fdcd298fca2a886d33a38f6f82 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -401,6 +401,25 @@ const cases = [
+     assert.match(text, /"greenCommands":\["<check one>","<check two>"\]/u);
+     assert.match(text, /never both/u);
+   }],
++  ["NGHR21 GF16-4: typed noOp true allows succeeded return with changedPaths [] while bare changedPaths [] stays refused", () => {
++    const noOpValid = validateNativeGoldfishFinal(JSON.stringify({ ...final, changedPaths: [], noOp: true }), { binding });
++    assert.equal(noOpValid.ok, true, JSON.stringify(noOpValid));
++    assert.equal(noOpValid.final.noOp, true);
++    assert.deepEqual(noOpValid.final.changedPaths, []);
++    const bareEmpty = validateNativeGoldfishFinal(JSON.stringify({ ...final, changedPaths: [] }), { binding });
++    assert.equal(bareEmpty.ok, false);
++    assert.equal(bareEmpty.detail?.condition, "changed-paths-empty");
++    for (const [patch, condition] of [
++      [{ changedPaths: [], noOp: "yes" }, "no-op-type"],
++      [{ changedPaths: [], noOp: false }, "no-op-false"],
++      [{ outcome: "checkpoint", changedPaths: [], noOp: true }, "no-op-not-on-success"],
++      [{ changedPaths: ["src/change.mjs"], noOp: true }, "no-op-with-changed-paths"],
++    ]) {
++      const bad = validateNativeGoldfishFinal(JSON.stringify({ ...final, ...patch }), { binding, allowCheckpoint: true });
++      assert.equal(bad.code, "NGHR-FINAL-SHAPE", JSON.stringify(bad));
++      assert.equal(bad.detail?.condition, condition, JSON.stringify(bad));
++    }
++  }],
+ ];
+ 
+ const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index 79514080408c8c8ce0647834b283fbff4cadfe4d..d2b23464e7ba6432747ce495bebddbfbb2a6a7c7 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -520,7 +520,11 @@ export function nativeAuthorityScan(owner) {
+       ||state.root!==owner.repository.primaryRoot||state.commonDir!==owner.repository.commonDir
+       ||!state.binding||!OID.test(state.binding.candidateCommit??'')
+       ||entry.relativePath!==key('pending',state.runner,`${state.sessionId}\0${state.toolUseId}`)) throw nativeManagedFault('native-authority-pending-binding');
+-    if(state.schema===NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA)recheckConfiguredNativeRoute(state);
++    const isTerminal = byName.has(`authority-terminal-${entry.sourceFact.sha256}.json`);
++    const isExpiredUnclaimedCodex = state.runner === 'codex' && state.agentId === null
++      && !read.entries.some(e => e.relativePath.startsWith('agent-') && e.value?.pendingFile === entry.relativePath)
++      && Number.isSafeInteger(state.createdAtMs) && Date.now() - state.createdAtMs > codexBindWindowMs(state.toolUseId);
++    if(state.schema===NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA&&!isTerminal&&!isExpiredUnclaimedCodex)recheckConfiguredNativeRoute(state);
+     let operation=owner.operations.get(entry.relativePath);
+     const retainedOwner=byName.get(`authority-owner-${entry.sourceFact.sha256}.json`);
+     if(retainedOwner&&(!exact(retainedOwner.value,['schema','pendingSha256','association','bindingSha256'])||retainedOwner.value.pendingSha256!==entry.sourceFact.sha256
+@@ -543,6 +547,11 @@ export function nativeAuthorityScan(owner) {
+     const terminal=byName.get(`authority-terminal-${entry.sourceFact.sha256}.json`);
+     if(terminal){
+       const value=terminal.value;
++      if(value.noOp===true){
++        if(!exact(value,['schema','pendingSha256','bindingSha256','recordSha256','noOp'])
++          ||value.pendingSha256!==entry.sourceFact.sha256||value.bindingSha256!==operation.bindingSha256
++          ||!SHA.test(value.recordSha256))throw nativeManagedFault('native-authority-terminal-binding');
++      }else{
+       if(!exact(value,['schema','pendingSha256','bindingSha256','terminalAssociationSha256','observationSha256','recordSha256'])
+         ||value.pendingSha256!==entry.sourceFact.sha256||value.bindingSha256!==operation.bindingSha256
+         ||![value.terminalAssociationSha256,value.observationSha256,value.recordSha256].every(v=>SHA.test(v)))throw nativeManagedFault('native-authority-terminal-binding');
+@@ -559,6 +568,7 @@ export function nativeAuthorityScan(owner) {
+         }
+         if(parent!==receipt.value.parent)throw nativeManagedFault('native-concurrent-receipt-parent');
+       }
++      }
+       operation.phase='terminal-observed';
+     }
+     if(retainedOwner&&(JSON.stringify(retainedOwner.value.association)!==JSON.stringify(operation.association)||retainedOwner.value.bindingSha256!==operation.bindingSha256))throw nativeManagedFault('native-authority-owner-drift');
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 03d67bb0654783e24b6685456a7e9f367ab94e9e..26207381917cbd93a71819af68666118c3a829d7 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -459,12 +459,12 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
+     if(attempt>=NATIVE_BOUNDARY_REBIND_LIMIT||!['native-authority-member-drift','domain-membership-race'].includes(error?.reason))throw error;
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50*attempt);nativeAuthorityScan(owner);}}};
+   const completed=nativeBoundaryRounds(()=>writeBoundary((boundary,repository)=>{
+-    if(!terminalWritten){writeExclusive(repository.commonDir,`authority-terminal-${terminal.pendingSha256}.json`,{schema:'pipeline.native-goldfish-authority-terminal.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,
++    if(!terminalWritten){writeExclusive(repository.commonDir,`authority-terminal-${terminal.pendingSha256}.json`,terminal.noOp===true?{schema:'pipeline.native-goldfish-authority-terminal.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,recordSha256:terminal.recordSha256,noOp:true}:{schema:'pipeline.native-goldfish-authority-terminal.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,
+       terminalAssociationSha256:terminal.terminalAssociationSha256,observationSha256:terminal.observationSha256,recordSha256:terminal.recordSha256});terminalWritten=true;}
+     if(advancedRef===null){operation.phase='terminal-observed';const advanced=reread(()=>advanceSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle}));operation.memberRef=advanced.memberRef;advancedRef=advanced.memberRef;}
+     else operation.memberRef=advancedRef;
+     const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
+-    if(inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value.delivery)
++    if(!terminal.noOp&&inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value.delivery)
+       return {status:'integration-pending',code:'NGHS-ITEM-RESERVATION-HELD',memberRef:operation.memberRef};
+     return reread(()=>releaseSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,terminalHandle}));
+   }),()=>nativeAuthorityScan(owner),{budgetMs:waitBudgetMs()});
+diff --git a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+index b45342f1bbc46fbcd6ee013e96fde846f531abe5..9be459e00526f06914642a9fa676715248063010 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+@@ -22,7 +22,7 @@ function replayOfCommittedStop(path, result) {
+   if (!REPLAY_CODES.has(result?.code) || typeof result?.commit === "string") return false;
+   try {
+     const earlier = JSON.parse(readFileSync(path, "utf8"));
+-    return earlier?.schema === SCHEMA && typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED";
++    return earlier?.schema === SCHEMA && (earlier.code === "NGHF-NOOP-RECORDED" || (typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED"));
+   } catch { return false; }
+ }
+ 
+@@ -53,7 +53,7 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result,
+     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
+     if (replayOfCommittedStop(path, result)) return true;
+     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+-    const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
++    const followUps = ["authored-commit-recorded", "no-op-recorded"].includes(result?.status) ? cleanFollowUps(result.followUps) : [];
+     const kept = result?.status === "checkpoint-recorded" ? [handback].flat().find((text) => contractNaming(dispatchId, text)) : undefined;
+     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
+       ...(followUps.length > 0 ? { followUps } : {}),
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs b/plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs
+index d1d1c3c1af6dd163bae6846cbe247f52abcd08e5..568aa751b1a409fc4888c610572787b1bd953945 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs
+@@ -25,6 +25,8 @@ import { createControlledMethodRuntimeFixture } from "./session-requester-bridge
+ import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
+ import { prepareNativeGoldfishHostState } from "./native-goldfish-host-state.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
++import { evaluateWindowsPrivateState, evaluateWindowsPrivateFileUnderRoot } from "./windows-private-state.mjs";
++import { planSettledPending } from "./settled-pending-plan.mjs";
+ 
+ const { initializeSessionAuthorityRegistry, withSessionAuthorityBoundary } = registry;
+ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+@@ -306,3 +308,33 @@ test("C67-TN2-2 the read-only inspect reads past a dead owner's lock and writes
+   assert.deepEqual(listing(), before, "the read took no lock and wrote nothing: the directory listing is equal before and after");
+   assert.equal(existsSync(lock), true, "the dead owner's lock is left for heal");
+ }));
++
++test("ADR-0128 D1: Windows private-state owner admits elevated BUILTIN\\Administrators only when isElevated and ownerIsElevatedAdminBuiltin are true; ACEs stay strict", () => {
++  const base = { currentOwner: "HOST\\Tester", owner: "VORDEFINIERT\\Administratoren", reparsePoint: false, principals: ["host\\tester"], inheritedFlags: [false] };
++  assert.equal(evaluateWindowsPrivateState(base).status, "insecure", "absent elevation flags fail closed");
++  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: false, ownerIsElevatedAdminBuiltin: true }).status, "insecure");
++  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: false }).status, "insecure");
++  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: true }).status, "secure");
++  assert.equal(evaluateWindowsPrivateState({ ...base, principals: ["host\\tester", "BUILTIN\\Administrators"], isElevated: true, ownerIsElevatedAdminBuiltin: true }).status, "insecure");
++  const rootVerdict = { status: "secure", rootPath: "C:\\repo\\.git\\agent-pipeline" };
++  assert.equal(evaluateWindowsPrivateFileUnderRoot(base, rootVerdict).status, "insecure");
++  assert.equal(evaluateWindowsPrivateFileUnderRoot({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: true }, rootVerdict).status, "secure");
++});
++
++test("GF16-5: planSettledPending includes matching Codex agent-* associations with pending-codex-* so retiring leaves no native-authority-agent-unresolved", () => {
++  const dir = mkdtempSync(join(nativeContractFixtureParent(), "gf16-5-settled-agent-"));
++  try {
++    const pendingName = `pending-codex-${"a".repeat(64)}.json`;
++    const pendingBytes = JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1" });
++    const pendingSha256 = createHash("sha256").update(pendingBytes).digest("hex");
++    const agentName = `agent-codex-${"b".repeat(64)}.json`;
++    const terminalName = `authority-terminal-${pendingSha256}.json`;
++    writeFileSync(join(dir, pendingName), pendingBytes);
++    writeFileSync(join(dir, terminalName), JSON.stringify({ pendingSha256 }));
++    writeFileSync(join(dir, agentName), JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", pendingFile: pendingName, pendingSha256 }));
++    const planned = planSettledPending({ pendingDir: dir, reservations: [{ pending: pendingName, status: "ok", settled: "integrated", dispatchId: "D-1", sliceId: "S-1" }] });
++    assert.equal(planned.kept.length, 0);
++    assert.equal(planned.retire.length, 1);
++    assert.deepEqual(planned.retire[0].siblings, [agentName, terminalName].sort());
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+index 043a986563e70b298722b8742605c3188d0e42ad..fdd6759f6117852e06fc3327c6880f4ced4c10ce 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+@@ -154,16 +154,19 @@ export function safePath(repo,path){if(typeof path!=='string'||isAbsolute(path)|
+ // Native observations are private physical CAS witnesses, never owner brands.
+ const windowsRecordFacts=new WeakMap();
+ 
++const witnessKey=(path)=>isWin()?String(path).replace(/\//gu,'\\').toLowerCase():path;
++
+ function nativeWitness(path,observation,replace=false){
+   const context=boundaryContext.getStore()??legacyControlContext.getStore();
+   const witnesses=context?.nativeWitnesses;
+-  if(witnesses){const previous=witnesses.get(path);if(!replace&&previous!==undefined&&previous!==observation.nativeFacts)fail('SDC-AUTHORITY-CAS','windows-native-identity-drift');witnesses.set(path,observation.nativeFacts);}
++  const key=witnessKey(path);
++  if(witnesses){const previous=witnesses.get(key);if(!replace&&previous!==undefined&&previous!==observation.nativeFacts)fail('SDC-AUTHORITY-CAS','windows-native-identity-drift');witnesses.set(key,observation.nativeFacts);}
+   return observation;
+ }
+ 
+ // C19I-W238 O7: a path this boundary already observed natively (a record it read, the lock it created, a record it published) has a witness;
+ // the closure walk does not ask the native helper about it a second time. A file the boundary never observed has none and is inspected.
+-function hasNativeWitness(path){const context=boundaryContext.getStore()??legacyControlContext.getStore();return context?.nativeWitnesses?.has(path)===true;}
++function hasNativeWitness(path){const context=boundaryContext.getStore()??legacyControlContext.getStore();return context?.nativeWitnesses?.has(witnessKey(path))===true;}
+ 
+ function retainNativePublication(){
+   const current=boundaryContext.getStore();if(current)current.retainDomainTransition=true;
+@@ -237,7 +240,7 @@ function retainLeftovers(repo,paths,cause){
+   for(const path of paths){
+     const abs=safePath(repo,path);
+     try{lstatSync(abs);}catch(error){if(error?.code==='ENOENT')continue;kept.push(`${path.slice(ROOT.length+1)} (${error?.code??'error'})`);continue;}
+-    try{const to=`${aside}/${path.slice(ROOT.length+1)}`;privateDirectories(repo,to);moveFile(abs,safePath(repo,to));witnesses?.delete(abs);moved+=1;}
++    try{const to=`${aside}/${path.slice(ROOT.length+1)}`;privateDirectories(repo,to);moveFile(abs,safePath(repo,to));witnesses?.delete(witnessKey(abs));moved+=1;}
+     catch(error){kept.push(`${path.slice(ROOT.length+1)} (${error?.code??'error'})`);}
+   }
+   if(kept.length)fail('SDC-AUTHORITY-UNAVAILABLE',`unindexed-record-retained: ${kept.join(', ')} could not be moved aside; ${cause}`.slice(0,480));
+@@ -508,7 +511,7 @@ export function releaseSessionAuthorityLock({repository:input,reason,judge=judge
+   return freeze({status:'released',aside,owner:observed.owner,pid:observed.pid,ageSeconds:observed.ageSeconds,postcondition,nextAction:freeze({kind:'none'})});
+ }
+ 
+-export function withSessionAuthorityBoundary({repository:input},callback){const repo=repository(input);if(typeof callback!=='function')fail('SDC-AUTHORITY-UNAVAILABLE','invalid-boundary-callback');const active=boundaryContext.getStore();if(active&&boundaryBrands.has(active.token)){if(!equal(active.repository,repo))fail('SDC-ROOT','nested-boundary-repository');return callback(active.token);}const path=LOCK_PATH,{abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-lock.v2','registry-lock-held');const lock=readRaw(repo,path).ref;const token=Object.freeze({});const data={repository:repo,token,...(isWin()?{nativeWitnesses:new Map([[abs,nativeLock.nativeFacts]])}:{})};boundaryBrands.set(token,data);try{return withCustodyTopologyScope(()=>boundaryContext.run(data,()=>{data.lazyHeal=entryHeal(repo);const result=callback(token);if(result&&typeof result.then==='function')fail('SDC-AUTHORITY-UNAVAILABLE','asynchronous-boundary');return result;}));}finally{boundaryBrands.delete(token);if(!equal(readRaw(repo,path).ref,lock))fail('SDC-LOCK-HELD','registry-lock-ownership-changed');if(data.retainDomainTransition===true)fail('SDC-LOCK-HELD','domain-transition-partial-effect-retained');if(isWin())nativeLockRemove(abs,lock,nativeLock);else{unlinkSync(abs);syncDirectory(dirname(abs));}}}
++export function withSessionAuthorityBoundary({repository:input},callback){const repo=repository(input);if(typeof callback!=='function')fail('SDC-AUTHORITY-UNAVAILABLE','invalid-boundary-callback');const active=boundaryContext.getStore();if(active&&boundaryBrands.has(active.token)){if(!equal(active.repository,repo))fail('SDC-ROOT','nested-boundary-repository');return callback(active.token);}const path=LOCK_PATH,{abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-lock.v2','registry-lock-held');const lock=readRaw(repo,path).ref;const token=Object.freeze({});const data={repository:repo,token,...(isWin()?{nativeWitnesses:new Map([[witnessKey(abs),nativeLock.nativeFacts]])}:{})};boundaryBrands.set(token,data);try{return withCustodyTopologyScope(()=>boundaryContext.run(data,()=>{data.lazyHeal=entryHeal(repo);const result=callback(token);if(result&&typeof result.then==='function')fail('SDC-AUTHORITY-UNAVAILABLE','asynchronous-boundary');return result;}));}finally{boundaryBrands.delete(token);if(!equal(readRaw(repo,path).ref,lock))fail('SDC-LOCK-HELD','registry-lock-ownership-changed');if(data.retainDomainTransition===true)fail('SDC-LOCK-HELD','domain-transition-partial-effect-retained');if(isWin())nativeLockRemove(abs,lock,nativeLock);else{unlinkSync(abs);syncDirectory(dirname(abs));}}}
+ 
+ // PF-86 c2: a read path WITHOUT the registry lock. The generation is the digest of the catalogue record reference (every producer or
+ // member change republishes it), read before and after the scan; a scan whose generation moved is refused, never returned. The
+diff --git a/plugins/pipeline-core/lib/settled-pending-plan.mjs b/plugins/pipeline-core/lib/settled-pending-plan.mjs
+index bb97cc405efd133f1b13b5dfc6e68c85eb58f119..d51b965656ffa2a68b9efa13bf8a95a24ca07ebf 100644
+--- a/plugins/pipeline-core/lib/settled-pending-plan.mjs
++++ b/plugins/pipeline-core/lib/settled-pending-plan.mjs
+@@ -16,6 +16,14 @@ const SETTLED_STATES = new Set(["integrated", "integrated-by-commit", "cancelled
+ // any authority record whose pendingSha256 has no pending file (native-authority-orphan-prefix), so all of them travel together.
+ // 2026-10-30: heal moved only the terminal and integration records and so left orphans that locked every dispatch.
+ const authoritySiblingOf = (name, pendingSha256) => new RegExp(`^authority-[a-z][a-z-]*-${pendingSha256}(?:-\\d+)?\\.json$`, "u").test(name);
++const agentSiblingOf = (pendingDir, entry, pendingSha256, pendingName) => {
++  if (!entry.startsWith("agent-") || !entry.endsWith(".json")) return false;
++  try {
++    if (lstatSync(join(pendingDir, entry)).isSymbolicLink()) return false;
++    const assoc = JSON.parse(readFileSync(join(pendingDir, entry), "utf8"));
++    return assoc?.pendingSha256 === pendingSha256 || assoc?.pendingFile === pendingName;
++  } catch { return false; }
++};
+ 
+ /**
+  * W7: which pending states of the reservation rows of `session-authority-repair inspect` may leave the authority namespace (read-only).
+@@ -41,7 +49,7 @@ export function planSettledPending({ pendingDir, reservations }) {
+       const pendingSha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
+       const siblings = [];
+       let blocked = null;
+-      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256)).sort()) {
++      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256) || agentSiblingOf(pendingDir, entry, pendingSha256, name)).sort()) {
+         if (lstatSync(join(pendingDir, sibling)).isSymbolicLink()) blocked = `${sibling} is a symlink`; else siblings.push(sibling);
+       }
+       if (blocked !== null) { kept.push({ name, reason: blocked }); continue; }
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index 38d7cf4f8c7ea00469a037408d4c2d3b9cfa8dc4..22bdf66ccba9a0363b70651c1c8b0018fc75bebe 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -54,6 +54,31 @@ const clean = (text, max) => String(text).replace(/[\u0000-\u001f\u007f]+/gu, "
+ // The one digest definition of the briefing text (guard-dispatch briefingSha256): CRLF normalised to LF, nothing else.
+ const briefingDigest = (text) => createHash("sha256").update(text.replace(/\r\n/gu, "\n"), "utf8").digest("hex");
+ const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, status: "rejected", code, reason, ...(repair ? { repair } : {}), modelCalls: 0 });
++
++/** Pre-lock startup diagnostic for sandbox subprocess refusals (EPERM) and unborn HEAD repositories. */
++export function diagnoseCodexStartupFailure({ root, error = null } = {}) {
++  if (error?.code === "EPERM" || error?.code === "EACCES") {
++    return rejected("CODEX-PREPARE-SANDBOX-EPERM",
++      `sandbox refused subprocess execution (${error.code}) while preparing Codex dispatch`,
++      "run outside the restrictive sandbox or inspect sandbox capability with node <plugin-root>/scripts/codex-sandbox-preflight.mjs");
++  }
++  if (typeof root === "string" && root !== "") {
++    const head = spawnSync("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
++      encoding: "utf8", shell: false, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
++    });
++    if (head.error?.code === "EPERM" || head.error?.code === "EACCES") {
++      return rejected("CODEX-PREPARE-SANDBOX-EPERM",
++        `sandbox refused git HEAD check (${head.error.code}) while preparing Codex dispatch`,
++        "run outside the restrictive sandbox or inspect sandbox capability with node <plugin-root>/scripts/codex-sandbox-preflight.mjs");
++    }
++    if (head.status !== 0) {
++      return rejected("CODEX-PREPARE-UNBORN-HEAD",
++        "repository has no commits yet (unborn HEAD); role and baseline resolution require an initial commit before dispatching",
++        "create an initial commit on a branch (e.g. git commit -m 'init') and run prepare again");
++    }
++  }
++  return null;
++}
+ // C66 WP-6 (S3): the spawn message may be a verified pointer to the prepared briefing file instead of the retyped briefing. No host probe of Codex start
+ // context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
+ export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
+@@ -94,7 +119,7 @@ function readBriefing(root, relativePath) {
+  * Returns a closed result object: status "prepared" (use result.spawn_agent), "not-applicable" (an ungoverned repository: nothing to
+  * prepare) or "rejected" (the guard's or this command's code, reason and repair; no state was left).
+  */
+-export function prepareCodexNativeDispatch({ root, briefing, env = process.env, spawn = spawnSync } = {}) {
++export function prepareCodexNativeDispatch({ root, briefing, claim = false, env = process.env, spawn = spawnSync } = {}) {
+   let physicalRoot;
+   try { physicalRoot = realpathSync(resolve(root)); } catch { return rejected("CODEX-PREPARE-ROOT", "--root is not a readable directory", "pass the repository root"); }
+   const read = readBriefing(physicalRoot, briefing);
+@@ -113,6 +138,8 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+     return rejected("CODEX-PREPARE-SESSION-UNAVAILABLE", `the Codex session id is unavailable (${identity.code})`,
+       "run this command from the Codex session's own shell (it exposes CODEX_THREAD_ID); the pending state is bound to that session, and a shell outside it cannot prepare a dispatch for it");
+   }
++  const startupDiag = diagnoseCodexStartupFailure({ root: physicalRoot });
++  if (startupDiag) return startupDiag;
+   const commonDir = resolveGitCommonDir(physicalRoot);
+   const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
+   // C66 WP-6 (S2 change A, greenfield F4): the launch handshake is serial. A started child is matched to its prepared state by session, agent type, model and
+@@ -143,6 +170,9 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   const ran = spawn(process.execPath, [GUARD], { cwd: physicalRoot, input: JSON.stringify(hookInput), encoding: "utf8", timeout: GUARD_TIMEOUT_MS,
+     maxBuffer: 8 * 1024 * 1024, env: { ...env, CLAUDE_PROJECT_DIR: physicalRoot } });
+   const stderr = String(ran.stderr ?? "");
++  if (ran.error?.code === "EPERM" || ran.error?.code === "EACCES") {
++    return diagnoseCodexStartupFailure({ error: ran.error });
++  }
+   if (ran.error || ran.status === null || (ran.status !== 0 && ran.status !== 1 && ran.status !== 2)) {
+     return rejected("CODEX-PREPARE-GUARD-FAILED", `the dispatch admission did not complete (${clean(ran.error?.code ?? ran.error?.name ?? ran.signal ?? `exit ${ran.status}`, 60)})`,
+       "run the same command again; if it repeats, inspect the session authority with node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <repository-root>");
+@@ -182,7 +212,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   // C75 M1 (T-C9 follow-up): the same wait as a command action, so the recorded onboarding consent (step dispatch-prepare) covers it at the output edge below and prints its
+   // escalation justification; the plain string above stays for every reader of it. Without a recorded yes the answer is returned unchanged.
+   const waitAction = waitCommand === null ? null : { kind: "command", executable: "node", argv: [WAIT_SCRIPT, "--root", physicalRoot, "--dispatch", dispatchId, "--after", waitAfter], mutation: false, requiresConfirmation: true };
+-  const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
++  const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(claim === true ? { claimMode: "coupled" } : {}), ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+@@ -193,11 +223,12 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+ }
+ 
+ function argvRequest(argv) {
+-  if (argv.length !== 5 || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
+-  return { root: argv[2], briefing: argv[4] };
++  if ((argv.length !== 5 && !(argv.length === 6 && argv[5] === "--claim"))
++    || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
++  return { root: argv[2], briefing: argv[4], claim: argv.length === 6 };
+ }
+ 
+-const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md
++const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md [--claim]
+        codex-native-dispatch-prepare.mjs --help | -h
+ 
+ Admits a generated Goldfish briefing on Codex through guard-dispatch.mjs, writes its pending SubagentStart state,
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 8dbd2bbc9171af2751edff2b01bee936b9853e42..acb681b383ce73c077a533e6e72d3ff6f5b069e7 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -148,6 +148,12 @@ function fromOutcome(outcome, waitedSeconds, root, record = null) {
+     const note = refused ? ` The stop's Main integration step was refused (${outcome.integrationCode ?? "no code recorded"}${outcome.integrationReason ? `: ${outcome.integrationReason}` : ""}). The delivery itself is committed; do not re-dispatch it. ${release}` : "";
+     return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, ...(followUps.length > 0 ? { followUps } : {}), message: `The host commit is in and the stop has finished.${note}${followUpNote} ${CONTINUE}` } };
+   }
++  if (outcome.status === "no-op-recorded") {
++    const fromStop = cleanFollowUps(outcome.followUps);
++    const followUps = fromStop.length > 0 ? fromStop : recordedFollowUps(root, outcome.dispatchId);
++    const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
++    return { exitCode: 0, result: { ...common, status: "no-op", commit: null, integration: outcome.integration, ...(followUps.length > 0 ? { followUps } : {}), message: `The no-op return is recorded and the stop has finished cleanly.${followUpNote} ${CONTINUE}` } };
++  }
+   // A continued child gets no new launch notice, and this record stays on disk: the next wait must start after it or it would answer "checkpoint" again before the real stop.
+   if (outcome.status === "checkpoint-recorded") {
+     const nextAfter = new Date(Date.parse(outcome.observedAt) + 1).toISOString();
+@@ -237,7 +243,7 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
+     const elapsed = now() - started;
+     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
+     if (outcome !== null) {
+-      const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
++      const failed = !["authored-commit-recorded", "no-op-recorded", "checkpoint-recorded"].includes(outcome.status);
+       return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureOf(commonDir, dispatch, after) : null);
+     }
+     if (elapsed >= timeoutSeconds * 1_000) {
+diff --git a/plugins/pipeline-core/templates/prompts/elephant-kickoff.md b/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
+index cb0be22df47f3f2098d90aec7e47fa15f6e2973c..0e99fbe35ecd514350d6d459f007ad8be2a1c4a1 100644
+--- a/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
++++ b/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
+@@ -162,6 +162,10 @@ You orchestrate; you do not implement.
+   higher-layer authority checks remain applicable.
+ - **My gates.** Anything external, irreversible, or costing money waits for my
+   explicit approval — approval never carries over between sessions or tasks.
++- **Parallel waiting discipline (Codex).** Launch all ready parallel workers
++  in the wave first, then wait once per wave with generous `wait_agent`
++  timeouts (`timeout_ms >= 240000`) instead of tight short polling loops or
++  probing the working tree mid-flight.
+ 
+ ## 3. This session's mission
+ 

@@ -1,0 +1,865 @@
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record-read.mjs b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+index 6d127d452b6ee498ae9dde1370e61d04df7eb505..07bfc6a8f750973947dbc213537b0d4fa13523fe 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+@@ -21,6 +21,53 @@ export const CHAT_RECORD_TYPE = "- Record type: an attribution record of the hum
+ export const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
+ // C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
+ export const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
++export const VERIFIED_SCOPE_HEADING = "## Verified scope";
++export const ACCEPTED_OPEN_CHECKS_HEADING = "## Accepted open checks (informational)";
++export const OPEN_CHECKS_NOTE = "- Note: accepted open checks are informational-only and never a release-blocking condition.";
++const VERIFIED_SCOPE_LINE = /^- `([^`]+)`: (.*)$/u;
++const ACCEPTED_OPEN_CHECK_LINE = /^- `([^`]+)` \(owner: `([^`]*)`, targetDate: `([^`]*)`, informationalOnly: true, releaseBlocking: false\): (.*)$/u;
++
++/** Accepted open checks are always informational-only and never release-blocking (ADR-0128 Decision 8). */
++export const isReleaseBlockingOpenCheck = () => false;
++
++/** Normalizes verifiedScope entries (`{ id, description }`). */
++export function normalizeVerifiedScope(entries = []) {
++  if (!Array.isArray(entries)) return [];
++  return entries.filter((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string")
++    .map((entry) => ({ id: entry.id, description: entry.description }));
++}
++
++/** Normalizes acceptedOpenChecks entries (`{ id, description, owner, targetDate, informationalOnly: true, releaseBlocking: false }`). */
++export function normalizeAcceptedOpenChecks(entries = []) {
++  if (!Array.isArray(entries)) return [];
++  return entries.filter((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string")
++    .map((entry) => ({
++      id: entry.id,
++      description: entry.description,
++      owner: typeof entry.owner === "string" ? entry.owner : "",
++      targetDate: typeof entry.targetDate === "string" ? entry.targetDate : "",
++      informationalOnly: true,
++      releaseBlocking: false,
++    }));
++}
++
++/** Renders the optional `## Verified scope` and `## Accepted open checks (informational)` lines inside the managed block. */
++export function renderStructuredAcceptanceLines({ verifiedScope = null, acceptedOpenChecks = null } = {}) {
++  const scope = normalizeVerifiedScope(verifiedScope);
++  const open = normalizeAcceptedOpenChecks(acceptedOpenChecks);
++  const out = [];
++  if (scope.length > 0) {
++    out.push(VERIFIED_SCOPE_HEADING, ...scope.map((entry) => `- \`${entry.id}\`: ${entry.description}`));
++  }
++  if (open.length > 0) {
++    out.push(
++      ACCEPTED_OPEN_CHECKS_HEADING,
++      ...open.map((entry) => `- \`${entry.id}\` (owner: \`${entry.owner}\`, targetDate: \`${entry.targetDate}\`, informationalOnly: true, releaseBlocking: false): ${entry.description}`),
++      OPEN_CHECKS_NOTE,
++    );
++  }
++  return out;
++}
+ 
+ /** The record a text carries, or null. */
+ export function parseAcceptanceRecord(text) {
+@@ -31,12 +78,43 @@ export function parseAcceptanceRecord(text) {
+   for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
+   if (!found || typeof literal !== "string" || literal.trim() === "") return null;
+   const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
+-  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
++  const openChecks = [];
++  if (checksAt >= 0) {
++    for (let index = checksAt + 1; index < block.length; index += 1) {
++      if (/^ {2}- /u.test(block[index])) openChecks.push(block[index].slice(4).trim());
++      else break;
++    }
++  }
+   // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
+   const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
+   let disposition = null;
+   for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
+-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
++  const sliceHeading = (heading) => {
++    const start = block.findIndex((line) => line.trim() === heading);
++    if (start < 0) return null;
++    const out = [];
++    for (let index = start + 1; index < block.length; index += 1) {
++      const line = block[index];
++      if (line.startsWith("## ") || line === CHAT_RECORD_TYPE || line === SIGNED_RECORD_TYPE) break;
++      out.push(line);
++    }
++    return out;
++  };
++  const rawScope = sliceHeading(VERIFIED_SCOPE_HEADING);
++  const rawAccepted = sliceHeading(ACCEPTED_OPEN_CHECKS_HEADING);
++  const verifiedScope = rawScope === null ? null : rawScope.map((line) => VERIFIED_SCOPE_LINE.exec(line)).filter(Boolean).map((m) => ({ id: m[1], description: m[2] }));
++  const acceptedOpenChecks = rawAccepted === null ? null : rawAccepted.map((line) => ACCEPTED_OPEN_CHECK_LINE.exec(line)).filter(Boolean)
++    .map((m) => ({ id: m[1], description: m[4], owner: m[2], targetDate: m[3], informationalOnly: true, releaseBlocking: false }));
++  return {
++    candidate: found[1],
++    answer: literal,
++    openChecks,
++    basis: signedAt ? "signature" : "attribution",
++    signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null,
++    ...(disposition === null ? {} : { criticDisposition: disposition }),
++    ...(verifiedScope === null ? {} : { verifiedScope }),
++    ...(acceptedOpenChecks === null ? {} : { acceptedOpenChecks }),
++  };
+ }
+ 
+ /**
+@@ -60,7 +138,9 @@ export function isCloseWrittenAcceptanceSection(text) {
+   const expected = [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "", `- Candidate: \`${record.candidate}\``, `- Answer (literal): ${JSON.stringify(record.answer)}`,
+     ...(record.signature === null ? [] : [`- Basis: signature (key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof})`]),
+     ...(record.criticDisposition === undefined ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(record.criticDisposition))}`]), "- Open checks:",
+-    ...record.openChecks.map((check) => `  - ${check}`), record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
++    ...record.openChecks.map((check) => `  - ${check}`),
++    ...renderStructuredAcceptanceLines({ verifiedScope: record.verifiedScope, acceptedOpenChecks: record.acceptedOpenChecks }),
++    record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
+   const actual = all.slice(from, to + 1);
+   return actual.length === expected.length && expected.every((line, index) => line === actual[index]);
+ }
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 2af2b4cc1c0b83554a0bbfe2d7bd514abee773c2..5871124b6e6f6ab7225061fc160a7db9e505c2e1 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -19,10 +19,10 @@ import { featureRangeBase, parseCommitPaths } from "./close-commit-split.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+ import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, proposedFindingLine } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
+-import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
++import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord, renderStructuredAcceptanceLines } from "./close-acceptance-record-read.mjs";
+ 
+ // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
+-export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, parseAcceptanceRecord };
++export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord };
+ export const CLOSED_BLOCK_BEGIN = "<!-- pipeline:closed-state:begin -->";
+ export const CLOSED_BLOCK_END = "<!-- pipeline:closed-state:end -->";
+ /** The standing open check: what a close can never observe about the product. Always part of the list the human is asked about. */
+@@ -427,12 +427,13 @@ function basisLineOf(basis, authority) {
+   }
+   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
+ }
+-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
++export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null }) {
+   const basisLine = basisLineOf(basis, authority);
+   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
+   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
+     `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
+     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
++    ...renderStructuredAcceptanceLines({ verifiedScope, acceptedOpenChecks }),
+     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
+     ACCEPTANCE_END].join("\n");
+ }
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+index 6d348ca8b33b00775c24ded41931200f9cc5d677..59b3d96d03714cc2c97d3448f07a7c4399caccfd 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+@@ -108,3 +108,83 @@ test("C75 AB: the decision digest of an acceptance is its proof digest for a sig
+   assert.notEqual(chat, acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes, accepted" }));
+   assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: null, candidate: "a".repeat(40), answer: "x" }), null);
+ });
++
++// C77-W2 GF16-21 (ADR-0128 Decision 8; AC-264): acceptance record explicitly separates verifiedScope from info-only acceptedOpenChecks.
++test("C77-W2 GF16-21: structured acceptance record separates verifiedScope from acceptedOpenChecks (informational-only, never release-blocking) and renders distinct sections in acceptance.md", async () => {
++  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
++  const { tmpdir } = await import("node:os");
++  const { join } = await import("node:path");
++  const mod = await import("./close-acceptance-record.mjs");
++  const readMod = await import("./close-acceptance-record-read.mjs");
++  assert.equal(typeof mod.normalizeAcceptedOpenChecks, "function");
++  assert.equal(typeof mod.isReleaseBlockingOpenCheck, "function");
++
++  const openChecksInput = [
++    { id: "CHK-ANDROID", description: "Manual flight-mode check on Android device", owner: "qa-lead", targetDate: "2026-12-15" },
++    { id: "CHK-SAFARI", description: "Safari tablet viewport verification", owner: "po", targetDate: "2026-12-20" },
++  ];
++  const normalized = mod.normalizeAcceptedOpenChecks(openChecksInput);
++  assert.equal(normalized.length, 2);
++  for (const entry of normalized) {
++    assert.equal(entry.informationalOnly, true);
++    assert.equal(entry.releaseBlocking, false);
++    assert.equal(mod.isReleaseBlockingOpenCheck(entry), false, "accepted open checks are informational-only and never release-blocking");
++  }
++
++  const verifiedScope = [
++    { id: "verify:unit", description: "Automated unit suite passed (42/42)" },
++    { id: "verify:security", description: "Security scan passed with 0 blocking findings" },
++  ];
++  const candidate = "a".repeat(40);
++  const rendered = mod.renderAcceptanceSection({
++    candidate,
++    answer: "yes, I accept",
++    openChecks: [STANDING_OPEN_CHECK],
++    verifiedScope,
++    acceptedOpenChecks: openChecksInput,
++  });
++
++  assert.match(rendered, /^## Verified scope$/mu);
++  assert.match(rendered, /^## Accepted open checks \(informational\)$/mu);
++  assert.ok(rendered.indexOf("## Verified scope") < rendered.indexOf("## Accepted open checks (informational)"));
++  assert.match(rendered, /verify:unit/u);
++  assert.match(rendered, /CHK-ANDROID/u);
++  assert.match(rendered, /qa-lead/u);
++  assert.match(rendered, /2026-12-15/u);
++  assert.match(rendered, /informational-only|never a release-blocking condition/iu);
++  assert.equal(readMod.isCloseWrittenAcceptanceSection(rendered), true, "close-written check recognizes structured acceptance sections");
++
++  const parsed = mod.parseAcceptanceRecord(rendered);
++  assert.equal(parsed.candidate, candidate);
++  assert.equal(parsed.answer, "yes, I accept");
++  assert.deepEqual(parsed.openChecks, [STANDING_OPEN_CHECK]);
++  assert.deepEqual(parsed.verifiedScope, verifiedScope);
++  assert.equal(parsed.acceptedOpenChecks.length, 2);
++  assert.deepEqual(parsed.acceptedOpenChecks[0], {
++    id: "CHK-ANDROID",
++    description: "Manual flight-mode check on Android device",
++    owner: "qa-lead",
++    targetDate: "2026-12-15",
++    informationalOnly: true,
++    releaseBlocking: false,
++  });
++
++  const root = mkdtempSync(join(tmpdir(), "gf16-21-"));
++  try {
++    const written = mod.writeAcceptanceRecord({
++      root,
++      featureId: "feature-abc",
++      record: { candidate, answer: "yes, I accept", openChecks: [STANDING_OPEN_CHECK], verifiedScope, acceptedOpenChecks: openChecksInput },
++    });
++    assert.deepEqual(written, ["specs/feature-abc/acceptance.md"]);
++    const onDisk = readFileSync(join(root, "specs/feature-abc/acceptance.md"), "utf8");
++    assert.match(onDisk, /## Verified scope/u);
++    assert.match(onDisk, /## Accepted open checks \(informational\)/u);
++    const readBack = mod.readAcceptanceRecord(root, "feature-abc");
++    assert.deepEqual(readBack.verifiedScope, verifiedScope);
++    assert.equal(readBack.acceptedOpenChecks.length, 2);
++    assert.equal(readBack.acceptedOpenChecks[1].owner, "po");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+index 41656699c4034a3347bc495c6d60bccd760121cb..dcf94945d7cfec752fde6613bc26a11b05cc70ad 100644
+--- a/plugins/pipeline-core/lib/close-own-output.mjs
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -16,21 +16,34 @@ const HEX32 = /^[a-f0-9]{32}$/u;
+ // ---- C64a: the session-authority identity drift is healed once inside the same run, bounded ----------------------------------------------------------
+ export const DRIFT_REPAIR_TIMEOUT_MS = 120000;
+ const REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url));
+-/** A refused step whose typed refusal is SDC-AUTHORITY-CAS with the reason windows-native-identity-drift (decided in session-authority-registry-part-1.mjs). */
+-// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form `SDC-AUTHORITY-CAS: windows-native-identity-drift`
++const ROUTINE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));
++/** A refused step whose typed refusal is healable authority drift (`windows-native-identity-drift` or `catalogue-source-closure`). */
++// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form
+ // is read on stderr. A failed Verify whose output merely MENTIONS the code (a test title, a log line) is neither.
+ export const identityDriftIn = (out) => {
+   if (out?.status === 0) return false;
+   let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
+-  if (refusal !== null && typeof refusal === "object") return refusal.code === "SDC-AUTHORITY-CAS" && `${refusal.message ?? ""} ${refusal.reason ?? ""}`.includes("windows-native-identity-drift");
+-  return /^(?:Error: )?SDC-AUTHORITY-CAS:? windows-native-identity-drift\b/mu.test(String(out?.stderr ?? ""));
++  if (refusal !== null && typeof refusal === "object") {
++    const detail = `${refusal.message ?? ""} ${refusal.reason ?? ""}`;
++    return (refusal.code === "SDC-AUTHORITY-CAS" || refusal.code === "SDC-AUTHORITY-UNAVAILABLE")
++      && (detail.includes("windows-native-identity-drift") || detail.includes("catalogue-source-closure"));
++  }
++  return /^(?:Error: )?(?:SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE):? (?:windows-native-identity-drift|catalogue-source-closure)\b/mu.test(String(out?.stderr ?? ""));
++};
++
++/** A refused step whose typed refusal is COR-BINDING-HELD. */
++export const bindingHeldIn = (out) => {
++  if (out?.status === 0) return false;
++  let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
++  if (refusal !== null && typeof refusal === "object") return refusal.code === "COR-BINDING-HELD";
++  return /^(?:Error: )?COR-BINDING-HELD\b/mu.test(String(out?.stderr ?? ""));
+ };
+ 
+ /**
+- * Wraps a command runner: the first step of the run that stops on the identity drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
++ * Wraps a command runner: the first step of the run that stops on healable authority drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
+  * refusal naming the repair, never a 300-450 s wait) and the step is retried once. A second drift, a refused repair and every other refusal come back as they are, so they stop as today.
+  */
+-export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
++export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS, onHeal = null } = {}) {
+   let healed = false;
+   const run = repairRun ?? ((executable, argv, options) => spawnSyncClosed(executable, argv, { cwd: root, encoding: "utf8", shell: false, outputThroughFiles: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
+   return (executable, argv) => {
+@@ -43,7 +56,26 @@ export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRI
+       error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
+       throw error;
+     }
+-    return repaired?.status === 0 ? runner(executable, argv) : out;
++    if (repaired?.status !== 0) return out;
++    if (typeof onHeal === "function") onHeal("authority-drift-healed");
++    return runner(executable, argv);
++  };
++}
++
++/**
++ * Wraps a command runner: the first step that stops with COR-BINDING-HELD runs `routine-repair.mjs run heal --root <root>` once and retries the step.
++ */
++export function withBindingHeldHeal(runner, { root, routineRepairScript = ROUTINE_REPAIR_SCRIPT, healRun = null, onHeal = null } = {}) {
++  let healed = false;
++  const run = healRun ?? runner;
++  return (executable, argv) => {
++    const out = runner(executable, argv);
++    if (healed || !bindingHeldIn(out)) return out;
++    healed = true;
++    const repaired = run(process.execPath, [routineRepairScript, "run", "heal", "--root", root, "--reason", "auto-heal held binding during one-shot close"]);
++    if (repaired?.status !== 0) return out;
++    if (typeof onHeal === "function") onHeal("binding-held-healed");
++    return runner(executable, argv);
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs b/plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs
+index 461253105463278826f8081d837ea0ea3fb18ea0..e17dca61394d5616e28f8f9d4dea9d4583018e4d 100644
+--- a/plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs
++++ b/plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs
+@@ -38,3 +38,19 @@ const RUNTIME_SCAFFOLD_PATHS = Object.freeze([
+ 
+ /** The fixed runtime-initialization path set not exempt through another rule (frozen, repository-relative). */
+ export function onboardingRuntimeScaffoldPaths() { return RUNTIME_SCAFFOLD_PATHS; }
++
++// GF16-26: mark generated evidence trees as linguist-generated=true so GitHub PR diffs fold them cleanly.
++export const EVIDENCE_LINGUIST_ATTRIBUTE_LINES = Object.freeze([
++  "evidence/** linguist-generated=true",
++  "specs/**/evidence/** linguist-generated=true",
++]);
++
++/** Idempotently appends missing GF16-26 linguist-generated lines to a .gitattributes string. */
++export function appendEvidenceLinguistAttributes(existingText = "") {
++  const raw = typeof existingText === "string" ? existingText : String(existingText ?? "");
++  const present = new Set(raw.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0));
++  const missing = EVIDENCE_LINGUIST_ATTRIBUTE_LINES.filter((line) => !present.has(line));
++  if (missing.length === 0) return raw;
++  const separator = raw === "" || raw.endsWith("\n") ? "" : "\n";
++  return `${raw}${separator}${missing.join("\n")}\n`;
++}
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+index 7e23827991b5d93ecd1e4312d43044b722ec91cd..ca304cbe3e3b880b19a590f8018f915b30359fab 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+@@ -14,6 +14,7 @@ import { CRITICAL_HUMAN_PROOF_POLICY_PATH } from "./critical-human-proof-policy.
+ import { readMachinePlane } from "./machine-plane.mjs";
+ import { ONBOARDING_SCRIPT, SOURCE, commandAction, decodeUtf8Strict, deps, describe, diagnostic, freshBaselines, readBoundPhysicalFile, runtimePaths, safePath, safeRoot, sha256, stable } from "./project-onboarding-v3-core.mjs";
+ import { currentRuntimeBaselines } from "./project-onboarding-v3-recovery-core.mjs";
++import { appendEvidenceLinguistAttributes } from "./onboarding-scaffold-paths.mjs";
+ 
+ // Wave 4 onboarding coordinator, step 6 (design SSa.4/SSe; NVA-W5-COORD-STEP6-1).
+ // The three new v4Inspection statuses a genuinely fresh repo now settles into
+@@ -159,13 +160,16 @@ export function projectEvidenceIgnoreFinding(gitignoreText) {
+ // Same single-source rule as the ignore patterns: the required lines are derived from
+ // the seed. Seeded only for a project that owns no .gitattributes; an owned file is
+ // never rewritten, only asked about (mutation:false).
+-export const PROJECT_ATTRIBUTES_SEED = [
++export const PROJECT_ATTRIBUTES_SEED = appendEvidenceLinguistAttributes([
+   "specs/**/evidence/** text eol=lf",
+   "evidence/** text eol=lf",
+   "",
+-].join("\n");
++].join("\n"));
+ 
+-export const REQUIRED_PROJECT_ATTRIBUTE_LINES = PROJECT_ATTRIBUTES_SEED.split("\n").filter((line) => line.length > 0);
++export const REQUIRED_PROJECT_ATTRIBUTE_LINES = [
++  "specs/**/evidence/** text eol=lf",
++  "evidence/** text eol=lf",
++];
+ 
+ export const SETTINGS_ALLOWLIST_MERGE_SCRIPT = fileURLToPath(new URL("../scripts/settings-allowlist-merge.mjs", import.meta.url));
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.mjs
+index cfe03c4f5da48f966daf8baf4994cca7a7a25bf9..7a6f7dae41800f6a67dc162c0a0224d52d1a15e7 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.mjs
+@@ -41,6 +41,7 @@ export { ENROLLMENT_GIT_CREATION_SCHEMA, applyProjectOnboardingManifestRepairV4
+ export { applyProjectOnboardingKickoffPromotionV4, applyProjectOnboardingKickoffV4, applyProjectRemoteAdoptionV4, planEnrollmentGitCreation, planProjectOnboardingKickoffPromotionV4, planProjectOnboardingKickoffV4, planProjectRemoteAdoptionV4, withReaskRefusals } from "./project-onboarding-v3-c34-8.mjs";
+ export { freshCriticalHumanProofPolicyBytes, freshGateChapter, freshManifestBytes, freshSettingsJsonBytes, observeLocalTrustAnchorPointer } from "./project-onboarding-v3-core.mjs";
+ export { planProjectOnboardingManifestRepair, planProjectOnboardingManifestRepairV4, planProjectOnboardingSourceRecoveryV4 } from "./project-onboarding-v3-recovery-core.mjs";
++export { EVIDENCE_LINGUIST_ATTRIBUTE_LINES, appendEvidenceLinguistAttributes } from "./onboarding-scaffold-paths.mjs";
+ 
+ // Behavioural seam for the criterion-bound AC-174 pin: the handover decision is exercised through the
+ // real function with the module's existing `fs.inspectArchitectureDesign` injection, not by reading source text.
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index 82adeb777a6544681376c8404ad59d9825ea76f8..ce9473a169bddb8c2fd19a9f01c76487b64e39c7 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -10990,12 +10990,24 @@ test("F4 portable rollback preserves foreign content when a created target's ino
+ // project that owns no .gitattributes, and only ASKS (mutation:false) for a project that does.
+ const D47_ATTRIBUTE_LINES = ["specs/**/evidence/** text eol=lf", "evidence/** text eol=lf"];
+ const D47_ATTRIBUTE_SEED = `${D47_ATTRIBUTE_LINES.join("\n")}\n`;
++const GF16_26_LINGUIST_LINES = ["evidence/** linguist-generated=true", "specs/**/evidence/** linguist-generated=true"];
++const GF16_26_FULL_ATTRIBUTE_SEED = `${[...D47_ATTRIBUTE_LINES, ...GF16_26_LINGUIST_LINES].join("\n")}\n`;
+ const d47Apply = (path) => applyProjectOnboardingV3(
+   planProjectOnboardingV3({ runner: "codex", rootDir: path, deps: fakeDeps }),
+   { rootDir: path, activate: true, deps: fakeDeps },
+ );
+ 
+-test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence line-ending lines, and git agrees", () => {
++test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence line-ending lines, and git agrees", async () => {
++  const { appendEvidenceLinguistAttributes } = await import("./onboarding-scaffold-paths.mjs");
++  assert.equal(typeof appendEvidenceLinguistAttributes, "function", "GF16-26: onboarding-scaffold-paths exports appendEvidenceLinguistAttributes");
++  const once = appendEvidenceLinguistAttributes("* text=auto\n");
++  assert.equal(once, `* text=auto\n${GF16_26_LINGUIST_LINES.join("\n")}\n`);
++  assert.equal(appendEvidenceLinguistAttributes(once), once, "GF16-26: appending linguist-generated lines is idempotent");
++  assert.equal(
++    appendEvidenceLinguistAttributes("evidence/** linguist-generated=true\n"),
++    "evidence/** linguist-generated=true\nspecs/**/evidence/** linguist-generated=true\n",
++    "GF16-26: existing line is not duplicated",
++  );
+   const fresh = root();
+   try {
+     hostGit(fresh, ["init", "--initial-branch=main"]);
+@@ -11003,14 +11015,16 @@ test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence
+     assert.equal(plan.targets.some((target) => target.path === ".gitattributes"), true, "a project without .gitattributes gets a seed target");
+     const applied = applyProjectOnboardingV3(plan, { rootDir: fresh, activate: true, deps: fakeDeps });
+     assert.equal(applied.status, "applied");
+-    assert.equal(readFileSync(join(fresh, ".gitattributes"), "utf8"), D47_ATTRIBUTE_SEED, "exactly the attribute lines and nothing else");
++    assert.equal(readFileSync(join(fresh, ".gitattributes"), "utf8"), GF16_26_FULL_ATTRIBUTE_SEED, "GF16-26: seeded .gitattributes carries eol=lf and linguist-generated=true lines");
+     assert.equal(Object.prototype.hasOwnProperty.call(applied, "projectAttributesGapAction"), false, "a fresh seed needs no ask");
+-    const attr = (candidate) => spawnSync("git", ["check-attr", "text", "eol", "--", candidate], { cwd: fresh, encoding: "utf8" }).stdout;
++    const attr = (candidate) => spawnSync("git", ["check-attr", "text", "eol", "linguist-generated", "--", candidate], { cwd: fresh, encoding: "utf8" }).stdout;
+     for (const candidate of ["specs/f1/evidence/a.log", "specs/f1/evidence/sub/b.json", "evidence/c.log"]) {
+       assert.match(attr(candidate), /text: set/u, `git must set text for ${candidate}`);
+       assert.match(attr(candidate), /eol: lf/u, `git must set eol=lf for ${candidate}`);
++      assert.match(attr(candidate), /linguist-generated: true/u, `GF16-26: git must set linguist-generated=true for ${candidate}`);
+     }
+     assert.match(attr("src/app.js"), /text: unspecified/u, "unrelated paths stay untouched");
++    assert.match(attr("src/app.js"), /linguist-generated: unspecified/u, "unrelated paths keep linguist-generated unspecified");
+   } finally { dispose(fresh); }
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 03c554a6189bfffaf997b57090d82887db10a3b0..d070061a771b83fd1ff9b93801833d1b1d3a23ea 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -2,7 +2,10 @@
+ // Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+ import { createHash } from "node:crypto";
+-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
++import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirtyEntriesOf } from "../lib/close-own-output.mjs";
++import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
+ import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
+ import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
+ import { dirname, isAbsolute, join, resolve } from "node:path";
+@@ -583,3 +586,101 @@ export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code })
+ 
+ // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+ export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
++
++/** GF16-16 (ADR-0128 Decision 6): blocks feature/epic close with CLOSE-README-SKELETON when AGENTS.md asks for a current README and README.md still holds onboarding placeholders. */
++export function readmeSkeletonCloseGate({ root, state, rerun }) {
++  const profile = state?.planSubmission?.profile ?? state?.selectedProfile ?? state?.activeFeature?.profile ?? null;
++  if (profile !== "feature" && profile !== "epic") return null;
++  let agentsText = null;
++  try { agentsText = readFileSync(resolve(root, "AGENTS.md"), "utf8"); } catch { agentsText = null; }
++  if (typeof agentsText !== "string" || !/README\.md/u.test(agentsText) || !/\b(?:current|how to start|how to test)\b/iu.test(agentsText)) return null;
++  const open = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) });
++  if (!open) return null;
++  return {
++    stage: "readme-gate",
++    code: "CLOSE-README-SKELETON",
++    reason: `README.md still carries onboarding placeholder text while AGENTS.md asks to keep README.md current for this ${profile} close (required sections: How to start, How to test).`,
++    repair: `fill the required sections of README.md (How to start, How to test), commit README.md, and rerun the identical command: ${rerun}`,
++  };
++}
++
++/** GF16-3 (ADR-0128 Decision 5): auto-commits written critic addenda or Pipeline-owned outputs when all named paths exist and no unrelated staged changes conflict. */
++export function autoCommitCloseOutputs({ runner, root, paths, message, forceAdd = false, stages = null, stageName = "critic-addenda-auto-committed" }) {
++  if (!Array.isArray(paths) || paths.length === 0) return false;
++  const clean = paths.every((path) => typeof path === "string" && path !== "" && !isAbsolute(path) && !path.split("/").includes("..") && existsSync(resolve(root, path)));
++  if (!clean) return false;
++  const staged = runner("git", ["diff", "--cached", "--name-only"]);
++  if (staged?.status !== 0 || String(staged.stdout ?? "").trim() !== "") return false;
++  const addArgs = ["add", ...(forceAdd ? ["-f"] : []), "--", ...paths];
++  if (runner("git", addArgs)?.status !== 0) return false;
++  const msgDir = mkdirSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true });
++  const msgPath = join(msgDir ?? join(tmpdir(), `close-auto-msg-${process.pid}`), "commit-msg.txt");
++  writeFileSync(msgPath, `${String(message ?? "chore(evidence): bind close outputs").trim()}\n`);
++  try {
++    const committed = runner("git", ["commit", "-q", "-F", msgPath, "--", ...paths]);
++    if (committed?.status !== 0) {
++      runner("git", ["reset", "--", ...paths]);
++      return false;
++    }
++    if (Array.isArray(stages)) stages.push(stageName);
++    return true;
++  } finally {
++    rmSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true, force: true });
++  }
++}
++
++/** GF16-3 (ADR-0128 Decision 5): auto-reconciles agent-runnable FPR-MANIFEST-CONFLICT once; refuses when PO signature is required. */
++export function autoReconcileManifestConflict({ runner, root, registerOut, manifestPath, stateWriter = STATE_WRITER }) {
++  if (!registerOut || registerOut.status === 0) return false;
++  let parsed = null;
++  try { parsed = JSON.parse(String(registerOut.stdout ?? "")); } catch { parsed = null; }
++  const code = parsed?.code ?? (/FPR-MANIFEST-CONFLICT/u.test(String(registerOut.stderr ?? "")) ? "FPR-MANIFEST-CONFLICT" : null);
++  if (code !== "FPR-MANIFEST-CONFLICT") return false;
++  const detail = `${parsed?.reason ?? ""} ${registerOut.stderr ?? ""} ${registerOut.stdout ?? ""}`;
++  const targetManifest = typeof parsed?.manifestPath === "string" ? parsed.manifestPath : manifestPath;
++  if (/\bneeds the PO's own signature\b|\brequiresPoApproval\b|"signatureCommand"/iu.test(detail) && !/requiredAuthority["']?\s*[:=]\s*["']?agent/iu.test(detail)) {
++    return false;
++  }
++  if (/feature-package-rebind-mutable/u.test(detail)) {
++    return runner(process.execPath, [stateWriter, "feature-package-rebind-mutable", "--root", root, "--manifest", targetManifest])?.status === 0;
++  }
++  if (/continuity-result-bootstrap-plan|feature-package-reconcile/u.test(detail)) {
++    const planOut = runner(process.execPath, [stateWriter, "continuity-result-bootstrap-plan"]);
++    let plan = null; try { plan = planOut?.status === 0 ? JSON.parse(String(planOut.stdout ?? "")) : null; } catch { plan = null; }
++    const cmd = plan?.reconcileCommand;
++    const isAgent = plan?.preview?.requiredAuthority === "agent" || (Array.isArray(cmd?.requiredInputs) && cmd.requiredInputs.length === 0 && !plan?.signatureCommand);
++    if (!isAgent || !Array.isArray(cmd?.argv)) return false;
++    return runner(cmd.executable ?? process.execPath, cmd.argv)?.status === 0;
++  }
++  return false;
++}
++
++const isSelfProducedUntrackedVerifyArtifact = (path, featureId) => isPipelineTransientRunFile(path) || path.startsWith("evidence/") || (typeof featureId === "string" && path.startsWith(`specs/${featureId}/evidence/`));
++
++/** GF16-3 (ADR-0128 Decision 5): removes stale untracked self-produced artifacts on dirty Verify failure and retries once; preserves foreign files and restores if retry stays dirty. */
++export function runVerifyWithStaleCleanup({ runner, root, featureId, verifyArgv, isReused = false, stages = [], verifyReport = null, failedWithTransientFn = null }) {
++  let verify = isReused ? { status: 0 } : runner(process.execPath, verifyArgv);
++  if (!isReused && typeof failedWithTransientFn === "function" && failedWithTransientFn(verify)) {
++    stages.push("verify-candidate-rerun");
++    if (verifyReport) verifyReport.rerun = "WIN-AUTH-OPEN";
++    verify = runner(process.execPath, verifyArgv);
++  }
++  if (isReused || verify?.status === 0) return verify;
++  let reportedDirty = false;
++  try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
++  if (!reportedDirty) return verify;
++  const dirty = dirtyEntriesOf(runner);
++  if (dirty.length === 0 || dirty.some((entry) => entry.tracked || !isSelfProducedUntrackedVerifyArtifact(entry.path, featureId))) return verify;
++  const held = holdOutputs(root, dirty.map((entry) => entry.path).filter((path) => existsSync(resolve(root, path))));
++  if (held.length === 0) return verify;
++  for (const item of held) rmSync(resolve(root, item.path), { force: true });
++  const retried = runner(process.execPath, verifyArgv);
++  if (retried?.status === 0) {
++    stages.push("verify-dirty-self-cleaned");
++    return retried;
++  }
++  let stillDirty = false;
++  try { stillDirty = JSON.parse(String(retried?.stdout ?? "")).status === "dirty"; } catch { stillDirty = false; }
++  if (stillDirty) putBackOutputs(root, held);
++  return retried;
++}
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 4d6269e9e8fe0bb3828217412a67415b82f35121..969f483b106c6b83f91f140d48caa19a7aabeebe 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -19,7 +19,7 @@ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readin
+ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { openMinorsCloseLine, summarizeOpenMinors } from "../lib/open-minors.mjs";
+-import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, reconciledMinorsOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
++import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, reconciledMinorsOfEveryRound, recordEveryRoundMinors, withBindingHeldHeal, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
+ import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
+ import { securityCapabilityPlanFacts } from "./security-scan.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, recordAcceptanceOpenItems, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, autoCommitCloseOutputs, autoReconcileManifestConflict, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, readmeSkeletonCloseGate, recordAcceptanceOpenItems, runVerifyWithStaleCleanup, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -205,8 +205,10 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   if (startedNote !== null && createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks: ["check"], startedNote }) === null) fail("FINISH-STARTED-NOTE", "The started note must be one line of at most 500 characters, without a control character, leading or trailing space or a path: say how you really started the delivered result and what it showed.");
+   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
+   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
+-  // C72 W3-CL2 (C64a): a session-authority identity drift is healed once inside this run (bounded) and its step retried once, so a Windows close never needs a second run for it.
+-  const runner = withIdentityDriftHeal(withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }))), { root, repairRun: deps.authorityRepairRun, timeoutMs: deps.authorityRepairTimeoutMs });
++  // C72 W3-CL2 (C64a): a session-authority identity drift or held binding is healed once inside this run (bounded) and its step retried once.
++  const stages = [];
++  const baseRunner = withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } })));
++  const runner = withIdentityDriftHeal(withBindingHeldHeal(baseRunner, { root, onHeal: (s) => stages.push(s) }), { root, repairRun: deps.authorityRepairRun, timeoutMs: deps.authorityRepairTimeoutMs, onHeal: (s) => stages.push(s) });
+   const actor = by.trim();
+   const rawGit = (args) => { const out = runner("git", args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
+   const dirtyAtStart = dirtyEntriesOf(runner); // C72 W3-CL2 (C64b): what is dirty before this run wrote anything is never the close's own output
+@@ -228,7 +230,6 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     return cause === null ? null : stopResult("result-close-block", "ONESHOT-RESULT-CLOSE-BLOCKED", cause.text, `nothing was written. ${cause.repair} Then rerun the identical command: ${rerun(id)}`);
+   };
+   const cleanTreeRoute = (args) => cleanTreeRouteOf({ runner, root, stateWriter: STATE_WRITER, ...args });
+-  const stages = [];
+   // The calibrated handover file (project/pipeline.json `handover`), the same resolution the coordinator's quality readback uses.
+   const handoverPath = (() => {
+     try { const configured = JSON.parse(readFileSync(resolve(root, "project/pipeline.json"), "utf8")).handover; return typeof configured === "string" && /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u.test(configured) && !configured.split("/").includes("..") ? configured : "docs/state.md"; } catch { return "docs/state.md"; }
+@@ -348,6 +349,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       packetForRerun = packet;
+       const early = earlyCloseStop({ root, planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: rawGit(["rev-parse", "HEAD^{tree}"]), rerun: rerun(again) }); // C72 W3-CL2 (B23): a missing required capability and a pending triage are named before anything is written
+       if (early !== null) return stopResult(early.stage, early.code, early.reason, early.code === "ONESHOT-SECURITY-TRIAGE-PENDING" ? `${early.repair}\n${fixCode}` : early.repair, early.extra); // C73 S5c: the pending-triage stop names the route back to implementing in every place it stops
++      const readmeGate = readmeSkeletonCloseGate({ root, state, rerun: rerun(again) });
++      if (readmeGate !== null) return stopResult(readmeGate.stage, readmeGate.code, readmeGate.reason, readmeGate.repair);
+       // C28c (PO decision 2026-11-11): the SBOM is a standard part of the close. An existing record is checked, otherwise one is generated from the tracked lockfiles. A finding of any blocking state
+       // (stale, invalid, partial, unsupported) stops the close HERE, before the acceptance question or any write, so nothing half-closed is left; only a human's literal override, recorded in the record, lets it pass.
+       // Nothing is written yet: the files are written after the candidate Verify, with the other close evidence, from this same result.
+@@ -509,11 +512,11 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       let addenda = null;
+       try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; /* the close keeps its own check */ }
+       if (addenda?.status === "written") {
+-        const steps = writerCommitSteps(addenda.commitPaths, addenda.subject);
+-        steps[0] = steps[0].replace("git add --", "git add -f --");
+-        return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId, lifecycleId: again, resumeLifecycleId: again, stages: [...stages, "critic-addenda"],
+-          commit: { paths: addenda.commitPaths, excluded: [], capability: null, message: addenda.subject, steps }, next: rerun(again),
+-          message: "The close derived the Critic addenda from the passed review and wrote them; Verify has not run yet. Run the commit, then the next command. Do not build addenda by hand." });
++        stages.push("critic-addenda");
++        if (!autoCommitCloseOutputs({ runner, root, paths: addenda.commitPaths, message: addenda.subject, forceAdd: true, stages })) {
++          const steps = writerCommitSteps(addenda.commitPaths, addenda.subject); steps[0] = steps[0].replace("git add --", "git add -f --");
++          return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId, lifecycleId: again, resumeLifecycleId: again, stages, commit: { paths: addenda.commitPaths, excluded: [], capability: null, message: addenda.subject, steps }, next: rerun(again), message: "The close derived the Critic addenda from the passed review and wrote them; Verify has not run yet. Run the commit, then the next command. Do not build addenda by hand." });
++        }
+       }
+       // C22 (CGR-06): the human acceptance. HEAD is final here (the addenda commit above moved it) and the irreversible State close is still ahead. C30G-E1 (PO decision 2026-11-17): the QUESTION is asked after the
+       // candidate Verify (see the stop before `acceptance-record` below), so the human sees the Verify result; the decline and a recorded answer are handled here. A resumed close (past the prepared stages) never enters
+@@ -692,9 +695,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail, ...(refreshedChecks.dropped.length === 0 ? {} : { staleOpenChecksDropped: refreshedChecks.dropped }) };
+       stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
+       const verifyArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
+-      let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
+-      // C68 D6 (A20): the transient Windows read code is told apart from a red suite: ONE bounded rerun, recorded; any other exit, or a second one, stays red at once.
+-      if (!verifyReuse.reused && failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-rerun"); verifyReport.rerun = "WIN-AUTH-OPEN"; verify = runner(process.execPath, verifyArgv); }
++      const verify = runVerifyWithStaleCleanup({ runner, root, featureId, verifyArgv, isReused: verifyReuse.reused, stages, verifyReport, failedWithTransientFn: failedWithTransientWindowsOpen });
+       putBackOutputs(root, heldOutputs); putBackOutputs(root, ownHeld); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
+       if (verify?.status !== 0) {
+         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
+@@ -705,7 +706,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so
+       }
+       stages.push("register-verify-evidence");
+-      const register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
++      let register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
++      if (register?.status !== 0 && autoReconcileManifestConflict({ runner, root, registerOut: register, manifestPath: packageManifest })) { stages.push("feature-package-auto-reconciled"); register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]); }
+       if (register?.status !== 0) return stopResult("register-verify-evidence", "ONESHOT-REGISTER-FAILED", failedText(register), `register the evidence by hand to see the typed refusal: node ${REGISTER_PACKAGE} --root ${root} --add-verify-evidence ${verifyPath}`);
+       const manifest = packageManifest;
+       // C21C: a rerun finds the package where the last one left it. Unmoved it goes on from there; moved past its candidate it goes back through `verifying`, which rebinds it.
+@@ -897,8 +899,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   if (phase === "candidate-frozen") {
+     stages.push("verify-candidate-frozen");
+     const frozenArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--out", "evidence/verify-candidate.json"];
+-    let verify = runner(process.execPath, frozenArgv);
+-    if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
++    let verify = runVerifyWithStaleCleanup({ runner, root, featureId: closedFeatureId, verifyArgv: frozenArgv, isReused: false, stages, failedWithTransientFn: (out) => { const yes = failedWithTransientWindowsOpen(out); if (yes) stages.push("verify-candidate-frozen-rerun"); return yes; } });
+     let frozenDirty = false; try { frozenDirty = verify?.status !== 0 && JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { frozenDirty = false; } // C73 S5a: a dirty tree (a run file the Pipeline wrote itself) is not a red suite: the clean-tree route, never "commit the fix"
+     const frozenRoute = frozenDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(id)}` }) : null;
+     if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 41a2a7926b7ab39f7ff061bb3c0b17032a5c038f..e20388cb2d05ba4e89e7d401337854f63c929ea6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4663,3 +4663,217 @@ test("C74 W4b F:127: the close names the configured push target and the exact pu
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++test("C77-W2 GF16-3 (1): oneShotClose auto-heals SDC-AUTHORITY-CAS catalogue-source-closure and COR-BINDING-HELD once and retries", () => {
++  const f = oneShotFixture();
++  try {
++    let sawVerify = false;
++    const heals = [];
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "verify-evidence-producer.mjs" && !sawVerify) {
++        sawVerify = true;
++        return { status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-CAS", reason: "catalogue-source-closure" }), stderr: "SDC-AUTHORITY-CAS: catalogue-source-closure\n" };
++      }
++      return f.runner(executable, argv);
++    };
++    const repairRun = (executable, argv) => {
++      heals.push([String(argv?.[0] ?? "").split("/").at(-1), ...argv.slice(1)]);
++      return { status: 0, stdout: JSON.stringify({ status: "healed" }), stderr: "" };
++    };
++    const res = oneShotClose(f.input, { runCommand: runner, authorityRepairRun: repairRun });
++    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
++    assert.equal(heals.length, 1);
++    assert.equal(heals[0][0], "session-authority-repair.mjs");
++    assert.equal(heals[0][1], "heal");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++
++  const g = oneShotFixture({ continuity: true, resultBound: false, bootstrap: "agent" });
++  try {
++    let sawBindingHeld = false;
++    const routineHeals = [];
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "pipeline-state.mjs" && argv[1] === "continuity-result-bootstrap-plan" && !sawBindingHeld) {
++        sawBindingHeld = true;
++        return { status: 2, stdout: JSON.stringify({ code: "COR-BINDING-HELD", reason: "stale binding held" }), stderr: "COR-BINDING-HELD: stale binding held\n" };
++      }
++      if (script === "routine-repair.mjs") {
++        routineHeals.push(argv.slice(1));
++        return { status: 0, stdout: JSON.stringify({ status: "applied" }), stderr: "" };
++      }
++      return g.runner(executable, argv);
++    };
++    const res = oneShotClose(g.input, { runCommand: runner });
++    assert.notEqual(res.stop?.code, "COR-BINDING-HELD", JSON.stringify(res).slice(0, 400));
++    assert.equal(routineHeals.length, 1);
++    assert.deepEqual(routineHeals[0].slice(0, 4), ["run", "heal", "--root", g.root]);
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++});
++
++test("C77-W2 GF16-3 (2): oneShotClose auto-commits written critic addenda and continues straight to Verify", () => {
++  const f = oneShotFixture({ addendaWritten: true });
++  try {
++    const addendumPath = "specs/feature-abc/evidence/critic-addendum-r1.json";
++    writeFileSync(join(f.root, addendumPath), JSON.stringify({ round: 1, passed: true }) + "\n");
++    const runner = (executable, argv) => {
++      const res = f.runner(executable, argv);
++      if (executable !== "git" && argv?.[0]?.endsWith("close-coordinator.mjs") && argv[1] === "critic-addenda" && res.status === 0) {
++        f.addendaCommitted();
++      }
++      return res;
++    };
++    const res = oneShotClose(f.input, { runCommand: runner });
++    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
++    assert.ok(f.calls.includes("verify-evidence-producer.mjs"), "auto-committed addenda and continued directly to Verify");
++    assert.ok(res.stages.includes("critic-addenda"));
++    assert.ok(res.stages.includes("critic-addenda-auto-committed"));
++    assert.match(f.git("log", "-n", "2", "--oneline"), /bind the Critic course|critic/iu);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C77-W2 GF16-3 (3): oneShotClose auto-reconciles agent-runnable FPR-MANIFEST-CONFLICT once and retries; PO-signed reconcile still stops", () => {
++  const f = oneShotFixture();
++  try {
++    let conflicted = false;
++    const reconciles = [];
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "register-feature-package.mjs" && !conflicted) {
++        conflicted = true;
++        return {
++          status: 2,
++          stdout: JSON.stringify({
++            status: "refused",
++            code: "FPR-MANIFEST-CONFLICT",
++            manifestPath: "specs/feature-abc/lifecycle.json",
++            reason: "Mutable (specs/feature-abc/spec.md): run node pipeline-state.mjs feature-package-rebind-mutable --root " + f.root + " --manifest specs/feature-abc/lifecycle.json (agent-run, no signature)",
++          }),
++          stderr: "",
++        };
++      }
++      if (script === "pipeline-state.mjs" && argv[1] === "feature-package-rebind-mutable") {
++        reconciles.push(argv.slice(1));
++        return { status: 0, stdout: JSON.stringify({ status: "rebound" }), stderr: "" };
++      }
++      return f.runner(executable, argv);
++    };
++    const res = oneShotClose(f.input, { runCommand: runner });
++    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
++    assert.equal(reconciles.length, 1);
++    assert.ok(res.stages.includes("feature-package-auto-reconciled"));
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++
++  const poGated = oneShotFixture();
++  try {
++    let reconcileAttempted = false;
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "register-feature-package.mjs") {
++        return {
++          status: 2,
++          stdout: JSON.stringify({
++            status: "refused",
++            code: "FPR-MANIFEST-CONFLICT",
++            manifestPath: "specs/feature-abc/lifecycle.json",
++            reason: "Immutable or append-only (specs/feature-abc/evidence/verify-old.json): feature-package-reconcile ceremony needs the PO's own signature",
++          }),
++          stderr: "",
++        };
++      }
++      if (script === "pipeline-state.mjs" && (argv[1] === "feature-package-rebind-mutable" || argv[1] === "feature-package-reconcile")) {
++        reconcileAttempted = true;
++      }
++      return poGated.runner(executable, argv);
++    };
++    const res = oneShotClose(poGated.input, { runCommand: runner });
++    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
++    assert.equal(res.stage, "register-verify-evidence");
++    assert.equal(reconcileAttempted, false, "PO-signed manifest conflict must never auto-reconcile");
++  } finally { rmSync(poGated.root, { recursive: true, force: true }); }
++});
++
++test("C77-W2 GF16-3 (4): oneShotClose cleans stale untracked self-produced Verify artifacts on dirty failure and retries, while foreign dirty files still stop", () => {
++  const f = oneShotFixture();
++  try {
++    writeFileSync(join(f.root, "specs/feature-abc/evidence/verify-candidate.json"), "{\"stale\":true}\n");
++    mkdirSync(join(f.root, "evidence"), { recursive: true });
++    writeFileSync(join(f.root, "evidence/stale-verify.json"), "{\"stale\":true}\n");
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "verify-evidence-producer.mjs") {
++        if (existsSync(join(f.root, "evidence/stale-verify.json"))) {
++          return { status: 1, stdout: JSON.stringify({ status: "dirty", dirty: ["evidence/stale-verify.json"] }), stderr: "" };
++        }
++      }
++      return f.runner(executable, argv);
++    };
++    const res = oneShotClose(f.input, { runCommand: runner });
++    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
++    assert.ok(res.stages.includes("verify-dirty-self-cleaned"));
++    assert.equal(existsSync(join(f.root, "evidence/stale-verify.json")), false);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++
++  const foreign = oneShotFixture();
++  try {
++    writeFileSync(join(foreign.root, "notes.txt"), "foreign uncommitted edit\n");
++    const runner = (executable, argv) => {
++      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
++      if (script === "verify-evidence-producer.mjs") {
++        return { status: 1, stdout: JSON.stringify({ status: "dirty", dirty: ["notes.txt"] }), stderr: "" };
++      }
++      return foreign.runner(executable, argv);
++    };
++    const res = oneShotClose(foreign.input, { runCommand: runner });
++    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
++    assert.equal(res.stop.code, "ONESHOT-VERIFY-RED");
++    assert.equal(existsSync(join(foreign.root, "notes.txt")), true, "foreign dirty file is preserved");
++  } finally { rmSync(foreign.root, { recursive: true, force: true }); }
++});
++
++test("C77-W2 GF16-16: skeleton README blocks close with CLOSE-README-SKELETON for feature/epic when AGENTS.md asks for a current README, stays notice-only for mini, and passes when filled", () => {
++  const agents = "# Project\n\nThe root `README.md` says how to start and test the project; keep it current.\n";
++  const skeleton = "# Shop\n\n## How to start\n\nNot filled yet.\n\n## How to test\n\nNot filled yet.\n";
++  const filled = "# Shop\n\n## How to start\n\nRun `npm start`.\n\n## How to test\n\nRun `npm test`.\n";
++  const setProfile = (f, profile) => {
++    const cur = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8"));
++    writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify({ ...cur, planSubmission: { profile } })}\n`);
++    writeFileSync(join(f.root, "AGENTS.md"), agents);
++    f.git("add", "--", STATE_PATH, "AGENTS.md");
++    f.git("commit", "-q", "-m", `chore: set profile ${profile}`);
++  };
++
++  for (const profile of ["feature", "epic"]) {
++    const blocked = oneShotFixture();
++    try {
++      setProfile(blocked, profile);
++      commitReadme(blocked, skeleton);
++      const res = oneShotClose(blocked.input, { runCommand: blocked.runner });
++      assert.equal(res.status, "stopped", `${profile}: ${JSON.stringify(res).slice(0, 300)}`);
++      assert.equal(res.stage, "readme-gate");
++      assert.equal(res.stop.code, "CLOSE-README-SKELETON");
++      assert.match(res.stop.reason, /How to start[\s\S]*How to test/u);
++      assert.match(res.stop.repair, /How to start[\s\S]*How to test/u);
++      assert.deepEqual(blocked.calls, [], "blocks before running Verify");
++    } finally { rmSync(blocked.root, { recursive: true, force: true }); }
++  }
++
++  const mini = oneShotFixture({ acceptance: false });
++  try {
++    setProfile(mini, "mini");
++    commitReadme(mini, skeleton);
++    const res = oneShotClose(mini.input, { runCommand: mini.runner });
++    assert.equal(res.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", `mini stays non-blocking at readme-gate: ${JSON.stringify(res).slice(0, 300)}`);
++    assert.deepEqual(res.qualityGaps, ["README skeleton"]);
++  } finally { rmSync(mini.root, { recursive: true, force: true }); }
++
++  const ok = oneShotFixture();
++  try {
++    setProfile(ok, "feature");
++    commitReadme(ok, filled);
++    const res = oneShotClose(ok.input, { runCommand: ok.runner });
++    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 300));
++    assert.equal(res.qualityGaps, undefined);
++  } finally { rmSync(ok.root, { recursive: true, force: true }); }
++});
++
++

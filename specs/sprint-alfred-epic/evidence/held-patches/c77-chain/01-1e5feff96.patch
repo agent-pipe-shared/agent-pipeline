@@ -1,0 +1,305 @@
+diff --git a/plugins/pipeline-core/lib/windows-private-state.mjs b/plugins/pipeline-core/lib/windows-private-state.mjs
+index 60acb14f3c00031a4be2e91885664d27f09fd9fa..6b98fa7403cad27767ef8d69373806050bf591ae 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.mjs
+@@ -66,6 +66,8 @@ function parseObservation(stdout) {
+     if (Object.hasOwn(value, "inheritedFlags")
+       && (!Array.isArray(value.inheritedFlags) || value.inheritedFlags.length !== value.principals.length
+         || value.inheritedFlags.some((flag) => typeof flag !== "boolean"))) return null;
++    if (Object.hasOwn(value, "isElevated") && typeof value.isElevated !== "boolean") return null;
++    if (Object.hasOwn(value, "ownerIsElevatedAdminBuiltin") && typeof value.ownerIsElevatedAdminBuiltin !== "boolean") return null;
+     return value;
+   } catch { return null; }
+ }
+@@ -74,6 +76,10 @@ function inheritedAt(observation, index) {
+   return Array.isArray(observation.inheritedFlags) && observation.inheritedFlags[index] === true;
+ }
+ 
++function isOwnerAdmitted(observation, current, owner) {
++  return owner === current || (observation.isElevated === true && observation.ownerIsElevatedAdminBuiltin === true);
++}
++
+ /**
+  * Policy for a file that sits below a private-state root already judged secure: the file's DACL is not given a verdict
+  * of its own, because every ACE it inherited came from that root. Only an explicit (non-inherited) foreign ACE on the file
+@@ -92,7 +98,7 @@ export function evaluateWindowsPrivateFileUnderRoot(observation, rootVerdict) {
+   const owner = normalized(observation.owner);
+   if (!current || !owner) return unavailable("Windows owner observation is incomplete");
+   if (observation.reparsePoint !== false) return insecure("private path is a reparse point or its state is unknown");
+-  if (owner !== current) return insecure("private path owner is not the concrete current principal");
++  if (!isOwnerAdmitted(observation, current, owner)) return insecure("private path owner is not the concrete current principal");
+   if (!Array.isArray(observation.principals) || observation.principals.length === 0) return insecure("private path DACL is empty or unavailable");
+   if (Object.hasOwn(observation, "inheritedFlags")
+     && (!Array.isArray(observation.inheritedFlags) || observation.inheritedFlags.length !== observation.principals.length
+@@ -112,7 +118,7 @@ export function evaluateWindowsPrivateState(observation) {
+   const owner = normalized(observation.owner);
+   if (!current || !owner) return unavailable("Windows owner observation is incomplete");
+   if (observation.reparsePoint !== false) return insecure("private path is a reparse point or its state is unknown");
+-  if (owner !== current) return insecure("private path owner is not the concrete current principal");
++  if (!isOwnerAdmitted(observation, current, owner)) return insecure("private path owner is not the concrete current principal");
+   if (!Array.isArray(observation.principals) || observation.principals.length === 0) return insecure("private path DACL is empty or unavailable");
+   if (observation.principals.map(normalized).some((principal) => principal !== current)) {
+     return insecure("private path DACL grants a non-owner principal");
+@@ -125,10 +131,13 @@ const OBSERVE_SCRIPT = [
+   "$p=$env:PIPELINE_PRIVATE_STATE_PATH",
+   "$i=Get-Item -LiteralPath $p -Force",
+   "$a=Get-Acl -LiteralPath $p",
+-  "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
++  "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent()",
++  "$me=$id.Name",
++  "$elevated=[bool]([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))",
++  "$ownerBuiltin=($a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544')",
+   "$principals=@($a.Access | ForEach-Object { $_.IdentityReference.Value })",
+   "$inherited=@($a.Access | ForEach-Object { [bool]$_.IsInherited })",
+-  "[pscustomobject]@{currentOwner=$me;owner=$a.Owner;reparsePoint=[bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited}|ConvertTo-Json -Compress",
++  "[pscustomobject]@{currentOwner=$me;owner=$a.Owner;reparsePoint=[bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited;isElevated=$elevated;ownerIsElevatedAdminBuiltin=[bool]$ownerBuiltin}|ConvertTo-Json -Compress",
+ ].join(";");
+ 
+ // Fixed marker the hardener script writes to stderr when it fails. Only an exception TYPE name follows it, so a reason
+@@ -178,12 +187,14 @@ const OBSERVE_BATCH_SCRIPT = [
+   // cmdlets reported (same row shape, same policy evaluator), without the per-path cmdlet and provider overhead that
+   // made 64 paths cost seconds. SIDs are translated once per distinct SID; an untranslatable SID keeps its raw value,
+   // which can never equal the current principal, so it fails closed as a foreign ACE.
+-  "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
++  "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent()",
++  "$me=$id.Name",
++  "$elevated=[bool]([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))",
+   "$names=@{}",
+   "function N($s){$v=$s.Value;if(-not $names.ContainsKey($v)){try{$names[$v]=$s.Translate([System.Security.Principal.NTAccount]).Value}catch{$names[$v]=$v}};return $names[$v]}",
+   "$sections=[System.Security.AccessControl.AccessControlSections]'Access,Owner'",
+   "$sidType=[System.Security.Principal.SecurityIdentifier]",
+-  "foreach($p in @($paths)){try{$at=[IO.File]::GetAttributes($p);$sec=if($at -band [IO.FileAttributes]::Directory){[IO.Directory]::GetAccessControl($p,$sections)}else{[IO.File]::GetAccessControl($p,$sections)};$rules=@($sec.GetAccessRules($true,$true,$sidType));$principals=@(foreach($r in $rules){N $r.IdentityReference});$inherited=@(foreach($r in $rules){[bool]$r.IsInherited});$rows.Add([pscustomobject]@{path=[string]$p;currentOwner=$me;owner=(N ($sec.GetOwner($sidType)));reparsePoint=[bool]($at -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited})}catch{$rows.Add([pscustomobject]@{path=[string]$p;error=$true})}}",
++  "foreach($p in @($paths)){try{$at=[IO.File]::GetAttributes($p);$sec=if($at -band [IO.FileAttributes]::Directory){[IO.Directory]::GetAccessControl($p,$sections)}else{[IO.File]::GetAccessControl($p,$sections)};$rules=@($sec.GetAccessRules($true,$true,$sidType));$principals=@(foreach($r in $rules){N $r.IdentityReference});$inherited=@(foreach($r in $rules){[bool]$r.IsInherited});$ownerSid=$sec.GetOwner($sidType);$rows.Add([pscustomobject]@{path=[string]$p;currentOwner=$me;owner=(N $ownerSid);reparsePoint=[bool]($at -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited;isElevated=$elevated;ownerIsElevatedAdminBuiltin=[bool]($ownerSid.Value -eq 'S-1-5-32-544')})}catch{$rows.Add([pscustomobject]@{path=[string]$p;error=$true})}}",
+   "ConvertTo-Json -InputObject @($rows.ToArray()) -Compress -Depth 5",
+ ].join(";");
+ 
+@@ -386,11 +397,15 @@ function privateTreeEntries(root, limit, maxDepth = PREFETCH_MAX_DEPTH) {
+   return { found, truncated: found.length >= limit || level.length > 0 };
+ }
+ 
+-function batchRowShapeOk(row, path) {
++export function batchRowShapeOk(row, path) {
+   const keys = ["currentOwner", "owner", "path", "principals", "reparsePoint"];
+-  const optional = Object.hasOwn(row, "inheritedFlags") ? 1 : 0;
+-  return !(!row || typeof row !== "object" || Array.isArray(row) || row.path !== path || row.error === true
+-    || Object.keys(row).length !== keys.length + optional || keys.some((key) => !Object.hasOwn(row, key)));
++  if (!row || typeof row !== "object" || Array.isArray(row) || row.path !== path || row.error === true) return false;
++  if (Object.hasOwn(row, "isElevated") && typeof row.isElevated !== "boolean") return false;
++  if (Object.hasOwn(row, "ownerIsElevatedAdminBuiltin") && typeof row.ownerIsElevatedAdminBuiltin !== "boolean") return false;
++  const optional = (Object.hasOwn(row, "inheritedFlags") ? 1 : 0)
++    + (Object.hasOwn(row, "isElevated") ? 1 : 0)
++    + (Object.hasOwn(row, "ownerIsElevatedAdminBuiltin") ? 1 : 0);
++  return Object.keys(row).length === keys.length + optional && !keys.some((key) => !Object.hasOwn(row, key));
+ }
+ 
+ function batchRowObservation(row, path) {
+diff --git a/plugins/pipeline-core/lib/windows-private-state.test.mjs b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+index 2b40dbf72546b7a8cb4003b6170c98ebb363aca5..a3a57827aa47aa42c2b316ef754c5a676d64bfd0 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.test.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+@@ -459,7 +459,95 @@ check("C59 off Windows the State writer never calls the hardener and the write i
+   assert.deepEqual(run.calls, []);
+ });
+ 
+-if (completionCases.length !== 35) throw new Error("case completion count drift: expected 35, got " + completionCases.length);
++// CI-77-1 (ADR-0128 D1, PO tile E2 Option B): elevated Windows tokens assign BUILTIN\Administrators (S-1-5-32-544) as default NTFS owner.
++check("CI-77-1 elevated token with ownerIsElevatedAdminBuiltin true and owner-only DACL is secure", () => {
++  const elevatedObs = {
++    currentOwner: ME,
++    owner: "VORDEFINIERT\\Administratoren",
++    reparsePoint: false,
++    principals: [ME],
++    inheritedFlags: [true],
++    isElevated: true,
++    ownerIsElevatedAdminBuiltin: true,
++  };
++  assert.equal(evaluateWindowsPrivateState(elevatedObs).status, "secure");
++  assert.equal(
++    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(elevatedObs, { status: "secure", rootPath: ROOT }).status,
++    "secure",
++  );
++  assert.equal(
++    evaluateWindowsPrivateState({ ...elevatedObs, owner: "BUILTIN\\Administrators" }).status,
++    "secure",
++  );
++});
++check("CI-77-1 non-elevated token with ownerIsElevatedAdminBuiltin true fails closed as insecure", () => {
++  const nonElevatedObs = {
++    currentOwner: ME,
++    owner: "BUILTIN\\Administrators",
++    reparsePoint: false,
++    principals: [ME],
++    inheritedFlags: [true],
++    isElevated: false,
++    ownerIsElevatedAdminBuiltin: true,
++  };
++  assert.equal(evaluateWindowsPrivateState(nonElevatedObs).status, "insecure");
++  assert.equal(
++    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(nonElevatedObs, { status: "secure", rootPath: ROOT }).status,
++    "insecure",
++  );
++  assert.equal(
++    evaluateWindowsPrivateState({ ...nonElevatedObs, isElevated: true, ownerIsElevatedAdminBuiltin: false }).status,
++    "insecure",
++  );
++});
++check("CI-77-1 elevated token still rejects foreign ACE in DACL including BUILTIN\\Administrators", () => {
++  const foreignAceObs = {
++    currentOwner: ME,
++    owner: "BUILTIN\\Administrators",
++    reparsePoint: false,
++    principals: [ME, "BUILTIN\\Administrators"],
++    inheritedFlags: [true, false],
++    isElevated: true,
++    ownerIsElevatedAdminBuiltin: true,
++  };
++  assert.equal(evaluateWindowsPrivateState(foreignAceObs).status, "insecure");
++  assert.equal(
++    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(foreignAceObs, { status: "secure", rootPath: ROOT }).status,
++    "insecure",
++  );
++});
++check("CI-77-1 missing or non-boolean elevation fields fail closed to strict owner equality", () => {
++  const missingFields = { currentOwner: ME, owner: "BUILTIN\\Administrators", reparsePoint: false, principals: [ME], inheritedFlags: [true] };
++  assert.equal(evaluateWindowsPrivateState(missingFields).status, "insecure");
++  assert.equal(
++    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(missingFields, { status: "secure", rootPath: ROOT }).status,
++    "insecure",
++  );
++  const malformedFields = { ...missingFields, isElevated: "true", ownerIsElevatedAdminBuiltin: 1 };
++  assert.equal(evaluateWindowsPrivateState(malformedFields).status, "insecure");
++  assert.equal(
++    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(malformedFields, { status: "secure", rootPath: ROOT }).status,
++    "insecure",
++  );
++});
++check("CI-77-1 batchRowShapeOk and parseObservation accept optional elevation booleans and reject non-booleans", () => {
++  const path = "C:/fixture/elevated";
++  const baseRow = { path, ...secure(), owner: "BUILTIN\\Administrators", isElevated: true, ownerIsElevatedAdminBuiltin: true };
++  assert.equal(windowsPrivateState.batchRowShapeOk(baseRow, path), true);
++  assert.equal(windowsPrivateState.batchRowShapeOk({ path, ...secure(), isElevated: false }, path), true);
++  assert.deepEqual(evaluateWindowsPrivatePathBatch([path], [baseRow]).map((row) => row.status), ["secure"]);
++  for (const bad of [
++    { ...baseRow, isElevated: "true" },
++    { ...baseRow, ownerIsElevatedAdminBuiltin: 1 },
++    { ...baseRow, isElevated: null },
++    { ...baseRow, ownerIsElevatedAdminBuiltin: "false" },
++  ]) {
++    assert.equal(windowsPrivateState.batchRowShapeOk(bad, path), false);
++    assert.deepEqual(evaluateWindowsPrivatePathBatch([path], [bad]).map((row) => row.status), ["unavailable"]);
++  }
++});
++
++if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 63b5ca36b5bc2b342a0490c8618a78619d349942..67aaa3d31339750accbe6d9957b51d58147224b6 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -71,9 +71,13 @@ function passinSpawn(base = spawnSync) {
+     const fixtureKey = /(?:^|[\\/])(?:po-private|existing-private|source-private)\.pem$/iu.test(inputPath);
+     const derivesFixturePublicKey = /(?:^|[\\/])openssl(?:\.exe)?$/iu.test(String(executable))
+       && list[0] === "pkey" && list.includes("-pubout") && fixtureKey && !list.includes("-passin");
+-    return base(executable, derivesFixturePublicKey
+-      ? [...list, "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`]
+-      : args, options);
++    if (!derivesFixturePublicKey) return base(executable, args, options);
++    const closedStdin = options?.stdio === "inherit"
++      ? ["ignore", "inherit", "inherit"]
++      : (Array.isArray(options?.stdio)
++        ? ["ignore", options.stdio[1] ?? "pipe", options.stdio[2] ?? "pipe"]
++        : ["ignore", "pipe", "pipe"]);
++    return base(executable, [list[0], "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`, ...list.slice(1)], { ...options, stdio: closedStdin });
+   };
+ }
+ 
+@@ -3052,6 +3056,20 @@ test("DEFAULT_STEP_CAP is a small, positive constant", () => {
+   assert.ok(DEFAULT_STEP_CAP < 1000, "the cap must be a small constant, not effectively unbounded");
+ });
+ 
++test("CI-77-3: passinSpawn places -passin directly after pkey and ignores stdin while preserving stdout/stderr", () => {
++  const seen = [];
++  const wrapped = passinSpawn((executable, args, options) => { seen.push([executable, args, options]); return { status: 0 }; });
++  wrapped("openssl", ["pkey", "-in", "/tmp/po-private.pem", "-pubout"], {});
++  assert.deepEqual(seen[0][1].slice(0, 3), ["pkey", "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`]);
++  assert.deepEqual(seen[0][1].slice(3), ["-in", "/tmp/po-private.pem", "-pubout"]);
++  assert.deepEqual(seen[0][2]?.stdio, ["ignore", "pipe", "pipe"]);
++  wrapped("openssl", ["pkey", "-in", "/tmp/po-private.pem", "-pubout"], { stdio: "inherit" });
++  assert.deepEqual(seen[1][2]?.stdio, ["ignore", "inherit", "inherit"]);
++  wrapped("openssl", ["version"], { stdio: "inherit" });
++  assert.deepEqual(seen[2][1], ["version"]);
++  assert.equal(seen[2][2]?.stdio, "inherit");
++});
++
+ if (MATRIX_CELL) {
+   test("isolated onboarding matrix cell", () => {
+     const separator = MATRIX_CELL.indexOf(":");
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 08362231f51fba6d60c989b061b890b63cadac97..8eb3ba5be0e9144b29d30abb7fe660277377ec6d 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -93,7 +93,7 @@ function fixtureTemp(prefix) {
+   return mkdtempSync(join(FIXTURE_SCRATCH_ROOT, prefix));
+ }
+ function outsideRepositoryTemp(prefix) {
+-  return mkdtempSync(join(tmpdir(), prefix));
++  return mkdtempSync(join(realpathSync(tmpdir()), prefix));
+ }
+ function removeFixtureScratchRoot() {
+   try { rmSync(FIXTURE_SCRATCH_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort: the root is gitignored and per-process */ }
+@@ -173,8 +173,18 @@ function applyKeyLever(argv, dependencies) {
+     const list = Array.isArray(args) ? args : [];
+     const namesKey = executable === "openssl" && !list.includes("-passin")
+       && list.some((entry) => /po-private\.pem$/u.test(String(entry)) || keyPaths.includes(resolve(String(entry))));
++    const closedStdin = options?.stdio === "inherit"
++      ? ["ignore", "inherit", "inherit"]
++      : (Array.isArray(options?.stdio)
++        ? ["ignore", options.stdio[1] ?? "pipe", options.stdio[2] ?? "pipe"]
++        : ["ignore", "pipe", "pipe"]);
+     // C76 CI-G10: `-passin` directly after the subcommand; appended last, the macOS runner's OpenSSL still opened its console prompt.
+-    return base(executable, namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args, options);
++    // C77 CI-77-3: close stdin ("ignore") while preserving stdout/stderr so OpenSSL 4.1.0 ui_open_session() avoids EOPNOTSUPP=102 on inherited sockets.
++    return base(
++      executable,
++      namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args,
++      namesKey ? { ...options, stdio: closedStdin } : options,
++    );
+   };
+   return { ...dependencies, isTTY: dependencies.isTTY ?? true, spawn, [LEVER_ENGAGED]: true };
+ }
+@@ -8131,13 +8141,17 @@ test("C76 CI-G10: the key lever puts -passin directly after the openssl subcomma
+     const keyPath = join(directory, "po-private.pem");
+     writeFileSync(keyPath, privateKey);
+     const seen = [];
+-    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args) => { seen.push([executable, args]); return { status: 0 }; } });
++    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args, options) => { seen.push([executable, args, options]); return { status: 0 }; } });
+     assert.equal(leveraged[LEVER_ENGAGED], true, "the lever engaged on the unencrypted fixture key");
+     leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], {});
+     assert.deepEqual(seen[0][1].slice(0, 3), ["pkeyutl", "-passin", `pass:${LEVER_PASSPHRASE}`], "-passin sits right after the subcommand");
+     assert.deepEqual(seen[0][1].slice(3), ["-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], "the other arguments keep their order");
+-    leveraged.spawn("openssl", ["version"], {});
+-    assert.deepEqual(seen[1][1], ["version"], "a call that does not name the key is untouched");
++    assert.deepEqual(seen[0][2]?.stdio, ["ignore", "pipe", "pipe"], "CI-77-3: stdin is ignored while stdout/stderr stay piped by default");
++    leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath], { stdio: "inherit" });
++    assert.deepEqual(seen[1][2]?.stdio, ["ignore", "inherit", "inherit"], "CI-77-3: inherit stdout/stderr are preserved with stdin ignored");
++    leveraged.spawn("openssl", ["version"], { stdio: "inherit" });
++    assert.deepEqual(seen[2][1], ["version"], "a call that does not name the key is untouched");
++    assert.equal(seen[2][2]?.stdio, "inherit", "non-key spawn options are untouched");
+   } finally { rmSync(directory, { recursive: true, force: true }); }
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs b/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
+index 97ce4c31b2da33f1539997d881abe802f538dd8f..5014bf1ee3d0f566d898172270bf818c84146dd7 100644
+--- a/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
+@@ -1003,7 +1003,7 @@ test("applyInstall then applyRemoval: removes exactly what was installed", async
+   assert.equal(verifyGitHookRuntimeSnapshot({snapshotRoot, manifestSha256: snapshotDigest}).status, "verified");
+   assert.equal(await admission.admitPipelineScope(dir), false, "restoring exact catalog bytes grants no enrollment");
+   // A minimal physical input cannot silently invent the missing shipped catalog.
+-  const minimalRoot = mkdtempSync(join(tmpdir(), "pre-commit-hook-minimal-plugin-"));
++  const minimalRoot = mkdtempSync(join(realpathSync(tmpdir()), "pre-commit-hook-minimal-plugin-"));
+   const minimalLib = join(minimalRoot, "lib"), stateDir = join(minimalRoot, "state");
+   mkdirSync(minimalLib); mkdirSync(stateDir);
+   cpSync(join(PLUGIN_LIB_DIR, "governance-scope.mjs"), join(minimalLib, "governance-scope.mjs"));

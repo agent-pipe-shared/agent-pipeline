@@ -1,0 +1,700 @@
+diff --git a/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs b/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs
+index e62394bd142a60fa972728f284e7df9912f6332b..1e069b2a429648a1bdc1ad3f8cf5ef51827f4d41 100644
+--- a/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs
++++ b/plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs
+@@ -15,7 +15,7 @@ export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1"
+ export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
+ export const DEFAULT_LINE_BOUND = 1000;
+ export const MODULE_PAIR_ORIGIN = "design-approval";
+-const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions", "modulePairs"]);
++const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions", "modulePairs", "compositionRoots"]);
+ const EXCEPTION_KEYS = Object.freeze({
+   "unowned-path": ["rule", "path", "reason"],
+   "ambiguous-ownership": ["rule", "path", "reason"],
+@@ -69,8 +69,17 @@ export function readBoundaryPolicy(rootDir) {
+       if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: modulePairs[${index}] must be {from, to, origin: "${MODULE_PAIR_ORIGIN}", designDigest} (from and to non-empty, designDigest a sha256 hex digest)`);
+     });
+   }
++  const compositionRoots = value.compositionRoots ?? [];
++  if (!Array.isArray(compositionRoots)) errors.push(`${BOUNDARY_POLICY_PATH}: compositionRoots must be a list`);
++  else {
++    compositionRoots.forEach((entry, index) => {
++      const shaped = (exactKeys(entry, ["pattern", "reason"]) || (exactKeys(entry, ["pattern", "reason", "adr"]) && nonEmpty(entry.adr)))
++        && nonEmpty(entry.pattern) && nonEmpty(entry.reason);
++      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: compositionRoots[${index}] must be {pattern, reason, adr?} (non-empty)`);
++    });
++  }
+   if (errors.length) return { ok: false, errors };
+-  return { ok: true, policy: { lineBound, excludedPaths, exceptions, ...(modulePairs.length ? { modulePairs } : {}), source: BOUNDARY_POLICY_PATH } };
++  return { ok: true, policy: { lineBound, excludedPaths, exceptions, ...(modulePairs.length ? { modulePairs } : {}), ...(compositionRoots.length ? { compositionRoots } : {}), source: BOUNDARY_POLICY_PATH } };
+ }
+ 
+ /** The digest an approval-time entry is bound to: the sha256 of the parsed design block exactly as the materialization receipt records it (`designSha256`). */
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 64105bd4a23959ad89cbab9334206b595c0a58e4..7d00715d3fa232fbc8c73e080fa32d56a94b826c 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -12,7 +12,8 @@ import { rereadApprovedDesignWorkflowPackage } from "./design-workflow-package.m
+ import { verifyStoredDesignWorkflowPackageSignature } from "./design-workflow-approval.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+ import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
+-import { moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
++import { deriveCompositionRootsFromAdrs, moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
++export { deriveCompositionRootsFromAdrs };
+ import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+@@ -871,7 +872,7 @@ const BASELINE_BOUNDARY_CLASSES = Object.freeze([
+   ["static", "static assets served as they are, not module source"],
+   ["assets", "static assets served as they are, not module source"],
+ ]);
+-export function baselineBoundaryPolicy(modules) {
++export function baselineBoundaryPolicy(modules, options = {}) {
+   const reaches = (directory) => modules.some(module => (module.ownedPaths ?? []).some((owned) => {
+     const glob = /\/\*\*?$/u.test(owned);
+     const base = owned.replace(/\/\*\*?$/u, "").replace(/\/$/u, "");
+@@ -880,8 +881,9 @@ export function baselineBoundaryPolicy(modules) {
+   }));
+   const excludedPaths = BASELINE_BOUNDARY_CLASSES.filter(([directory]) => !reaches(directory))
+     .map(([directory, reason]) => ({ pattern: `${directory}/**`, reason: `${reason}; written by materialize-architecture` }));
+-  return excludedPaths.length === 0 ? null
+-    : { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths, exceptions: [] };
++  const compositionRoots = options.compositionRoots ?? (options.rootDir ? deriveCompositionRootsFromAdrs(options.rootDir, { prospectiveTargets: options.prospectiveTargets }) : []);
++  return excludedPaths.length === 0 && compositionRoots.length === 0 ? null
++    : { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths, exceptions: [], ...(compositionRoots.length > 0 ? { compositionRoots } : {}) };
+ }
+ 
+ /** Fixed target writer; caller must hold the sanctioned lifecycle writer's selected State lock. */
+@@ -898,8 +900,10 @@ export function inspectArchitectureMaterializationTargets(rootDir, deps = {}) {
+   const receiptTarget = inspected.receipt ? { path: "architecture/design-materialization.json", bytes: json(inspected.receipt),
+     ...(inspected.receiptPreimageSha256 ? { preimageSha256: inspected.receiptPreimageSha256 } : {}) } : null;
+   // C31-M3: create-only, never part of the receipt (a later policy edit is no artifact drift), and only while the policy is absent, so a settled or hand-adopted map is never touched again.
+-  const policy = inspected.receipt && inspected.status === "materialization-required" && !existsSync(join(root, BASELINE_BOUNDARY_POLICY_PATH))
+-    ? baselineBoundaryPolicy(inspected.input.modules) : null;
++  const policyMissing = !existsSync(join(root, BASELINE_BOUNDARY_POLICY_PATH));
++  const policy = !policyMissing ? null
++    : inspected.receipt && inspected.status === "materialization-required" ? baselineBoundaryPolicy(inspected.input.modules, { rootDir: root, prospectiveTargets: prospective.targets })
++    : prospective.targets.length > 0 ? ((roots) => roots.length > 0 ? { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [], compositionRoots: roots } : null)(deriveCompositionRootsFromAdrs(root, { prospectiveTargets: prospective.targets })) : null;
+   const policyTargets = policy === null ? [] : [{ path: BASELINE_BOUNDARY_POLICY_PATH, bytes: json(policy) }];
+   const scaffoldInventoryBytes = initialGreenfieldMapTargets("fresh")[1]?.bytes ?? null;
+   const scaffoldInventoryTargets = inspected.receipt && inspected.status === "materialization-required"
+@@ -919,12 +923,12 @@ export function inspectArchitectureMaterializationTargets(rootDir, deps = {}) {
+     }]
+     : [];
+   const mapTargets = inspected.receipt && inspected.status === "materialization-required"
+-    ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
++    ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : policyTargets;
+   // The retained authority is the final publication of the single transaction.
+   const targets = [...prospective.targets.filter(target => target.path !== prospective.referencePath),
+     ...mapTargets, ...prospective.targets.filter(target => target.path === prospective.referencePath)];
+   requireValue(new Set(targets.map(target => target.path)).size === targets.length, "ARCHITECTURE-DESIGN-DUPLICATE-TARGET");
+-  const mapInventory = inspected.receipt ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
++  const mapInventory = inspected.receipt ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : policyTargets;
+   const prospectiveInventory = prospective.inventoryTargets ?? [];
+   const sealedTargets = [...prospectiveInventory.filter(target => target.path !== prospective.referencePath),
+     ...mapInventory, ...prospectiveInventory.filter(target => target.path === prospective.referencePath)];
+diff --git a/plugins/pipeline-core/lib/architecture-design.test.mjs b/plugins/pipeline-core/lib/architecture-design.test.mjs
+index bf8c14d3ec23bc2f45949177502304d6736180da..e94e626d2ff86afb3dfdb7c04f42e08b583bb6f7 100644
+--- a/plugins/pipeline-core/lib/architecture-design.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.test.mjs
+@@ -998,3 +998,81 @@ test("C75 L2 R-8: the materialization prints the commit-pipeline-owned command,
+     assert.match(mixed, /afterwards commit the Pipeline's own files \(architecture\/design-materialization\.json\)/u, mixed);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("GF16-2: accepted ADR composition roots materialize into boundary-policy.json and exempt HTML script and relative imports", async () => {
++  const { spawnSync } = await import("node:child_process");
++  const { checkArchitectureBoundaries } = await import("../scripts/architecture-boundary-check.mjs");
++  const { stage, mod } = await hf9Load();
++  const base = hf9Design();
++  const shellMod = { id: "shell", responsibility: "App composition root", nonResponsibilities: [], ownedPaths: ["src/index.html", "src/shell/**"],
++    publicContracts: ["src/index.html"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/shell.test.mjs"], adrReferences: [] };
++  const coreMod = { id: "core", responsibility: "Core domain", nonResponsibilities: [], ownedPaths: ["src/core/**"],
++    publicContracts: ["src/core/boot.js"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] };
++  const designInput = { ...base, modules: [shellMod, coreMod], implementationSurface: ["src/index.html", "src/shell/app.mjs", "src/core/boot.js"],
++    fitnessModel: { ...base.fitnessModel, modules: [shellMod, coreMod].map(({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints }) => ({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints })) } };
++  const fixture = hf9Fixture(stage, { block: true, scaffold: "exact", designInput });
++  const adrMd = "# ADR-0001: Composition root\n\nStatus: Accepted\ncomposition-root: src/index.html\n\n## Composition root\n- `src/shell/**`\n";
++  hf9Put(fixture.root, "docs/adr/0001-composition-root.md", adrMd);
++  hf9Put(fixture.root, "docs/adr/0001-composition-root.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0001-composition-root", title: "Composition root", status: "accepted", digest: hf9Sha(adrMd), scope: "project", date: "2026-12-05" }, null, 2));
++  const materialized = mod.materializeArchitectureDesign(fixture.root, { lock: m3Lock(fixture.root) });
++  assert.equal(materialized.status, "materialized", materialized.code);
++  const policy = JSON.parse(readFileSync(join(fixture.root, M3_POLICY), "utf8"));
++  assert.ok(Array.isArray(policy.compositionRoots), "boundary-policy.json must carry compositionRoots");
++  assert.ok(policy.compositionRoots.some((r) => r.pattern === "src/index.html"), JSON.stringify(policy.compositionRoots));
++  assert.ok(policy.compositionRoots.some((r) => r.pattern === "src/shell/**"), JSON.stringify(policy.compositionRoots));
++  hf9Put(fixture.root, "src/index.html", "<!doctype html><script src=\"./core/boot.js\"></script>\n");
++  hf9Put(fixture.root, "src/shell/app.mjs", "import { x } from '../core/boot.js';\nexport const y = x;\n");
++  hf9Put(fixture.root, "src/core/boot.js", "export const x = 1;\n");
++  hf9Put(fixture.root, "tests/shell.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
++  hf9Put(fixture.root, "tests/core.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
++  assert.equal(spawnSync("git", ["init", "-q"], { cwd: fixture.root }).status, 0);
++  assert.equal(spawnSync("git", ["add", "-A"], { cwd: fixture.root }).status, 0);
++  assert.equal(spawnSync("git", ["commit", "-qm", "init"], { cwd: fixture.root }).status, 0);
++  const checked = checkArchitectureBoundaries({ rootDir: fixture.root });
++  assert.equal(checked.status, "pass", JSON.stringify(checked.violations));
++  assert.deepEqual(checked.violations.filter((v) => v.rule === "forbidden-dependency"), []);
++});
++
++test("GF16-2: draft, rejected, and superseded ADRs do not exempt dependencies and non-root forbidden imports still fail", async () => {
++  const { spawnSync } = await import("node:child_process");
++  const { checkArchitectureBoundaries } = await import("../scripts/architecture-boundary-check.mjs");
++  const { stage, mod } = await hf9Load();
++  const base = hf9Design();
++  const shellMod = { id: "shell", responsibility: "Shell", nonResponsibilities: [], ownedPaths: ["src/shell/**"], publicContracts: ["src/shell/app.mjs"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/shell.test.mjs"], adrReferences: [] };
++  const otherMod = { id: "other", responsibility: "Other", nonResponsibilities: [], ownedPaths: ["src/other/**"], publicContracts: ["src/other/bad.mjs"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/other.test.mjs"], adrReferences: [] };
++  const coreMod = { id: "core", responsibility: "Core", nonResponsibilities: [], ownedPaths: ["src/core/**"], publicContracts: ["src/core/boot.js"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] };
++  const designInput = { ...base, modules: [shellMod, otherMod, coreMod], implementationSurface: ["src/shell/app.mjs", "src/other/bad.mjs", "src/core/boot.js"],
++    fitnessModel: { ...base.fitnessModel, modules: [shellMod, otherMod, coreMod].map(({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints }) => ({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints })) } };
++  const fixture = hf9Fixture(stage, { block: true, scaffold: "exact", designInput });
++  hf9Put(fixture.root, "docs/adr/draft-other.md", "# Draft\n\ncomposition-root: src/other/**\n");
++  hf9Put(fixture.root, "docs/adr/0002-rejected.md", "# ADR-0002: No\n\nStatus: Rejected\ncomposition-root: src/other/**\n");
++  hf9Put(fixture.root, "docs/adr/0003-superseded.md", "# ADR-0003: Old\n\ncomposition-root: src/other/**\n");
++  hf9Put(fixture.root, "docs/adr/0003-superseded.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0003-superseded", title: "Old", status: "superseded", digest: hf9Sha("# ADR-0003: Old\n\ncomposition-root: src/other/**\n"), scope: "project", date: "2026-12-05" }, null, 2));
++  const acceptedMd = "# ADR-0001: Shell\n\ncomposition-root: src/shell/**\n";
++  hf9Put(fixture.root, "docs/adr/0001-shell.md", acceptedMd);
++  hf9Put(fixture.root, "docs/adr/0001-shell.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0001-shell", title: "Shell", status: "accepted", digest: hf9Sha(acceptedMd), scope: "project", date: "2026-12-05" }, null, 2));
++  const prospective = mod.deriveCompositionRootsFromAdrs(fixture.root, {
++    prospectiveTargets: [
++      { path: "docs/adr/0004-prospective.md", bytes: "# ADR-0004\n\ncomposition-root: src/prospective/**\n" },
++      { path: "docs/adr/0004-prospective.json", bytes: JSON.stringify({ status: "accepted" }) },
++    ],
++  });
++  assert.ok(prospective.some((r) => r.pattern === "src/prospective/**"), JSON.stringify(prospective));
++  assert.equal(prospective.some((r) => r.pattern === "src/other/**"), false, "draft/rejected/superseded ADRs must be excluded");
++  const materialized = mod.materializeArchitectureDesign(fixture.root, { lock: m3Lock(fixture.root) });
++  assert.equal(materialized.status, "materialized", materialized.code);
++  const policy = JSON.parse(readFileSync(join(fixture.root, M3_POLICY), "utf8"));
++  assert.equal((policy.compositionRoots ?? []).some((r) => r.pattern === "src/other/**"), false);
++  hf9Put(fixture.root, "src/shell/app.mjs", "export const s = 1;\n");
++  hf9Put(fixture.root, "src/other/bad.mjs", "import { x } from '../core/boot.js';\nexport const z = x;\n");
++  hf9Put(fixture.root, "src/core/boot.js", "export const x = 1;\n");
++  hf9Put(fixture.root, "tests/shell.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
++  hf9Put(fixture.root, "tests/other.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
++  hf9Put(fixture.root, "tests/core.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
++  assert.equal(spawnSync("git", ["init", "-q"], { cwd: fixture.root }).status, 0);
++  assert.equal(spawnSync("git", ["add", "-A"], { cwd: fixture.root }).status, 0);
++  assert.equal(spawnSync("git", ["commit", "-qm", "init"], { cwd: fixture.root }).status, 0);
++  const checked = checkArchitectureBoundaries({ rootDir: fixture.root });
++  assert.notEqual(checked.status, "pass");
++  assert.ok(checked.violations.some((v) => v.rule === "forbidden-dependency" && v.file === "src/other/bad.mjs"), JSON.stringify(checked.violations));
++});
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
+index 6180c142f26ac10dbc0aa0f240b0b461f7b7f3ff..d8d0b729d277e39c01377812d68bbcbe6c984954 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /** Pure prospective content validation. It grants no approval or write authority; the one file operation is moveMaterializedDrafts, run by the materializer after the accepted records exist. */
+ import { createHash } from 'node:crypto';
+-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
++import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+ import { dirname, join } from 'node:path';
+ import { canonicalizeJson, parseStrictJson } from './governance-event.mjs';
+ import { validateArchitectureDecisionSidecar } from './architecture-effective-decisions.mjs';
+@@ -139,3 +139,62 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
+   need(ids.join('\0') === [...new Set(ids)].sort().join('\0'), 'ORDER');
+   return { files, targets, decisions, materialized: targets.every(target => target.present) };
+ }
++
++const COMP_ROOT_LINE = /^[ \t]*(?:[-*]\s+)?composition[-_ ]roots?\s*:\s*(.+)$/gimu;
++const COMP_ROOT_SEC = /^##\s+Composition[- ]roots?\b[^\n]*\n([\s\S]*?)(?=^#{1,6}\s|$(?![\s\S]))/gimu;
++const COMP_ROOT_BULLET = /^[ \t]*(?:[-*]|\d+\.)\s+([^\n]+)/gmu;
++const COMP_ROOT_PAT = /^[A-Za-z0-9][A-Za-z0-9._/*-]*$/u;
++
++function cleanCompositionRootPattern(raw) {
++  const token = String(raw ?? '').trim().replace(/^[`"'\[]+|[`"'\]]+$/gu, '').trim();
++  if (!token || token.startsWith('REPLACE:') || token.includes('\\') || token.split('/').includes('..') || !COMP_ROOT_PAT.test(token)) return null;
++  return token;
++}
++
++function extractCompositionRootPatterns(mdText) {
++  const found = [];
++  for (const match of mdText.matchAll(COMP_ROOT_LINE)) {
++    const raw = match[1].replace(/^\[|\]$/gu, '');
++    for (const part of raw.split(',')) { const p = cleanCompositionRootPattern(part); if (p) found.push(p); }
++  }
++  for (const sec of mdText.matchAll(COMP_ROOT_SEC)) {
++    for (const item of sec[1].matchAll(COMP_ROOT_BULLET)) {
++      const p = cleanCompositionRootPattern(item[1].replace(/\s+[—-]\s+.*$/u, '').split(/\s+/u)[0]);
++      if (p) found.push(p);
++    }
++  }
++  return found;
++}
++
++/** Derive composition-root boundary-policy entries from accepted ADRs (disk docs/adr/*.md + prospective targets). Draft/rejected/superseded ADRs are ignored. */
++export function deriveCompositionRootsFromAdrs(rootDir, { prospectiveTargets = [] } = {}) {
++  const mdByPath = new Map(), jsonByPath = new Map();
++  const adrDir = join(rootDir, 'docs', 'adr');
++  if (existsSync(adrDir)) {
++    for (const ent of readdirSync(adrDir, { withFileTypes: true })) {
++      if (!ent.isFile() || ent.name.startsWith('draft-')) continue;
++      const rel = `docs/adr/${ent.name}`;
++      if (ent.name.endsWith('.md')) mdByPath.set(rel, readFileSync(join(adrDir, ent.name), 'utf8'));
++      else if (ent.name.endsWith('.json')) { try { jsonByPath.set(rel, JSON.parse(readFileSync(join(adrDir, ent.name), 'utf8'))); } catch { /* ignore invalid */ } }
++    }
++  }
++  for (const target of prospectiveTargets) {
++    if (typeof target?.path !== 'string' || !/^docs\/adr\/(?!draft-)[^/]+\.(?:md|json)$/u.test(target.path)) continue;
++    const text = typeof target.bytes === 'string' ? target.bytes : Buffer.from(target.bytes).toString('utf8');
++    if (target.path.endsWith('.md')) mdByPath.set(target.path, text);
++    else { try { jsonByPath.set(target.path, JSON.parse(text)); } catch { /* ignore invalid */ } }
++  }
++  const byPattern = new Map();
++  for (const rel of [...mdByPath.keys()].sort()) {
++    const mdText = mdByPath.get(rel);
++    const sidecar = jsonByPath.get(rel.replace(/\.md$/u, '.json'));
++    const status = sidecar ? String(sidecar.status ?? '').toLowerCase()
++      : ((/^[ \t]*status\s*:\s*([a-z-]+)\b/imu.exec(mdText) ?? /^##\s*Status\s*\n+\s*([a-z-]+)\b/imu.exec(mdText))?.[1]?.toLowerCase() ?? '');
++    if (status !== 'accepted') continue;
++    const adr = rel.slice('docs/adr/'.length, -3);
++    for (const pattern of extractCompositionRootPatterns(mdText)) {
++      if (!byPattern.has(pattern)) byPattern.set(pattern, { pattern, reason: `composition root declared in accepted ADR ${adr}`, adr });
++    }
++  }
++  return [...byPattern.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, v]) => v);
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 4cc24100bd7d991b8974329f7566cc4ab24b8c2d..85d4d9e535998eca7c06cadc3bdfd4e24bbf7110 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -304,7 +304,7 @@ function sanctionedBrowserEvidencePreflightArgs(args, root) {
+ // C72b G1: `pipeline-state.mjs <verb> --help|-h` prints the usage and never runs the verb (pipeline-state.mjs, runPipelineState: verbs of PIPELINE_STATE_COMMANDS and configure-verify, except rebind-approval).
+ // Closed to the verbs the lifecycle guidance sends an agent to in draft; the pin compares this list with the script's own and runs each `--help` against an empty directory.
+ export const PIPELINE_STATE_HELP_VERBS = new Set(["configure-verify", "set-feature", "submit-plan", "cancel-submitted-plan", "present-plan", "approve-plan", "bind-plan-spec", "prepare-seal", "seal-plan-approval", "recapture-design-input",
+-  "set-phase", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
++  "set-phase", "enter-implementation", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
+ 
+ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // Every shape below compares its root argument byte for byte. `D:/x` and `D:\x` name one folder on Windows, so the check sees the canonical spelling; Linux keeps its one spelling.
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index a00bc19a16f9015c426d1aba96b21088d870455b..f1586db8cd49930db7159fd8db918c5cfea55048 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -450,9 +450,8 @@ function designReviewReceiptPath(value, root) {
+ }
+ 
+ export function sanctionedPipelineStateArgs(args, root) {
+-  // `inspect` is a pure read of the current working tree and intentionally has no
+-  // `--root` override; the caller must run it from the repository it is inspecting.
+-  if (args[0] === "inspect") return args.length === 1;
++  // `inspect` reads the current working tree and admits at most optional `--full-output`.
++  if (args[0] === "inspect") return args.length === 1 || (args.length === 2 && args[1] === "--full-output");
+   // D64: `--help`, `-h` and `help` only print the command list (pipeline-state.mjs "--help" case) and write nothing.
+   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") return args.length === 1;
+   // Closed canonical enrollment routes; the writer owns all CAS, consent and lock checks.
+@@ -632,6 +631,7 @@ export function sanctionedPipelineStateArgs(args, root) {
+       },
+     });
+   }
++  if (args[0] === "enter-implementation") return args.length === 1 || (args.length === 3 && args[1] === "--verify-command" && classifyVerifyCommand(args[2]) === "configured");
+   if (args[0] === "set-phase") {
+     const bareTransition = args[1] === "--phase"
+       && new Set(["design", "implementation"]).has(args[2])
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index 723cb70cf709f74ddd56b6d514488dc7623afaa3..0bedc189040efeee0f94895ccc5ef2c94e7f92da 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -153,6 +153,7 @@ function testOwners(file, modules, mirrored) {
+  */
+ function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set(), modulePairs = new Set()) {
+   const excluded = (file) => isGeneratedArtifact(file) || policy.excludedPaths.some((entry) => pathMatchesPattern(file, entry.pattern));
++  const isCompositionRoot = (file) => (policy.compositionRoots ?? []).some((entry) => pathMatchesPattern(file, entry.pattern));
+   const sources = listed.filter((file) => extensions.has(path.extname(file)) && !excluded(file)).sort();
+   const violations = [];
+   const usage = new Map(); // module id -> { files, lines } of its source files
+@@ -213,6 +214,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
+       if (modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue; // C72 W3-P2 (B7): a module pair of the active approved design
+       if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
++      if (isCompositionRoot(file)) continue; // GF16-2 (ADR-0128 D4): composition roots declared in accepted ADRs may compose cross-module imports
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+     }
+@@ -233,7 +235,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
+       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
+       edges.get(caller.id).add(targetOwners[0].id);
+-      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue;
++      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id)) || isCompositionRoot(file)) continue;
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} loads the script ${target} of module ${targetOwners[0].id} from ${file}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+     }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+index c15f56338a6963f96390be7cd5a03767f2c57095..9811db70ebfdc438044d6138549f7792ffa13498 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+@@ -226,7 +226,7 @@ export const PIPELINE_STATE_COMMANDS = Object.freeze([
+   "inspect", "update-public-handover", "rebind-approval",
+   "set-feature", "submit-plan", "cancel-submitted-plan", "cancel-mixed-plan-state", "present-plan", "approve-plan", "reopen-design", "prepare-seal", "recapture-design-input", "seal-plan-approval",
+   "retire-enrollment", "activate-enrollment", "inspect-enrollment-retirement",
+-  "set-phase", "set-gate-estimate", "revoke-plan", "bind-plan-spec", "approve-push", "approve-residual-acceptance", "approve-critic-acknowledgement", "approve-spec-addendum", "approve-gate-change-acknowledgement", "approve-maintenance-red-check", "render-signing-request",
++  "set-phase", "enter-implementation", "set-gate-estimate", "revoke-plan", "bind-plan-spec", "approve-push", "approve-residual-acceptance", "approve-critic-acknowledgement", "approve-spec-addendum", "approve-gate-change-acknowledgement", "approve-maintenance-red-check", "render-signing-request",
+   "materialize-push-threat-model", "prepare-push-subject", "close-feature", "discard-feature", "approve-deploy",
+   "consume-deploy", "clear-deploy", "po-authority-rebind-plan", "po-authority-rebind-apply",
+   "po-authority-acknowledge-plan", "po-authority-acknowledge-apply",
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+index 1c84979ae24df113300e8179de59c1f6b3a55330..75325ce3e8b9778d64e3cb6226b192e747957ea5 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+@@ -1,10 +1,15 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "pipeline-state-c34-16" (layer 15), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { readFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { join, resolve } from "node:path";
+ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
+ import { fileURLToPath } from "node:url";
++import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
++import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "../lib/stage0-commit-footprint.mjs";
++import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+ import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
+ import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
+@@ -16,17 +21,17 @@ import { collectRigorJournalEntry, rigorVerifyRows, closeArchitectureFitnessDisp
+ import { inspectPublicHandoverDuty, applyOrphanSessionCleanupBindingRelease, finishOrphanSessionCleanupBindingRelease, nextActionSection, planOrphanSessionCleanupBindingRelease } from "../lib/onboarding-continuity.mjs";
+ import { inspectSessionClosure } from "../lib/worktree-lifecycle.mjs";
+ import { criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
+-import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
++import { criticalProofWaiverFor, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+ import { chatAttributionRecord } from "../lib/chat-gate-ceremony.mjs";
+ import { lifecycleDigest as closeCoordinatorDigest, readCloseCoordinator } from "./publication-close-journal.mjs";
+ import { physicalAuditPath, validateFeatureCloseAuditReceipt } from "../lib/feature-close-audit-receipt.mjs";
+ import { readCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
+ import { assertPrivateRegularFile } from "../lib/private-boundary.mjs";
+ import { reopenDesignNextActionText } from "../lib/authority-restore.mjs";
+-import { SCHEMA_ID, isBlank, parseExactFlags, statePath } from "../lib/pipeline-state-core.mjs";
++import { SCHEMA_ID, isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
+ import { physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
+ import { designWorkflowGitCandidate } from "../lib/pipeline-state-plan-approval-core.mjs";
+-import { ARCHITECTURE_IMPACT_VALUES, INSPECT_SCHEMA, PIPELINE_STATE_COMMANDS, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
++import { ARCHITECTURE_IMPACT_VALUES, INSPECT_SCHEMA, PIPELINE_STATE_COMMANDS, PUSH_THREAT_MODEL_DEFAULT_PATH, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+ import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, publishRequestedGovernanceGateAction, readContinuityRequest, stateWriteSucceeded, validateContinuityCloseRequest } from "./pipeline-state-c34-2.mjs";
+ import { authorizeCriticalLineMessage, criticalHumanProofPolicy } from "./pipeline-state-c34-3.mjs";
+ import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
+@@ -737,7 +742,55 @@ export function handleStateVerb_33(sCtx) {
+       const inspectPath = payload.phase === "implementation" || payload.status === "approved" ? "implement"
+         : payload.status === "draft" || payload.status === "awaiting-approval" ? "plan" : "start";
+       const inspectRefused = lifecycle.ok === false || payload.nextAction?.kind === "repair-required";
+-      console.log(JSON.stringify(attachRunbookLink(payload, { pathId: inspectPath, step: "inspect", refused: inspectRefused, rootDir: dir })));
++      const fullPayload = attachRunbookLink(payload, { pathId: inspectPath, step: "inspect", refused: inspectRefused, rootDir: dir });
++      const fullJson = JSON.stringify(fullPayload);
++      const fullOutput = rest.includes("--full-output");
++      if (fullOutput || Buffer.byteLength(fullJson, "utf8") <= 16384) {
++        console.log(fullJson);
++        return 0;
++      }
++      let detailsPath = null;
++      try {
++        const scratchDir = join(dir, "scratch");
++        if (existsSync(scratchDir) && lstatSync(scratchDir).isSymbolicLink()) throw new Error("symlink-scratch");
++        mkdirSync(scratchDir, { recursive: true });
++        const rel = "scratch/pipeline-state-inspect-details.json";
++        const abs = join(dir, rel);
++        if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) throw new Error("symlink-details");
++        writeFileSync(abs, `${JSON.stringify(fullPayload, null, 2)}\n`, "utf8");
++        detailsPath = rel;
++      } catch { detailsPath = null; }
++      let approvalMode = null;
++      try { approvalMode = readHumanApprovalMode(dir, { legacyKind: "plan" })?.mode ?? null; } catch { approvalMode = null; }
++      const blockers = [...new Set([...(lifecycle.ok === false && lifecycle.code ? [lifecycle.code] : []),
++        ...(payload.nextAction?.kind === "repair-required" && payload.nextAction?.code ? [payload.nextAction.code] : [])])];
++      const warnings = [...(publicHandoverDuty.status !== "current" ? ["public-handover-stale"] : []),
++        ...(queueHeadLagging ? ["queue-head-lagging"] : [])];
++      const compact = {
++        schema: INSPECT_SCHEMA,
++        compact: true,
++        activeFeature: fullPayload.activeFeature,
++        phase: fullPayload.phase,
++        planApproved: fullPayload.planApproved,
++        profile: base.planSubmission?.profile ?? base.planApproval?.profile ?? null,
++        approvalMode,
++        pendingSignatures: fullPayload.pendingSignatures,
++        nextAction: fullPayload.nextAction,
++        blockers,
++        warnings,
++        detailsPath,
++      };
++      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && compact.activeFeature && typeof compact.activeFeature.planPath === "string" && compact.activeFeature.planPath.length > 200) {
++        compact.activeFeature = { ...compact.activeFeature, planPath: `${compact.activeFeature.planPath.slice(0, 197)}...` };
++      }
++      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && Array.isArray(compact.pendingSignatures) && compact.pendingSignatures.length > 0) {
++        compact.pendingSignatures = { count: compact.pendingSignatures.length, seeDetailsPath: detailsPath };
++      }
++      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && compact.nextAction && typeof compact.nextAction === "object") {
++        const { kind, invocation, executionBoundary, executable, argv, mutation, requiresConfirmation } = compact.nextAction;
++        compact.nextAction = { kind: kind ?? null, ...(invocation ? { invocation } : {}), ...(executionBoundary ? { executionBoundary } : {}), ...(executable ? { executable } : {}), ...(argv ? { argv } : {}), ...(mutation !== undefined ? { mutation } : {}), ...(requiresConfirmation !== undefined ? { requiresConfirmation } : {}), truncated: true, seeDetailsPath: detailsPath };
++      }
++      console.log(JSON.stringify(compact));
+       return 0;
+     }
+ 
+@@ -830,3 +883,72 @@ export function handleStateVerb_38(sCtx) {
+   console.log(JSON.stringify({ ...printed, readOnly: true, mutation: false, verb: "render-signing-request" }));
+   return 0;
+ }
++
++/** GF16-11 PART A: one-shot transition from approved design to implementation with a single clean stage-0 commit step. */
++export function handleStateVerb_39(sCtx) {
++  const { deps, dir, rest, existing, base } = sCtx;
++  const parsed = rest.length === 0 ? { ok: true, value: {} } : parseExactFlags(rest, new Set(["verify-command"]));
++  if (!parsed.ok) {
++    console.error(`Error: enter-implementation refused (${parsed.error ?? "invalid flags"}); admits optional --verify-command <command>.`);
++    return 2;
++  }
++  if (existing.status !== "ok" || !base.activeFeature?.id) {
++    console.error("Error: enter-implementation refused (ENTER-IMPLEMENTATION-NO-FEATURE); no active feature.");
++    return 2;
++  }
++  const lifecycle = inspectPlanLifecycle(dir, base);
++  const initialPhase = base.activeFeature.phase ?? null;
++  if (initialPhase !== "implementation" && (lifecycle.ok === false || lifecycle.status !== "approved")) {
++    console.error(`Error: enter-implementation refused (ENTER-IMPLEMENTATION-NOT-APPROVED); lifecycle status is ${lifecycle.status ?? "unknown"}.`);
++    return 2;
++  }
++  const runStep = (stepArgs) => {
++    const out = [];
++    const origLog = console.log;
++    console.log = (...args) => out.push(args.join(" "));
++    try { return psFacadeOps.run(stepArgs, deps); }
++    finally { console.log = origLog; }
++  };
++  const steps = [];
++  const readiness = (deps.architectureEntryReadiness ?? ((root, planPath, options) => inspectArchitectureEntryReadiness(root, planPath, options)))(dir, base.activeFeature.planPath, { designDeps: deps });
++  if (initialPhase !== "implementation" && readiness?.status === "materialization-required") {
++    const rc = runStep(["materialize-architecture"]);
++    if (rc !== 0) return rc;
++    steps.push({ step: "materialize-architecture", status: "done" });
++  } else {
++    steps.push({ step: "materialize-architecture", status: "skipped", reason: readiness?.status ?? "ready" });
++  }
++  const postMat = readState(dir);
++  const curPhase = postMat.status === "ok" ? (postMat.state?.activeFeature?.phase ?? null) : initialPhase;
++  if (curPhase !== "implementation") {
++    const spArgs = ["set-phase", "--phase", "implementation", ...(parsed.value["verify-command"] ? ["--verify-command", parsed.value["verify-command"]] : [])];
++    const rc = runStep(spArgs);
++    if (rc !== 0) return rc;
++    steps.push({ step: "set-phase", status: "done" });
++  } else {
++    steps.push({ step: "set-phase", status: "skipped", reason: "already-implementation" });
++  }
++  if (!existsSync(join(dir, PUSH_THREAT_MODEL_DEFAULT_PATH))) {
++    const rc = runStep(["materialize-push-threat-model"]);
++    if (rc !== 0) return rc;
++    steps.push({ step: "materialize-push-threat-model", status: "done" });
++  } else {
++    steps.push({ step: "materialize-push-threat-model", status: "skipped", reason: "already-present" });
++  }
++  let nextCommit = null;
++  const gitStat = spawnSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
++  if (gitStat.status === 0 && typeof gitStat.stdout === "string") {
++    const dirty = [...new Set(gitStat.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)))]
++      .filter((p) => p && !p.startsWith("scratch/") && !p.endsWith(".lock")).sort();
++    const stage0Paths = dirty.filter((p) => isStage0CommitExemptPath(p) || isStage0WriterOutputPath(p));
++    const otherPaths = dirty.filter((p) => !isStage0CommitExemptPath(p) && !isStage0WriterOutputPath(p));
++    if (stage0Paths.length > 0) {
++      const msg = "chore(pipeline): enter implementation";
++      nextCommit = { paths: stage0Paths, message: msg, dispatch: "stage-0 (elephant)", steps: writerCommitSteps(stage0Paths, msg, "stage-0 (elephant)"), ...(otherPaths.length > 0 ? { otherPaths } : {}) };
++    } else if (otherPaths.length > 0) {
++      nextCommit = { paths: [], steps: [], otherPaths };
++    }
++  }
++  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, nextCommit }));
++  return 0;
++}
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
+index c93500845900a4afaddb2d6dba462601c4a78f30..77bf73cb9e745c1b4db869e7e8691abf09f3bec8 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
+@@ -196,7 +196,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
+         if (observed.code !== "DAB-APPROVAL-PROOF-INVALID") return { kind: "repair-required", code: observed.code, mutation: false, requiresConfirmation: false, guidance: "Recheck sources and use present-plan --review-receipt." };
+         const signDesign = boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, presentation.designApprovalRequestPath)], forceCopyCommand: true });
+         return { kind: "command", ...signDesign, invocation: "user-copy-only", executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
+-          // G20-30: the exact proof path and the agent's own bounded wait; the PO reports nothing back after signing. P2-6: poNow names this same command.
++          // G20-30 / ADR-0128: the signing command and the expected proof path handed over to the PO terminal (no wait-loop).
+           ...awaitSignatureFields({ root: resolve(dir), proofPath: presentation.designApprovalRequestPath.replace("request-", "proof-"), signCommand: signDesign }) };
+       }
+       if (mode?.mode === "signature") return { kind: "command", executable: process.execPath, argv: [script, "approve-plan", "--design-approval-request", presentation.designApprovalRequestPath], mutation: true, requiresConfirmation: false };
+@@ -290,7 +290,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
+         return { kind: "command", ...rendered, invocation: "user-copy-only",
+           executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
+           guidance: `The final complete package requires its exact PO signature (${signed.code}). Relay signaturePurpose to the PO first, review the bound package and use the returned copyCommand in your attended terminal. This one approval includes any proposed Advisor-only exception. Then inspect again.`,
+-          // C72 W3-E2 (B10): the signing command and its exact wait for the same proof, as one pair (the proof sits beside the request under the proof- name).
++          // C72 W3-E2 / ADR-0128: the signing command and its expected proof handover object (the proof sits beside the request under the proof- name).
+           ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"), signCommand: rendered }),
+           expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] } };
+       }
+@@ -334,7 +334,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
+             return {
+               kind: "collect-input", mutation: false, requiresConfirmation: false,
+               guidance: `The complete package is presented and the bootstrap receipt is intact, but its exact final approval proof is ${signed.code}. In the PO terminal, sign exactly: ${process.execPath} ${fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url))} sign-intent --repo-root <absolute-repo> --request ${state.planPresentation.designWorkflowApprovalRequestPath}. Then inspect again; never substitute the earlier bootstrap signature for this package signature.`,
+-              // C72 W3-E2 (B10): the same pair as above, with the signing command rendered for this repository.
++              // C72 W3-E2 / ADR-0128: the same handover object as above, with the signing command rendered for this repository.
+               ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"),
+                 signCommand: boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", state.planPresentation.designWorkflowApprovalRequestPath], forceCopyCommand: true }) }),
+               expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs b/plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs
+index 3a6216006d5649db33a1e0725fe710d4356c2da1..7a8fcbe0c95176b8806f0a880ab9ed8d7a6964f0 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs
+@@ -819,3 +819,91 @@ test('inspect retains awaiting approval only for actual unchanged PRD and Spec b
+   assert.equal(payload.lifecycle.code, 'PLAN-LIFECYCLE-CURRENT'); assert.equal(payload.status, 'awaiting-approval');
+   assert.equal(payload.planApproved, false); assert.deepEqual(readFileSync(statePathValue), before);
+ });
++
++test('GF16-11 PART A: enter-implementation admission, draft refusal, orchestration, nextCommit receipt, and idempotency', async () => {
++  const { isSanctionedLifecycleCommand } = await import('../lib/guard/command-catalogue.mjs');
++  const { existsSync } = await import('node:fs');
++  const draftRoot = freshRoot('enter-impl-draft');
++  gitInitRoot(draftRoot);
++  assert.equal(run(['set-feature', '--id', 'widget', '--plan-path', 'specs/widget/prd.md'], { dir: draftRoot, now: () => NOW }), 0);
++  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation`, draftRoot), true);
++  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation --verify-command 'node --test'`, draftRoot), true);
++  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation --bogus`, draftRoot), false);
++  const refused = invoke(draftRoot, ['enter-implementation']);
++  assert.notEqual(refused.status, 0, 'enter-implementation must refuse before plan approval');
++  assert.equal(JSON.parse(readFileSync(resolveStatePath(draftRoot), 'utf8')).activeFeature.phase, 'design');
++
++  const root = approvedFixture('enter-impl-ok', 'node --test');
++  gitInitRoot(root);
++  setLocalGitUserName(root, 'Test');
++  spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
++  spawnSync('git', ['add', '-A'], { cwd: root });
++  spawnSync('git', ['commit', '-qm', 'init'], { cwd: root });
++  let archPhase = 'materialization-required';
++  let materializedCalls = 0;
++  const origConsoleLog = console.log;
++  const readiness = () => ({ status: archPhase });
++  // Step 1-4 orchestration: when ready, transitions phase -> implementation, creates push-threat-model, and emits single nextCommit receipt
++  archPhase = 'ready';
++  const res = invoke(root, ['enter-implementation'], { architectureEntryReadiness: readiness });
++  console.log = origConsoleLog;
++  assert.equal(res.status, 0, `${res.err}\n${res.out}`);
++  const receipt = JSON.parse(res.out.trim().split('\n').pop());
++  assert.equal(receipt.schema, 'pipeline.enter-implementation.v1');
++  assert.equal(receipt.phase, 'implementation');
++  assert.equal(JSON.parse(readFileSync(resolveStatePath(root), 'utf8')).activeFeature.phase, 'implementation');
++  assert.equal(existsSync(join(root, 'project/push-threat-model.md')), true);
++  assert.ok(receipt.nextCommit && Array.isArray(receipt.nextCommit.steps) && receipt.nextCommit.steps.length > 0, JSON.stringify(receipt));
++  assert.equal(receipt.nextCommit.steps.some((s) => s.includes('commit-pipeline-owned.mjs')), false, 'must avoid CPO-FOREIGN-CHANGES on docs/state.md');
++  assert.ok(receipt.nextCommit.paths.includes('project/push-threat-model.md') && receipt.nextCommit.paths.includes('project/pipeline-state.json'));
++
++  const rerun = invoke(root, ['enter-implementation'], { architectureEntryReadiness: readiness });
++  assert.equal(rerun.status, 0, rerun.err);
++  const rerunReceipt = JSON.parse(rerun.out.trim().split('\n').pop());
++  assert.equal(rerunReceipt.phase, 'implementation');
++  assert.equal(materializedCalls, 0);
++});
++
++test('GF16-11 PART B: inspect compacts stdout > 16384 bytes to scratch/pipeline-state-inspect-details.json and supports --full-output', async () => {
++  const { isSanctionedLifecycleCommand } = await import('../lib/guard/command-catalogue.mjs');
++  const root = approvedFixture('inspect-compact', 'node --test');
++  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' inspect --full-output`, root), true);
++  const statePath = resolveStatePath(root);
++  const state = JSON.parse(readFileSync(statePath, 'utf8'));
++  const hugeVerify = `node --test # ${'x'.repeat(18000)}`;
++  writeFileSync(join(root, 'project', 'pipeline.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(root, 'project', 'pipeline.json'), 'utf8')), verify: hugeVerify }, null, 2));
++  writeFileSync(statePath, JSON.stringify({ ...state, activeFeature: { ...state.activeFeature, planPath: `specs/f-${'a'.repeat(17000)}/prd.md` } }, null, 2));
++  const readyArch = { architectureEntryReadiness: () => ({ status: 'ready' }) };
++
++  const compactRes = invoke(root, ['inspect'], readyArch);
++  assert.equal(compactRes.status, 0, compactRes.err);
++  assert.ok(Buffer.byteLength(compactRes.out, 'utf8') <= 4096, `compact stdout was ${Buffer.byteLength(compactRes.out, 'utf8')} bytes`);
++  const compact = JSON.parse(compactRes.out);
++  assert.equal(compact.schema, 'pipeline.inspect.v1');
++  assert.equal(compact.compact, true);
++  assert.equal(compact.detailsPath, 'scratch/pipeline-state-inspect-details.json');
++  for (const key of ['activeFeature', 'phase', 'planApproved', 'profile', 'approvalMode', 'pendingSignatures', 'nextAction', 'blockers', 'warnings']) {
++    assert.ok(Object.hasOwn(compact, key), `missing compact key: ${key}`);
++  }
++  const details = JSON.parse(readFileSync(join(root, compact.detailsPath), 'utf8'));
++  assert.equal(details.schema, 'pipeline.inspect.v1');
++  assert.ok(typeof details.nextActionText === 'string');
++
++  const fullRes = invoke(root, ['inspect', '--full-output'], readyArch);
++  assert.equal(fullRes.status, 0, fullRes.err);
++  assert.ok(Buffer.byteLength(fullRes.out, 'utf8') > 16384, '--full-output must emit full payload inline');
++  const full = JSON.parse(fullRes.out);
++  assert.equal(Object.hasOwn(full, 'compact'), false);
++  assert.ok(typeof full.nextActionText === 'string');
++});
++
++test('GF16-35: Vertical-Slice-Gate (DBG-VERTICAL-SLICE-FIRST) is documented identically as technical sequencing, not a PO gate', () => {
++  const dc = readFileSync(fileURLToPath(new URL('../skills/pipeline-start/references/design-course.md', import.meta.url)), 'utf8');
++  const ic = readFileSync(fileURLToPath(new URL('../skills/pipeline-start/references/implementation-continuation.md', import.meta.url)), 'utf8');
++  for (const [label, text] of [['design-course.md', dc], ['implementation-continuation.md', ic]]) {
++    assert.match(text, /DBG-VERTICAL-SLICE-FIRST/u, `${label} must name DBG-VERTICAL-SLICE-FIRST`);
++    assert.match(text, /Vertical-Slice-Gate/iu, `${label} must name Vertical-Slice-Gate`);
++    assert.match(text, /not a (?:separate )?(?:human )?PO (?:approval )?gate/iu, `${label} must clarify it is not a PO gate`);
++    assert.match(text, /Claude.*Codex.*Antigravity|all runners/iu, `${label} must align semantics across runners`);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index df0bc7bd3ae9dc34d18a8e7576753e9730cc426a..bec834819ba3eee47f3b25bffcdeb0a393f7d878 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -45,7 +45,7 @@ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidence
+ import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+ import { authorityRepairCommands, ignoredLockfileWarning, handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+ import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
+-import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
++import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38, handleStateVerb_39 } from "./pipeline-state-c34-16.mjs";
+ export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
+ export { statePhaseProjectionMarker } from "./pipeline-state-c34-2.mjs";
+ export { buildLateVerifyRecoveryAction, externalPathIsOutsideRoot } from "./pipeline-state-c34-4.mjs";
+@@ -617,6 +617,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
+     case "inspect": { return handleStateVerb_33(sCtx); }
+     case "rebind-approval": { return handleStateVerb_34(sCtx); }
+     case "render-signing-request": { return handleStateVerb_38(sCtx); }
++    case "enter-implementation": { return handleStateVerb_39(sCtx); }
+     case "--help":
+     case "-h":
+     case "help": { return handleStateVerb_37(sCtx); }
+@@ -715,7 +716,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
+       return runStateSource(argv, { ...deps, dir: root });
+     } catch { return 2; }
+   }
+-  if (["inspect","help","-h","--help"].includes(sub)) return runStateSource(argv,deps);
++  if (["inspect","enter-implementation","help","-h","--help"].includes(sub)) return runStateSource(argv,deps);
+   const dir = deps.dir ?? projectDir();
+   let previous;
+   let owningFailureFrame = null;
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 036e3f0f51e8d3d2e996ad0bad68617e97cf898b..200c076754e474db6e5872a9868b2be07313e6a9 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -236,6 +236,12 @@ was needed; capability evidence is not an Advisor answer.
+    own PO gate; `module-slice-proposal.mjs` prints `earlyShell` and a late shell is a
+    notice, never a refusal. The queue and the proposal count serial depth by one
+    definition (`serialDepthDefinition`: slices not done or cancelled).
++   Vertical-Slice-Gate (`DBG-VERTICAL-SLICE-FIRST`, aligned identically across
++   all runners — Claude, Codex, Antigravity): a technical first-slice
++   sequencing rule requiring the first thin vertical slice (foundation + early
++   shell with an executable check) to land before parallel module fan-out. It is
++   not a separate human PO approval gate unless the project's Spec explicitly
++   declares one, and creates no extra signature or confirmation detour.
+    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
+    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
+    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index e8698325714bc581cadc231b950b885dfef25bc5..0a082b9c73e323314a58698832ba7d76fb19d4d5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -28,6 +28,13 @@ parallel subagents (Claude `Agent`, Codex `spawn_agent`, Antigravity
+ disjoint modular slices also keep split Critic reviews faster and within
+ context budgets.
+ 
++Vertical-Slice-Gate (`DBG-VERTICAL-SLICE-FIRST`, aligned identically across all
++runners — Claude, Codex, Antigravity): this is a technical first-slice
++sequencing rule requiring the first thin vertical slice (foundation + early
++shell with an executable acceptance check) to land before parallel module
++fan-out. It is not a separate human PO approval gate unless the project's Spec
++explicitly declares one, and creates no extra signature or confirmation detour.
++
+ Before sealing a model-bearing native dispatch packet, run the installed
+ `scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route <registered-route>`.
+ For Antigravity append
