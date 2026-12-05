@@ -26,7 +26,9 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
+import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
 import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+export { canonicalRedEvidencePath };
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -269,7 +271,8 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
   // C74 (W4b follow-up): with the root's marker store the notice is shown once per round, the same rule as the delta round.
   const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id, fileNoticeStore(root));
-  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+  const redEvidence = canonicalRedEvidencePath(parsedPackage.id);
+  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(redEvidence === null ? {} : { redEvidencePath: redEvidence }), ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");

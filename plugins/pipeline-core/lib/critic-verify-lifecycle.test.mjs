@@ -1087,3 +1087,69 @@ test("C34-RES CVL-CRITIC-FAILED surfaces exact residual verifier refusal codes i
     );
   }
 });
+
+// GF16-22: single canonical RED path helper and decoupling evidence-only / docs/state.md commits from product candidate drift.
+test("GF16-22 canonicalRedEvidencePath is exported by critic-verify-lifecycle-read and critic-verify-lifecycle", async () => {
+  const readMod = await import("./critic-verify-lifecycle-read.mjs");
+  const mainMod = await import("./critic-verify-lifecycle.mjs");
+  assert.equal(typeof readMod.canonicalRedEvidencePath, "function");
+  assert.equal(readMod.canonicalRedEvidencePath, mainMod.canonicalRedEvidencePath);
+  assert.equal(readMod.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
+  assert.equal(readMod.canonicalRedEvidencePath("../bad"), null);
+});
+
+test("GF16-22 candidateProductDrifted ignores commits touching only evidence/**, specs/**/evidence/**, or docs/state.md", async (t) => {
+  const { candidateProductDrifted } = await import("./critic-verify-lifecycle-read.mjs");
+  const repoRoot = mkdtempSync(join(tmpdir(), "cvl-drift-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", repoRoot, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(join(repoRoot, "src"), { recursive: true });
+  writeFileSync(join(repoRoot, "src/app.mjs"), "export const x = 1;\n");
+  git("add", "src/app.mjs");
+  git("commit", "-qm", "product candidate");
+  const frozenCommit = git("rev-parse", "HEAD");
+  const frozenTree = git("rev-parse", `${frozenCommit}^{tree}`);
+
+  assert.equal(candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: frozenCommit }).drifted, false);
+
+  mkdirSync(join(repoRoot, "evidence"), { recursive: true });
+  mkdirSync(join(repoRoot, "specs/feat/evidence"), { recursive: true });
+  mkdirSync(join(repoRoot, "docs"), { recursive: true });
+  writeFileSync(join(repoRoot, "evidence/c77-w2-tdd-red-evidence.txt"), "exitCode: 1\n");
+  writeFileSync(join(repoRoot, "specs/feat/evidence/run.log"), "ok\n");
+  writeFileSync(join(repoRoot, "docs/state.md"), "# state\n");
+  git("add", "evidence/c77-w2-tdd-red-evidence.txt", "specs/feat/evidence/run.log", "docs/state.md");
+  git("commit", "-qm", "evidence and state only");
+  const evidenceHead = git("rev-parse", "HEAD");
+  const evidenceTree = git("rev-parse", `${evidenceHead}^{tree}`);
+
+  const cleanDrift = candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: evidenceHead });
+  assert.equal(cleanDrift.drifted, false);
+  assert.equal(cleanDrift.evidenceOnly, true);
+
+  // Lifecycle recording without featureId also tolerates evidence-only / docs/state.md commits after reviewed candidate.
+  const common = fixture(t);
+  const source = critic({ candidate: { base: oid("f"), commit: frozenCommit, tree: frozenTree }, reviewRange: { base: oid("f"), commit: frozenCommit, diffSha256: sha("1") } });
+  const targetVerify = { schema: "pipeline.verify-evidence.v0", exitCode: 0, candidate: { commit: evidenceHead, tree: evidenceTree }, verifyRun: { terminalSha256: sha("c") } };
+  const recorded = recordCriticVerifyLifecycle({ repoRoot, gitCommonDir: common, criticPacketId: source.packetId, candidate: { commit: evidenceHead, tree: evidenceTree }, evidencePath: "evidence/verify.json", evidence: targetVerify }, {
+    readConsumedCandidateReceiptFn: () => consumed(source),
+  });
+  assert.equal(recorded.receipt.candidate.commit, evidenceHead);
+
+  // A product change still triggers drift and CVL-CRITIC-STALE.
+  writeFileSync(join(repoRoot, "src/app.mjs"), "export const x = 2;\n");
+  git("add", "src/app.mjs");
+  git("commit", "-qm", "product edit");
+  const productHead = git("rev-parse", "HEAD");
+  const productTree = git("rev-parse", `${productHead}^{tree}`);
+  const drifted = candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: productHead });
+  assert.equal(drifted.drifted, true);
+  assert.ok(drifted.offendingPaths.includes("src/app.mjs"));
+  assert.throws(() => recordCriticVerifyLifecycle({
+    repoRoot, gitCommonDir: common, criticPacketId: source.packetId,
+    candidate: { commit: productHead, tree: productTree },
+    evidencePath: "evidence/verify.json",
+    evidence: { ...targetVerify, candidate: { commit: productHead, tree: productTree } },
+  }, { readConsumedCandidateReceiptFn: () => consumed(source) }), error => error.code === "CVL-CRITIC-STALE");
+});

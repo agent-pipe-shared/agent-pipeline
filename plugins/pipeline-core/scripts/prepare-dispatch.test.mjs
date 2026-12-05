@@ -1708,3 +1708,13 @@ test("C73 G5 AG7b: --delta needs its evidence name, input file and check command
   assert.equal(Object.hasOwn(kPrepare(K_CLAUDE).request(), "confirmFullRound"), false, "without the flag the request is unchanged");
   assert.match(PREPARE_DISPATCH_HELP, /critic-round prepare[^\n]*\n[^\n]*--delta --delta-input <path>/u);
 });
+
+test("GF16-22 prepare-dispatch reuses and exports canonicalRedEvidencePath matching the template and record writer", () => {
+  assert.equal(typeof prepareFill.canonicalRedEvidencePath, "function");
+  assert.equal(prepareFill.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
+  assert.equal(prepareFill.canonicalRedEvidencePath("../bad"), null);
+  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
+  const result = prepareGoldfishDispatch(input, { readFile: () => JSON.stringify({ runner: "claude", id: "SLICE-99" }), runCommand: steps.runCommand });
+  assert.equal(result.status, "ready");
+  assert.equal(result.redEvidencePath, "evidence/SLICE-99-red-evidence.txt");
+});

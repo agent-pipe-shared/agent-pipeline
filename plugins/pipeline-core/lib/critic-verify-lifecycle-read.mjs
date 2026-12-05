@@ -19,6 +19,20 @@ import { CVL_OID as OID, PACKET, cvlFail as fail, exact, candidate, bytesSha256 
 
 export const SHA = /^[a-f0-9]{64}$/u;
 export const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+const CANONICAL_RED_ID = /^[A-Za-z0-9._-]+$/u;
+const EVIDENCE_OR_STATE_PATH = /^(?:evidence\/.+|specs\/[^/]+\/evidence\/.+|docs\/state\.md)$/u;
+
+/** GF16-22: single canonical RED evidence artifact path (`evidence/<dispatchId>-red-evidence.txt`). */
+export function canonicalRedEvidencePath(dispatchId) {
+  return typeof dispatchId === "string" && CANONICAL_RED_ID.test(dispatchId) && dispatchId !== "." && dispatchId !== ".."
+    ? `evidence/${dispatchId}-red-evidence.txt`
+    : null;
+}
+
+/** GF16-22: true only for evidence or state paths whose commits do not change the product tree. */
+export function isEvidenceOrStateOnlyPath(path) {
+  return coursePath(path) && EVIDENCE_OR_STATE_PATH.test(path);
+}
 
 /** Pure projection; only readConsumedCriticCourseResult supplies journal authority. */
 export function projectConsumedCriticFindings({ packetId, findings }) {
@@ -184,5 +198,61 @@ export function readConsumedCourseClaimBinding(input) {
     return Object.freeze({ ok: false, status: error?.code === "ENOENT" || error?.code === "CPP-ABSENT"
       || /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
       code: /^(?:CVL|CPP|SCF)-/u.test(error?.code ?? "") ? error.code : "CVL-COURSE-INVALID" });
+  }
+}
+
+/**
+ * GF16-22: check whether HEAD drifted past a frozen product candidate commit.
+ * Commits in `candidateCommit..headCommit` whose diff touches ONLY `evidence/**`,
+ * `specs/<feature>/evidence/**`, or `docs/state.md` (regular non-executable files)
+ * leave the product tree identical and are not counted as candidate drift.
+ */
+export function candidateProductDrifted({ repoRoot, candidateCommit, headCommit = "HEAD" } = {}, spawn = spawnSync) {
+  const result = (drifted, extra = {}) => Object.freeze({
+    drifted, evidenceOnly: false, candidateCommit: candidateCommit ?? null, headCommit: headCommit ?? null,
+    passedOverCommits: Object.freeze([]), changedPaths: Object.freeze([]), offendingPaths: Object.freeze([]), ...extra,
+  });
+  try {
+    if (typeof repoRoot !== "string" || repoRoot === "" || !OID.test(candidateCommit ?? "")
+      || typeof headCommit !== "string" || headCommit === "") return result(true, { reason: "invalid-input" });
+    const root = realpathSync(repoRoot);
+    const headOid = courseGitBytes(root, ["rev-parse", "--verify", `${headCommit}^{commit}`], spawn).toString("utf8").trim();
+    if (!OID.test(headOid)) return result(true, { reason: "unreadable-head" });
+    if (candidateCommit === headOid) return result(false, { headCommit: headOid });
+    try { courseGitBytes(root, ["merge-base", "--is-ancestor", candidateCommit, headOid], spawn); }
+    catch { return result(true, { reason: "not-ancestor", headCommit: headOid }); }
+    const commits = courseGitBytes(root, ["rev-list", "--reverse", `${candidateCommit}..${headOid}`], spawn)
+      .toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+    if (commits.length === 0 || commits.length > 512 || commits.some((oid) => !OID.test(oid))) {
+      return result(true, { reason: "unreadable-range", headCommit: headOid });
+    }
+    const allChanged = new Set();
+    const offending = new Set();
+    for (const commit of commits) {
+      const parents = courseGitBytes(root, ["rev-list", "--parents", "-n", "1", commit], spawn)
+        .toString("utf8").trim().split(/\s+/u);
+      if (parents.length !== 2 || parents[0] !== commit) {
+        return result(true, { reason: "merge-or-root-commit", headCommit: headOid });
+      }
+      const raw = courseGitBytes(root, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", parents[1], commit, "--"], spawn).toString("utf8");
+      const fields = raw.split("\0").filter(Boolean);
+      if (fields.length === 0 || fields.length % 2 !== 0) {
+        return result(true, { reason: "empty-or-unreadable-diff", headCommit: headOid });
+      }
+      for (let index = 0; index < fields.length; index += 2) {
+        const meta = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AMD])$/u.exec(fields[index]);
+        const path = fields[index + 1];
+        if (!meta) return result(true, { reason: "unreadable-diff-entry", headCommit: headOid });
+        allChanged.add(path);
+        const regularModes = (meta[1] === "000000" || meta[1] === "100644") && (meta[2] === "000000" || meta[2] === "100644");
+        if (!regularModes || !isEvidenceOrStateOnlyPath(path)) offending.add(path);
+      }
+    }
+    if (offending.size > 0) {
+      return result(true, { reason: "product-changed", headCommit: headOid, changedPaths: Object.freeze([...allChanged]), offendingPaths: Object.freeze([...offending]) });
+    }
+    return result(false, { evidenceOnly: true, headCommit: headOid, passedOverCommits: Object.freeze(commits), changedPaths: Object.freeze([...allChanged]) });
+  } catch {
+    return result(true, { reason: "unreadable" });
   }
 }

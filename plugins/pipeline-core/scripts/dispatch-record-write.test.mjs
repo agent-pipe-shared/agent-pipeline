@@ -557,14 +557,18 @@ function briefingBody(overrides = {}) {
     allowedPaths: ["src/x.mjs"], criticDecision: attestedRecord().criticRequired, ...overrides };
   return `Read the obligations first.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDo it.\n`;
 }
-function cliFixture({ briefing = briefingBody(), handback = "Delivered x.\n", request = {} } = {}) {
+function cliFixture({ briefing = briefingBody(), handback = "Delivered x.\n", request = {}, withRed = true } = {}) {
   const root = attestedRoot(); mkdirSync(join(root, "scratch"));
   writeFileSync(join(root, "scratch", "briefing.md"), briefing); writeFileSync(join(root, "scratch", "handback.txt"), handback);
   writeFileSync(join(root, "scratch", "attested-request.json"), JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing.md",
     handbackPath: "scratch/handback.txt", commits: [ATT_COMMIT], ...request }));
+  if (withRed) {
+    const id = /"dispatchId":"([^"]+)"/u.exec(briefing)?.[1] ?? "NVA-ATT-1";
+    writeFileSync(join(root, "evidence", `${id}-red-evidence.txt`), "command: node --test test.mjs\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected missing behaviour\n--- stderr ---\n");
+  }
   return root;
 }
-const runCli = (root, dependencies = gitReaders()) => writerModule.runAttestedRequest({ repoRoot: root, attestedRequestPath: "scratch/attested-request.json" }, dependencies);
+const runCli = (root, dependencies = gitReaders(), options = {}) => writerModule.runAttestedRequest({ repoRoot: root, attestedRequestPath: "scratch/attested-request.json", ...options }, dependencies);
 
 check("attested CLI: a briefing, a hand-back and one trailer-bearing commit reconstruct a record that validates as orchestrator-attested", () => {
   const root = cliFixture();
@@ -578,7 +582,11 @@ check("attested CLI: a briefing, a hand-back and one trailer-bearing commit reco
     assert.equal(persisted.attestation.briefingSha256, sha256Hex(readFileSync(join(root, "scratch", "briefing.md"))));
     assert.equal(persisted.attestation.handbackSha256, sha256Hex(readFileSync(join(root, "scratch", "handback.txt"))));
     assert.equal(persisted.runner, "claude"); assert.deepEqual(persisted.criticRequired, attestedRecord().criticRequired);
-    assert.deepEqual(persisted.log, [{ phase: "orchestrator-attested", toolUseCount: 0, note: "tool-use count and worker model not observed" }]);
+    assert.equal(persisted.log.length, 1);
+    assert.equal(persisted.log[0].phase, "orchestrator-attested");
+    assert.equal(persisted.log[0].toolUseCount, 0);
+    assert.match(persisted.log[0].note, /^tool-use count and worker model not observed/u);
+    assert.match(persisted.log[0].note, /\btestFirstEvidence: attested\b/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
   const json = cliFixture({ handback: JSON.stringify({ report: "From the JSON hand-back." }) });
   try { assert.equal(validateDispatchRecord(JSON.parse(readFileSync(join(json, runCli(json).target)))).report.text, "From the JSON hand-back."); }
@@ -1005,8 +1013,96 @@ check("W6-OM writer: a claimed observed is accepted only when exactly one host r
   refusedWith("record-attestation", () => writeVia([], attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "declared-unobserved", observedConversationId: OM_CONV } })));
 });
 
-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.
-assert.equal(cases.length, 51,"the complete dispatch-record writer corpus must be registered before execution begins");
+// C77 W2 TDD (GF16-8a/8b, GF16-22): canonical RED path, auto-bind, --no-red-reason enforcement, and harness-error classification.
+check("GF16-22 canonicalRedEvidencePath returns the single canonical RED path and rejects unsafe ids", () => {
+  assert.equal(typeof writerModule.canonicalRedEvidencePath, "function");
+  assert.equal(writerModule.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
+  for (const bad of ["", ".", "..", "../x", "a/b", "a*", undefined, null, 7]) {
+    assert.equal(writerModule.canonicalRedEvidencePath(bad), null);
+  }
+});
+
+check("GF16-8a auto-binds canonical RED evidence file (root and feature-scoped) when regular non-empty with non-zero exit", () => {
+  const root = cliFixture();
+  try {
+    const receipt = runCli(root);
+    assert.equal(receipt.testFirstEvidence, "attested");
+    assert.equal(receipt.testFirstEvidencePath, "evidence/NVA-ATT-1-red-evidence.txt");
+    const persisted = JSON.parse(readFileSync(join(root, receipt.target), "utf8"));
+    assert.match(persisted.log[0].note, /testFirstEvidence: attested/u);
+    assert.match(persisted.log[0].note, /evidence\/NVA-ATT-1-red-evidence\.txt/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+
+  const featRoot = cliFixture({
+    withRed: false,
+    briefing: briefingBody({ itemDelivery: { criterionLocator: { sourcePath: "specs/my-feat/spec.md" } } }),
+  });
+  try {
+    mkdirSync(join(featRoot, "specs/my-feat/evidence"), { recursive: true });
+    writeFileSync(join(featRoot, "specs/my-feat/evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nERR_ASSERTION\n--- stderr ---\n");
+    const receipt = runCli(featRoot);
+    assert.equal(receipt.testFirstEvidence, "attested");
+    assert.equal(receipt.testFirstEvidencePath, "specs/my-feat/evidence/NVA-ATT-1-red-evidence.txt");
+  } finally { rmSync(featRoot, { recursive: true, force: true }); }
+});
+
+check("GF16-8b refuses Goldfish dispatch without RED evidence or --no-red-reason with DRW-TEST-FIRST-REQUIRED naming both routes", () => {
+  const missingRoot = cliFixture({ withRed: false });
+  try {
+    assert.throws(
+      () => runCli(missingRoot),
+      (error) => error?.code === "DRW-TEST-FIRST-REQUIRED"
+        && /evidence\/NVA-ATT-1-red-evidence\.txt/u.test(error.message)
+        && /capture-evidence\.mjs/u.test(error.message)
+        && /--no-red-reason/u.test(error.message),
+    );
+    assert.equal(existsSync(join(missingRoot, "evidence/dispatch-record-NVA-ATT-1.json")), false);
+  } finally { rmSync(missingRoot, { recursive: true, force: true }); }
+
+  const zeroExitRoot = cliFixture({ withRed: false });
+  try {
+    writeFileSync(join(zeroExitRoot, "evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: green\nexitCode: 0\n--- stdout ---\npass\n--- stderr ---\n");
+    refusedWith("DRW-TEST-FIRST-REQUIRED", () => runCli(zeroExitRoot));
+  } finally { rmSync(zeroExitRoot, { recursive: true, force: true }); }
+
+  const shortReasonRoot = cliFixture({ withRed: false });
+  try {
+    refusedWith("DRW-TEST-FIRST-REQUIRED", () => runCli(shortReasonRoot, gitReaders(), { noRedReason: "  abc  " }));
+  } finally { rmSync(shortReasonRoot, { recursive: true, force: true }); }
+});
+
+check("GF16-8b accepts --no-red-reason with >= 8 non-space chars and records no-RED reason in log note", () => {
+  const root = cliFixture({ withRed: false });
+  try {
+    const receipt = runCli(root, gitReaders(), { noRedReason: "docs and config only slice" });
+    assert.equal(receipt.testFirstEvidence, "absent");
+    assert.equal(receipt.noRedReason, "docs and config only slice");
+    const persisted = validateDispatchRecord(JSON.parse(readFileSync(join(root, receipt.target), "utf8")));
+    assert.match(persisted.log[0].note, /no-RED reason: docs and config only slice/u);
+    assert.deepEqual(writerModule.parseArgs(["--root", "r", "--attested-request", "b.json", "--no-red-reason", "docs only change"]), {
+      repoRoot: "r", attestedRequestPath: "b.json", noRedReason: "docs only change",
+    });
+    assert.deepEqual(writerModule.parseArgs(["--root", "r", "--request", "a.json", "--dispatch-id", "T1", "--red-evidence", "evidence/T1-red-evidence.txt"]), {
+      repoRoot: "r", requestPath: "a.json", dispatchId: "T1", redEvidencePath: "evidence/T1-red-evidence.txt",
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("GF16-8b classifies harness/import errors as red-harness-error and refuses unless --no-red-reason is given", () => {
+  const root = cliFixture({ withRed: false });
+  try {
+    writeFileSync(join(root, "evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\n--- stderr ---\nReferenceError: require is not defined in ES module scope\n");
+    const classified = writerModule.classifyRedEvidenceFile(root, "evidence/NVA-ATT-1-red-evidence.txt");
+    assert.equal(classified.status, "red-harness-error");
+    assert.throws(
+      () => runCli(root),
+      (error) => error?.code === "DRW-TEST-FIRST-REQUIRED" && /red-harness-error/u.test(error.message),
+    );
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22); the corpus is otherwise unchanged.
+assert.equal(cases.length, 56,"the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

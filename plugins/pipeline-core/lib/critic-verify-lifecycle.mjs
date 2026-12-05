@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { canonicalJson, sha256, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
-import { SHA, FEATURE_ID } from "./critic-verify-lifecycle-read.mjs";
+import { SHA, FEATURE_ID, candidateProductDrifted, canonicalRedEvidencePath } from "./critic-verify-lifecycle-read.mjs";
 import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
 import { decideCriticEvidenceCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
@@ -121,7 +121,7 @@ export function recordCriticVerifyLifecycle({ repoRoot = null, featureId = null,
   criticPacketId, candidate: sourceCandidate, evidencePath, evidence }, deps = {}) {
   if (typeof gitCommonDir !== "string" || gitCommonDir.length === 0 || !PACKET.test(criticPacketId ?? "") || !candidate(sourceCandidate)
     || typeof evidencePath !== "string" || evidencePath.length === 0 || !evidence || typeof evidence !== "object"
-    || (featureId === null) !== (repoRoot === null)) fail("CVL-INPUT", "Critic/Verify lifecycle input is invalid.");
+    || (featureId !== null && (typeof repoRoot !== "string" || repoRoot.length === 0))) fail("CVL-INPUT", "Critic/Verify lifecycle input is invalid.");
   if (evidence.schema !== "pipeline.verify-evidence.v0" || evidence.exitCode !== 0 || !candidate(evidence.candidate)
     || evidence.candidate.commit !== sourceCandidate.commit || evidence.candidate.tree !== sourceCandidate.tree) fail("CVL-VERIFY", "Passing Verify evidence is not bound to the current candidate.");
   const common = resolve(gitCommonDir);
@@ -129,8 +129,22 @@ export function recordCriticVerifyLifecycle({ repoRoot = null, featureId = null,
   const carry = featureId === null ? null : inspectConsumedCriticEvidenceCarryForward({
     repoRoot, gitCommonDir: common, featureId, criticPacketId, targetCandidate: sourceCandidate,
   }, deps);
+  let reviewedCandidate = carry === null ? sourceCandidate : carry.proof.reviewedCandidate;
+  if (carry === null && repoRoot !== null) {
+    try {
+      const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({
+        controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId: criticPacketId,
+      });
+      const candidateCommit = consumed?.packet?.candidate?.commit;
+      const candidateTree = consumed?.packet?.candidate?.tree;
+      if (candidate({ commit: candidateCommit, tree: candidateTree }) && candidateCommit !== sourceCandidate.commit) {
+        const drift = candidateProductDrifted({ repoRoot, candidateCommit, headCommit: sourceCandidate.commit });
+        if (!drift.drifted && drift.evidenceOnly) reviewedCandidate = { commit: candidateCommit, tree: candidateTree };
+      }
+    } catch { /* let readBoundConsumedCriticReceipt handle unavailable or stale receipts */ }
+  }
   const bound = readBoundConsumedCriticReceipt({ gitCommonDir: common, criticPacketId,
-    candidate: carry === null ? sourceCandidate : carry.proof.reviewedCandidate }, deps);
+    candidate: reviewedCandidate }, deps);
   const { critic } = bound;
   const verifyEvidenceSha256 = bytesSha256(canonicalJson(evidence));
   const criticReceiptSha256 = bound.criticReceiptSha256;
@@ -182,7 +196,8 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
     || !SHA.test(receipt.critic.receiptSha256 ?? "") || !SHA.test(receipt.critic.verdictSha256 ?? "")
     || !exact(receipt.critic.reviewRange, ["base", "commit", "diffSha256"])
     || !OID.test(receipt.critic.reviewRange.base ?? "")
-    || (!carrying && receipt.critic.reviewRange.commit !== sourceCandidate.commit)
+    || (!carrying && receipt.critic.reviewRange.commit !== sourceCandidate.commit
+      && (typeof repoRoot !== "string" || !isAbsolute(repoRoot) || candidateProductDrifted({ repoRoot, candidateCommit: receipt.critic.reviewRange.commit, headCommit: sourceCandidate.commit }).drifted))
     || (carrying && !OID.test(receipt.critic.reviewRange.commit ?? ""))
     || !SHA.test(receipt.critic.reviewRange.diffSha256 ?? "")
     || !exact(receipt.verify, ["evidencePath", "evidenceSha256", "verifyRunTerminalSha256"])
@@ -221,8 +236,20 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
       fail("CVL-CARRY-DRIFT", "Private evidence-only carry proof differs from Git or the consumed review.");
     }
   }
+  const reviewedForRead = carry !== null
+    ? carry.proof.reviewedCandidate
+    : (receipt.critic.reviewRange.commit !== sourceCandidate.commit && typeof repoRoot === "string" && isAbsolute(repoRoot)
+      ? (() => {
+        try {
+          const consumed = (readDeps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({
+            controlRoot: join(resolve(gitCommonDir), "agent-pipeline", "critic-packets"), packetId: receipt.critic.packetId,
+          });
+          return candidate(consumed?.packet?.candidate) ? consumed.packet.candidate : sourceCandidate;
+        } catch { return sourceCandidate; }
+      })()
+      : sourceCandidate);
   const bound = readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId: receipt.critic.packetId,
-    candidate: carry === null ? sourceCandidate : carry.proof.reviewedCandidate }, readDeps);
+    candidate: reviewedForRead }, readDeps);
   if ((bound.residual === null) !== !residualRecord
     || (residualRecord && canonicalJson(receipt.residualAcceptance) !== canonicalJson(bound.residual))) {
     fail("CVL-CRITIC-DRIFT", "Private lifecycle residual acceptance differs from the consumed review and acceptance.");
@@ -253,4 +280,4 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
 }
 
 // The consumed-course readers live in critic-verify-lifecycle-read.mjs (write-free home); re-exported unchanged so every importer keeps this path.
-export { projectConsumedCriticFindings, courseGitBytes, readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle-read.mjs";
+export { canonicalRedEvidencePath, isEvidenceOrStateOnlyPath, candidateProductDrifted, projectConsumedCriticFindings, courseGitBytes, readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle-read.mjs";
