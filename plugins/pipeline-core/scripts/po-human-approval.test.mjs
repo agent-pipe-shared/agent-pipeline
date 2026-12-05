@@ -93,7 +93,7 @@ function fixtureTemp(prefix) {
   return mkdtempSync(join(FIXTURE_SCRATCH_ROOT, prefix));
 }
 function outsideRepositoryTemp(prefix) {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return mkdtempSync(join(realpathSync(tmpdir()), prefix));
 }
 function removeFixtureScratchRoot() {
   try { rmSync(FIXTURE_SCRATCH_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort: the root is gitignored and per-process */ }
@@ -173,8 +173,18 @@ function applyKeyLever(argv, dependencies) {
     const list = Array.isArray(args) ? args : [];
     const namesKey = executable === "openssl" && !list.includes("-passin")
       && list.some((entry) => /po-private\.pem$/u.test(String(entry)) || keyPaths.includes(resolve(String(entry))));
+    const closedStdin = options?.stdio === "inherit"
+      ? ["ignore", "inherit", "inherit"]
+      : (Array.isArray(options?.stdio)
+        ? ["ignore", options.stdio[1] ?? "pipe", options.stdio[2] ?? "pipe"]
+        : ["ignore", "pipe", "pipe"]);
     // C76 CI-G10: `-passin` directly after the subcommand; appended last, the macOS runner's OpenSSL still opened its console prompt.
-    return base(executable, namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args, options);
+    // C77 CI-77-3: close stdin ("ignore") while preserving stdout/stderr so OpenSSL 4.1.0 ui_open_session() avoids EOPNOTSUPP=102 on inherited sockets.
+    return base(
+      executable,
+      namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args,
+      namesKey ? { ...options, stdio: closedStdin } : options,
+    );
   };
   return { ...dependencies, isTTY: dependencies.isTTY ?? true, spawn, [LEVER_ENGAGED]: true };
 }
@@ -8131,13 +8141,17 @@ test("C76 CI-G10: the key lever puts -passin directly after the openssl subcomma
     const keyPath = join(directory, "po-private.pem");
     writeFileSync(keyPath, privateKey);
     const seen = [];
-    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args) => { seen.push([executable, args]); return { status: 0 }; } });
+    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args, options) => { seen.push([executable, args, options]); return { status: 0 }; } });
     assert.equal(leveraged[LEVER_ENGAGED], true, "the lever engaged on the unencrypted fixture key");
     leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], {});
     assert.deepEqual(seen[0][1].slice(0, 3), ["pkeyutl", "-passin", `pass:${LEVER_PASSPHRASE}`], "-passin sits right after the subcommand");
     assert.deepEqual(seen[0][1].slice(3), ["-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], "the other arguments keep their order");
-    leveraged.spawn("openssl", ["version"], {});
-    assert.deepEqual(seen[1][1], ["version"], "a call that does not name the key is untouched");
+    assert.deepEqual(seen[0][2]?.stdio, ["ignore", "pipe", "pipe"], "CI-77-3: stdin is ignored while stdout/stderr stay piped by default");
+    leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath], { stdio: "inherit" });
+    assert.deepEqual(seen[1][2]?.stdio, ["ignore", "inherit", "inherit"], "CI-77-3: inherit stdout/stderr are preserved with stdin ignored");
+    leveraged.spawn("openssl", ["version"], { stdio: "inherit" });
+    assert.deepEqual(seen[2][1], ["version"], "a call that does not name the key is untouched");
+    assert.equal(seen[2][2]?.stdio, "inherit", "non-key spawn options are untouched");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

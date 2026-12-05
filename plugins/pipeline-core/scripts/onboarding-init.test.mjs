@@ -71,9 +71,13 @@ function passinSpawn(base = spawnSync) {
     const fixtureKey = /(?:^|[\\/])(?:po-private|existing-private|source-private)\.pem$/iu.test(inputPath);
     const derivesFixturePublicKey = /(?:^|[\\/])openssl(?:\.exe)?$/iu.test(String(executable))
       && list[0] === "pkey" && list.includes("-pubout") && fixtureKey && !list.includes("-passin");
-    return base(executable, derivesFixturePublicKey
-      ? [...list, "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`]
-      : args, options);
+    if (!derivesFixturePublicKey) return base(executable, args, options);
+    const closedStdin = options?.stdio === "inherit"
+      ? ["ignore", "inherit", "inherit"]
+      : (Array.isArray(options?.stdio)
+        ? ["ignore", options.stdio[1] ?? "pipe", options.stdio[2] ?? "pipe"]
+        : ["ignore", "pipe", "pipe"]);
+    return base(executable, [list[0], "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`, ...list.slice(1)], { ...options, stdio: closedStdin });
   };
 }
 
@@ -3050,6 +3054,20 @@ test("DEFAULT_STEP_CAP is a small, positive constant", () => {
   assert.ok(Number.isInteger(DEFAULT_STEP_CAP));
   assert.ok(DEFAULT_STEP_CAP > 0);
   assert.ok(DEFAULT_STEP_CAP < 1000, "the cap must be a small constant, not effectively unbounded");
+});
+
+test("CI-77-3: passinSpawn places -passin directly after pkey and ignores stdin while preserving stdout/stderr", () => {
+  const seen = [];
+  const wrapped = passinSpawn((executable, args, options) => { seen.push([executable, args, options]); return { status: 0 }; });
+  wrapped("openssl", ["pkey", "-in", "/tmp/po-private.pem", "-pubout"], {});
+  assert.deepEqual(seen[0][1].slice(0, 3), ["pkey", "-passin", `pass:${KEY_FIXTURE_PASSPHRASE}`]);
+  assert.deepEqual(seen[0][1].slice(3), ["-in", "/tmp/po-private.pem", "-pubout"]);
+  assert.deepEqual(seen[0][2]?.stdio, ["ignore", "pipe", "pipe"]);
+  wrapped("openssl", ["pkey", "-in", "/tmp/po-private.pem", "-pubout"], { stdio: "inherit" });
+  assert.deepEqual(seen[1][2]?.stdio, ["ignore", "inherit", "inherit"]);
+  wrapped("openssl", ["version"], { stdio: "inherit" });
+  assert.deepEqual(seen[2][1], ["version"]);
+  assert.equal(seen[2][2]?.stdio, "inherit");
 });
 
 if (MATRIX_CELL) {

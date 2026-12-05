@@ -459,7 +459,95 @@ check("C59 off Windows the State writer never calls the hardener and the write i
   assert.deepEqual(run.calls, []);
 });
 
-if (completionCases.length !== 35) throw new Error("case completion count drift: expected 35, got " + completionCases.length);
+// CI-77-1 (ADR-0128 D1, PO tile E2 Option B): elevated Windows tokens assign BUILTIN\Administrators (S-1-5-32-544) as default NTFS owner.
+check("CI-77-1 elevated token with ownerIsElevatedAdminBuiltin true and owner-only DACL is secure", () => {
+  const elevatedObs = {
+    currentOwner: ME,
+    owner: "VORDEFINIERT\\Administratoren",
+    reparsePoint: false,
+    principals: [ME],
+    inheritedFlags: [true],
+    isElevated: true,
+    ownerIsElevatedAdminBuiltin: true,
+  };
+  assert.equal(evaluateWindowsPrivateState(elevatedObs).status, "secure");
+  assert.equal(
+    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(elevatedObs, { status: "secure", rootPath: ROOT }).status,
+    "secure",
+  );
+  assert.equal(
+    evaluateWindowsPrivateState({ ...elevatedObs, owner: "BUILTIN\\Administrators" }).status,
+    "secure",
+  );
+});
+check("CI-77-1 non-elevated token with ownerIsElevatedAdminBuiltin true fails closed as insecure", () => {
+  const nonElevatedObs = {
+    currentOwner: ME,
+    owner: "BUILTIN\\Administrators",
+    reparsePoint: false,
+    principals: [ME],
+    inheritedFlags: [true],
+    isElevated: false,
+    ownerIsElevatedAdminBuiltin: true,
+  };
+  assert.equal(evaluateWindowsPrivateState(nonElevatedObs).status, "insecure");
+  assert.equal(
+    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(nonElevatedObs, { status: "secure", rootPath: ROOT }).status,
+    "insecure",
+  );
+  assert.equal(
+    evaluateWindowsPrivateState({ ...nonElevatedObs, isElevated: true, ownerIsElevatedAdminBuiltin: false }).status,
+    "insecure",
+  );
+});
+check("CI-77-1 elevated token still rejects foreign ACE in DACL including BUILTIN\\Administrators", () => {
+  const foreignAceObs = {
+    currentOwner: ME,
+    owner: "BUILTIN\\Administrators",
+    reparsePoint: false,
+    principals: [ME, "BUILTIN\\Administrators"],
+    inheritedFlags: [true, false],
+    isElevated: true,
+    ownerIsElevatedAdminBuiltin: true,
+  };
+  assert.equal(evaluateWindowsPrivateState(foreignAceObs).status, "insecure");
+  assert.equal(
+    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(foreignAceObs, { status: "secure", rootPath: ROOT }).status,
+    "insecure",
+  );
+});
+check("CI-77-1 missing or non-boolean elevation fields fail closed to strict owner equality", () => {
+  const missingFields = { currentOwner: ME, owner: "BUILTIN\\Administrators", reparsePoint: false, principals: [ME], inheritedFlags: [true] };
+  assert.equal(evaluateWindowsPrivateState(missingFields).status, "insecure");
+  assert.equal(
+    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(missingFields, { status: "secure", rootPath: ROOT }).status,
+    "insecure",
+  );
+  const malformedFields = { ...missingFields, isElevated: "true", ownerIsElevatedAdminBuiltin: 1 };
+  assert.equal(evaluateWindowsPrivateState(malformedFields).status, "insecure");
+  assert.equal(
+    windowsPrivateState.evaluateWindowsPrivateFileUnderRoot(malformedFields, { status: "secure", rootPath: ROOT }).status,
+    "insecure",
+  );
+});
+check("CI-77-1 batchRowShapeOk and parseObservation accept optional elevation booleans and reject non-booleans", () => {
+  const path = "C:/fixture/elevated";
+  const baseRow = { path, ...secure(), owner: "BUILTIN\\Administrators", isElevated: true, ownerIsElevatedAdminBuiltin: true };
+  assert.equal(windowsPrivateState.batchRowShapeOk(baseRow, path), true);
+  assert.equal(windowsPrivateState.batchRowShapeOk({ path, ...secure(), isElevated: false }, path), true);
+  assert.deepEqual(evaluateWindowsPrivatePathBatch([path], [baseRow]).map((row) => row.status), ["secure"]);
+  for (const bad of [
+    { ...baseRow, isElevated: "true" },
+    { ...baseRow, ownerIsElevatedAdminBuiltin: 1 },
+    { ...baseRow, isElevated: null },
+    { ...baseRow, ownerIsElevatedAdminBuiltin: "false" },
+  ]) {
+    assert.equal(windowsPrivateState.batchRowShapeOk(bad, path), false);
+    assert.deepEqual(evaluateWindowsPrivatePathBatch([path], [bad]).map((row) => row.status), ["unavailable"]);
+  }
+});
+
+if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

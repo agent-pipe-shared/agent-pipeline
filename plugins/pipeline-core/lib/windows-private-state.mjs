@@ -66,12 +66,18 @@ function parseObservation(stdout) {
     if (Object.hasOwn(value, "inheritedFlags")
       && (!Array.isArray(value.inheritedFlags) || value.inheritedFlags.length !== value.principals.length
         || value.inheritedFlags.some((flag) => typeof flag !== "boolean"))) return null;
+    if (Object.hasOwn(value, "isElevated") && typeof value.isElevated !== "boolean") return null;
+    if (Object.hasOwn(value, "ownerIsElevatedAdminBuiltin") && typeof value.ownerIsElevatedAdminBuiltin !== "boolean") return null;
     return value;
   } catch { return null; }
 }
 
 function inheritedAt(observation, index) {
   return Array.isArray(observation.inheritedFlags) && observation.inheritedFlags[index] === true;
+}
+
+function isOwnerAdmitted(observation, current, owner) {
+  return owner === current || (observation.isElevated === true && observation.ownerIsElevatedAdminBuiltin === true);
 }
 
 /**
@@ -92,7 +98,7 @@ export function evaluateWindowsPrivateFileUnderRoot(observation, rootVerdict) {
   const owner = normalized(observation.owner);
   if (!current || !owner) return unavailable("Windows owner observation is incomplete");
   if (observation.reparsePoint !== false) return insecure("private path is a reparse point or its state is unknown");
-  if (owner !== current) return insecure("private path owner is not the concrete current principal");
+  if (!isOwnerAdmitted(observation, current, owner)) return insecure("private path owner is not the concrete current principal");
   if (!Array.isArray(observation.principals) || observation.principals.length === 0) return insecure("private path DACL is empty or unavailable");
   if (Object.hasOwn(observation, "inheritedFlags")
     && (!Array.isArray(observation.inheritedFlags) || observation.inheritedFlags.length !== observation.principals.length
@@ -112,7 +118,7 @@ export function evaluateWindowsPrivateState(observation) {
   const owner = normalized(observation.owner);
   if (!current || !owner) return unavailable("Windows owner observation is incomplete");
   if (observation.reparsePoint !== false) return insecure("private path is a reparse point or its state is unknown");
-  if (owner !== current) return insecure("private path owner is not the concrete current principal");
+  if (!isOwnerAdmitted(observation, current, owner)) return insecure("private path owner is not the concrete current principal");
   if (!Array.isArray(observation.principals) || observation.principals.length === 0) return insecure("private path DACL is empty or unavailable");
   if (observation.principals.map(normalized).some((principal) => principal !== current)) {
     return insecure("private path DACL grants a non-owner principal");
@@ -125,10 +131,13 @@ const OBSERVE_SCRIPT = [
   "$p=$env:PIPELINE_PRIVATE_STATE_PATH",
   "$i=Get-Item -LiteralPath $p -Force",
   "$a=Get-Acl -LiteralPath $p",
-  "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+  "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent()",
+  "$me=$id.Name",
+  "$elevated=[bool]([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))",
+  "$ownerBuiltin=($a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544')",
   "$principals=@($a.Access | ForEach-Object { $_.IdentityReference.Value })",
   "$inherited=@($a.Access | ForEach-Object { [bool]$_.IsInherited })",
-  "[pscustomobject]@{currentOwner=$me;owner=$a.Owner;reparsePoint=[bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited}|ConvertTo-Json -Compress",
+  "[pscustomobject]@{currentOwner=$me;owner=$a.Owner;reparsePoint=[bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited;isElevated=$elevated;ownerIsElevatedAdminBuiltin=[bool]$ownerBuiltin}|ConvertTo-Json -Compress",
 ].join(";");
 
 // Fixed marker the hardener script writes to stderr when it fails. Only an exception TYPE name follows it, so a reason
@@ -178,12 +187,14 @@ const OBSERVE_BATCH_SCRIPT = [
   // cmdlets reported (same row shape, same policy evaluator), without the per-path cmdlet and provider overhead that
   // made 64 paths cost seconds. SIDs are translated once per distinct SID; an untranslatable SID keeps its raw value,
   // which can never equal the current principal, so it fails closed as a foreign ACE.
-  "$me=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+  "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent()",
+  "$me=$id.Name",
+  "$elevated=[bool]([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))",
   "$names=@{}",
   "function N($s){$v=$s.Value;if(-not $names.ContainsKey($v)){try{$names[$v]=$s.Translate([System.Security.Principal.NTAccount]).Value}catch{$names[$v]=$v}};return $names[$v]}",
   "$sections=[System.Security.AccessControl.AccessControlSections]'Access,Owner'",
   "$sidType=[System.Security.Principal.SecurityIdentifier]",
-  "foreach($p in @($paths)){try{$at=[IO.File]::GetAttributes($p);$sec=if($at -band [IO.FileAttributes]::Directory){[IO.Directory]::GetAccessControl($p,$sections)}else{[IO.File]::GetAccessControl($p,$sections)};$rules=@($sec.GetAccessRules($true,$true,$sidType));$principals=@(foreach($r in $rules){N $r.IdentityReference});$inherited=@(foreach($r in $rules){[bool]$r.IsInherited});$rows.Add([pscustomobject]@{path=[string]$p;currentOwner=$me;owner=(N ($sec.GetOwner($sidType)));reparsePoint=[bool]($at -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited})}catch{$rows.Add([pscustomobject]@{path=[string]$p;error=$true})}}",
+  "foreach($p in @($paths)){try{$at=[IO.File]::GetAttributes($p);$sec=if($at -band [IO.FileAttributes]::Directory){[IO.Directory]::GetAccessControl($p,$sections)}else{[IO.File]::GetAccessControl($p,$sections)};$rules=@($sec.GetAccessRules($true,$true,$sidType));$principals=@(foreach($r in $rules){N $r.IdentityReference});$inherited=@(foreach($r in $rules){[bool]$r.IsInherited});$ownerSid=$sec.GetOwner($sidType);$rows.Add([pscustomobject]@{path=[string]$p;currentOwner=$me;owner=(N $ownerSid);reparsePoint=[bool]($at -band [IO.FileAttributes]::ReparsePoint);principals=$principals;inheritedFlags=$inherited;isElevated=$elevated;ownerIsElevatedAdminBuiltin=[bool]($ownerSid.Value -eq 'S-1-5-32-544')})}catch{$rows.Add([pscustomobject]@{path=[string]$p;error=$true})}}",
   "ConvertTo-Json -InputObject @($rows.ToArray()) -Compress -Depth 5",
 ].join(";");
 
@@ -386,11 +397,15 @@ function privateTreeEntries(root, limit, maxDepth = PREFETCH_MAX_DEPTH) {
   return { found, truncated: found.length >= limit || level.length > 0 };
 }
 
-function batchRowShapeOk(row, path) {
+export function batchRowShapeOk(row, path) {
   const keys = ["currentOwner", "owner", "path", "principals", "reparsePoint"];
-  const optional = Object.hasOwn(row, "inheritedFlags") ? 1 : 0;
-  return !(!row || typeof row !== "object" || Array.isArray(row) || row.path !== path || row.error === true
-    || Object.keys(row).length !== keys.length + optional || keys.some((key) => !Object.hasOwn(row, key)));
+  if (!row || typeof row !== "object" || Array.isArray(row) || row.path !== path || row.error === true) return false;
+  if (Object.hasOwn(row, "isElevated") && typeof row.isElevated !== "boolean") return false;
+  if (Object.hasOwn(row, "ownerIsElevatedAdminBuiltin") && typeof row.ownerIsElevatedAdminBuiltin !== "boolean") return false;
+  const optional = (Object.hasOwn(row, "inheritedFlags") ? 1 : 0)
+    + (Object.hasOwn(row, "isElevated") ? 1 : 0)
+    + (Object.hasOwn(row, "ownerIsElevatedAdminBuiltin") ? 1 : 0);
+  return Object.keys(row).length === keys.length + optional && !keys.some((key) => !Object.hasOwn(row, key));
 }
 
 function batchRowObservation(row, path) {

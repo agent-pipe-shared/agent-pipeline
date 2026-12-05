@@ -1003,7 +1003,7 @@ test("applyInstall then applyRemoval: removes exactly what was installed", async
   assert.equal(verifyGitHookRuntimeSnapshot({snapshotRoot, manifestSha256: snapshotDigest}).status, "verified");
   assert.equal(await admission.admitPipelineScope(dir), false, "restoring exact catalog bytes grants no enrollment");
   // A minimal physical input cannot silently invent the missing shipped catalog.
-  const minimalRoot = mkdtempSync(join(tmpdir(), "pre-commit-hook-minimal-plugin-"));
+  const minimalRoot = mkdtempSync(join(realpathSync(tmpdir()), "pre-commit-hook-minimal-plugin-"));
   const minimalLib = join(minimalRoot, "lib"), stateDir = join(minimalRoot, "state");
   mkdirSync(minimalLib); mkdirSync(stateDir);
   cpSync(join(PLUGIN_LIB_DIR, "governance-scope.mjs"), join(minimalLib, "governance-scope.mjs"));
