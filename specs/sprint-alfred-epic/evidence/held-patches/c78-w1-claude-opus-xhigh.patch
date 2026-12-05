@@ -1,0 +1,716 @@
+diff --git a/pipeline.user.yaml b/pipeline.user.yaml
+index 918498c63..76daf8afd 100644
+--- a/pipeline.user.yaml
++++ b/pipeline.user.yaml
+@@ -5,7 +5,7 @@ autonomy:
+   branch_model: "feature-branch"
+   push_policy: "gated"
+   wip_limit: 3
+-core_registry_sha256: "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e"
++core_registry_sha256: "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617"
+ critic_export:
+   mode: "allowlisted"
+   rules:
+@@ -67,7 +67,7 @@ routing:
+         fallbacks:
+           -
+             adapter: "consult"
+-            effort: "max"
++            effort: "xhigh"
+             isolation: "fresh-read-only"
+             runner: "claude"
+             selector:
+@@ -104,7 +104,7 @@ routing:
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+-        effort: "max"
++        effort: "xhigh"
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "alias"
+diff --git a/plugins/pipeline-core/agents/consult-advisor.md b/plugins/pipeline-core/agents/consult-advisor.md
+index 9f0850ff7..4696ae900 100644
+--- a/plugins/pipeline-core/agents/consult-advisor.md
++++ b/plugins/pipeline-core/agents/consult-advisor.md
+@@ -1,7 +1,7 @@
+ ---
+ name: consult-advisor
+ description: "Demand- and consent-gated fresh read-only advisor. Codex may use the selected-sandbox route only where the host route admits it; WSL is typed unavailable before export or launch. Claude retains the registered Read/Grep/Glob consult fallback. Exactly one concrete question/reason, fresh context, no bootstrap invocation, memory, mutation, gate decision or auto-application."
+-effort: max
++effort: xhigh
+ maxTurns: 10
+ tools: [Read, Grep, Glob]
+ # Claude hard read-only: Write/Edit/Bash are absent by construction. The exact
+diff --git a/plugins/pipeline-core/agents/critic-high-risk.md b/plugins/pipeline-core/agents/critic-high-risk.md
+index 37e0013ef..98ba0d4cd 100644
+--- a/plugins/pipeline-core/agents/critic-high-risk.md
++++ b/plugins/pipeline-core/agents/critic-high-risk.md
+@@ -1,11 +1,11 @@
+ ---
+ name: critic-high-risk
+-description: "Agent-Pipeline high-risk Critic - the same independent read-only reviewer as `critic`, on the higher-capability route (Opus, effort max). Dispatched ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the reviewed diff touches (ADR-0024 addendum 2026-11-29); never on a trigger, a guardrail touch or a risk class alone. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog."
++description: "Agent-Pipeline high-risk Critic - the same independent read-only reviewer as `critic`, on the higher-capability route (Opus, effort xhigh). Dispatched ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the reviewed diff touches (ADR-0024 addendum 2026-11-29); never on a trigger, a guardrail touch or a risk class alone. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog."
+ model: opus
+-effort: max
++effort: xhigh
+ maxTurns: 100
+ tools: [Read, Grep, Glob, Bash, Write, Edit]
+-# C71 F (ADR-0024 addendum 2026-11-29): this is the HIGH-RISK Critic, the duty `critic_high_risk` (Claude: Opus at effort max). It has the SAME tools,
++# C71 F (ADR-0024 addendum 2026-11-29): this is the HIGH-RISK Critic, the duty `critic_high_risk` (Claude: Opus at effort xhigh). It has the SAME tools,
+ #   body and read-only contract as `critic` (agents/critic.md, keep the two bodies in step); only the route differs. The preflight
+ #   (scripts/critic-dispatch-preflight.mjs) selects it ONLY when the Spec bound to the plan approval declares a critical zone and the reviewed diff touches it, and the
+ #   dispatch model enforcement refuses an Opus Critic dispatch without that observation. The MP-07 batch-scope and rationale lines stay required; the rationale names the zone.
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index a017219a2..c3dc207db 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -17,7 +17,7 @@ tools: [Read, Grep, Glob, Bash, Write, Edit]
+ # ROUTE (C71 F/F3, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. Its `effort: high` is the effort of the route cell
+ #   `duty.critic_normal` (Claude: Sonnet at effort high), the same value config/routing-authority.json assigns it (check-routing-projections);
+ #   a dispatch above that effort is refused.
+-#   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort max, the same tools and body); the
++#   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort xhigh, the same tools and body); the
+ #   preflight selects it ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the
+ #   reviewed diff touches, never on a trigger, a guardrail touch or a risk class alone. For T1 diffs use ONE
+ #   fresh independently briefed session Critic with the fixed candidate/diff, refs-only input,
+diff --git a/plugins/pipeline-core/config/routing-authority.json b/plugins/pipeline-core/config/routing-authority.json
+index 4ebefe77c..b348f4667 100644
+--- a/plugins/pipeline-core/config/routing-authority.json
++++ b/plugins/pipeline-core/config/routing-authority.json
+@@ -98,8 +98,8 @@
+     "plugins/pipeline-core/agents/plan-verifier.md": { "capability": "review", "effort": "high" }
+   },
+   "dispatchBoundAgents": {
+-    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "max" },
+-    "plugins/pipeline-core/agents/critic-high-risk.md": { "capability": "design", "effort": "max" }
++    "plugins/pipeline-core/agents/consult-advisor.md": { "model": null, "effort": "xhigh" },
++    "plugins/pipeline-core/agents/critic-high-risk.md": { "capability": "design", "effort": "xhigh" }
+   },
+   "dispatchProfiles": {
+     "light": {
+diff --git a/plugins/pipeline-core/config/runner-profiles-v3.json b/plugins/pipeline-core/config/runner-profiles-v3.json
+index 0a8e903d1..13d1179f0 100644
+--- a/plugins/pipeline-core/config/runner-profiles-v3.json
++++ b/plugins/pipeline-core/config/runner-profiles-v3.json
+@@ -377,7 +377,7 @@
+           "kind": "alias",
+           "value": "opus"
+         },
+-        "effort": "max",
++        "effort": "xhigh",
+         "unavailable": "defer",
+         "evidence": "dispatch-receipt"
+       },
+@@ -490,7 +490,7 @@
+               "kind": "alias",
+               "value": "opus"
+             },
+-            "effort": "max",
++            "effort": "xhigh",
+             "isolation": "fresh-read-only",
+             "when": "native-opus-repeated-failure"
+           }
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+index bb27f9c65..53229f558 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+@@ -266,7 +266,7 @@ function zoneRepo({ signedText = ZONE_SPEC, approve = true } = {}) {
+ }
+ const shortId = (id) => id.slice(0, 12);
+ const criticPrompt = (range) => `Critic review.\n- Spec (the contract): specs/f/spec.md\n- Batch scope (MP-07): the reviewed range ${range}, one batch.\n`;
+-function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "max", prompt }) {
++function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "xhigh", prompt }) {
+   const res = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Agent", cwd: root, tool_input: { subagent_type: type, model, effort, prompt } }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+   return { code: res.status, stderr: res.stderr ?? "" };
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+index d06764d3b..b5b1a07d3 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+@@ -1506,7 +1506,7 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
+     assert.equal(loaded.code, "DBG-REF-AMBIGUOUS", `${String(type)}: ${JSON.stringify(loaded)}`);
+   }
+   // C71 R (follow-up 1 of C71-F4): the carrier admission now names pipeline-core:critic-high-risk, so a high-risk Critic POINTER dispatch whose reviewed range
+-  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort max) and the Critic receives the expanded briefing.
++  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort xhigh) and the Critic receives the expanded briefing.
+   const zone = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
+   process.once("exit", () => rmSync(zone, { recursive: true, force: true }));
+   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: zone, encoding: "utf8" }).trim();
+@@ -1539,7 +1539,7 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
+     writeFileSync(join(zone, CRITIC_FINAL_DIR, name), text);
+     return criticRef.renderPointerPrompt({ text, path: `${CRITIC_FINAL_DIR}/${name}` });
+   };
+-  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt: zonePointer(range, name) } });
++  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "xhigh", prompt: zonePointer(range, name) } });
+   const allowed = runAtOut(opusCall("gd86-zone", `${zoneBase}..${zoneTouched}`, "critic-zone-touched.final.md"), zone);
+   assert.equal(allowed.code, ALLOW, `a high-risk Critic with a touched signed zone is admitted -- ${allowed.stderr.trim().slice(-700)}`);
+   const answer = JSON.parse(allowed.stdout).hookSpecificOutput;
+diff --git a/plugins/pipeline-core/lib/advisory-coordinator.test.mjs b/plugins/pipeline-core/lib/advisory-coordinator.test.mjs
+index 341e59b3d..8defd7563 100644
+--- a/plugins/pipeline-core/lib/advisory-coordinator.test.mjs
++++ b/plugins/pipeline-core/lib/advisory-coordinator.test.mjs
+@@ -17,7 +17,7 @@ const DISPATCH = Object.freeze({
+ function claudeFallbackSelection(overrides = {}) {
+   const selection = {
+     runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
+-    effort: "max", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
++    effort: "xhigh", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
+     readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
+     ...overrides,
+   };
+@@ -100,7 +100,7 @@ test("Claude retries native Opus, then uses same-runner Opus consult and records
+     },
+     invokeConsult: async (call) => {
+       consultCalls.push(call);
+-      return { status: "answered", answer: "yes", identity: identity("anthropic", "claude-opus", "max") };
++      return { status: "answered", answer: "yes", identity: identity("anthropic", "claude-opus", "xhigh") };
+     },
+   }));
+ 
+@@ -124,7 +124,7 @@ test("Claude falls through failed native adapters only to a fresh read-only Clau
+     invokeNative: async () => ({ status: "timed-out" }),
+     invokeConsult: async (call) => {
+       consultCalls.push(call);
+-      return { status: "answered", answer: "shadow first", identity: identity("anthropic", "claude-opus", "max") };
++      return { status: "answered", answer: "shadow first", identity: identity("anthropic", "claude-opus", "xhigh") };
+     },
+   }));
+ 
+@@ -132,7 +132,7 @@ test("Claude falls through failed native adapters only to a fresh read-only Clau
+   assert.equal(consultCalls.length, 1);
+   assert.equal(consultCalls[0].runner, "claude");
+   assert.equal(consultCalls[0].model, "opus");
+-  assert.equal(consultCalls[0].effort, "max");
++  assert.equal(consultCalls[0].effort, "xhigh");
+   assert.equal(consultCalls[0].freshContext, true);
+   assert.deepEqual(consultCalls[0].tools, ["Read", "Grep", "Glob"]);
+   assert.equal(result.receipt.adapter, "consult");
+@@ -156,7 +156,7 @@ test("Claude uses the digest-bound session Frontier only for consult fallback",
+     invokeConsult: async (call) => {
+       consultCalls.push(call);
+       return { status: "answered", answer: "Use the admitted Frontier.",
+-        identity: identity("anthropic", selection.modelId, "max") };
++        identity: identity("anthropic", selection.modelId, "xhigh") };
+     },
+   }));
+   assert.equal(result.ok, true);
+@@ -165,7 +165,7 @@ test("Claude uses the digest-bound session Frontier only for consult fallback",
+     && call.effort === "not-applicable"), true, "the selected fallback must never remap the native route");
+   assert.equal(consultCalls.length, 1);
+   assert.equal(consultCalls[0].model, selection.modelId);
+-  assert.equal(consultCalls[0].effort, "max");
++  assert.equal(consultCalls[0].effort, "xhigh");
+   assert.equal(result.receipt.configuredRoute.selector.kind, "model-id");
+   assert.equal(result.receipt.configuredRoute.selector.value, selection.modelId);
+   assert.equal(result.receipt.configuredRoute.sessionRoleBindingSha256, selection.selectionSha256);
+@@ -181,7 +181,7 @@ test("invalid optional Claude session selection falls back to the registered V3
+     invokeNative: async () => ({ status: "failed" }),
+     invokeConsult: async (call) => {
+       consultCall = call;
+-      return { status: "answered", answer: "Yes.", identity: identity("anthropic", "claude-opus", "max") };
++      return { status: "answered", answer: "Yes.", identity: identity("anthropic", "claude-opus", "xhigh") };
+     },
+   }));
+   assert.equal(result.ok, true);
+diff --git a/plugins/pipeline-core/lib/advisory-lifecycle-v2.mjs b/plugins/pipeline-core/lib/advisory-lifecycle-v2.mjs
+index 3af7ddd44..984a65eca 100644
+--- a/plugins/pipeline-core/lib/advisory-lifecycle-v2.mjs
++++ b/plugins/pipeline-core/lib/advisory-lifecycle-v2.mjs
+@@ -517,7 +517,7 @@ function validClaudeAdvisorySessionSelection(selection) {
+     && selection.runner === "claude"
+     && selection.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE
+     && selection.role === "frontier"
+-    && selection.effort === "max"
++    && selection.effort === "xhigh"
+     && MODEL_ID.test(selection.modelId ?? "")
+     && ID.test(selection.sessionId ?? "")
+     && SHA256.test(selection.readbackSha256 ?? "")
+@@ -531,7 +531,7 @@ function validClaudeAdvisorySessionBinding(binding) {
+     "receiptSha256", "selectionSha256"])
+     && binding.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE
+     && binding.role === "frontier"
+-    && binding.effort === "max"
++    && binding.effort === "xhigh"
+     && MODEL_ID.test(binding.modelId ?? "")
+     && SHA256.test(binding.readbackSha256 ?? "")
+     && SHA256.test(binding.receiptSha256 ?? "")
+diff --git a/plugins/pipeline-core/lib/advisory-lifecycle-v2.test.mjs b/plugins/pipeline-core/lib/advisory-lifecycle-v2.test.mjs
+index 27a756da2..d87bb36e8 100644
+--- a/plugins/pipeline-core/lib/advisory-lifecycle-v2.test.mjs
++++ b/plugins/pipeline-core/lib/advisory-lifecycle-v2.test.mjs
+@@ -106,7 +106,7 @@ test("only a concrete trigger, one question and exact candidate/evidence binding
+ test("Claude session-selected Advisor fallback is bound in v3 demand and material reuse", () => {
+   const selectionBase = {
+     runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
+-    effort: "max", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
++    effort: "xhigh", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
+     readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
+   };
+   const selection = { ...selectionBase,
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+index f32c7c248..82334fa71 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+@@ -493,7 +493,7 @@ test("DME-T35b a web-fetch dispatch with a configured model is admitted: the rea
+ // Critic needs a signed zone the diff touches (the observation `criticZone`, supplied by the dispatch guard); the normal Critic never runs above its route cell.
+ const withEfforts = (overrides = {}) => {
+   const source = routes(overrides);
+-  const efforts = { critic_normal: "high", critic_high_risk: "max" };
++  const efforts = { critic_normal: "high", critic_high_risk: "xhigh" };
+   source.taskRoutes = source.taskRoutes.map((route) => (route.runner === "claude" && efforts[route.taskRoute.slice(5)] ? { ...route, effort: efforts[route.taskRoute.slice(5)] } : route));
+   return source;
+ };
+@@ -523,7 +523,7 @@ test("DME-C71F-b a normal Critic dispatch at an effort above its route cell is r
+ test("DME-C71F-c an Opus Critic dispatch with no signed zone the diff touches is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE naming the Spec section", () => {
+   for (const [type, call] of [["critic", critic], ["critic-high-risk", highRisk]]) {
+     for (const criticZone of [undefined, null, { touched: false }, { touched: "yes" }, {}]) {
+-      const result = call({ model: "opus", effort: "max", criticZone });
++      const result = call({ model: "opus", effort: "xhigh", criticZone });
+       assert.equal(result.ok, false, `${type}/${JSON.stringify(criticZone)}`);
+       assert.equal(result.findings[0].code, "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE");
+       assert.match(result.findings[0].message, /## Critical zones/u);
+@@ -532,13 +532,13 @@ test("DME-C71F-c an Opus Critic dispatch with no signed zone the diff touches is
+   }
+ });
+ 
+-test("DME-C71F-d the high-risk Critic type runs Opus at max for a touched signed zone, and only that", () => {
++test("DME-C71F-d the high-risk Critic type runs Opus at xhigh for a touched signed zone, and only that", () => {
+   const touched = { touched: true };
+-  const ok = highRisk({ model: "opus", effort: "max", criticZone: touched });
++  const ok = highRisk({ model: "opus", effort: "xhigh", criticZone: touched });
+   assert.equal(ok.ok, true);
+   assert.equal(ok.warnings, undefined, "the route cell is the one the dispatch names");
+-  assert.equal(highRisk({ model: "claude-opus-4-1", effort: "max", criticZone: touched }).ok, true);
+-  assert.equal(critic({ model: "opus", effort: "max", criticZone: touched }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH", "Opus on the normal type stays the warned escalation shape");
++  assert.equal(highRisk({ model: "claude-opus-4-1", effort: "xhigh", criticZone: touched }).ok, true);
++  assert.equal(critic({ model: "opus", effort: "xhigh", criticZone: touched }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH", "Opus on the normal type stays the warned escalation shape");
+   // Sonnet on the high-risk type is a configured different selector: warned, never a way around the zone.
+   assert.equal(highRisk({ model: "sonnet", effort: "high" }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH");
+ });
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.test.mjs b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+index d02898219..e24aa6b87 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.test.mjs
+@@ -955,14 +955,14 @@ check("C71F2-DP1 pipeline-core:critic-high-risk is a shipped, budgeted Critic ro
+   assert.equal(codes.includes("DISPATCH-ROLE-UNKNOWN"), false);
+ });
+ 
+-check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound to the design capability at max and the normal Critic assignment at the route cell's effort", () => {
++check("C71F2-DP2 the routing authority registers the high-risk Critic agent as dispatch-bound to the design capability at xhigh and the normal Critic assignment at the route cell's effort", () => {
+   const authority = JSON.parse(readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "config", "routing-authority.json"), "utf8"));
+-  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { capability: "design", effort: "max" });
++  assert.deepEqual(authority.dispatchBoundAgents["plugins/pipeline-core/agents/critic-high-risk.md"], { capability: "design", effort: "xhigh" });
+   assert.equal(authority.agentAssignments["plugins/pipeline-core/agents/critic-high-risk.md"], undefined, "an Opus pin is not a capability projection (the review capability projects to sonnet)");
+   assert.deepEqual(authority.agentAssignments["plugins/pipeline-core/agents/critic.md"], { capability: "review", effort: "high" }, "the normal Critic runs at the effort of its critic_normal cell");
+   const definition = readFileSync(join(CRITIC_BUDGET_PLUGIN_ROOT, "agents", "critic-high-risk.md"), "utf8").split(/\r?\n---/u)[0];
+   assert.match(definition, /^model: opus$/mu);
+-  assert.match(definition, /^effort: max$/mu);
++  assert.match(definition, /^effort: xhigh$/mu);
+ });
+ 
+ assert.equal(cases.length, 53,"the complete dispatch-policy corpus must be registered before execution begins");
+diff --git a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+index ebd7e0cf8..1155f8022 100644
+--- a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+@@ -354,7 +354,7 @@ describe("V-10 the digest binding also holds on the high-risk Critic route (sign
+     sequence += 1;
+     const res = spawnSync(process.execPath, [GUARD], {
+       input: JSON.stringify({ tool_use_id: `v10-zone-pin-${process.pid}-${sequence}`, tool_name: "Task",
+-        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt } }),
++        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "xhigh", prompt } }),
+       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+     });
+     return { code: res.status, stderr: res.stderr ?? "" };
+diff --git a/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs b/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
+index 1f0a02909..f1336e5ef 100644
+--- a/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
++++ b/plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
+@@ -36,15 +36,15 @@ function mp07() {
+ }
+ 
+ // C71 F3 (ADR-0024 addendum 2026-11-29, criterion AC-264): re-pinned from `effort: max` to `effort: high` in place. The normal Critic is Sonnet at the effort of its route cell
+-// `duty.critic_normal` (high on Claude), the same value config/routing-authority.json assigns agents/critic.md; the Opus Critic at max is its own agent (agents/critic-high-risk.md),
++// `duty.critic_normal` (high on Claude), the same value config/routing-authority.json assigns agents/critic.md; the Opus Critic at xhigh is its own agent (agents/critic-high-risk.md),
+ // chosen only by a zone of the signed Spec. The pin still asserts the model and an explicit effort; only the value follows the route.
+-test("rule 4: the plugin Critic route is the Review tier (sonnet, effort high); the high-risk Critic is its own agent (opus, effort max)", () => {
++test("rule 4: the plugin Critic route is the Review tier (sonnet, effort high); the high-risk Critic is its own agent (opus, effort xhigh)", () => {
+   const front = read("plugins/pipeline-core/agents/critic.md").split(/\r?\n---/)[0];
+   assert.match(front, /^model:\s*sonnet\s*$/m);
+   assert.match(front, /^effort:\s*high\s*$/m);
+   const highRisk = read("plugins/pipeline-core/agents/critic-high-risk.md").split(/\r?\n---/)[0];
+   assert.match(highRisk, /^model:\s*opus\s*$/m);
+-  assert.match(highRisk, /^effort:\s*max\s*$/m);
++  assert.match(highRisk, /^effort:\s*xhigh\s*$/m);
+ });
+ 
+ test("rule 1: MP-07 limits the Design-tier (Opus) Critic to critical architecture or security", () => {
+diff --git a/plugins/pipeline-core/lib/role-route-preflight.test.mjs b/plugins/pipeline-core/lib/role-route-preflight.test.mjs
+index ae5a15221..09729cba0 100644
+--- a/plugins/pipeline-core/lib/role-route-preflight.test.mjs
++++ b/plugins/pipeline-core/lib/role-route-preflight.test.mjs
+@@ -66,7 +66,7 @@ function makeSource({ unavailable = [] } = {}) {
+       taskRoutes.push({ taskRoute, runner, role: "worker", effort: "high", state: down ? "unavailable" : "default", selector });
+     }
+   }
+-  taskRoutes.push({ taskRoute: "duty.advisory.fallback", runner: "claude", role: "frontier", effort: "max", state: "default", selector });
++  taskRoutes.push({ taskRoute: "duty.advisory.fallback", runner: "claude", role: "frontier", effort: "xhigh", state: "default", selector });
+   return {
+     ok: true, code: "MODEL-ROLE-ROUTE-SOURCE-REGISTERED", taskRoutes,
+     unavailableTaskRoutes: taskRoutes.filter((route) => route.state === "unavailable")
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+index 1626aacbe..4da2465a6 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+@@ -60,6 +60,8 @@ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
+   GEMINI3_PREDECESSOR_REGISTRY_SHA256,
+   // C71 F4: the registry before the Claude Critic duties split into critic_normal (Sonnet, high) and critic_high_risk (Opus, max) (ADR-0024 addendum 2026-11-29).
+   "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34",
++  // C78 W1-2: the registry before Claude Opus max duties (critic_high_risk and advisory consult fallback) lowered to xhigh.
++  "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e",
+ ]));
+ 
+ const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
+diff --git a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+index ee7a0c96e..fd2281dc2 100644
+--- a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+@@ -100,8 +100,8 @@ const cases = [
+       "mini.execution.antigravity": "gemini-4-neon-high / high",
+       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
+       "advisory.antigravity": "gemini-4-carbon-high / high",
+-      "advisory.claude.consult": "opus / max",
+-      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
++      "advisory.claude.consult": "opus / xhigh",
++      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / xhigh",
+       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
+       "critic-high-risk.antigravity": "inherit / high",
+       "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",
+diff --git a/plugins/pipeline-core/scripts/advisory-host-bridge.mjs b/plugins/pipeline-core/scripts/advisory-host-bridge.mjs
+index d3aaf0aef..39d15b142 100644
+--- a/plugins/pipeline-core/scripts/advisory-host-bridge.mjs
++++ b/plugins/pipeline-core/scripts/advisory-host-bridge.mjs
+@@ -121,7 +121,7 @@ function resolvedClaudeAdvisoryFallbackSelection(rootDir,
+       route.runner === "claude" && route.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE);
+     if (routes.length !== 1 || routes[0].state === "unavailable"
+       || routes[0].role !== "frontier" || routes[0].selector?.kind !== "alias"
+-      || typeof routes[0].selector.value !== "string" || routes[0].effort !== "max") return null;
++      || typeof routes[0].selector.value !== "string" || routes[0].effort !== "xhigh") return null;
+     let selected;
+     try {
+       selected = selectRole({ rootDir, runner: "claude",
+diff --git a/plugins/pipeline-core/scripts/advisory-host-bridge.test.mjs b/plugins/pipeline-core/scripts/advisory-host-bridge.test.mjs
+index 66e565278..fab41baa6 100644
+--- a/plugins/pipeline-core/scripts/advisory-host-bridge.test.mjs
++++ b/plugins/pipeline-core/scripts/advisory-host-bridge.test.mjs
+@@ -420,7 +420,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
+     const selectedModel = "claude-frontier-session-model";
+     const selectedRoute = {
+       runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
+-      effort: "max", modelId: selectedModel, sessionId: "claude-session-bridge-01",
++      effort: "xhigh", modelId: selectedModel, sessionId: "claude-session-bridge-01",
+       readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
+     };
+     const selectedRole = {
+@@ -447,7 +447,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
+           assert.equal(selectionRequest.taskRoute, "duty.advisory.fallback");
+           return {
+             ok: true, status: "ready", runner: "claude", taskRoute: "duty.advisory.fallback",
+-            role: "frontier", effort: "max", modelId: selectedModel,
++            role: "frontier", effort: "xhigh", modelId: selectedModel,
+             sessionId: "claude-session-bridge-01", readbackSha256: "1".repeat(64),
+             receiptSha256: "2".repeat(64),
+           };
+@@ -459,7 +459,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
+           }
+           consultCalls.push(payload);
+           return { status: "answered", answer: "Use the exact admitted route.",
+-            identity: { provider: "anthropic", modelId: selectedModel, effort: "max" } };
++            identity: { provider: "anthropic", modelId: selectedModel, effort: "xhigh" } };
+         },
+       },
+     ));
+@@ -470,7 +470,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
+       && call.effort === "not-applicable"));
+     assert.equal(consultCalls.length, 1);
+     assert.equal(consultCalls[0].model, selectedModel);
+-    assert.equal(consultCalls[0].effort, "max");
++    assert.equal(consultCalls[0].effort, "xhigh");
+     const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+     assert.equal(receipt.configuredRoute.selector.kind, "model-id");
+     assert.equal(receipt.configuredRoute.selector.value, selectedModel);
+@@ -506,13 +506,13 @@ test("a missing optional Claude session route uses the V3 fallback without block
+           if (payload.role === "native-advisor") return { status: "unavailable" };
+           consultCall = payload;
+           return { status: "answered", answer: "Keep the valid route.",
+-            identity: { provider: "anthropic", modelId: "claude-opus", effort: "max" } };
++            identity: { provider: "anthropic", modelId: "claude-opus", effort: "xhigh" } };
+         },
+       },
+     ));
+     assert.equal(code, 0);
+     assert.equal(consultCall.model, "opus");
+-    assert.equal(consultCall.effort, "max");
++    assert.equal(consultCall.effort, "xhigh");
+     const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+     assert.deepEqual(receipt.configuredRoute.selector, { kind: "alias", value: "opus" });
+     assert.equal(Object.hasOwn(receipt.configuredRoute, "sessionRoleBindingSha256"), false);
+diff --git a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+index e8e3e5b34..d21d2b2cc 100644
+--- a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
++++ b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+@@ -236,14 +236,14 @@ check("RP40 Antigravity direct routes validate against observed model-ids",
+   }).ok
+ );
+ 
+-// C71 F4 (ADR-0024 addendum 2026-11-29): the high-risk Critic is dispatch-bound to the higher-capability route (the `design` capability, effort max).
++// C71 F4 (ADR-0024 addendum 2026-11-29): the high-risk Critic is dispatch-bound to the higher-capability route (the `design` capability, effort xhigh).
+ // The authority names a capability, never a model (RP01 stays strict); the Claude agent definition must equal what that capability projects to.
+ const highRiskCriticPath = "plugins/pipeline-core/agents/critic-high-risk.md";
+ const highRiskCritic = ROUTING_AUTHORITY.dispatchBoundAgents[highRiskCriticPath];
+ const highRiskRoute = typeof highRiskCritic?.capability === "string" ? projectRunnerAssignment("claude", highRiskCritic) : null;
+ const highRiskDefinition = readFileSync(join(DEFAULT_ROOT, highRiskCriticPath), "utf8").split(/\r?\n---/u)[0];
+ check("RP41 the high-risk Critic is dispatch-bound by capability and effort, not by a model name",
+-  highRiskCritic?.capability === "design" && highRiskCritic.effort === "max" && !Object.hasOwn(highRiskCritic, "model")
++  highRiskCritic?.capability === "design" && highRiskCritic.effort === "xhigh" && !Object.hasOwn(highRiskCritic, "model")
+   && ROUTING_AUTHORITY.agentAssignments[highRiskCriticPath] === undefined
+ );
+ check("RP41a that capability projects to the agent definition's model and effort on Claude",
+diff --git a/plugins/pipeline-core/scripts/critic-claude-host.test.mjs b/plugins/pipeline-core/scripts/critic-claude-host.test.mjs
+index 0ea5dd29f..39108dfe8 100644
+--- a/plugins/pipeline-core/scripts/critic-claude-host.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-claude-host.test.mjs
+@@ -36,7 +36,7 @@ function files() {
+   return { root, executable, contract, schema };
+ }
+ function repository({ references = [{ kind: "spec", path: "specs/work.md" }], diagnostic = false,
+-  sessionBinding, routeModel = "opus", routeEffort = "max", trigger = "T1" } = {}) {
++  sessionBinding, routeModel = "opus", routeEffort = "xhigh", trigger = "T1" } = {}) {
+   const root = mkdtempSync(join(tmpdir(), "claude-packet-"));
+   git(root, ["init", "--quiet"]); git(root, ["config", "user.email", "test@example.invalid"]); git(root, ["config", "user.name", "Test"]);
+   mkdirSync(join(root, "specs")); writeFileSync(join(root, "specs", "work.md"), "base\n"); git(root, ["add", "."]); git(root, ["commit", "--quiet", "-m", "base"]); const base = git(root, ["rev-parse", "HEAD"]);
+@@ -87,7 +87,7 @@ function repository({ references = [{ kind: "spec", path: "specs/work.md" }], di
+ }
+ function claudeCriticModelRole(modelId = "claude-opus-current") {
+   return { schema: "pipeline.session-critic-model-role.v1", runner: "claude",
+-    taskRoute: "duty.critic_high_risk", modelId, effort: "max",
++    taskRoute: "duty.critic_high_risk", modelId, effort: "xhigh",
+     readbackSha256: "a".repeat(64), receiptSha256: "b".repeat(64) };
+ }
+ function claudeCriticSessionBinding(modelRole) {
+@@ -181,7 +181,7 @@ check("refuses a stale Claude packet instead of guessing after V3 fallback", ()
+       contractPath: f.contract, schemaPath: f.schema, neutralCwd: f.root }, {
+       modelRoleEnvironment: {},
+       selectModelRoleForTaskFn: () => ({ ok: true, status: "legacy-v3", runner: "claude",
+-        taskRoute: "duty.critic_high_risk", v3Route: { selector: { kind: "alias", value: "opus" }, effort: "max" } }),
++        taskRoute: "duty.critic_high_risk", v3Route: { selector: { kind: "alias", value: "opus" }, effort: "xhigh" } }),
+       now: new Date("2026-07-18T12:01:00.000Z"),
+       spawnFn: () => { calls += 1; return { status: 0, stdout: stream(), stderr: "" }; },
+     }), (error) => error instanceof ClaudeCriticHostError && error.code === "CLH-MODEL-ROLE-PACKET");
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index d0fbd6734..1f437ce86 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -3255,7 +3255,7 @@ test("C66 CD3 the direct CLI prints the unrecorded commits and the repair on std
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+ 
+-// C71 F (ADR-0024 addendum 2026-11-29, AC-264): the normal Critic runs Sonnet at effort high; the high-risk Critic (Opus, max) runs only for a zone the SIGNED Spec
++// C71 F (ADR-0024 addendum 2026-11-29, AC-264): the normal Critic runs Sonnet at effort high; the high-risk Critic (Opus, xhigh) runs only for a zone the SIGNED Spec
+ // declares in `## Critical zones` and the diff touches. Criterion-bound cases, written before the implementation existed.
+ const C71F_CLAUDE = { env: { CLAUDE_CODE_SESSION_ID: "session-c71f" } };
+ /** A fixture whose signed Spec is `specText` (bound in the project state) and whose diff adds `src/auth/login.mjs`; `signed` false leaves the state without a binding. */
+@@ -3302,13 +3302,13 @@ test("C71 F a declared zone the diff touches selects the high-risk Critic, whate
+     for (const taskId of ["C71F-ZONE-T1", "C71F-ZONE-T3"]) {
+       const printed = g2069Printed(fx, { taskId }, C71F_CLAUDE);
+       assert.equal(printed.criticDispatchPromptLines.length, 2, taskId);
+-      assert.match(printed.criticDispatchPromptLines[1], /duty\.critic_high_risk requests opus at effort max/u);
++      assert.match(printed.criticDispatchPromptLines[1], /duty\.critic_high_risk requests opus at effort xhigh/u);
+       assert.match(printed.criticDispatchPromptLines[1], /src\/auth\/\*\*/u, "the rationale names the declared zone");
+       assert.doesNotMatch(printed.criticDispatchPromptLines[1], /src\/crypto/u, "only a zone the diff touches is named");
+       for (const line of printed.criticDispatchPromptLines) assert.doesNotMatch(line, CRITIC_DISPATCH_PROSE, line);
+       assert.equal(printed.criticHighRisk.specPath, "specs/spec.md");
+       assert.deepEqual(printed.criticHighRisk.zones.map((zone) => zone.glob), ["src/auth/**"]);
+-      const prompt = ["Model/effort for this run: claude-opus-4-1 / max", `Ruleset SHA: ${fx.candidate}`, ...printed.criticDispatchPromptLines].join("\n");
++      const prompt = ["Model/effort for this run: claude-opus-4-1 / xhigh", `Ruleset SHA: ${fx.candidate}`, ...printed.criticDispatchPromptLines].join("\n");
+       assert.equal(dispatchFindings({ subagentType: "critic-high-risk", prompt }).findings.some(({ code }) => code === "DISPATCH-OPUS-NO-BATCH-RATIONALE"), false);
+     }
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+@@ -3360,7 +3360,7 @@ test("C71 F an Opus Critic dispatch with no declared zone touched is refused wit
+   try {
+     n33bRequiredRecord(fx.root, "C71F-OPUS", fx.candidate);
+     for (const model of ["opus", "claude-opus-4-1"]) {
+-      const error = c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: model, criticEffort: "max" });
++      const error = c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: model, criticEffort: "xhigh" });
+       assert.ok(error instanceof CriticDispatchPreflightError, model);
+       assert.equal(error.code, "CDP-CRITIC-HIGH-RISK-NO-ZONE");
+       assert.match(error.details.reason, /## Critical zones/u);
+@@ -3370,7 +3370,7 @@ test("C71 F an Opus Critic dispatch with no declared zone touched is refused wit
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+ 
+-test("C71 F a normal Critic dispatch at an effort above its route cell is refused; the high-risk route at max is admitted for a touched zone", () => {
++test("C71 F a normal Critic dispatch at an effort above its route cell is refused; the high-risk route at xhigh is admitted for a touched zone", () => {
+   const fx = c71fFixture(C71F_NO_ZONE_SPEC);
+   const zoned = c71fFixture(C71F_ZONE_SPEC);
+   try {
+@@ -3382,18 +3382,18 @@ test("C71 F a normal Critic dispatch at an effort above its route cell is refuse
+       assert.match(error.details.reason, /effort high/u);
+     }
+     for (const effort of ["low", "medium", "high"]) assert.equal(c71fRefusal(fx, { taskId: "C71F-EFF", criticModel: "sonnet", criticEffort: effort }), null, effort);
+-    assert.equal(c71fRefusal(zoned, { taskId: "C71F-EFF-Z", criticModel: "opus", criticEffort: "max" }), null, "high risk by a touched signed zone");
++    assert.equal(c71fRefusal(zoned, { taskId: "C71F-EFF-Z", criticModel: "opus", criticEffort: "xhigh" }), null, "high risk by a touched signed zone");
+   } finally { rmSync(fx.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
+ });
+ 
+-test("C71 F the CLI takes --critic-model and --critic-effort and the registered Claude cells are Sonnet/high (normal) and Opus/max (high risk)", () => {
+-  const parsed = parseCriticDispatchPreflightArgs(["--critic-model", "opus", "--critic-effort", "max"]);
++test("C71 F the CLI takes --critic-model and --critic-effort and the registered Claude cells are Sonnet/high (normal) and Opus/xhigh (high risk)", () => {
++  const parsed = parseCriticDispatchPreflightArgs(["--critic-model", "opus", "--critic-effort", "xhigh"]);
+   assert.equal(parsed.criticModel, "opus");
+-  assert.equal(parsed.criticEffort, "max");
++  assert.equal(parsed.criticEffort, "xhigh");
+   assert.throws(() => parseCriticDispatchPreflightArgs(["--critic-model"]), (error) => error.code === "CDP-ARGUMENT");
+   const duties = loadRunnerProfilesV3Registry().duties;
+   assert.deepEqual([duties.critic_normal.claude.selector.value, duties.critic_normal.claude.effort], ["sonnet", "high"]);
+-  assert.deepEqual([duties.critic_high_risk.claude.selector.value, duties.critic_high_risk.claude.effort], ["opus", "max"]);
++  assert.deepEqual([duties.critic_high_risk.claude.selector.value, duties.critic_high_risk.claude.effort], ["opus", "xhigh"]);
+   assert.deepEqual([duties.critic_normal.codex.selector.value, duties.critic_normal.codex.effort], ["gpt-6-sol", "medium"], "the Codex cell is unchanged");
+   assert.equal(duties.critic_normal.antigravity.state, "unavailable", "the Antigravity cell is unchanged");
+ });
+diff --git a/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs b/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
+index 3dde9460b..f6af0734d 100644
+--- a/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
+@@ -114,15 +114,15 @@ test("a single Claude or Antigravity runner selects its own receipt without anot
+       const fallback = selectModelRoleForTask({ ...base, runner, env,
+         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE, makeStore: () => store });
+       assert.equal(fallback.ok, true, JSON.stringify(fallback));
+-      assert.equal(fallback.modelId, "approved-frontier-max");
+-      assert.equal(fallback.effort, "max");
++      assert.equal(fallback.modelId, "approved-frontier-xhigh");
++      assert.equal(fallback.effort, "xhigh");
+       const noOptionalSelection = selectModelRoleForTask({ ...base, runner, env,
+         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE,
+         makeStore: () => ({ inspect: () => ({ ok: true, status: "absent" }) }) });
+       assert.equal(noOptionalSelection.status, "legacy-v3");
+       assert.equal(noOptionalSelection.modelId, undefined);
+       assert.deepEqual(noOptionalSelection.v3Route,
+-        { selector: { kind: "alias", value: "opus" }, effort: "max" });
++        { selector: { kind: "alias", value: "opus" }, effort: "xhigh" });
+     }
+   }
+ });
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 0d2ae3ef6..ace23a678 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -362,7 +362,7 @@ function deltaSplitPreflight() {
+     dispatch: { reviewerInput: reviewerInput() },
+     admitRequest: { packetId: PACKET, trigger: "T1", review: { priorCriticEvidencePath: PRIOR, deltaRequest: DELTA_REQUEST } },
+     criticDispatchPromptLines: [`Batch scope (MP-07): the reviewed range ${PREV.slice(0, 12)}..${HEAD.slice(0, 12)} (2 changed files in 2 top-level paths), one batch.`,
+-      "Rationale (MP-07): the registered Critic route duty.critic_high_risk requests opus at effort max; it is used for critical architecture or security checks of this one batch only."],
++      "Rationale (MP-07): the registered Critic route duty.critic_high_risk requests opus at effort xhigh; it is used for critical architecture or security checks of this one batch only."],
+     split: { entries: [entry("group-1", ["a.mjs"]), entry("group-2", ["b.mjs"])] } };
+ }
+ const BINDINGS_FILE = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}/correction-input-bindings.json`;
+@@ -387,8 +387,8 @@ test("a split correction round gets one filled briefing per entry with its scope
+     for (const value of FORBIDDEN) assert.equal(text.includes(value), false, `the briefing carries ${value}`);
+     assert.deepEqual(placeholders, ["MODEL_ID", "EFFORT"]);
+     // What the dispatcher sends: the briefing with its two values filled. The dispatch policy admits it as a clean Opus Critic prompt.
+-    const prompt = text.replace("<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", "claude-opus-4-1").replace("<FILL EFFORT: the effort the dispatch call requests>", "max");
+-    const codes = dispatchFindings({ subagentType: "critic", prompt: `Model/effort for this run: claude-opus-4-1 / max\n${prompt}` }).findings.map(({ code }) => code);
++    const prompt = text.replace("<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", "claude-opus-4-1").replace("<FILL EFFORT: the effort the dispatch call requests>", "xhigh");
++    const codes = dispatchFindings({ subagentType: "critic", prompt: `Model/effort for this run: claude-opus-4-1 / xhigh\n${prompt}` }).findings.map(({ code }) => code);
+     assert.deepEqual(codes.filter((code) => code.startsWith("DISPATCH-CONTAMINATION") || code === "DISPATCH-OPUS-NO-BATCH-RATIONALE" || code.startsWith("DISPATCH-RECRITIC")), [], codes.join(", "));
+   }
+ });
+@@ -610,7 +610,7 @@ test("C28 prepare-dispatch hands the preflight's review paths to the briefing, a
+ const referenceLib = () => import("../lib/briefing-file-reference.mjs");
+ const DRAFT_DIR = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}`;
+ const DRAFT_PATH = `${DRAFT_DIR}/critic.briefing.md`;
+-const FILL_VALUES = ["MODEL_ID=claude-opus-4-1", "EFFORT=max"];
++const FILL_VALUES = ["MODEL_ID=claude-opus-4-1", "EFFORT=xhigh"];
+ const MODEL_SLOT = "<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", EFFORT_SLOT = "<FILL EFFORT: the effort the dispatch call requests>";
+ const draftFor = (runner = "claude", over = {}) => criticBriefingLib.renderCriticBriefings({ preflight: { ...deltaSplitPreflight(), split: undefined, ...over }, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner, root: "/repo/root", projectName: "p" }).briefings[0].text;
+ const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
+@@ -632,7 +632,7 @@ test("C30D-G3 the fill step writes the final briefing beside the draft with a Cr
+     assert.equal(result.path, `${DRAFT_DIR}/critic.final.md`);
+     assert.equal(readFileSync(join(root, DRAFT_PATH), "utf8"), draft, "the draft is never overwritten");
+     const final = readFileSync(join(root, result.path), "utf8");
+-    const expected = withNewline(draft.replace(MODEL_SLOT, "claude-opus-4-1").replace(EFFORT_SLOT, "max"));
++    const expected = withNewline(draft.replace(MODEL_SLOT, "claude-opus-4-1").replace(EFFORT_SLOT, "xhigh"));
+     assert.equal(ref.verifyCriticBriefing(final).body, expected, "only the two slots changed");
+     assert.doesNotMatch(final, /<FILL/u);
+     assert.equal(result.promptPointer, ref.renderPointerPrompt({ text: final, path: result.path }));
+@@ -694,13 +694,13 @@ test("C33A PR-4 critic-pointer re-prints exactly the pointer critic-fill printed
+ test("C34 the fill step refuses an EFFORT that contradicts the effort the draft's Rationale (MP-07) line names, and accepts the matching one", () => {
+   const plain = draftFor();
+   assert.match(plain, /^- Batch scope \(MP-07\): .*$/mu, "the draft carries the batch scope line the rationale follows");
+-  const draft = plain.replace(/^(- Batch scope \(MP-07\): .*)$/mu, "$1\n- Rationale (MP-07): the registered Critic route duty.critic_high_risk requests claude-opus-4-1 at effort max; it is used for critical architecture or security checks of this one batch only.");
++  const draft = plain.replace(/^(- Batch scope \(MP-07\): .*)$/mu, "$1\n- Rationale (MP-07): the registered Critic route duty.critic_high_risk requests claude-opus-4-1 at effort xhigh; it is used for critical architecture or security checks of this one batch only.");
+   const mismatch = fillRun(draft, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
+   assert.equal(mismatch.result.status, "stopped");
+   assert.equal(mismatch.result.stop.code, "CBB-FILL-EFFORT-MISMATCH");
+-  assert.match(JSON.stringify(mismatch.result.stop), /EFFORT=max/u, "the refusal names the effort to pass");
++  assert.match(JSON.stringify(mismatch.result.stop), /EFFORT=xhigh/u, "the refusal names the effort to pass");
+   assert.deepEqual(mismatch.written, []);
+-  assert.equal(fillRun(draft, FILL_VALUES).result.status, "ready", "the effort the rationale names is accepted");
++  assert.equal(fillRun(draft, ["MODEL_ID=claude-opus-4-1", "EFFORT=xhigh"]).result.status, "ready", "the effort the rationale names is accepted");
+   const bare = plain.replace(/^- Rationale \(MP-07\): .*\n/mu, "");
+   assert.doesNotMatch(bare, /Rationale \(MP-07\)/u);
+   const free = fillRun(bare, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
+@@ -1106,7 +1106,7 @@ function memoryFs() {
+ }
+ const K_BASE_FLAGS = ["--root", ROOT, "--spec", "specs/f/spec.md", "--base", PREV, "--candidate", HEAD, "--evidence", "specs/f/evidence/suite-2.json"];
+ const K_ROUTE = ["--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic"];
+-const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "max", "--session-label", "review", ...K_ROUTE];
++const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "xhigh", "--session-label", "review", ...K_ROUTE];
+ const K_ENV = { claude: { CLAUDECODE: "1" }, codex: { CODEX_THREAD_ID: "Thread_1" }, antigravity: { AI_AGENT: "antigravity" } };
+ /** One `critic-round prepare` run over stubbed steps; `admit` answers the in-process admission and every call to it is recorded. */
+ function kPrepare(extra, { runner = "claude", memory = memoryFs(), packets = [PACKET], admit = () => ({ exitCode: 0, output: { status: "admitted" } }) } = {}) {
+@@ -1126,7 +1126,7 @@ test("C70-K critic-round prepare on Claude: one run prepares, fills the request
+   assert.deepEqual(admitted, [["admit", "--root", ROOT, "--request", K_REQUEST]], "admitted once, in process, through the finalizer's own CLI");
+   const filled = request();
+   assert.match(filled.sessionId, /^review-[a-f0-9]{8}$/u);
+-  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "max" });
++  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "xhigh" });
+   assert.equal(filled.verdictPath, `${K_FOLDER}/verdict.json`);
+   assert.equal(filled.event, null);
+   assert.equal(filled.packetId, PACKET);
+@@ -1199,10 +1199,10 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
+ });
+ 
+ test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
+-  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"], { runner: "codex" });
++  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "xhigh", "--agent-type", "critic"], { runner: "codex" });
+   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+   assert.equal(admitted.length, 1);
+-  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "max" });
++  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "xhigh" });
+   assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
+   assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
+   assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
+@@ -1210,7 +1210,7 @@ test("C70-K critic-round prepare on Codex: the route defaults come from the exis
+   assert.deepEqual(result.next.spawn[0].placeholders, [], "C70-M: the three slots the Codex draft held are filled, none stays named");
+ });
+ 
+-const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"];
++const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "xhigh", "--agent-type", "critic"];
+ const M_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
+ 
+ test("C70-M critic-round prepare on Codex fills MODEL_ID, EFFORT and T1_ASSURANCE: the final briefing has no unfilled slot, the spawn instruction names that file and no slot, and the draft stays as it was", () => {
+diff --git a/policies/model-policy.md b/policies/model-policy.md
+index 481a6f6c1..8b6878510 100644
+--- a/policies/model-policy.md
++++ b/policies/model-policy.md
+@@ -125,7 +125,7 @@ All values are overridable in `pipeline.user.yaml` — the "Pro" preset, for ins
+ 
+ - **Must (PO rule, 2026-10-09, Sprint Alfred Ruling 156 — binds consumer repositories as well):**
+   1. Every Critic runs on the Review-tier model (the Critic agent's own route, Sonnet) at effort `high` on Claude (the route cell `duty.critic_normal`, ADR-0024 addendum 2026-11-29; the agent definition pins no effort, a dispatch above the cell is refused) **except** as item 2 allows. De-escalation below the Review-tier model is forbidden (MP-03).
+-  2. A Critic runs on the Design-tier model (Opus) **only** for genuinely critical **architecture** (ADR-required decisions, core contracts, operating-model changes) or **security** (secrets/credentials, auth, network exposure, history rewrites, anything that can control real devices or production systems) changes. Guardrail-only changes (hooks, permissions/settings, permission modes, workflow preconditions) no longer escalate on their own; they escalate only where they are also security-critical in the sense above. **Who selects it (ADR-0024 addendum 2026-11-29, candidate 71):** only the PO-signed Spec. The high-risk Critic (`pipeline-core:critic-high-risk`, duty `critic_high_risk`: Opus at effort `max`) runs only when the Spec bound to the plan approval declares a critical zone in its `## Critical zones` section (one bullet per zone: a repository-relative path glob and a one-line reason) and the batch's diff touches that zone; a trigger T1 or T2, a guardrail touch or a risk class alone selects the normal Critic. The preflight and the dispatch model enforcement refuse an Opus Critic dispatch with no declared zone touched, and a normal Critic dispatch at an effort above its route cell; the rationale line of a high-risk dispatch names the zone.
++  2. A Critic runs on the Design-tier model (Opus) **only** for genuinely critical **architecture** (ADR-required decisions, core contracts, operating-model changes) or **security** (secrets/credentials, auth, network exposure, history rewrites, anything that can control real devices or production systems) changes. Guardrail-only changes (hooks, permissions/settings, permission modes, workflow preconditions) no longer escalate on their own; they escalate only where they are also security-critical in the sense above. **Who selects it (ADR-0024 addendum 2026-11-29, candidate 71):** only the PO-signed Spec. The high-risk Critic (`pipeline-core:critic-high-risk`, duty `critic_high_risk`: Opus at effort `xhigh`) runs only when the Spec bound to the plan approval declares a critical zone in its `## Critical zones` section (one bullet per zone: a repository-relative path glob and a one-line reason) and the batch's diff touches that zone; a trigger T1 or T2, a guardrail touch or a risk class alone selects the normal Critic. The preflight and the dispatch model enforcement refuse an Opus Critic dispatch with no declared zone touched, and a normal Critic dispatch at an effort above its route cell; the rationale line of a high-risk dispatch names the zone.
+   3. **Batch rule for EVERY Critic (PO clarification, Ruling 158, 2026-10-09):** there is ONE overall Critic per batch of slices, never one per slice or per diff, whatever its tier; a Design-tier Critic (item 2) is that one Critic raised in tier, not an additional one. The dispatch states the batch scope (the slice ids and the single candidate range it covers) and, for a Design-tier Critic, the rationale, and sets the tool-layer `model` parameter (MP-29).
+   4. **Every follow-up Critic of the same batch is a re-critic restricted to the delta diff** since the reviewed candidate (one full review, then correction-diff re-critics until genuine PASS or an explicit PO decision, with no round count: PO decision 2026-10-16 as amended by D190; a second full review is refused), whatever its tier: it names the delta range as its only search surface, reads nothing outside it, and runs on the Review tier unless the delta itself is newly critical architecture/security.
+   5. The orchestrator no longer escalates a single slice by judgment alone (e.g. blast radius); that is a reason to widen or defer the batch, not to add a per-slice Design-tier Critic.
