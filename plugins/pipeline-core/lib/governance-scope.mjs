@@ -394,7 +394,7 @@ export function createGovernanceScopeController({hostStateRoot}={}){
       if(ctx.common&&current.raw){const pre=physical(target);if(!sameIdentity(identity(pre),current.raw.identity))fail('GS-PREIMAGE-DRIFT');}
       if(JSON.stringify(physicalContext(ctx.root))!==JSON.stringify(ctx)||!sameIdentity(identity(physical(lock)),lockIdentity))fail('GS-SCOPE-DRIFT');
       renameSync(lock,target);locked=false;syncDirectory(dirname(target));plans.delete(plan);
-      const result=observe({rootDir:ctx.root});if(result.state!==record.state)fail('GS-WRITE-READBACK');
+      const result=observe({rootDir:ctx.root});if(result.state!==record.state)throw Object.assign(new Error(describeScopeReadbackFailure(result,record.state,lastWindowsVerdict)),{code:'GS-WRITE-READBACK',ownedGitTopology:false});
       if(plan.decision==='enroll'&&retained&&ctx.common!==null)invokeEnrollmentRetirement('retire-enrollment',{root:ctx.root,scopeKey:ctx.scopeKey,barrierSha256:inspect(ctx).raw.sha256,by:plan.by});
       if(plan.decision==='enroll'&&record.state!=='active'&&ctx.common===null)return {...result,enrollmentStatus:'awaiting-canonical-git-creation',nextAction:governanceEnrollmentRecoveryAction({rootDir:ctx.root})};return result;
     }finally{if(fd!==null)closeSync(fd);if(locked){const actual=physical(lock,{missing:true});if(actual&&sameIdentity(identity(actual),lockIdentity))unlinkSync(lock);}}
@@ -470,7 +470,15 @@ export function createGovernanceScopeController({hostStateRoot}={}){
 
   const controller=Object.freeze({observe,planDecision,applyDecision,recordOnboardingEnrollment,withRetirementScopeLock});CONTROLLERS.add(controller);return controller;
 }
-function privatePath(path,directory){const st=physical(path,{directory});if(process.platform==='win32'){if(assessWindowsPrivatePath(path).status!=='secure')fail('GS-PRIVATE-MODE');}else if((st.mode&0o777)!==(directory?0o700:0o600))fail('GS-PRIVATE-MODE');}
+// C76 CI-G9: the last non-secure Windows verdict of privatePath, kept (bounded, path-redacted) so a GS-WRITE-READBACK refusal can name which verdict made the readback observe a different state.
+let lastWindowsVerdict=null;
+export function describeScopeReadbackFailure(result,expected,verdict){
+  const codes=Array.isArray(result?.diagnostics)?result.diagnostics.filter(c=>typeof c==='string'&&/^[A-Z0-9-]{1,40}$/u.test(c)).slice(0,8):[];
+  let text=`GS-WRITE-READBACK: observed=${String(result?.state).slice(0,40)} expected=${String(expected).slice(0,40)} diagnostics=${codes.join(',')||'none'}`;
+  if(verdict&&codes.includes('GS-PRIVATE-MODE')){const reason=String(verdict.reason??'no reason given').replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu,'<path>').replace(/[^\x20-\x7e]/gu,'?').slice(0,120);text+=` windows=${String(verdict.status).slice(0,20)}: ${reason}`;}
+  return text;
+}
+function privatePath(path,directory){const st=physical(path,{directory});if(process.platform==='win32'){const verdict=assessWindowsPrivatePath(path);if(verdict.status!=='secure'){lastWindowsVerdict={status:verdict.status,reason:verdict.reason};fail('GS-PRIVATE-MODE');}}else if((st.mode&0o777)!==(directory?0o700:0o600))fail('GS-PRIVATE-MODE');}
 function syncDirectory(path){let fd;try{fd=openSync(path,constants.O_RDONLY);fsyncSync(fd);}catch(e){if(process.platform!=='win32'||!['EPERM','EINVAL','EISDIR','EACCES','ENOTSUP'].includes(e.code))throw e;}finally{if(fd!==undefined)closeSync(fd);}}
 const GOVERNANCE_DIAGNOSTIC_SCRIPT=fileURLToPath(new URL('../scripts/governance-scope-diagnose.mjs',import.meta.url));
 // This action is a physical read-only command description, never an authority token.

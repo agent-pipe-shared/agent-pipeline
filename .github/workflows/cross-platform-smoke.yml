@@ -64,7 +64,9 @@ jobs:
         run: node --test --test-name-pattern="signature anchor reuses a key" plugins/pipeline-core/scripts/onboarding-init.test.mjs
       - name: Printed signing commands and trust-anchor rotation
         if: ${{ !cancelled() }}
-        run: node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
+        run: |
+          openssl version
+          node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
       - name: Runner read guard boundary
         if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="external reports stay readable|greenfield passive PowerShell" plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs

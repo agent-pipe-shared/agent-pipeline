@@ -41,6 +41,18 @@ function fail(code, message) {
   throw new PrivateBoundaryError(code, message);
 }
 
+/**
+ * C76 CI-G9: the non-`secure` verdict of the Windows assessment carries a reason; a refusal names it so a CI log says
+ * which check fired. Bounded and closed in shape: host paths are redacted, only printable ASCII survives, 120 characters.
+ */
+function windowsVerdictDetail(state) {
+  const reason = String(state?.reason ?? "no reason given")
+    .replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu, "<path>")
+    .replace(/[^\x20-\x7e]/gu, "?")
+    .slice(0, 120);
+  return `${state?.status ?? "unknown"}: ${reason}`;
+}
+
 function physicalDirectory(path, label) {
   const resolved = resolve(path);
   const info = lstatSync(resolved);
@@ -72,7 +84,7 @@ export function assureWindowsPrivateDirectories(entries, {
   for (const { directory, created } of entries) {
     const state = created ? harden(directory) : assess(directory);
     if (state.status !== "secure") {
-      fail("PB-WINDOWS-ASSURANCE", "private-state directory Windows assurance is " + state.status);
+      fail("PB-WINDOWS-ASSURANCE", "private-state directory Windows assurance is " + windowsVerdictDetail(state));
     }
   }
 }
@@ -132,17 +144,18 @@ export function ensurePrivateDirectory(path) {
   return directory;
 }
 
-export function assertPrivateRegularFile(path, label = "private file") {
+export function assertPrivateRegularFile(path, label = "private file", { assess = assessWindowsPrivatePath } = {}) {
   const info = lstatSync(path);
   const posixModeViolation = process.platform !== "win32" && (info.mode & 0o077) !== 0;
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || posixModeViolation) {
     fail("PB-FILE", `${label} must be a mode-0600 single-link regular file`);
   }
   if (process.platform === "win32") {
-    const fileState = assessWindowsPrivatePath(path);
-    const parentState = assessWindowsPrivatePath(dirname(path));
+    const fileState = assess(path);
+    const parentState = assess(dirname(path));
     if (fileState.status !== "secure" || parentState.status !== "secure") {
-      fail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure`);
+      const which = fileState.status !== "secure" ? "file " + windowsVerdictDetail(fileState) : "parent " + windowsVerdictDetail(parentState);
+      fail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure (${which})`);
     }
   }
   return info;

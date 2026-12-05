@@ -5,7 +5,7 @@
 // removed before a test ends.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -88,4 +88,31 @@ test("only the named catalog is admitted from the plugin root: other root files 
   const manifest = JSON.parse(readFileSync(join(snap.root, "snapshot.json"), "utf8"));
   assert.equal(manifest.inventory.some((r) => r.path === "other.json"), false);
   assert.equal(manifest.inventory.some((r) => r.path === CATALOG), true);
+});
+
+// C76 CI-G9: a Windows ACL refusal names the status and the bounded reason of the verdict that fired (injected assessment).
+// Publication already memoized a clean verification; touching the root and the manifest makes the next verification assess both again.
+const touch = (snap) => { const when = new Date(Date.now() + 5000); for (const path of [snap.root, join(snap.root, "snapshot.json")]) utimesSync(path, when, when); };
+const messageOf = (fn) => { try { fn(); } catch (error) { return { code: error?.code, message: String(error?.message) }; } return null; };
+test("C76 CI-G9: a non-secure ACL verdict on the manifest is refused as GHS-MANIFEST and its message names the reason", (t) => {
+  const f = fixture(t), snap = publish(f), reason = "private path DACL grants a non-owner principal";
+  touch(snap);
+  const caught = messageOf(() => verifyGitHookRuntimeSnapshot({
+    snapshotRoot: snap.root, manifestSha256: snap.manifestSha256,
+    assessPaths: (paths) => paths.map((_, index) => (index === 1 ? { status: "insecure", reason } : { status: "secure", reason: "ok" })),
+  }));
+  assert.equal(caught?.code, "GHS-MANIFEST");
+  assert.match(caught.message, /^GHS-MANIFEST\b/u);
+  assert.ok(caught.message.includes("insecure") && caught.message.includes(reason), caught.message);
+});
+test("C76 CI-G9: an unavailable ACL verdict on the root is refused as GHS-MODE with the reason, and a host path in a reason is redacted", (t) => {
+  const f = fixture(t), snap = publish(f);
+  touch(snap);
+  const caught = messageOf(() => verifyGitHookRuntimeSnapshot({
+    snapshotRoot: snap.root, manifestSha256: snap.manifestSha256,
+    assessPaths: (paths) => paths.map(() => ({ status: "unavailable", reason: "private-state root C:\\Users\\someone\\AppData\\x is not secure: DACL observation is unavailable" })),
+  }));
+  assert.equal(caught?.code, "GHS-MODE");
+  assert.ok(caught.message.includes("unavailable") && caught.message.includes("DACL observation"), caught.message);
+  assert.ok(!caught.message.includes("someone") && !caught.message.includes("AppData"), caught.message);
 });

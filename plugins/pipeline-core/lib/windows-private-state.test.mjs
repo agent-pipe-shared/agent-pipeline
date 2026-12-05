@@ -17,7 +17,7 @@ import {
 } from "./windows-private-state.mjs";
 import * as windowsPrivateState from "./windows-private-state.mjs";
 import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
+import { PrivateBoundaryError, assertPrivateRegularFile, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { openSync as openCompletionDescriptor } from "node:fs";
 import { acquireContinuityLock, atomicWriteContinuityState, statePath } from "../scripts/pipeline-state.mjs";
@@ -88,6 +88,34 @@ check("assesses raced-in components and fails closed without DACL proof", () => 
     assess: (directory) => { assessed.push(directory); return { status: "unavailable" }; },
   }), (error) => error instanceof PrivateBoundaryError && error.code === "PB-WINDOWS-ASSURANCE");
   assert.deepEqual(assessed, ["raced"]);
+});
+check("C76 CI-G9: PB-WINDOWS-ASSURANCE on a directory names the non-secure status and its reason", () => {
+  const reason = "private path owner is not the concrete current principal";
+  assert.throws(() => assureWindowsPrivateDirectories([{ directory: "raced", created: false }], {
+    assess: () => ({ status: "insecure", reason }),
+  }), (error) => error instanceof PrivateBoundaryError && error.code === "PB-WINDOWS-ASSURANCE"
+    && error.message.includes("insecure") && error.message.includes(reason));
+});
+check("C76 CI-G9: the reason in a PB-WINDOWS-ASSURANCE message never carries a host path", () => {
+  assert.throws(() => assureWindowsPrivateDirectories([{ directory: "raced", created: false }], {
+    assess: () => ({ status: "insecure", reason: "private-state root C:\\Users\\someone\\AppData\\Local\\Temp\\x is not secure: owner" }),
+  }), (error) => error.code === "PB-WINDOWS-ASSURANCE" && !error.message.includes("someone") && !error.message.includes("AppData") && error.message.includes("not secure"));
+});
+check("C76 CI-G9: PB-WINDOWS-ASSURANCE on a private file names which of file and parent was not secure, with its reason", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pb-file-reason-"));
+  const file = join(dir, "f.json");
+  writeFileSync(file, "{}", { mode: 0o600 });
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const reason = "private path carries an explicit DACL entry for a non-owner principal";
+    assert.throws(() => assertPrivateRegularFile(file, "label", {
+      assess: (path) => (path === file ? { status: "insecure", reason } : { status: "secure", reason: "ok" }),
+    }), (error) => error.code === "PB-WINDOWS-ASSURANCE" && error.message.includes("file insecure") && error.message.includes(reason));
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 check("sanitizeChildEnvironment strips PSModulePath in any casing and preserves everything else", () => {
   const input = {
@@ -431,7 +459,7 @@ check("C59 off Windows the State writer never calls the hardener and the write i
   assert.deepEqual(run.calls, []);
 });
 
-if (completionCases.length !== 32) throw new Error("case completion count drift: expected 32, got " + completionCases.length);
+if (completionCases.length !== 35) throw new Error("case completion count drift: expected 35, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -332,8 +332,20 @@ test('C73-G10a: governanceScopeStatusText gives each state its own typed status 
  assert.deepEqual(lib.governanceScopeStatusText({state:'surprise'}).status,'unverifiable-active','an unknown state is never read as active');
 });
 
+// C76 CI-G9: a GS-WRITE-READBACK refusal names the state it observed, the closed diagnostic codes, and (when the
+// private-mode check fired on Windows) the status and bounded reason of the DACL verdict, never a host path.
+test('C76 CI-G9: the write-readback refusal carries the observed state, the diagnostics and the bounded Windows verdict reason',async()=>{
+ const lib=await import('./governance-scope.mjs');assert.equal(typeof lib.describeScopeReadbackFailure,'function');
+ const base={state:'unverifiable-active',diagnostics:['GS-PRIVATE-MODE']};
+ const text=lib.describeScopeReadbackFailure(base,'declined',{status:'insecure',reason:'private-state root C:\\Users\\someone\\AppData\\x is not secure: private path owner is not the concrete current principal'});
+ assert.match(text,/^GS-WRITE-READBACK\b/u);assert.match(text,/observed=unverifiable-active/u);assert.match(text,/expected=declined/u);assert.match(text,/GS-PRIVATE-MODE/u);assert.match(text,/insecure/u);assert.match(text,/not secure/u);
+ assert.doesNotMatch(text,/someone|AppData/u);
+ const plain=lib.describeScopeReadbackFailure({state:'inactive',diagnostics:['GS-RECORD']},'active',null);
+ assert.match(plain,/observed=inactive/u);assert.match(plain,/GS-RECORD/u);assert.doesNotMatch(plain,/windows/iu);
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 30) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

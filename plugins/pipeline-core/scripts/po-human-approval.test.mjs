@@ -128,7 +128,7 @@ function withFixtureHome(dependencies = {}) {
  *  2. `isTTY: true` is injected unless the case set its own (an encrypted key needs an attended
  *     terminal, po-human-approval.mjs assertAttendedTerminalWhenPassphraseKey);
  *  3. the spawn seam (the case's own, else real spawnSync) gets `-passin pass:<LEVER_PASSPHRASE>`
- *     appended to every openssl call that names the key (production has no -passin; real OpenSSL would
+ *     placed right after the subcommand of every openssl call that names the key (production has no -passin; real OpenSSL would
  *     prompt). Stubs that sign or derive with node:crypto (r76Spy, fakeSetupSpawn) honour `-passin`.
  * Nothing is injected unless a key encrypted under LEVER_PASSPHRASE was found, so keys of other
  * passphrases (encryptedKeyFixture), trap files and absent keys behave exactly as before. A case whose
@@ -173,7 +173,8 @@ function applyKeyLever(argv, dependencies) {
     const list = Array.isArray(args) ? args : [];
     const namesKey = executable === "openssl" && !list.includes("-passin")
       && list.some((entry) => /po-private\.pem$/u.test(String(entry)) || keyPaths.includes(resolve(String(entry))));
-    return base(executable, namesKey ? [...list, "-passin", `pass:${LEVER_PASSPHRASE}`] : args, options);
+    // C76 CI-G10: `-passin` directly after the subcommand; appended last, the macOS runner's OpenSSL still opened its console prompt.
+    return base(executable, namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args, options);
   };
   return { ...dependencies, isTTY: dependencies.isTTY ?? true, spawn, [LEVER_ENGAGED]: true };
 }
@@ -8122,5 +8123,21 @@ test("C72-W5A C57: the approval scripts read --feature as --feature-id with one 
   assert.deepEqual(printed.lines, []);
   assert.deepEqual(guessed.lines, ["--feature is read as --feature-id (the name this script prints); use --feature-id next time."]);
   assert.ok(parseHumanArgs([...argv("--feature-id"), "--feature", "x"]).error, "both spellings are one flag given twice");
+});
+test("C76 CI-G10: the key lever puts -passin directly after the openssl subcommand, never after the other arguments", () => {
+  const directory = outsideRepositoryTemp("c76-lever-key-");
+  try {
+    const { privateKey } = generateKeyPairSync("ed25519", { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+    const keyPath = join(directory, "po-private.pem");
+    writeFileSync(keyPath, privateKey);
+    const seen = [];
+    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args) => { seen.push([executable, args]); return { status: 0 }; } });
+    assert.equal(leveraged[LEVER_ENGAGED], true, "the lever engaged on the unencrypted fixture key");
+    leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], {});
+    assert.deepEqual(seen[0][1].slice(0, 3), ["pkeyutl", "-passin", `pass:${LEVER_PASSPHRASE}`], "-passin sits right after the subcommand");
+    assert.deepEqual(seen[0][1].slice(3), ["-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], "the other arguments keep their order");
+    leveraged.spawn("openssl", ["version"], {});
+    assert.deepEqual(seen[1][1], ["version"], "a call that does not name the key is untouched");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
