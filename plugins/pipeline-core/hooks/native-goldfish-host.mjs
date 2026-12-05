@@ -19,6 +19,7 @@ import { enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { admissionProgress } from "../lib/admission-progress.mjs";
 import { observeEffectiveEffort } from "../lib/dispatch-model-enforcement.mjs";
+import { sanitizeHostCommitDrift } from "../lib/agy-host-commit-admission.mjs";
 import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { fileURLToPath } from "node:url";
 
@@ -258,6 +259,16 @@ function describeOthers(others) {
   return ` Other unresolved stop-failure records, newest first: ${text}.`;
 }
 
+/** C76 FU2: one bounded sentence from a valid drift record of the stop failure (cause, attempts, sibling and its wait advice; never a path). A missing or malformed record adds nothing. */
+function describeDrift(drift, root) {
+  const record = sanitizeHostCommitDrift(drift);
+  if (!record) return "";
+  const head = ` Host commit drift: cause ${record.cause}${record.sibling ? `, sibling dispatch ${record.sibling}` : ""}, attempts ${record.attempts}.`;
+  if (!record.sibling) return head;
+  const wait = hostCommitWaitCommand({ root, dispatchId: record.sibling, after: new Date().toISOString() }) ?? `wait-host-commit.mjs --root <root> --dispatch ${record.sibling} --after <ISO time now>`;
+  return `${head} Wait for the stop of sibling dispatch ${record.sibling} and rerun wait-host-commit (${wait}) before recovering.`;
+}
+
 function stopFailureNotice(failure, root = null) {
   if (!failure || typeof failure.code !== "string") return null;
   // PF-70: the stage and the slug reason, when recorded, name where and why the stop failed.
@@ -269,7 +280,7 @@ function stopFailureNotice(failure, root = null) {
     : failure.code === "NGHF-COMMIT-EXCEPTION"
       ? `${healSentence(failureReason(failure), failure)} Recovery: ${recoverySentence(failure.dispatchId, { root, commit: failure.commit })}`
       : ` Recovery: ${recoverySentence(failure.dispatchId, { root, commit: failure.commit })}`;
-  return `A background Goldfish host commit failed at its stop (${failure.code}${cause ? `; ${cause}` : ""})${failure.dispatchId ? ` for ${failure.dispatchId}` : ""}${failure.observedAt ? ` at ${failure.observedAt}` : ""}. No commit or authorship record is claimed; inspect the worktree and recover explicitly.${recover}${describeLock(failure.lock)}${describeFailureDetail(failure.detail)}${describeOthers(failure.others)}`;
+  return `A background Goldfish host commit failed at its stop (${failure.code}${cause ? `; ${cause}` : ""})${failure.dispatchId ? ` for ${failure.dispatchId}` : ""}${failure.observedAt ? ` at ${failure.observedAt}` : ""}. No commit or authorship record is claimed; inspect the worktree and recover explicitly.${recover}${describeLock(failure.lock)}${describeFailureDetail(failure.detail)}${describeDrift(failure.drift, root)}${describeOthers(failure.others)}`;
 }
 
 export function nativeGoldfishHookMessage(result, { stopFailure = null, waitCommand = null, root = null } = {}) {

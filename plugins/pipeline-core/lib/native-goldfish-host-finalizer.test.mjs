@@ -1707,9 +1707,30 @@ const cases = [
     assert.equal(git("show", "--name-only", "--format=", "HEAD"), "src/change.mjs");
     assert.equal(git("show", "--name-only", "--format=", "HEAD~1"), "src/sibling.mjs", "the sibling's commit is the parent: this one was made on the moved HEAD");
   }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF84", name: "C76 FU2: the stop notice names the host-commit drift cause, attempts and sibling (with the wait advice) when the stop-failure record carries a valid drift record; no or a malformed record leaves the notice unchanged", run: () => {
+    const head = "a".repeat(40);
+    const failure = (drift) => ({ code: "NGHF-COMMIT-FAILED", dispatchId: "D-FU2", ...(drift === undefined ? {} : { drift }) });
+    const plain = nativeGoldfishHookMessage(null, { stopFailure: failure() });
+    const locked = nativeGoldfishHookMessage(null, { stopFailure: failure({ cause: "index-locked", paths: [], headExpected: head, headObserved: head, attempts: 3 }) });
+    assert.ok(locked.startsWith(plain), "the existing notice text stays; the sentence is appended");
+    assert.match(locked, /Host commit drift: cause index-locked, attempts 3\./u);
+    assert.doesNotMatch(locked, /sibling/u);
+    const staged = nativeGoldfishHookMessage(null, { stopFailure: failure({ cause: "index-staged-foreign", paths: ["src/x.mjs"], sibling: "D-SIB-1", attempts: 2 }) });
+    assert.match(staged, /cause index-staged-foreign, sibling dispatch D-SIB-1, attempts 2\./u);
+    assert.match(staged, /Wait for the stop of sibling dispatch D-SIB-1 and rerun wait-host-commit \(.*--dispatch D-SIB-1 --after .*\) before recovering\./u);
+    assert.doesNotMatch(staged, /src\/x\.mjs/u, "no path is printed in the notice");
+    const withRoot = nativeGoldfishHookMessage(null, { root: "/project/root", stopFailure: failure({ cause: "index-staged-foreign", paths: [], sibling: "D-SIB-1", attempts: 2 }) });
+    assert.match(withRoot, /wait-host-commit\.mjs' --root '\/project\/root' --dispatch D-SIB-1 --after /u, "with a root the advice carries the real wait command");
+    const unknown = nativeGoldfishHookMessage(null, { stopFailure: failure({ cause: "unknown", paths: [], attempts: 1 }) });
+    assert.match(unknown, /Host commit drift: cause unknown, attempts 1\./u);
+    assert.doesNotMatch(unknown, /Wait for the stop/u);
+    for (const bad of [{ cause: "made-up", attempts: 1 }, "index-locked", [], null]) {
+      assert.equal(nativeGoldfishHookMessage(null, { stopFailure: failure(bad) }), plain, JSON.stringify(bad));
+    }
+  } },
 ];
 
-const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 registerTestCaseCompletion({ cases, fd,
