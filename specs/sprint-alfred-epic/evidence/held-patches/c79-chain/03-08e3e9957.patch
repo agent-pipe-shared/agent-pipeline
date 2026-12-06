@@ -1,0 +1,298 @@
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 27c685a68e693ea7069be9ef82e97858636a9a64..2a172a583e4b68d318825f3533b0932013d9fb4a 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -685,22 +685,48 @@ export function mergeSplitVerdicts(split, children, exception = null, options =
+     if (partial && reviewed.length === 0) return fail("CSM-CHILD-MISSING", "no usable child verdict was given for any entry", "a partial round needs at least one entry reviewed by a usable return; dispatch the Critics, or start a fresh Critic for the entries whose return is unusable");
+     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
++    const reviewedById = new Map(reviewed.map((entry) => [entry.id, entry]));
+     const seen = new Map();
++    const keptFindings = [];
++    const crossScopeDeduplicated = [];
+     for (const entry of reviewed) {
+       const verdict = byEntry.get(entry.id);
+       const formProblem = childFormProblem(entry, verdict);
+       if (formProblem !== null) return formProblem;
+       if (attributeVerdict(split, verdict) !== entry.id) return fail("CSM-CHILD-UNATTRIBUTED", `the child verdict given for entry ${entry.id} does not start its trajectory_evidence with ${entry.scopeMarker}`, `dispatch the entry's Critic with the instruction to begin trajectory_evidence with "${entry.scopeMarker} " and run that entry again`);
+-      const scopeProblem = childScopeProblem(split, entry, verdict);
+-      if (scopeProblem !== null) return scopeProblem;
++      const nonSeamsOthers = isSeamsEntry(entry) ? [] : split.entries.filter((other) => other.id !== entry.id && !isSeamsEntry(other));
+       for (const finding of verdict.findings) {
++        // MAC18-8 (PO Option 1A): when a non-seams entry cites only path(s) of other reviewed entry/entries in the same split, deduplicate it if every cited path is already reported by its reviewed owning entry.
++        if (!isSeamsEntry(entry) && !entry.paths.some((path) => cites(finding.evidence, path))) {
++          const citedOthers = nonSeamsOthers.flatMap((other) => other.paths.filter((path) => cites(finding.evidence, path)).map((path) => ({ owner: other, path })));
++          if (citedOthers.length > 0) {
++            const coveredByOwners = citedOthers.every(({ owner, path }) => {
++              if (!reviewedById.has(owner.id)) return false;
++              const ownerVerdict = byEntry.get(owner.id);
++              return childFormProblem(owner, ownerVerdict) === null
++                && attributeVerdict(split, ownerVerdict) === owner.id
++                && ownerVerdict.findings.some((ownerFinding) => cites(ownerFinding.evidence, path));
++            });
++            if (coveredByOwners) {
++              crossScopeDeduplicated.push({
++                entryId: entry.id,
++                ownerEntryIds: unique(citedOthers.map(({ owner }) => owner.id)),
++                paths: unique(citedOthers.map(({ path }) => path)),
++                finding,
++              });
++              continue;
++            }
++            return childScopeProblem(split, entry, { ...verdict, findings: [finding] });
++          }
++        }
+         const id = splitFindingId(finding);
+         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
+         seen.set(id, entry.id);
++        keptFindings.push(finding);
+       }
+     }
+     const ordered = reviewed.map((entry) => byEntry.get(entry.id));
+-    const findings = ordered.flatMap((verdict) => verdict.findings).map((finding, index) => ({ finding, index }))
++    const findings = keptFindings.map((finding, index) => ({ finding, index }))
+       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
+     const open = unreviewedEntries.length > 0;
+     // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
+@@ -709,12 +735,14 @@ export function mergeSplitVerdicts(split, children, exception = null, options =
+     const retried = reviewed.map((entry) => ({ entry, attempt: declaredAttempt(byEntry.get(entry.id)) })).filter(({ attempt }) => attempt > 1)
+       .map(({ entry, attempt }) => `entry ${entry.id} (the declared attempt ${attempt} replaces its earlier attempt, which stays in the packet as evidence)`);
+     return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), ...(superseded.length === 0 ? {} : { superseded }),
++      ...(crossScopeDeduplicated.length === 0 ? {} : { crossScopeDeduplicated }),
+       ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
+       findings,
+       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
+       trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
+       trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : []),
+-        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`])].join("\n"),
++        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`]),
++        ...(crossScopeDeduplicated.length === 0 ? [] : [`cross-scope deduplicated findings: ${crossScopeDeduplicated.map((item) => `entry ${item.entryId} (${item.paths.join(", ")} already reported by ${item.ownerEntryIds.join(", ")})`).join("; ")}`])].join("\n"),
+       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
+       pass: !open && ordered.every((verdict) => verdict.pass),
+     } };
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index 3d449986d71615fe66062c231235c4824ce60d77..7e96446ceee592398946052fc51ed0d2cf2c70e7 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -848,3 +848,72 @@ test("C78-W4-2 (PO Decision 2A): pure Markdown docs/maps/contracts weigh 0.5x in
+   } finally { rmSync(packRoot, { recursive: true, force: true }); }
+ });
+ 
++// MAC18-8 (PO Option 1A): cross-scope finding deduplication in mergeSplitVerdicts when every cited path is already reported by its reviewed owning entry.
++test("MAC18-8: mergeSplitVerdicts deduplicates a cross-scope finding when every cited path is already reported by its reviewed owning entry, and keeps CSM-CHILD-OUT-OF-SCOPE when uncovered", () => {
++  const split = {
++    ...cd1Split(),
++    changedFileCount: 3,
++    entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("c", ["src/c.mjs"])],
++  };
++  const findingOnB = { gap: "missing guard on b", risk: "bypass", severity: "major", evidence: "src/b.mjs:12", spec_ref: "AC-1" };
++  const ownerFindingOnB = { gap: "b lacks guard", risk: "bypass", severity: "major", evidence: "src/b.mjs:12", spec_ref: "AC-1" };
++  const ownerFindingOnC = { gap: "c issue", risk: "leak", severity: "minor", evidence: "src/c.mjs:4", spec_ref: "AC-2" };
++
++  // Standalone splitChildUnusable() stays strictly unchanged (still CSM-CHILD-OUT-OF-SCOPE).
++  const crossVerdictA = cd1Verdict("a", { pass: false, findings: [findingOnB] });
++  assert.equal(splitLib.splitChildUnusable(split, "a", crossVerdictA), "CSM-CHILD-OUT-OF-SCOPE");
++
++  // Covered-owner deduplication: b's own verdict already cites src/b.mjs (even with identical spec_ref/evidence).
++  const merged = splitLib.mergeSplitVerdicts(split, [
++    { entryId: "a", verdict: crossVerdictA },
++    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
++    { entryId: "c", verdict: cd1Verdict("c") },
++  ]);
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.equal(merged.verdict.pass, false);
++  assert.deepEqual(merged.verdict.findings, [ownerFindingOnB], "cross-scope finding is omitted from merged findings");
++  assert.ok(Array.isArray(merged.crossScopeDeduplicated) && merged.crossScopeDeduplicated.length === 1, JSON.stringify(merged));
++  assert.equal(merged.crossScopeDeduplicated[0].entryId, "a");
++  assert.deepEqual(merged.crossScopeDeduplicated[0].ownerEntryIds, ["b"]);
++  assert.deepEqual(merged.crossScopeDeduplicated[0].paths, ["src/b.mjs"]);
++  assert.match(merged.verdict.trajectory_evidence, /cross-scope deduplicated/iu);
++
++  // Clean merge without cross-scope deduplication omits crossScopeDeduplicated.
++  const clean = splitLib.mergeSplitVerdicts(split, [
++    { entryId: "a", verdict: cd1Verdict("a") },
++    { entryId: "b", verdict: cd1Verdict("b") },
++    { entryId: "c", verdict: cd1Verdict("c") },
++  ]);
++  assert.equal(clean.ok, true);
++  assert.equal(Object.hasOwn(clean, "crossScopeDeduplicated"), false);
++
++  // Uncovered-owner refusal: when owning entry b did NOT report src/b.mjs, CSM-CHILD-OUT-OF-SCOPE stands.
++  const uncovered = splitLib.mergeSplitVerdicts(split, [
++    { entryId: "a", verdict: crossVerdictA },
++    { entryId: "b", verdict: cd1Verdict("b") },
++    { entryId: "c", verdict: cd1Verdict("c") },
++  ]);
++  assert.equal(uncovered.ok, false);
++  assert.equal(uncovered.code, "CSM-CHILD-OUT-OF-SCOPE");
++
++  // Multi-path citation: requires EVERY cited path to be covered by its reviewed owning entry.
++  const multiPathA = cd1Verdict("a", { pass: false, findings: [{ gap: "both", risk: "r", severity: "major", evidence: "src/b.mjs:12 and src/c.mjs:4", spec_ref: "AC-1" }] });
++  const halfCovered = splitLib.mergeSplitVerdicts(split, [
++    { entryId: "a", verdict: multiPathA },
++    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
++    { entryId: "c", verdict: cd1Verdict("c") },
++  ]);
++  assert.equal(halfCovered.ok, false);
++  assert.equal(halfCovered.code, "CSM-CHILD-OUT-OF-SCOPE");
++
++  const bothCovered = splitLib.mergeSplitVerdicts(split, [
++    { entryId: "a", verdict: multiPathA },
++    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
++    { entryId: "c", verdict: cd1Verdict("c", { findings: [ownerFindingOnC] }) },
++  ]);
++  assert.equal(bothCovered.ok, true, JSON.stringify(bothCovered));
++  assert.equal(bothCovered.verdict.findings.length, 2);
++  assert.equal(bothCovered.crossScopeDeduplicated.length, 1);
++  assert.deepEqual(bothCovered.crossScopeDeduplicated[0].ownerEntryIds, ["b", "c"]);
++});
++
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index ae57b8291ef9071380fad79b4a269fb11a9f1e4a..0420befcd96e26bb378f2a20d4c53fb846dd2ca3 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -884,6 +884,9 @@ export function buildRunSummary(runner, list, entries, options = {}) {
+   const read = entries.filter((entry) => entry.unavailable === undefined);
+   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
+   const childUnits = units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"));
++  if (runner === "antigravity" && reasons.has("antigravity-child-sessions-not-recorded") && childUnits.some((u) => u.own === true)) {
++    reasons.delete("antigravity-child-sessions-not-recorded");
++  }
+   const childTokenSessions = childUnits.filter((u) => u.tokens !== null).length;
+   const expectChildren = list?.expectedChildRoles === true || (Array.isArray(list?.expectedChildRoles) && list.expectedChildRoles.length > 0)
+     || (Number.isSafeInteger(list?.observedDispatches) && list.observedDispatches > 0) || (Array.isArray(list?.dispatches) && list.dispatches.length > 0)
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index aed1291cd72cb461618068f5f6d2cd046f3eeaf7..d113fc416212f50444e8ef521d99fc91d1641761 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -334,7 +334,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
+   if (shapeProblems.length > 0) {
+     const all = [...shapeProblems, ...missingJudgment.map((field) => ({ field, problem: "must be true or false (the Coordinator's judgment, never filled by this driver)" }))];
+-    return malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`));
++    return {
++      ...malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`)),
++      example: DELTA_INPUT_SHAPE,
++      next: [`repair ${input} using the expected shape (complete minimal example: ${DELTA_INPUT_SHAPE}) and run this command again; nothing was committed by this driver`],
++    };
+   }
+   if (missingJudgment.length > 0) {
+     // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index fa3ee4bf446d8829e1a3596adad9d17c697f091e..8e0e98162516851f380fe5123c92fe9c4f54b847 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -678,3 +678,19 @@ test("C73-G4b (4) journey: an AGY-shaped delta round prepared in one call reache
+   assert.match(result.launch, /^node <plugin-root>\/scripts\/prepare-dispatch\.mjs critic-round prepare /u);
+   assert.deepEqual(result.next, [result.launch]);
+ });
++
++test("MAC18-6: CDR-INPUT-MALFORMED includes concrete minimal example JSON (DELTA_INPUT_SHAPE) in stop payload and next guidance", async () => {
++  const bad = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, unexpectedKey: 1 })}\n`;
++  const { deps } = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": bad },
++    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "refused");
++  assert.equal(result.exitCode, 2);
++  assert.equal(result.code, "CDR-INPUT-MALFORMED");
++  assert.equal(typeof result.example, "string");
++  const example = JSON.parse(result.example);
++  for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous", "pathInvariantMap"]) assert.ok(Object.hasOwn(example, key), key);
++  assert.ok(result.next.join("\n").includes(result.example), "the concrete minimal example is part of the next guidance");
++});
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index ab553dba8b222c32e4792ee9e8136e059b3e2508..0dcefc044ecab4a7c9a2c613e4062c7b31349281 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -38,7 +38,7 @@ export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriti
+ function validateCliRequest(value) {
+   // G20-69: a `<FILL ...>` placeholder the preflight printed and the caller left in the file is named, not reported as a shape mismatch.
+   const openPlaceholders = admitRequestPlaceholderPaths(value);
+-  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id" : ""}`);
++  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id (or critic-round prepare --auto)" : "; or critic-round prepare --auto"}`);
+   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
+   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
+   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 739b2a23f3a0a981fe1e62c07d772ca5a8c8bd71..3df297fe96889ffdb7fc9ae58cc2d200d75726b9 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -4328,3 +4328,25 @@ test("C72 W4-K4 B21: a CGB-CONFLICT refusal of critic-round prepare prints the e
+   assert.equal(other.status, "stopped");
+   assert.equal(other.stop.repair.includes("--release"), false, "another admit refusal does not offer the release");
+ });
++
++test("MAC18-6: SCF-REQUEST-PLACEHOLDER hints at --auto on critic-round prepare alongside --task-id", () => {
++  const fx = fixture();
++  try {
++    const printed = preflightCriticDispatchWithAdmitRequest(options(fx).preflightInput, { env: {} });
++    assert.equal(printed.status, "packet-ready");
++    const request = structuredClone(printed.admitRequest);
++    request.taskId = "<FILL taskId: the preflight's --task-id>";
++    request.projectId = "pipeline";
++    request.sessionId = "session-mac18-6";
++    request.route = options(fx).route;
++    request.verdictPath = "evidence/critic-verdict.json";
++    request.event = null;
++    request.review.genericBatchRef = batchFor(fx);
++    const unfilled = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "mac18-6-unfilled.json", request)]);
++    assert.equal(unfilled.exitCode, 2);
++    assert.equal(unfilled.output.code, "SCF-REQUEST-PLACEHOLDER");
++    assert.match(unfilled.output.detail, /--task-id/u);
++    assert.match(unfilled.output.detail, /--auto/u);
++    assert.match(unfilled.output.detail, /critic-round prepare/u);
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index b504491ed91aa10b258c0325f3bda4e1009b3d7a..67304d7456ce9c111155fc1e48a81c1ab5f077e3 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1699,8 +1699,8 @@ test("C75-C --run (antigravity): the brain of the per-user home is listed for th
+     assert.deepEqual(data.total.tokens, { input: 20, output: 4, cacheWrite: null, cacheRead: 2 });
+     assert.deepEqual(roles.main.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
+     assert.deepEqual(roles.critic.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
+-    assert.equal(data.completeness, "partial");
+-    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
++    assert.equal(data.completeness, "complete");
++    assert.deepEqual(data.incompleteReasons, []);
+     for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");
+   } finally {
+     rmSync(fx.base, { recursive: true, force: true });
+@@ -2111,3 +2111,24 @@ test("CLD17-7: usage-ledger surfaces idleMs (>10m gaps) in waitClasses and Wait
+     rmSync(fx.base, { recursive: true, force: true });
+   }
+ });
++
++test("MAC18-10 --run (antigravity): a single-session run without recorded child subagents still keeps antigravity-child-sessions-not-recorded", () => {
++  const fx = runFixture();
++  try {
++    const brain = join(fx.env.HOME, ".gemini", "antigravity", "brain");
++    const mainId = "44444444-4444-4444-8444-444444444444";
++    const rows = [
++      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: runStamp("10:00:00"), content: "start" },
++      agyStep(1, runStamp("10:00:02"), "PLANNER_RESPONSE", { input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium" }),
++      agyStep(2, runStamp("10:00:03"), "GENERIC", { content: `in ${fx.project}` }),
++    ];
++    runWrite(join(brain, mainId, ".system_generated", "logs", "transcript.jsonl"), rows);
++    const result = run(["--run", "--root", fx.project, "--runner", "antigravity", "--json"], { env: { ...fx.env, USERPROFILE: fx.env.HOME, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
++    assert.equal(result.status, 0, result.stderr);
++    const data = JSON.parse(result.stdout);
++    assert.equal(data.completeness, "partial");
++    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
++  } finally {
++    rmSync(fx.base, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+index 209ea66b7ec02f875f2d403efa78dad99c7a8657..89bc3f1ff6856e6413471d6beb0d09736d1ca4ba 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+@@ -204,5 +204,5 @@ the completeness with its reasons. Active time is the sum of the gaps of at most
+ wait); it is not the `netRunMs` of `--timeline`, which needs the full records. A figure the audit digest does not carry is `n/a`, never zero: a Claude
+ child session is known by agent type, record count and time span only. A Codex rollout with no parent is `main`; a spawned Codex child is classified by the role its own
+ `session_meta` names (face value), and a child naming none stays `unclassified` (`no-agent-type`). An Antigravity run sums the main conversation and its listed children by the
+-role of the subagent descriptor; its tokens, steps and active time are `n/a` and the run names `antigravity-child-sessions-not-recorded` as an incompleteness reason. A PII check scans the finished output for home paths, the account's user name and e-mail
++role of the subagent descriptor; steps are `n/a` and, when no child subagent transcripts were recorded/read via `.system_generated/subagents/*.json`, the run names `antigravity-child-sessions-not-recorded` as an incompleteness reason (when child sessions are discovered and read as full own units, that reason is cleared and `completeness` is `complete` unless another gap exists). A PII check scans the finished output for home paths, the account's user name and e-mail
+ shapes; on a hit nothing is printed and the refusal names the class and the count only.

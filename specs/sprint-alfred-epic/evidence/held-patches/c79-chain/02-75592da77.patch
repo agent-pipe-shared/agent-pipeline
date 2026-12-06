@@ -1,0 +1,280 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index 48b027bd8d13aaa6de829e4da74d2612addddcce..c3d454a8553ce6ac613ec87ee6ad964489dd6890 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -223,7 +223,10 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
+   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
+   // namespaced form, where a bare name could be a project's own agent.
+   if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
+-  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor (pipeline-core:critic-high-risk for a batch that touches a critical zone of the signed Spec), or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
++  const agyResearchNote = transport === "antigravity" && type === "research"
++    ? "; for reader-review and read-only reviews on Antigravity, dispatch the shipped read-only role readiness-reviewer via antigravity-native-dispatch-prepare.mjs (never runner-native research)"
++    : "";
++  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor (pipeline-core:critic-high-risk for a batch that touches a critical zone of the signed Spec), or browser-verifier for the browser check of the built product; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)${agyResearchNote}` };
+ }
+ 
+ export function briefingRouteRefusal(route) {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+index b5b1a07d3dfd1a54be28a5ad9a39dd7c2053ea2a..cf2028d6bd2a056804aa20fa9732b4e352e0cab0 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+@@ -1580,6 +1580,7 @@ manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view
+   assert.equal(claude.stderr.includes("DISPATCH-PLUGIN-VIEW-STALE"), false, "a Claude dispatch is never refused for a plugin view");
+ });
+ 
++// C79 W1-2 (MAC18-4, QG-04 restated in place): 98 -> 99, GD88 for Antigravity research refusal guidance and reader-review carrier docs.
+ // C75 L1 (QG-04, restated in place): 97 -> 98, the one GD87 case for the plugin-view gate (T-B27).
+ // C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
+ // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
+@@ -1587,7 +1588,27 @@ manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view
+ // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
+ // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
+ // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
+-assert.equal(cases.length, 98,"the complete dispatch guard corpus must register before execution");
++manualCheck("GD88 block  MAC18-4: Antigravity runner-native research stays refused DISPATCH-WRITE-CARRIER-REQUIRED with readiness-reviewer guidance and reader-review SKILL names per-runner carriers", () => {
++  const agyResearch = runAtOut({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "research", Role: "Researcher", Model: "flash", Prompt: "Review docs." }] } }, bindingRepo);
++  assert.equal(agyResearch.code, BLOCK, agyResearch.stderr.slice(0, 300));
++  for (const needle of ["DISPATCH-WRITE-CARRIER-REQUIRED", "readiness-reviewer", "antigravity-native-dispatch-prepare.mjs", "reader-review"]) {
++    assert.ok(agyResearch.stderr.includes(needle), `stderr missing "${needle}": ${agyResearch.stderr.slice(0, 500)}`);
++  }
++  const directResearch = runAtOut({ tool_name: "Agent", tool_input: { subagent_type: "research", model: "sonnet", prompt: "Review docs." } }, bindingRepo);
++  assert.equal(directResearch.code, BLOCK, directResearch.stderr.slice(0, 300));
++  assert.ok(directResearch.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"));
++  assert.equal(directResearch.stderr.includes("reader-review"), false, "non-antigravity transport must not receive the Antigravity research note");
++  const agyUnknown = runAtOut({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "other-unknown", Role: "Other", Model: "flash", Prompt: "Review docs." }] } }, bindingRepo);
++  assert.equal(agyUnknown.code, BLOCK, agyUnknown.stderr.slice(0, 300));
++  assert.ok(agyUnknown.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"));
++  assert.equal(agyUnknown.stderr.includes("reader-review"), false, "other unknown Antigravity types must not receive the research-specific note");
++  const skill = readFileSync(join(repoRoot, "plugins", "pipeline-core", "skills", "reader-review", "SKILL.md"), "utf8");
++  for (const needle of ["readiness-reviewer", "antigravity-native-dispatch-prepare.mjs", "DISPATCH-WRITE-CARRIER-REQUIRED", "Explore", "explorer"]) {
++    assert.ok(skill.includes(needle), `reader-review/SKILL.md missing "${needle}"`);
++  }
++});
++
++assert.equal(cases.length, 99,"the complete dispatch guard corpus must register before execution");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 0e8e341178a779edf86de0d06872ca71556a987a..4b76b0adb89b2b9ecbec2c5a182a200e129d0dac 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -113,7 +113,7 @@ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeR
+ // C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
+ // The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
+ const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
+-const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$/u;
++const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$|(?:^|\/)\.(?:gitignore|gitattributes|gitleaksignore)$/u;
+ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+   try {
+     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index 634f7ebd20a7437526d9e2055ef36b2996c4ddde..fad00f603ae0bafa400b18060410f8f967733b1a 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -472,4 +472,34 @@ test("C75 AA: a ready session names the harmless empty legacy State as a one-lin
+   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(clean, { recursive: true, force: true }); }
+ });
+ 
++test("C79 W1-2: resume-hint discard --root <root> is admitted, and wider spellings stay refused", () => {
++  assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `discard --root ${root}`), root), true, "discard --root");
++  for (const args of [
++    "discard",
++    "discard --root /elsewhere",
++    `discard --root ${root} --extra`,
++    `discard --root ${root} extra`,
++    `--root ${root} discard`,
++    `discard --root ${root} --session-id abc`,
++  ]) {
++    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", args), root), false, args);
++  }
++});
++
++test("C79 W1-2: commit-pipeline-owned.mjs --root <root> --agent is admitted, and --human or wider spellings stay refused", () => {
++  assert.equal(isSanctionedLifecycleCommand(node("commit-pipeline-owned.mjs", `--root ${root} --agent`), root), true, "--root <root> --agent");
++  for (const args of [
++    `--root ${root} --human`,
++    `--root ${root}`,
++    "--agent",
++    "--root /elsewhere --agent",
++    `--root ${root} --agent --dry-run`,
++    `--root ${root} --agent extra`,
++    `--agent --root ${root}`,
++    `--root ${root} --agent --acknowledge-goldfish t1`,
++  ]) {
++    assert.equal(isSanctionedLifecycleCommand(node("commit-pipeline-owned.mjs", args), root), false, args);
++  }
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index b16de112b508851baa898a9a04b6066d85506319..213b322f4f96c64f15e03de855cb123096e216f3 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -368,9 +368,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === PUSH_INIT_SCRIPT) return sanctionedPushInitArgs(args, root);
+   if (script === TRANSCRIPT_RECOVERY_SCRIPT) return sanctionedTranscriptRecoveryArgs(args, root);
+   if (script === MIGRATION_SCRIPT) return sanctionedMigrationArgs(args, root);
+-  if (script === V3_BOOTSTRAP_AUTHORITY_SCRIPT) {
+-    return exactRoot(args, root, 0) && args.length === 2;
+-  }
++  if (script === V3_BOOTSTRAP_AUTHORITY_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
+   if (script === LAUNCH_SCRIPT) {
+     return exactRoot(args, root, 0)
+       && args[2] === "--barrier-sha256" && HEX.test(args[3] ?? "")
+@@ -394,9 +392,10 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === CLONE_HOOK_READINESS_SCRIPT) return exactRoot(args, root, 0) && args[2] === "--apply" && args.length === 3;
+   if (script === REFRESH_MANDATORY_HOOKS_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
+   if (script === OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
++  if (script === fileURLToPath(new URL("../../scripts/commit-pipeline-owned.mjs", import.meta.url))) return exactRoot(args, root, 0) && args[2] === "--agent" && args.length === 3;
+   // AC-123 (PF-21): the bootstrap's mandatory resume-hint read, exactly `inspect --root <this root>`, in every lifecycle state.
+   if (script === fileURLToPath(new URL("../../scripts/resume-hint.mjs", import.meta.url))) {
+-    if (args[0] === "inspect") return exactRoot(args, root, 1) && args.length === 3;
++    if (args[0] === "inspect" || args[0] === "discard") return exactRoot(args, root, 1) && args.length === 3;
+     // Candidate 29 (AGY run 3, R7): `consume` and `query` record or read only whether this session received the card (observation,
+     // no readiness/authority/approval effect; lib/resume-hint.mjs). The bootstrap tells the agent to run `consume` once delivery
+     // begins, which in a draft project used to be refused as an opaque script. Exactly `<verb> --root <this root> --session-id <id>`.
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+index 5534aac367cda9bbf9c22040d13e4cbfc903b2ac..ce2f1d93163744ae1f47f309bb652c919c57ccb5 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+@@ -59,6 +59,7 @@ export function parseArgs(argv) {
+   const out = { verb, root: null, branch: null, allowed: [], expect: null, commitDispatchId: null, keepAuthorship: null, briefing: null, handback: null };
+   for (let i = 0; i < rest.length; i += 2) {
+     const flag = rest[i], value = rest[i + 1];
++    if (flag === "--worktree") return { error: `agy-native-integrate.mjs has no --worktree flag; pass --branch <subagent-...> instead of --worktree (git worktree list names the branch); usage: ${SYNTAX}` };
+     if (typeof value !== "string" || value === "" || /[\u0000-\u001f\u007f]/u.test(value)) return { error: `flag ${flag} needs one value; usage: ${SYNTAX}` };
+     if (flag === "--root" && out.root === null) out.root = value;
+     else if (flag === "--branch" && out.branch === null) out.branch = value;
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+index e0278bc5bb3ac306dd2e362003524da94b89c3ff..38e95e02889c450928020da9fb1801b8416138f5 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+@@ -264,3 +264,14 @@ test("C78 W4b-2: preserveWorktreeEvidence never creates evidence/ without child-
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++test("MAC18-7: parseArgs refuses --worktree with an explicit error naming --branch <subagent-...>", () => {
++  for (const argv of [
++    ["plan", "--root", "/repo", "--worktree", "/tmp/wt", "--allowed-path", "a.txt"],
++    ["apply", "--root", "/repo", "--worktree"],
++  ]) {
++    const parsed = agyi.parseArgs(argv);
++    assert.equal(typeof parsed.error, "string", JSON.stringify(argv));
++    assert.match(parsed.error, /--branch <subagent-\.\.\.> instead of --worktree/u);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index fce0b1f154aa2198a85e5f71f85d369bcba5c1fe..22695f99391b22b6444cbe78bc62b2f9e50afe0a 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -165,7 +165,16 @@ function testFirstLogNote(tf, briefed) {
+ export function attestedInputPath(value, label) {
+   if (typeof value !== "string" || value === "" || value.startsWith("/") || /^[A-Za-z]:/u.test(value) || value.includes("\\")
+     || value.split("/").some((part) => part === ".." || part === "." || part === "")
+-    || !ATTESTED_PATH_PREFIXES.some((prefix) => value.startsWith(prefix))) fail("attested-request-path", `${label} must be a repository-relative path under scratch/, evidence/ or specs/`);
++    || !ATTESTED_PATH_PREFIXES.some((prefix) => value.startsWith(prefix))) {
++    const match = typeof value === "string" && (value.startsWith("/") || /^[A-Za-z]:/u.test(value))
++      ? /(?:^|\/)((?:scratch|evidence|specs)\/.+)$/u.exec(value.replace(/\\/gu, "/"))
++      : null;
++    const rel = match?.[1];
++    const hint = rel && !rel.split("/").some((part) => part === ".." || part === "." || part === "")
++      ? `; pass the repo-relative path ${rel} instead`
++      : "";
++    fail("attested-request-path", `${label} must be a repository-relative path under scratch/, evidence/ or specs/${hint}`);
++  }
+   return value;
+ }
+ function inAllowedScope(path, allowed) { return allowed.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry)); }
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index 6e464c044b465d82264fe05d1d3a59ecc9d770df..aec5aec29a79e40cf9edae16e9b051e84f2e872b 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -1101,8 +1101,35 @@ check("GF16-8b classifies harness/import errors as red-harness-error and refuses
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22); the corpus is otherwise unchanged.
+-assert.equal(cases.length, 56,"the complete dispatch-record writer corpus must be registered before execution begins");
++check("MAC18-7: attestedInputPath refuses absolute paths and appends a repo-relative repair hint for /scratch/, /evidence/, or /specs/", () => {
++  for (const [abs, rel] of [
++    ["/abs/repo/scratch/briefing.md", "scratch/briefing.md"],
++    ["/abs/repo/evidence/handback.txt", "evidence/handback.txt"],
++    ["/abs/repo/specs/feat/handback.md", "specs/feat/handback.md"],
++    ["/scratch/briefing.md", "scratch/briefing.md"],
++    ["C:\\abs\\repo\\scratch\\briefing.md", "scratch/briefing.md"],
++  ]) {
++    assert.throws(
++      () => writerModule.attestedInputPath(abs, "briefingPath"),
++      (error) => error?.code === "attested-request-path"
++        && /repository-relative path under scratch\/, evidence\/ or specs\//u.test(error.message)
++        && error.message.includes(rel)
++        && !error.message.includes("/abs/repo")
++        && !error.message.includes("C:\\abs"),
++      abs,
++    );
++  }
++  for (const noHint of ["/etc/passwd", "/abs/repo/scratch/../etc/passwd"]) {
++    assert.throws(
++      () => writerModule.attestedInputPath(noHint, "briefingPath"),
++      (error) => error?.code === "attested-request-path" && !/pass the repo-relative path/u.test(error.message),
++      noHint,
++    );
++  }
++});
++
++// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint); the corpus is otherwise unchanged.
++assert.equal(cases.length, 57,"the complete dispatch-record writer corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 9536f540bdbe22df6361c35e4244aa8789329502..37964932ab93d31da76012c455a5d1aa969d5c5d 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3355,6 +3355,22 @@ test("C78 W5-1 (CLD17-8): stage-0 governance/docs-only commits are excluded from
+   } finally { rmSync(r.root, { recursive: true, force: true }); }
+ });
+ 
++test("MAC18-9: stage-0 commits touching only .gitignore, .gitattributes, or .gitleaksignore do not emit a stage-0-without-test warning, while mixed commits still warn", async () => {
++  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
++  const r = c67Repo();
++  try {
++    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
++    r.commit({ ".gitignore": "node_modules/\n" }, "chore: gitignore only", "stage-0 (elephant)");
++    r.commit({ ".gitattributes": "* text=auto\n", "packages/app/.gitignore": "dist/\n", ".gitleaksignore": "fp-1\n" }, "chore: ignore and attributes dotfiles only", "stage-0 (elephant)");
++    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "ignore/attribute dotfiles alone must not warn");
++
++    r.commit({ ".gitignore": "tmp/\n", "src/prod.mjs": "export const p = 1;\n" }, "fix: gitignore and product without test", "stage-0 (elephant)");
++    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
++    assert.equal(listed?.status, "listed", JSON.stringify(listed));
++    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: gitignore and product without test"]);
++  } finally { rmSync(r.root, { recursive: true, force: true }); }
++});
++
+ // C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
+ test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
+   const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
+diff --git a/plugins/pipeline-core/skills/reader-review/SKILL.md b/plugins/pipeline-core/skills/reader-review/SKILL.md
+index 4ae631c43be1c25843363e6c33f8790214dd2597..79a89affc0790bd06142aec85f519f6e7bebf026 100644
+--- a/plugins/pipeline-core/skills/reader-review/SKILL.md
++++ b/plugins/pipeline-core/skills/reader-review/SKILL.md
+@@ -136,6 +136,17 @@ runtime limitation; a same-context self-review is not a substitute. The source
+ checker validates committed closure evidence; these coordination rules do not
+ claim that a shipped prelaunch controller mechanically prevents excess rounds.
+ 
++### Fresh read-only carrier per runner
++
++Select the admitted fresh read-only subagent carrier for the active runner
++(applicable to both source-bound and consumer reviews):
++
++- **Antigravity:** shipped read-only role `readiness-reviewer` prepared via
++  `antigravity-native-dispatch-prepare.mjs` — never runner-native `research`,
++  which is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`).
++- **Claude Code:** `Explore` or `pipeline-core:readiness-reviewer`.
++- **Codex:** `explorer` or `pipeline-core:readiness-reviewer`.
++
+ ## Release relationship
+ 
+ The Agent-Pipeline source release preflight already checks the committed reader

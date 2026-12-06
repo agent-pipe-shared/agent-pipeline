@@ -1,0 +1,24 @@
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index ca00baf30d0d6ab86e3b862de7f6feb20cc2b67b..59e03acc967e8bc99292d499be669bb2cf108b8e 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -312,7 +312,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+   // an apostrophe inside a regex literal opened a string state in the unflagged mask and hid its node:test calls, so it showed one call; with regex literals masked it shows
+   // two or more. It is re-added from its registry row (legacy-process-only, unchanged) exactly like the three before it, so the pinned 266 and its digest stay unchanged.
+   // Counts: 266 retained + newlyCounted (the pin-installed row leaves and the critic-packet-release row enters, so the length was unchanged; C72b R1: the session-authority-repair row leaves) - 4 converted = 365 classified.
+-  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests", "codex-isolated-critic-contract-tests"];
++  // C79 W1-1 (QG-04, extension only): model-role-bootstrap-tests gained the MAC18-5 node:test cases, so the classifier no longer reports it `node-test-single`; re-added from its registry row so the pinned 266 and its digest stay unchanged.
++  const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests", "codex-isolated-critic-contract-tests", "model-role-bootstrap-tests"];
+   const retainedIdentities = [
+     ...classified.filter((entry) => !addedNames.has(entry[0])).map(([name, path]) => [name, path]),
+     ...convertedSinceR8.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
+@@ -429,7 +430,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+   // cand. 20 w252 (QG-04, extension only): pipeline-state-approve-announce-tests converted by the G20-32 cases, re-added like the others.
+   // cand. 20e (QG-04, extension only): onboarding-consent-mark-tests converted by the G20-45 cases (a second node:test case), re-added like the others.
+   // C70 Y1B (2026-11-29, QG-04): codex-isolated-critic-contract-tests (an R5 member) no longer classifies vulnerable (see convertedSinceR8), re-added from its registry row.
+-  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","codex-isolated-critic-contract-tests","commit-msg-hook-install-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
++  // C79 W1-1 (QG-04, extension only): model-role-bootstrap-tests converted by the MAC18-5 node:test cases (see convertedSinceR8), re-added from its registry row.
++  const convertedSinceR5 = ["antigravity-topology-refresh-host-tests","clone-hook-readiness-tests","codex-isolated-critic-contract-tests","commit-msg-hook-install-tests","model-role-bootstrap-tests","onboarding-consent-mark-tests","pipeline-state-approve-announce-tests"];
+   const retainedR5Identities = [
+     ...classified.filter((entry) => entry[0] !== "design-course-command-admission-tests" && !addedAfterR5.has(entry[0])).map(([suite, path]) => [suite, path]),
+     ...convertedSinceR5.map((name) => [name, registry.entries.find((entry) => entry.name === name).path]),
