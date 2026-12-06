@@ -1,0 +1,298 @@
+diff --git a/.codex/agents/critic-high-risk.toml b/.codex/agents/critic-high-risk.toml
+index 42ebeafc600decf8a24764569db632137b1e9e8d..63b31123b9925f934b9331b6bb697e7da74be01f 100644
+--- a/.codex/agents/critic-high-risk.toml
++++ b/.codex/agents/critic-high-risk.toml
+@@ -1,6 +1,6 @@
+ name = "critic-high-risk"
+ description = "Independent read-only critic for high-risk reviews"
+ model = "gpt-6-sol"
+-model_reasoning_effort = "max"
++model_reasoning_effort = "xhigh"
+ developer_instructions = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity."
+ sandbox_mode = "read-only"
+diff --git a/pipeline.user.yaml b/pipeline.user.yaml
+index 76daf8afd442ed085bf7ba81149d39ab7f496204..6aa19fb780bb8a7c4cfa2822e26c1339c1664e6b 100644
+--- a/pipeline.user.yaml
++++ b/pipeline.user.yaml
+@@ -5,7 +5,7 @@ autonomy:
+   branch_model: "feature-branch"
+   push_policy: "gated"
+   wip_limit: 3
+-core_registry_sha256: "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617"
++core_registry_sha256: "201ac99295a961954c47dc13683b69d71fae419a9272e164401694ced650f52c"
+ critic_export:
+   mode: "allowlisted"
+   rules:
+@@ -99,8 +99,8 @@ routing:
+         effort: "high"
+         evidence: "dispatch-receipt"
+         selector:
+-          kind: "alias"
+-          value: "inherit"
++          kind: "model-id"
++          value: "gemini-4-carbon-high"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -112,7 +112,7 @@ routing:
+         state: "default"
+         unavailable: "defer"
+       codex:
+-        effort: "max"
++        effort: "xhigh"
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+@@ -124,8 +124,8 @@ routing:
+         effort: "high"
+         evidence: "dispatch-receipt"
+         selector:
+-          kind: "alias"
+-          value: "inherit"
++          kind: "model-id"
++          value: "gemini-4-neon-high"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+diff --git a/plugins/pipeline-core/config/runner-profiles-v3.json b/plugins/pipeline-core/config/runner-profiles-v3.json
+index 13d1179f0c9246dd5103e9f33ef3ee874df8e895..6287108cd4ac0495473648eb2969b63059ff96dc 100644
+--- a/plugins/pipeline-core/config/runner-profiles-v3.json
++++ b/plugins/pipeline-core/config/runner-profiles-v3.json
+@@ -362,8 +362,8 @@
+       "antigravity": {
+         "state": "unavailable",
+         "selector": {
+-          "kind": "alias",
+-          "value": "inherit"
++          "kind": "model-id",
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -387,15 +387,15 @@
+           "kind": "model-id",
+           "value": "gpt-6-sol"
+         },
+-        "effort": "max",
++        "effort": "xhigh",
+         "unavailable": "defer",
+         "evidence": "dispatch-receipt"
+       },
+       "antigravity": {
+         "state": "unavailable",
+         "selector": {
+-          "kind": "alias",
+-          "value": "inherit"
++          "kind": "model-id",
++          "value": "gemini-4-carbon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 21f324bcb1134eee56877bdaffed094b5bedd5f2..bb40b54b6f6875b1becd95471e1d758b7fd0c66a 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -457,8 +457,8 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs =
+   }
+   if (runner === "claude" || runner === "codex" || runner === "antigravity") {
+     if (options.effort === undefined) {
+-      // PO Decision 1A: Claude R1 full review keeps `high`, R2+ delta defaults to `medium`; Codex/Antigravity match `critic_normal` (`medium`).
+-      out.effort = runner === "claude" ? (out.delta === true ? "medium" : "high") : "medium";
++      // PO Decision 1A (revised 2026-12-06): Claude and Antigravity R1 full review keep `high`, R2+ delta defaults to `medium`; Codex matches `critic_normal` (`medium`).
++      out.effort = runner === "codex" ? "medium" : (out.delta === true ? "medium" : "high");
+     }
+     if (runner === "codex") out.agentType ??= "critic";
+     else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 4cbec9f14f351c5f40d7fec325e51950e4f5bb1e..f0f07a75055d0cbae1e5a099d1e3547a155af557 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -789,7 +789,7 @@ test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ wh
+   } finally { cleanup(fx); }
+ });
+ 
+-test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to high, Claude R2+ delta (explicit or auto-delta) to medium, and Codex/Antigravity auto rounds to medium", async () => {
++test("C78-W4-2 / W4b-1 (PO Decision 1A revised): deriveAutoRoundInputs defaults Claude and Antigravity R1/confirmFullRound to high, R2+ delta (explicit or auto-delta) to medium, and Codex auto rounds to medium", async () => {
+   const mod = await lib();
+   const fx = fixture("claude");
+   try {
+@@ -816,10 +816,10 @@ test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to hig
+       planSubmission: { featureId: "feat-1a", specPath: "specs/feat-1a/spec.md", planPath: "specs/feat-1a/prd.md" },
+     }));
+ 
+-    // R1 (no prior candidate-evidence lineage): Claude defaults to "high", Codex/Antigravity to "medium"
++    // R1 (no prior candidate-evidence lineage): Claude and Antigravity default to "high", Codex to "medium"
+     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high");
+     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
+-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high", "Antigravity R1 defaults to high");
+ 
+     // Record R1 lineage -> R2 auto-activates delta on small diff
+     writeFileSync(join(fx.root, "specs", "feat-1a", "lifecycle.json"), JSON.stringify({
+@@ -838,12 +838,20 @@ test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to hig
+     assert.equal(claudeExplicitFull.delta, undefined);
+     assert.equal(claudeExplicitFull.effort, "high", "Claude R2+ confirmFullRound keeps high");
+ 
++    const agyAutoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } });
++    assert.equal(agyAutoDelta.delta, true);
++    assert.equal(agyAutoDelta.effort, "medium", "Antigravity R2+ auto-delta defaults to medium");
++
++    const agyExplicitFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2, confirmFullRound: true } });
++    assert.equal(agyExplicitFull.delta, undefined);
++    assert.equal(agyExplicitFull.effort, "high", "Antigravity R2+ confirmFullRound keeps high");
++
+     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
+-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
+ 
+     // Explicit effort is never overridden
+     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
+-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "high" } }).effort, "high");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
+     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
+   } finally { cleanup(fx); }
+ });
+diff --git a/plugins/pipeline-core/lib/model-family-route-source.mjs b/plugins/pipeline-core/lib/model-family-route-source.mjs
+index 692591079e153d473e51f682ed7f14fc341e3971..d2ac14948144201426f7d7705c4d6afbbe91f1da 100644
+--- a/plugins/pipeline-core/lib/model-family-route-source.mjs
++++ b/plugins/pipeline-core/lib/model-family-route-source.mjs
+@@ -34,7 +34,10 @@ export function registeredModelFamilyTaskRoutes({ historicSource = registeredFun
+   if (!mechanic || !critic || !advisory || !highRisk) return fail("MODEL-FAMILY-ROUTE-SOURCE-INVALID");
+   mechanic.effort = "medium";
+   critic.effort = "xhigh";
+-  for (const route of [advisory, highRisk]) route.selector = { kind: "model-id", value: "gpt-6-astra" };
++  for (const route of [advisory, highRisk]) {
++    route.selector = { kind: "model-id", value: "gpt-6-astra" };
++    route.effort = "max";
++  }
+ 
+   const unavailableTaskRoutes = taskRoutes.filter((route) => route.state === "unavailable")
+     .map(({ taskRoute, runner, role, effort }) => ({ taskRoute, runner, role, effort }));
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
+index 98992d259e1fb1d09b66fcfe2f214da330c1dda1..b1de2d7fc9b954a9f1857625909465b3363514b9 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
+@@ -228,8 +228,9 @@ test("G20-43: the registry routes implementor hydrogen-high, deep neon-high, mec
+   assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-4-neon-high", "high"]);
+   assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-4-hydrogen-low", "low"]);
+   for (const duty of ["implement", "deep", "mechanic"]) assert.equal(route(duty).nativeTier, "flash", duty);
++  assert.deepEqual([cell("critic_normal").selector.value, cell("critic_normal").effort], ["gemini-4-neon-high", "high"]);
++  assert.deepEqual([cell("critic_high_risk").selector.value, cell("critic_high_risk").effort], ["gemini-4-carbon-high", "high"]);
+   for (const duty of ["critic_normal", "critic_high_risk"]) {
+-    assert.equal(cell(duty).selector.value, "inherit", duty);
+     assert.equal(route(duty).nativeTier, "inherit", duty);
+   }
+ });
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+index 4da2465a64a9f0e1253c78eeb5c31811e01feac9..c64e5823a27e69c9ea734d39868063da4502d16b 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs
+@@ -62,6 +62,8 @@ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
+   "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34",
+   // C78 W1-2: the registry before Claude Opus max duties (critic_high_risk and advisory consult fallback) lowered to xhigh.
+   "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e",
++  // C78 W4b-1: the registry before Antigravity critic_normal/critic_high_risk moved from inherit to gemini-4-neon-high/gemini-4-carbon-high and Codex critic_high_risk effort lowered from max to xhigh.
++  "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617",
+ ]));
+ 
+ const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
+diff --git a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+index fd2281dc2f1bb73ca56f8a7796f5679107bd95dc..d1636a5d692913cdbd2d04c0ded4d5a476939131 100644
+--- a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+@@ -101,11 +101,11 @@ const cases = [
+       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
+       "advisory.antigravity": "gemini-4-carbon-high / high",
+       "advisory.claude.consult": "opus / xhigh",
+-      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / xhigh",
+-      // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
+-      "critic-high-risk.antigravity": "inherit / high",
++      "critic-high-risk.codex": "gpt-6-sol / xhigh", "critic-high-risk.claude": "opus / xhigh",
++      // C78 W4b-1 (PO Decision 1A revised 2026-12-06): explicit Gemini 4 Neon/Carbon routes instead of inherit; Codex critic_high_risk effort xhigh.
++      "critic-high-risk.antigravity": "gemini-4-carbon-high / high",
+       "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",
+-      "critic-normal.antigravity": "inherit / high",
++      "critic-normal.antigravity": "gemini-4-neon-high / high",
+       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
+       // project keeps its own value; this pin is the seed a new project starts from.
+       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
+@@ -175,18 +175,24 @@ const cases = [
+     agyEnabled.runners.default = "antigravity";
+     assert.equal(validatePipelineUserV3(agyEnabled).ok, true);
+   }],
+-  ["normal Antigravity and Codex Critic use registered routes", () => {
++  ["normal and high-risk Antigravity and Codex Critic use registered routes", () => {
+     const codexRoute = registry.duties.critic_normal.codex;
+     assert.equal(codexRoute.selector.value, "gpt-6-sol");
+     assert.equal(codexRoute.effort, "medium");
+ 
++    const codexHighRisk = registry.duties.critic_high_risk.codex;
++    assert.equal(codexHighRisk.selector.value, "gpt-6-sol");
++    assert.equal(codexHighRisk.effort, "xhigh");
++
+     const agyRoute = registry.duties.critic_normal.antigravity;
+-    // G20-43: the Antigravity Critic cells say inherit (the session's model); the effort is the session's too and is kept as it was.
+-    assert.equal(agyRoute.selector.value, "inherit");
++    // C78 W4b-1 (PO Decision 1A revised 2026-12-06): explicit Gemini 4 Neon/Carbon routes instead of inherit.
++    assert.equal(agyRoute.selector.kind, "model-id");
++    assert.equal(agyRoute.selector.value, "gemini-4-neon-high");
+     assert.equal(agyRoute.effort, "high");
+ 
+     const agyHighRisk = registry.duties.critic_high_risk.antigravity;
+-    assert.equal(agyHighRisk.selector.value, "inherit");
++    assert.equal(agyHighRisk.selector.kind, "model-id");
++    assert.equal(agyHighRisk.selector.value, "gemini-4-carbon-high");
+     assert.equal(agyHighRisk.effort, "high");
+   }],
+   ["keep-awake accepts only its explicit boolean and legacy V3 absence remains compatible", () => {
+diff --git a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+index d21d2b2cc4e54fa2f19ca1fda901acd527379254..0973086a496643b8d7bb4ac2af08c9ad2e1ec825 100644
+--- a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
++++ b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+@@ -211,15 +211,20 @@ try {
+ }
+ 
+ check("RP37 Antigravity runner provider is google", expectedProviderForRunner("antigravity") === "google");
+-// QG-04 restated (C34, PO tile 2026-11-21): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low.
+-check("RP38 current V3 Antigravity duties keep a Carbon design route and distinct Hydrogen high/low routes",
++// QG-04 restated (C34, PO tile 2026-11-21; C78 W4b-1, PO Decision 1A revised 2026-12-06): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low, critic_normal Neon high, critic_high_risk Carbon high, Codex critic_high_risk xhigh.
++check("RP38 current V3 Antigravity duties keep a Carbon design route, distinct Hydrogen high/low routes, and explicit Neon/Carbon critic routes",
+   v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-4-carbon-high"
+   && v3Registry.duties.implement.antigravity.selector.value === "gemini-4-hydrogen-high"
+   && v3Registry.duties.implement.antigravity.effort === "high"
+-  // G20-43 (PO 2026-11-07): mechanic is the low variant; the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
+   && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-4-hydrogen-low"
+   && v3Registry.duties.mechanic.antigravity.effort === "low"
+-  && v3Registry.duties.critic_normal.antigravity.selector.value === "inherit"
++  && v3Registry.duties.critic_normal.antigravity.selector.kind === "model-id"
++  && v3Registry.duties.critic_normal.antigravity.selector.value === "gemini-4-neon-high"
++  && v3Registry.duties.critic_normal.antigravity.effort === "high"
++  && v3Registry.duties.critic_high_risk.antigravity.selector.kind === "model-id"
++  && v3Registry.duties.critic_high_risk.antigravity.selector.value === "gemini-4-carbon-high"
++  && v3Registry.duties.critic_high_risk.antigravity.effort === "high"
++  && v3Registry.duties.critic_high_risk.codex.effort === "xhigh"
+ );
+ check("RP39 Antigravity aliases resolve accurately",
+   // QG-04 restated (C34, PO tile 2026-11-21): implement is Hydrogen high, so its alias is hydrogen-high (flash-high stays a plain alias).
+diff --git a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+index 0c80ad18441fa0e625357396953a588a7b680560..1551705336bcd8c30cbb46cfbc63cb6e4e2680e0 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+@@ -719,7 +719,7 @@ const prepared = preparedRecord.value;
+ check("T1 prepare and host execution bind the candidate-high-risk V3 route", () => {
+   assert.deepEqual(criticGateCalls, [{ rootDir: repo, intent: "dispatch", runner: "codex" }]);
+   assert.equal(preparedResult.model, "gpt-6-sol");
+-  assert.equal(preparedResult.effort, "max");
++  assert.equal(preparedResult.effort, "xhigh");
+   assert.equal(prepared.route.duty, "critic_high_risk");
+   assert.equal(prepared.route.alias, prepared.route.model);
+   assert.equal(prepared.route.candidateCommit, candidate.commit);
+@@ -1530,7 +1530,7 @@ function validCriticVerdict() {
+   };
+ }
+ 
+-const SELECTED_CRITIC_ROUTE = Object.freeze({ dutyId: "critic_high_risk", runner: "codex", model: "gpt-6-sol", effort: "max", sourceSha256: "a".repeat(64), candidateCommit: null });
++const SELECTED_CRITIC_ROUTE = Object.freeze({ dutyId: "critic_high_risk", runner: "codex", model: "gpt-6-sol", effort: "xhigh", sourceSha256: "a".repeat(64), candidateCommit: null });
+ function selectedRouteFor(input) { return { ...SELECTED_CRITIC_ROUTE, candidateCommit: input.dispatch.candidateCommit }; }
+ 
+ function realSelectedInput(paths = ["roles/critic.md"]) {

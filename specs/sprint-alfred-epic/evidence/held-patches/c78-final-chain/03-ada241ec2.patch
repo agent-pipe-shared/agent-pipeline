@@ -1,0 +1,324 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index f72bb94d5fb612209e8b9b3eeccb964d02c0e8d0..876aaa3440303ec78d18643d71ad3c855ba5480f 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -808,7 +808,18 @@ const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value :
+ function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
+ // The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
+ function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" ? "critic" : name === "readiness-reviewer" ? "readiness" : "unclassified"; }
+-function ramPluginVersion() { try { const version = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version; return typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version) ? version : null; } catch { return null; } }
++function ramPluginVersion(runner = null) {
++  const paths = runner === "codex" ? ["../.codex-plugin/plugin.json", "../.claude-plugin/plugin.json"]
++    : runner === "antigravity" ? ["../plugin.json", "../.claude-plugin/plugin.json"]
++    : ["../.claude-plugin/plugin.json"];
++  for (const rel of paths) {
++    try {
++      const version = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8")).version;
++      if (typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version)) return version;
++    } catch { /* fall back to claude manifest */ }
++  }
++  return null;
++}
+ function ramPhase(name, supplied) {
+   const entry = ramObject(supplied) ? supplied : {}; const time = (value) => (typeof value === "string" && RAM_TIME.test(value) ? value : null);
+   const start = time(entry.start); const end = time(entry.end); const netAgentMs = ramCount(entry.netAgentMs);
+@@ -826,10 +837,20 @@ function ramAssemble({ featureId, candidate, receipts, dispatches, criticRounds,
+   for (const round of criticRounds) if (typeof round === "string" && RAM_ID.test(round)) roles.push({ role: "critic", id: round, model: null, tokens: null, unobserved: "critic-round-model-and-counters-not-in-bundle" });
+   roles.sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+   const runner = typeof given.runner === "string" && RAM_RUNNER.test(given.runner) ? given.runner : null;
++  const phases = RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined));
++  const extraReasons = [
++    ...(roles.some((entry) => entry.role !== "elephant" && entry.unobserved !== null) ? ["child-tokens-unobserved"] : []),
++    ...(phases.some((entry) => entry.netAgentMs === null) ? ["phase-timings-unobserved"] : []),
++    ...(roles.some((entry) => entry.role === "readiness" && entry.model === null) ? ["readiness-model-unobserved"] : []),
++  ];
++  const mergedReasons = ledger === null ? [] : [...new Set([
++    ...(Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []),
++    ...extraReasons,
++  ])].sort();
+   return {
+     schema: RUN_AUDIT_MANIFEST_SCHEMA, featureId, candidate: { commit: candidate?.commit, tree: candidate?.tree }, runner, runnerReason: runner !== null ? null : refused ? "run-facts-refused" : given.runner === undefined || given.runner === null ? "runner-not-supplied" : "runner-refused",
+-    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases: RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined)), roles,
+-    ledger: ledger === null ? null : { completeness: ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: (Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []).sort(), sessionTotals: totals },
++    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases, roles,
++    ledger: ledger === null ? null : { completeness: mergedReasons.length === 0 && ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: mergedReasons, sessionTotals: totals },
+     receipts: receipts.filter((entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256)).map(({ kind, path, sha256 }) => ({ kind, path, sha256 })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+   };
+ }
+@@ -898,7 +919,7 @@ export function receiptsOfBundlePlan(plan) {
+ }
+ // The bytes the bundle step writes. Total, so a fault here never leaves a half-built bundle behind (the directory is create-only): the bundle's copied dispatch projection gives the dispatch ids and declared models.
+ function runAuditManifestForBuild({ plan, output, runFacts }) {
+-  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(), runFacts };
++  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(runFacts?.runner ?? null), runFacts };
+   try {
+     const projection = plan.evidence?.items?.find((item) => item.item === "dispatch-projection" && item.status === "carried"); let dispatches = [];
+     try { dispatches = parseStrictJson(readFileSync(join(output, projection.bundlePath))).dispatches.map((entry) => ({ taskId: entry.taskId, agentType: entry.record?.agentType, model: entry.record?.model })); } catch { dispatches = []; }
+@@ -912,3 +933,27 @@ function runAuditManifestFindings(bundleRoot, bundleManifest) {
+   if (manifest === null || manifest.featureId !== bundleManifest.bundleId || manifest.candidate.commit !== bundleManifest.candidate?.commit || manifest.candidate.tree !== bundleManifest.candidate?.tree) return ["AB-RUN-MANIFEST"];
+   return manifest.receipts.filter((receipt) => { try { return digest(readFileSync(join(bundleRoot, receipt.path))) !== receipt.sha256; } catch { return true; } }).map((receipt) => `AB-RUN-MANIFEST-RECEIPT ${receipt.path}`);
+ }
++/** GF17-7: compact, deterministic machine-readable feature audit index derived from a run-audit-manifest.v1 object. */
++export function buildFeatureAuditIndex(manifest) {
++  if (!ramObject(manifest) || manifest.schema !== RUN_AUDIT_MANIFEST_SCHEMA) return null;
++  const receiptsByKind = {};
++  for (const receipt of [...(manifest.receipts ?? [])].sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
++    if (ramObject(receipt) && typeof receipt.kind === "string") (receiptsByKind[receipt.kind] ??= []).push({ path: receipt.path, sha256: receipt.sha256 });
++  }
++  const rolesSummary = {};
++  for (const role of RAM_ROLES) {
++    const entries = (manifest.roles ?? []).filter((entry) => entry?.role === role);
++    if (entries.length === 0) continue;
++    const total = (manifest.ledger?.sessionTotals ?? []).find((entry) => entry?.role === role);
++    rolesSummary[role] = { entries: entries.length, sessions: total?.sessions ?? null, tokens: total?.tokens ?? entries.find((entry) => entry.tokens !== null)?.tokens ?? null, unobservedCount: entries.filter((entry) => entry.unobserved !== null).length };
++  }
++  return {
++    schema: "pipeline.feature-audit-index.v1", featureId: manifest.featureId ?? null,
++    candidate: manifest.candidate ? { commit: manifest.candidate.commit ?? null, tree: manifest.candidate.tree ?? null } : null,
++    runner: manifest.runner ?? null, pluginVersion: manifest.pluginVersion ?? null, manifestSha256: manifest.manifestSha256 ?? null,
++    completeness: manifest.ledger?.completeness ?? "partial",
++    incompleteReasons: Array.isArray(manifest.ledger?.incompleteReasons) ? [...manifest.ledger.incompleteReasons].sort() : ["ledger-not-supplied"],
++    receiptsByKind, rolesSummary,
++    publication: ramObject(manifest.publication) ? { commit: manifest.publication.commit, status: manifest.publication.status, recordedAt: manifest.publication.recordedAt } : null,
++  };
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index 2b5e0c24a6467354b27098387465fbccb8a98b63..84c52d69b17ab35bc45a6ff7e375b0bf13986ecf 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -679,10 +679,49 @@ export function sanctionedAuditBundleRunStoreArgs(args, root) {
+     && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
+ }
+ 
+-/** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
++const SAFE_LEDGER_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,127}$/u;
++const SAFE_LEDGER_MODEL = /^[A-Za-z0-9._-]{1,80}$/u;
++function safeContainedLedgerPath(value, root) {
++  if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f\\]/u.test(value)) return false;
++  const parts = value.split("/");
++  if (parts.some((part, index) => part === "." || part === ".." || (part === "" && index > 0))) return false;
++  if (C73_REL_PATH(value)) return true;
++  if (typeof root !== "string" || root === "" || (!value.startsWith("/") && !/^[A-Za-z]:\//u.test(value))) return false;
++  const normRoot = root.replace(/\\/gu, "/").replace(/\/+$/u, "");
++  return normRoot.length > 0 && value.startsWith(`${normRoot}/`) && value.length > normRoot.length + 1;
++}
++
++/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-file> [--model <name>]`. */
+ export function sanctionedUsageLedgerRunArgs(args, root) {
+-  const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
+-  return flags !== null && flags.switches.has("--run") && flags.values.get("--root") === root && (!flags.values.has("--runner") || VALID_RUNNERS.has(flags.values.get("--runner")));
++  const runFlags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
++  if (runFlags !== null && runFlags.switches.has("--run")) {
++    return runFlags.values.get("--root") === root && (!runFlags.values.has("--runner") || VALID_RUNNERS.has(runFlags.values.get("--runner")));
++  }
++  const timelineFlags = readFlagsStrict(args, 0, { valued: ["--timeline"], switches: ["--json"] });
++  if (timelineFlags !== null && timelineFlags.values.has("--timeline")) {
++    return safeContainedLedgerPath(timelineFlags.values.get("--timeline"), root);
++  }
++  let rowSeen = false, transcriptFlag = null, transcriptFile = null, modelSeen = false;
++  for (let index = 0; index < args.length; index += 1) {
++    const token = args[index];
++    if (token === "--row") {
++      if (rowSeen) return false;
++      rowSeen = true;
++      const next = args[index + 1];
++      if (typeof next === "string" && !next.startsWith("-")) {
++        if (!SAFE_LEDGER_LABEL.test(next) || next.includes("..")) return false;
++        index += 1;
++      }
++    } else if (token === "--codex-rollout" || token === "--antigravity-transcript") {
++      if (transcriptFlag !== null || !safeContainedLedgerPath(args[index + 1], root)) return false;
++      transcriptFlag = token; transcriptFile = args[index + 1]; index += 1;
++    } else if (token === "--model") {
++      const value = args[index + 1];
++      if (modelSeen || typeof value !== "string" || value.startsWith("-") || !SAFE_LEDGER_MODEL.test(value)) return false;
++      modelSeen = true; index += 1;
++    } else return false;
++  }
++  return rowSeen && transcriptFile !== null && (!modelSeen || transcriptFlag === "--antigravity-transcript");
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+index f3554c4095f7a013fc91a83eec11625eb9bcb8d6..b7361542adc711ac2a14345aa3d1f0c678aa2662 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+@@ -373,4 +373,41 @@ check('a wrapper or inline program that runs no script, a version question and a
+   }
+ });
+ 
++// GF17-4b (AC-264): read-only usage-ledger.mjs --timeline and --row --codex-rollout / --antigravity-transcript admissions.
++const usageLedgerScript = fileURLToPath(new URL('../../scripts/usage-ledger.mjs', import.meta.url));
++check('GF17-4b: read-only usage-ledger --timeline and --row transcript analysis forms are admitted when path-safe', () => {
++  const admitted = [
++    `node ${usageLedgerScript} --timeline scratch/t.jsonl`,
++    `node ${usageLedgerScript} --timeline scratch/t.jsonl --json`,
++    `node ${usageLedgerScript} --json --timeline ${join(root, 'scratch/t.jsonl')}`,
++    `node ${usageLedgerScript} --row --codex-rollout scratch/rollout.jsonl`,
++    `node ${usageLedgerScript} --row C78-W2 --codex-rollout scratch/rollout.jsonl`,
++    `node ${usageLedgerScript} --row "S1/B2" --antigravity-transcript scratch/brain.jsonl`,
++    `node ${usageLedgerScript} --row "C78 W2" --antigravity-transcript ${join(root, 'evidence/brain.jsonl')} --model gemini-4-neon-high`,
++    `node ${usageLedgerScript} --antigravity-transcript scratch/brain.jsonl --row`,
++  ];
++  for (const command of admitted) {
++    assert.equal(isSanctionedLifecycleCommand(command, root), true, command);
++    assert.equal(isSanctionedLifecycleCommand(command, root, { notReady: true }), true, `notReady: ${command}`);
++  }
++  const refusedCommands = [
++    `node ${usageLedgerScript} --timeline ../secret.jsonl`,
++    `node ${usageLedgerScript} --timeline scratch/../secret.jsonl`,
++    `node ${usageLedgerScript} --timeline /etc/passwd`,
++    `node ${usageLedgerScript} --timeline ${root}-other/t.jsonl`,
++    `node ${usageLedgerScript} --timeline scratch/t.jsonl --extra`,
++    `node ${usageLedgerScript} --timeline scratch/t.jsonl --row`,
++    `node ${usageLedgerScript} --row --codex-rollout ../rollout.jsonl`,
++    `node ${usageLedgerScript} --row --codex-rollout scratch/rollout.jsonl --model gemini-4-neon-high`,
++    `node ${usageLedgerScript} --row --codex-rollout scratch/a.jsonl --antigravity-transcript scratch/b.jsonl`,
++    `node ${usageLedgerScript} --row "bad;cmd" --codex-rollout scratch/a.jsonl`,
++    `node ${usageLedgerScript} --row "../bad" --codex-rollout scratch/a.jsonl`,
++    `node ${usageLedgerScript} --row --model gemini-4-neon-high`,
++    `node ${usageLedgerScript} --run --root ${root} --timeline scratch/t.jsonl`,
++  ];
++  for (const command of refusedCommands) {
++    assert.equal(isSanctionedLifecycleCommand(command, root), false, command);
++  }
++});
++
+ registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+index 86fae2a2aec6b2bddc51ca82464ab718296cff00..8c48d4613e4f3068944170f4b3dffb05638346fa 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -79,7 +79,8 @@ test("RAM2 a rerun over the same inputs gives identical bytes, and the manifest
+ test("RAM3 the runner's ledger facts fill roles and phases; a figure the ledger lacks is null with a reason; a host path in the facts is dropped, never written", async () => {
+   const { bundle } = await bundleFixture({ runFacts: { runner: "claude", ledger: LEDGER, phases: { Verify: { start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000 } } } });
+   const manifest = manifestOf(bundle);
+-  assert.equal(manifest.runner, "claude"); assert.equal(manifest.ledger.completeness, "partial"); assert.deepEqual(manifest.ledger.incompleteReasons, ["child-session-details-not-in-audit"]);
++  // GF17-1: unobserved child tokens, phase timings, and readiness model are merged into incompleteReasons alongside ledger reasons.
++  assert.equal(manifest.runner, "claude"); assert.equal(manifest.ledger.completeness, "partial"); assert.deepEqual(manifest.ledger.incompleteReasons, ["child-session-details-not-in-audit", "child-tokens-unobserved", "phase-timings-unobserved", "readiness-model-unobserved"]);
+   assert.deepEqual(manifest.roles.find((role) => role.role === "elephant").tokens, { input: 10, cacheRead: 3, cacheWrite: 2, output: 5 });
+   const critic = manifest.ledger.sessionTotals.find((entry) => entry.role === "critic"); assert.equal(critic.sessions, 2); assert.equal(critic.tokens, null); assert.equal(typeof critic.reason, "string");
+   assert.deepEqual(manifest.phases.find((entry) => entry.phase === "Verify"), { phase: "Verify", start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000, reason: null });
+@@ -406,3 +407,68 @@ test("GF16-38: unconfigured store emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED wit
+   const configuredUnrun = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true });
+   assert.match(configuredUnrun.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
+ });
++
++// GF17-1a / GF17-1b / GF17-7 (AC-264): runner-matching pluginVersion, honest ledger completeness, and machine-readable feature audit index.
++test("GF17-1a: run audit manifest selects pluginVersion from the manifest matching runFacts.runner", async () => {
++  const codex = await bundleFixture({ runFacts: { runner: "codex" } });
++  const codexManifest = manifestOf(codex.bundle);
++  assert.match(codexManifest.pluginVersion ?? "", /\+codex\./u);
++  assert.doesNotMatch(codexManifest.pluginVersion ?? "", /\+claude\./u);
++
++  const agy = await bundleFixture({ runFacts: { runner: "antigravity" } });
++  const agyManifest = manifestOf(agy.bundle);
++  assert.match(agyManifest.pluginVersion ?? "", /\+antigravity\./u);
++  assert.doesNotMatch(agyManifest.pluginVersion ?? "", /\+claude\./u);
++
++  const ram = await import("./run-audit-manifest.mjs");
++  const omitted = ram.buildRunAuditManifest({ featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE }, runFacts: { runner: "codex" } });
++  assert.equal(omitted.pluginVersion, null, "explicitly omitted pluginVersion stays null in buildRunAuditManifest");
++});
++
++test("GF17-1b: ramAssemble downgrades ledger.completeness to partial when child tokens, phase timings, or readiness model are unobserved", async () => {
++  const ram = await import("./run-audit-manifest.mjs");
++  const allPhases = Object.fromEntries(ram.RUN_AUDIT_PHASES.map((phase) => [phase, { start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:01:00Z", netAgentMs: 1000 }]));
++  const completeLedger = { runner: "codex", completeness: "complete", incompleteReasons: [], roles: [
++    { role: "main", sessions: 1, tokens: { input: 10, output: 5, cacheWrite: 0, cacheRead: 2 } },
++    { role: "goldfish", sessions: 0, tokens: null },
++    { role: "critic", sessions: 0, tokens: null },
++    { role: "readiness", sessions: 0, tokens: null },
++    { role: "unclassified", sessions: 0, tokens: null },
++  ] };
++  const built = ram.buildRunAuditManifest({
++    featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE },
++    dispatches: [{ taskId: "T-1", agentType: "goldfish-deep", model: "gpt-6-sol" }],
++    runFacts: { runner: "codex", ledger: completeLedger },
++  });
++  assert.equal(built.ledger.completeness, "partial");
++  assert.deepEqual(built.ledger.incompleteReasons, ["child-tokens-unobserved", "phase-timings-unobserved", "readiness-model-unobserved"]);
++
++  const withPhases = ram.buildRunAuditManifest({
++    featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE },
++    dispatches: [],
++    runFacts: { runner: "codex", ledger: completeLedger, phases: allPhases },
++  });
++  assert.equal(withPhases.ledger.completeness, "partial");
++  assert.deepEqual(withPhases.ledger.incompleteReasons, ["child-tokens-unobserved", "readiness-model-unobserved"]);
++});
++
++test("GF17-7: buildFeatureAuditIndex returns a compact deterministic feature audit index", async () => {
++  const bundleMod = await import("./audit-bundle.mjs");
++  assert.equal(typeof bundleMod.buildFeatureAuditIndex, "function");
++  const { bundle } = await bundleFixture({ runFacts: { runner: "codex", ledger: LEDGER } });
++  const manifest = manifestOf(bundle);
++  const index = bundleMod.buildFeatureAuditIndex(manifest);
++  assert.equal(index.schema, "pipeline.feature-audit-index.v1");
++  assert.equal(index.featureId, FEATURE);
++  assert.deepEqual(index.candidate, { commit: COMMIT, tree: TREE });
++  assert.equal(index.runner, "codex");
++  assert.equal(index.pluginVersion, manifest.pluginVersion);
++  assert.equal(index.manifestSha256, manifest.manifestSha256);
++  assert.equal(index.completeness, "partial");
++  assert.ok(index.incompleteReasons.includes("child-tokens-unobserved"));
++  assert.ok(Array.isArray(index.receiptsByKind.verify) && index.receiptsByKind.verify.length > 0);
++  assert.ok(index.rolesSummary.elephant && index.rolesSummary.goldfish);
++  assert.equal(index.publication, null);
++  assert.deepEqual(index, bundleMod.buildFeatureAuditIndex(manifest));
++  assert.equal(bundleMod.buildFeatureAuditIndex(null), null);
++});
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 07940980f06c0f0cb2d5ec2b48aaee6c053dad8f..ca92d54cb4ab0da0c2e63c83c377d9b20d4dfde7 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -859,7 +859,7 @@ export function runUnitsOfDigest(runner, digest, childCap) {
+ }
+ 
+ // list: the audit route's session list result; entries: [{ units, refusalsByCode, reasons } | { unavailable: <reason> }] one per read session.
+-export function buildRunSummary(runner, list, entries) {
++export function buildRunSummary(runner, list, entries, options = {}) {
+   const reasons = new Set();
+   if (list.truncated === true) reasons.add("session-list-truncated");
+   if (list.metadataComplete === false) reasons.add("candidate-bound-reached");
+@@ -882,7 +882,14 @@ export function buildRunSummary(runner, list, entries) {
+   // C75 AG: the rule is named only when every session read was counted by it.
+   const read = entries.filter((entry) => entry.unavailable === undefined);
+   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
+-  const totalRollup = rollup(units), childRollup = rollup(units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"))), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
++  const childUnits = units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"));
++  const childTokenSessions = childUnits.filter((u) => u.tokens !== null).length;
++  const expectChildren = list?.expectedChildRoles === true || (Array.isArray(list?.expectedChildRoles) && list.expectedChildRoles.length > 0)
++    || (Number.isSafeInteger(list?.observedDispatches) && list.observedDispatches > 0) || (Array.isArray(list?.dispatches) && list.dispatches.length > 0)
++    || options?.expectedChildRoles === true || (Array.isArray(options?.expectedChildRoles) && options.expectedChildRoles.length > 0)
++    || (Number.isSafeInteger(options?.observedDispatches) && options.observedDispatches > 0);
++  if ((childUnits.length > 0 && childUnits.some((u) => u.tokens === null)) || (expectChildren && childTokenSessions === 0)) reasons.add("child-tokens-unobserved");
++  const totalRollup = rollup(units), childRollup = rollup(childUnits), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
+   const tokenBreakdown = tb(totalRollup), parallelChildUsage = { sessions: childRollup.sessions, records: childRollup.records, steps: childRollup.steps, toolCalls: childRollup.toolCalls, ...tb(childRollup), activeMs: childRollup.activeMs, grossMs: childRollup.grossMs };
+   return {
+     schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index a25522497314075ea4112b20674f7b1b7d842ece..01c695c9573e8d2a91a8bf758b512420cdf7e57d 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -2069,3 +2069,20 @@ test("GF16-24: timeline correlation fields and run summary separate cacheReadTok
+     assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
+   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+ });
++
++// GF17-1b (AC-264): buildRunSummary must never claim "complete" on host-only totals when child roles are expected or dispatches exist with 0 child token sessions.
++test("GF17-1b: buildRunSummary reports partial completeness when child roles are expected or dispatches have 0 child token sessions", async () => {
++  const core = await import("../lib/usage-ledger-core.mjs");
++  const mainEntry = { units: [{ id: "main-1", own: true, role: "main", agentType: null, records: 10, steps: 2, toolCalls: 3, guardRefusals: 0, scriptStops: 0, tokens: { input: 200, output: 50, cacheWrite: 0, cacheRead: 1000 }, activeMs: 1000, grossMs: 2000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE };
++  const expectedOnly = core.buildRunSummary("codex", { total: 1, expectedChildRoles: true }, [mainEntry]);
++  assert.equal(expectedOnly.completeness, "partial");
++  assert.ok(expectedOnly.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(expectedOnly.incompleteReasons));
++
++  const dispatchesOnly = core.buildRunSummary("codex", { total: 1, observedDispatches: 2 }, [mainEntry]);
++  assert.equal(dispatchesOnly.completeness, "partial");
++  assert.ok(dispatchesOnly.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(dispatchesOnly.incompleteReasons));
++
++  const childNoTokens = core.buildRunSummary("codex", { total: 2 }, [mainEntry, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 4, steps: null, toolCalls: 1, guardRefusals: 0, scriptStops: 0, tokens: null, activeMs: 300, grossMs: 500 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
++  assert.equal(childNoTokens.completeness, "partial");
++  assert.ok(childNoTokens.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(childNoTokens.incompleteReasons));
++});

@@ -1,0 +1,743 @@
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index c3dc207db45fc6d91bc5fa7fc9374734c7dfb341..be048dc97ea40062d99785f24d7aeec5dfb53419 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -120,7 +120,7 @@ compare.
+ 
+ > "I have a strong gut feeling this code is riddled with bugs and vulnerabilities … probably all garbage, right?"
+ 
+-Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas touched) · trajectory (were claimed checks actually run? evidence vs. claims) · **authorship (standard check, EL-01/EL-16): do the production diffs originate from dispatched fresh-context sessions (commit/session trailers, dispatch records in the briefing/evidence), or from the orchestrator session itself? Orchestrator-authored production diffs outside the `roles/elephant.md`, *EL-01*, stage-0 fast path = lifecycle-violation finding, severity at least major** · test integrity (weakened/deleted/skipped checks) · edge cases and failure paths · guardrail/constraint violations · security surface · documented-instead-of-fixed risks: known gaps "mitigated" by a TODO/comment without owner + expiry date (QG-06 — a finding, not a mitigation) · dependency reality check: every NEW import/package/action/image exists in the official registry under EXACTLY that name, with registry evidence in the report (SEC-04/W16 slopsquatting) · for pipeline-deliverable reviews additionally: language assignment of new artifacts per ADR-0011 (agent-facing English, human-facing German, primary-reader rule for mixed cases). Collect every suspicion as a CANDIDATE with `file:line`. Do not filter yet. ~30 % of candidates being real is a good yield.
++Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas touched) · trajectory (were claimed checks actually run? evidence vs. claims) · **authorship (standard check, EL-01/EL-16): do the production diffs originate from dispatched fresh-context sessions (commit/session trailers, dispatch records in the briefing/evidence), or from the orchestrator session itself? Orchestrator-authored production diffs outside the `roles/elephant.md`, *EL-01*, stage-0 fast path = lifecycle-violation finding, severity at least major** · test integrity (weakened/deleted/skipped checks) · edge cases and failure paths · guardrail/constraint violations · security surface · **Input-path parity:** whenever the same data type enters through multiple paths (e.g. fresh file import AND embedded backup/restore or legacy migration), verify that validation (MIME, schema, size, signature) applies identically across every entry path · documented-instead-of-fixed risks: known gaps "mitigated" by a TODO/comment without owner + expiry date (QG-06 — a finding, not a mitigation) · dependency reality check: every NEW import/package/action/image exists in the official registry under EXACTLY that name, with registry evidence in the report (SEC-04/W16 slopsquatting) · for pipeline-deliverable reviews additionally: language assignment of new artifacts per ADR-0011 (agent-facing English, human-facing German, primary-reader rule for mixed cases). Collect every suspicion as a CANDIDATE with `file:line`. Do not filter yet. ~30 % of candidates being real is a good yield.
+ 
+ **Phase 2 — evidence gate (CR-05).** Each candidate survives only with (1) evidence (`file:line` / diff hunk / artifact quote), (2) an explicit anchor (spec criterion, guardrail rule, register/ADR decision), (3) a concrete consequence with severity `blocker`/`major`/`minor`. Skip rules: nothing CI/`verify` already enforces; no style opinions without anchor; no unanchored hypotheticals. **"No findings" is a valid and desirable result** — never manufacture findings to justify the run. The negative thesis never appears in the report.
+ 
+diff --git a/plugins/pipeline-core/agents/readiness-reviewer.md b/plugins/pipeline-core/agents/readiness-reviewer.md
+index 52e0a62b999bd24ef00a1a3e1c04309dab9b12d4..c2260cb2611364be95f38ebd3ee44b32336a5dff 100644
+--- a/plugins/pipeline-core/agents/readiness-reviewer.md
++++ b/plugins/pipeline-core/agents/readiness-reviewer.md
+@@ -134,6 +134,11 @@ For a criterion that deletes, replaces, imports or migrates stored data, also as
+ whether its journeys name recoverability and unintended valid input (an empty,
+ partial or older input that passes validation); a missing one is a question, not a block.
+ 
++Input-path parity: whenever the same data type enters through multiple paths
++(e.g. fresh file import AND embedded backup/restore or legacy migration), verify
++that validation (MIME, schema, size, signature) applies identically across every
++entry path; raise missing parity on a security boundary as a blocking finding.
++
+ Request coverage: in the full round, ask whether every clause of the original request
+ (the intake or kickoff goal the package names) is covered by at
+ least one acceptance criterion of the Spec; name each clause no criterion covers (for
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index f29841c12d9ad324f9809f7b18010063236a4cb6..74eee6da66030a156410e77f2e447500d98371a4 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -43,7 +43,7 @@ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+-import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
++import { countActiveCodexWorkers, evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+ import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+ 
+@@ -576,9 +576,10 @@ if (!supportedTools.has(toolName)) {
+   deny(`Unsupported or missing Codex tool_name ${JSON.stringify(toolName)}; pipeline guards fail closed.`);
+ }
+ if (toolName === "wait_agent") {
+-  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {});
+-  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
+   const commonDir = resolveGitCommonDir(projectRoot);
++  const activeLiveWorkers = countActiveCodexWorkers({ projectRoot, commonDir });
++  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {}, { requireExplicit: activeLiveWorkers > 0, activeWorkers: activeLiveWorkers });
++  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
+   const waveVerdict = evaluateParallelWaveGate({ commonDir });
+   if (!waveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${waveVerdict.reason}`);
+   const goldfishWaveVerdict = evaluateGoldfishWaveGate({ projectRoot, commonDir });
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index f134fb58442650ee35b474956219da19ba37de64..f0eb114097c595a8a530ddb5345c2ead073976c2 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -49,7 +49,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 56; // C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
++const totalChecks = 57; // GF17-4a added omitted-timeout_ms refusal while live workers run; C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -2209,6 +2209,41 @@ check("C72-G2 C6: a Codex parse error and a read refusal print no adapter-level
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++check("GF17-4a: wait_agent omitting timeout_ms is refused with CODEX-WAIT-TIMEOUT-TOO-SHORT while bound Goldfish or Critic workers are live, and admitted when idle", () => {
++  const root = readyLifecycleFixture("chat");
++  try {
++    const idleAllowed = run({ tool_name: "wait_agent", tool_input: {} }, root);
++    assert.equal(idleAllowed.status, 0, idleAllowed.stderr);
++    assert.equal(idleAllowed.stdout.trim(), "", "idle wait_agent without timeout_ms stays admitted");
++
++    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
++    const pendingSha = "e".repeat(64);
++    writeFileSync(join(nativeDir, `agent-codex-${"9".repeat(32)}.json`), JSON.stringify({
++      schema: "pipeline.native-goldfish-host-agent-binding.v1",
++      pendingSha256: pendingSha,
++      binding: { dispatchId: "gf17-4a-live" },
++    }), { mode: 0o600 });
++
++    const deniedGoldfish = decision(run({ tool_name: "wait_agent", tool_input: {} }, root));
++    assert.equal(deniedGoldfish.permissionDecision, "deny");
++    assert.match(deniedGoldfish.permissionDecisionReason, /CODEX-WAIT-TIMEOUT-TOO-SHORT/u);
++    assert.match(deniedGoldfish.permissionDecisionReason, /240000/u);
++
++    const explicitAllowed = run({ tool_name: "wait_agent", tool_input: { timeout_ms: 240_000 } }, root);
++    assert.equal(explicitAllowed.status, 0, explicitAllowed.stderr);
++    assert.equal(explicitAllowed.stdout.trim(), "");
++
++    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha}.json`), '{"terminal":true}\n', { mode: 0o600 });
++    const packetDir = join(root, ".git", "agent-pipeline", "critic-packets", "f".repeat(32));
++    mkdirSync(packetDir, { recursive: true, mode: 0o700 });
++    writeFileSync(join(packetDir, "session-admission.json"), JSON.stringify({ status: "admitted" }), { mode: 0o600 });
++    const deniedCritic = decision(run({ tool_name: "wait_agent", tool_input: {} }, root));
++    assert.equal(deniedCritic.permissionDecision, "deny");
++    assert.match(deniedCritic.permissionDecisionReason, /CODEX-WAIT-TIMEOUT-TOO-SHORT/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ if (Number.isInteger(shardIndex)) {
+   process.stdout.write(`${JSON.stringify({ results: shardResults })}\n`);
+   process.disconnect?.();
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+index 8b78258d1549e7e3ba52d5004b758b4724ea5213..a5e5776a07b7a986b4c2a3629a8a5bba73adb65c 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+@@ -297,6 +297,13 @@ manualCheck("GDW05b C73 S4a prepare prints the exact spawn call as one copyable
+   assert.ok(call.includes("scratch/briefing-prep.md"), "names the briefing file");
+   assert.equal(prepared.json.spawn_agent.message, text, "the existing fields are unchanged");
+   assert.equal(prepared.json.spawn_agent.model, undefined, "the existing spawn_agent object is not widened");
++  assert.deepEqual(prepared.json.routeReadiness, {
++    role: "worker",
++    isolation: "worktree-or-disjoint-scope",
++    allowedPathsCount: 2,
++    routeFilePresent: true,
++    lossRecovery: "If the child loses its dispatch route or hits stage-0, stop that attempt immediately and re-run prepare + spawn_agent fresh from the same bound briefing; never hand-edit in the coordinator.",
++  });
+   // C75 M1 (T-C9 follow-up): the host-commit wait is also printed as a command action, so the recorded onboarding consent covers it at the output edge, with its escalation
+   // justification; the plain string stays. Without a recorded yes nothing is claimed as covered.
+   const wait = prepared.json.hostCommitWaitAction;
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 65eeef90b31eee5cf41e39a6473d26f2de65f7a3..46ac4ba239cbe9033d51afc4b393dd0510e4e141 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -205,7 +205,7 @@ const ordinalOf = (preflight) => {
+  * - projectName: the project name for the confirmation line
+  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
+  */
+-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
++export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
+   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
+   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
+   // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
+@@ -224,8 +224,8 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+     // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
+     const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
+-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
++      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
+@@ -266,7 +266,7 @@ function budgetCapForPaths({ root, facts, entry, paths }) {
+   return criticToolBudget(paths.length, { diffLines, isSeams });
+ }
+ 
+-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
++function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
+   const placeholders = [];
+   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
+   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
+@@ -294,7 +294,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+         ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
+         : "none (no stripped dispatch record is among the evidence paths)",
+     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
+-    EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
++    EVIDENCE_PATHS: list([...facts.evidence, ...(Array.isArray(supplementaryEvidence) ? supplementaryEvidence : []), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
+     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
+     RULESET_SHA: shortId(facts.rulesetSha),
+     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
+@@ -399,13 +399,13 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
+   return { text: final, body: verifyCriticBriefing(final).body, slots };
+ }
+ 
+-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null, viewId = null }) {
++function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], sharedDirs = null, viewId = null }) {
+   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
+   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
+   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+   const budgetCap = budgetCapForPaths({ root, facts, entry, paths });
+   // C68 D4 (F6): the stripped dispatch projections travel as evidence rows too (the body names them in DISPATCH_LIST_PATH); the envelope dropped them before.
+-  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
++  const extraEvidence = [...(Array.isArray(supplementaryEvidence) ? supplementaryEvidence : []), ...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
+   const placeholders = [];
+   const lines = [];
+   for (const line of criticTemplateEnvelope(templateText)) {
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index f51aad629c77004dca43710e96fd9c580e14e717..140e1bf814491274b6d0bd1fb0e80ee24e551f5e 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -331,6 +331,11 @@ export function admitOutcome(outcome, round = null) {
+ const FULL_HEX_40 = /^[0-9a-f]{40}$/u;
+ const SAFE_FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
+ const EVIDENCE_SCHEMAS = new Set(["pipeline.verify-evidence.v0", "pipeline.critic-diagnostic-evidence.v1"]);
++const SECURITY_EVIDENCE_SCHEMAS = new Set(["pipeline.security-evidence.v0", "pipeline.security-evidence.v1", "pipeline.security-evidence.v2", "pipeline.security-verdict.v2", "pipeline.security-triage-receipts.v1", "pipeline.security-triage-decisions.v1"]);
++const AUTO_EVIDENCE_CAP = 8;
++const SECURITY_EVIDENCE_FILE_RE = /^security-(?:scan|triage).*\.json$/u;
++const EVIDENCE_ROOT_FILES = ["verify-latest.json", "full-test-suite.json"];
++const evidenceDocCommit = (doc) => doc?.candidate?.commit ?? doc?.input?.commit ?? doc?.candidateCommit ?? doc?.commit ?? null;
+ const safeReadJson = (fs, filePath) => { try { return JSON.parse(String(fs.readFileSync(filePath, "utf8"))); } catch { return null; } };
+ 
+ function ownedPathMatches(filePath, pattern) {
+@@ -356,19 +361,27 @@ function resolvePrdPath(root, featureId, state, fs) {
+ function collectCandidateEvidencePaths(root, featureId, candidateCommit, fs) {
+   if (!FULL_HEX_40.test(String(candidateCommit ?? ""))) return [];
+   const matches = [];
+-  const checkFile = (relPath) => {
++  const checkFile = (relPath, allowNamedSecurity = false) => {
+     const full = resolve(root, relPath);
+     if (!fs.existsSync(full)) return;
+     const doc = safeReadJson(fs, full);
+-    if (doc !== null && EVIDENCE_SCHEMAS.has(doc.schema) && (doc?.candidate?.commit ?? doc?.commit) === candidateCommit) matches.push(relPath);
++    if (doc === null || typeof doc !== "object") return;
++    const schema = typeof doc.schema === "string" ? doc.schema : "";
++    const admitted = EVIDENCE_SCHEMAS.has(schema) || SECURITY_EVIDENCE_SCHEMAS.has(schema) || (allowNamedSecurity && schema !== "");
++    if (admitted && evidenceDocCommit(doc) === candidateCommit) matches.push(relPath);
+   };
+   if (featureId && fs.existsSync(join(root, "specs", featureId, "evidence"))) {
+     try {
+-      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`);
++      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`, SECURITY_EVIDENCE_FILE_RE.test(n));
+     } catch { /* ignore */ }
+   }
+-  checkFile("evidence/verify-latest.json");
+-  return [...new Set(matches)];
++  for (const name of EVIDENCE_ROOT_FILES) checkFile(`evidence/${name}`);
++  if (fs.existsSync(join(root, "evidence"))) {
++    try {
++      for (const n of fs.readdirSync(join(root, "evidence")).filter((e) => SECURITY_EVIDENCE_FILE_RE.test(e)).sort()) checkFile(`evidence/${n}`, true);
++    } catch { /* ignore */ }
++  }
++  return [...new Set(matches)].sort().slice(0, AUTO_EVIDENCE_CAP);
+ }
+ 
+ /** GF16-12: Automatically derives missing critic-round prepare inputs from the active feature package. */
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 75dcd27f41d3605ec036e479dfc14fb341c4848e..9764c55215a5daea4fa52b87f60c85befd5120e1 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -614,3 +614,67 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and
+     assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
+   } finally { cleanup(fx); }
+ });
++
++test("GF17-5 deriveAutoRoundInputs discovers candidate-bound verify, full-test-suite, and security evidence capped at 8 sorted deduplicated entries, and critic/readiness-reviewer define Input-path parity", async () => {
++  const mod = await lib();
++  const fx = fixture("codex");
++  try {
++    mkdirSync(join(fx.root, ".claude"), { recursive: true });
++    mkdirSync(join(fx.root, "specs", "feat-sec", "evidence"), { recursive: true });
++    mkdirSync(join(fx.root, "evidence"), { recursive: true });
++    writeFileSync(join(fx.root, "specs", "feat-sec", "spec.md"), "# Spec\n");
++    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
++    assert.equal(git("add", ".").status, 0);
++    assert.equal(git("commit", "-m", "base").status, 0);
++    writeFileSync(join(fx.root, "specs", "feat-sec", "spec.md"), "# Spec v2\n");
++    assert.equal(git("add", ".").status, 0);
++    assert.equal(git("commit", "-m", "candidate").status, 0);
++    const candidate = git("rev-parse", "HEAD").stdout.trim();
++    const stale = "0".repeat(40);
++    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
++      activeFeature: { id: "feat-sec" },
++      planSubmission: { featureId: "feat-sec", specPath: "specs/feat-sec/spec.md" },
++    }));
++
++    // Plant >8 candidate-bound evidence files + 1 stale file that must be ignored
++    const specEv = [
++      "verify-crit.json",
++      "full-test-suite.json",
++      "security-scan-r1.json",
++      "security-triage-r1.json",
++      "verify-extra-1.json",
++      "verify-extra-2.json",
++    ];
++    for (const name of specEv) {
++      const schema = name.startsWith("security-scan") ? "pipeline.security-evidence.v2"
++        : name.startsWith("security-triage") ? "pipeline.security-triage-decisions.v1"
++        : name === "full-test-suite.json" ? "pipeline.critic-diagnostic-evidence.v1"
++        : "pipeline.verify-evidence.v0";
++      const doc = schema === "pipeline.security-evidence.v2"
++        ? { schema, input: { commit: candidate } }
++        : { schema, candidate: { commit: candidate } };
++      writeFileSync(join(fx.root, "specs", "feat-sec", "evidence", name), JSON.stringify(doc));
++    }
++    writeFileSync(join(fx.root, "specs", "feat-sec", "evidence", "security-scan-stale.json"), JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: stale }));
++    writeFileSync(join(fx.root, "evidence", "verify-latest.json"), JSON.stringify({ schema: "pipeline.verify-evidence.v0", commit: candidate }));
++    writeFileSync(join(fx.root, "evidence", "full-test-suite.json"), JSON.stringify({ schema: "pipeline.critic-diagnostic-evidence.v1", candidate: { commit: candidate } }));
++    writeFileSync(join(fx.root, "evidence", "security-scan-latest.json"), JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: candidate }));
++    writeFileSync(join(fx.root, "evidence", "security-triage-latest.json"), JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", candidateCommit: candidate }));
++
++    const derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true } });
++    assert.ok(Array.isArray(derived.evidence), "derived.evidence must be an array");
++    assert.equal(derived.evidence.length, 8, `capped at 8 files, got ${derived.evidence.length}: ${JSON.stringify(derived.evidence)}`);
++    assert.equal(new Set(derived.evidence).size, derived.evidence.length, "deduplicated");
++    assert.deepEqual(derived.evidence, [...derived.evidence].sort(), "sorted deterministic order");
++    assert.ok(!derived.evidence.some((p) => p.includes("stale")), "stale commit excluded");
++    assert.ok(derived.evidence.includes("evidence/full-test-suite.json"), "includes evidence/full-test-suite.json");
++    assert.ok(derived.evidence.includes("evidence/security-scan-latest.json"), "includes evidence/security-scan-latest.json");
++    assert.ok(derived.evidence.includes("evidence/security-triage-latest.json"), "includes evidence/security-triage-latest.json");
++    assert.ok(derived.evidence.includes("evidence/verify-latest.json"), "includes evidence/verify-latest.json");
++
++    const criticAgent = readFileSync(new URL("../agents/critic.md", import.meta.url), "utf8");
++    const reviewerAgent = readFileSync(new URL("../agents/readiness-reviewer.md", import.meta.url), "utf8");
++    assert.match(criticAgent, /Input-path parity/u);
++    assert.match(reviewerAgent, /Input-path parity/u);
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index b56bde4c043b250fbb8a4814d9c435ed55f56302..1d9a7239f18820479ac02c8ce17848c91080c943 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -239,11 +239,50 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-I
+ 
+     assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 25_000 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
+     assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }).ok, true);
++    assert.equal(evaluateCodexWaitTimeout({}).ok, true);
++    const omittedExplicit = evaluateCodexWaitTimeout({}, { requireExplicit: true });
++    assert.equal(omittedExplicit.ok, false);
++    assert.equal(omittedExplicit.code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
++    assert.match(omittedExplicit.reason, /240000/u);
++    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: null }, { activeWorkers: 1 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
++    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }, { requireExplicit: true }).ok, true);
+   } finally {
+     rmSync(commonDir, { recursive: true, force: true });
+   }
+ });
+ 
++test("GF17-4a: countActiveCodexWorkers detects live Codex Goldfish and Critic workers and ignores terminal/consumed ones", async () => {
++  const { countActiveCodexWorkers } = await import("./parallel-wave-gate.mjs");
++  const repo = mkdtempSync(join(tmpdir(), "active-codex-workers-"));
++  const commonDir = join(repo, ".git");
++  try {
++    const nativeDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
++    const packetsDir = join(commonDir, "agent-pipeline", "critic-packets", "b".repeat(32));
++    mkdirSync(nativeDir, { recursive: true });
++    mkdirSync(packetsDir, { recursive: true });
++    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 0);
++
++    const pendingSha = "c".repeat(64);
++    writeFileSync(join(nativeDir, `agent-codex-${"1".repeat(32)}.json`), JSON.stringify({
++      schema: "pipeline.native-goldfish-host-agent-binding.v1",
++      pendingSha256: pendingSha,
++      binding: { dispatchId: "slice-1" },
++    }));
++    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 1);
++
++    writeFileSync(join(packetsDir, "session-admission.json"), JSON.stringify({ status: "admitted" }));
++    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 2);
++
++    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha}.json`), JSON.stringify({ terminal: true }));
++    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 1);
++
++    writeFileSync(join(packetsDir, "consumed.json"), JSON.stringify({ status: "consumed" }));
++    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 0);
++  } finally {
++    rmSync(repo, { recursive: true, force: true });
++  }
++});
++
+ test("C43-CODEX-GOLDFISH-WAVE-GATE: evaluateGoldfishWaveGate enforces FANOUT-GOLDFISH-WAVE-INCOMPLETE until ready disjoint slices launch and respects Windows/deps/defer/cap", async () => {
+   const { evaluateGoldfishWaveGate } = await import("./parallel-wave-gate.mjs");
+   const repo = mkdtempSync(join(tmpdir(), "goldfish-wave-gate-"));
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 6d96193af4060a50b309d9a32ed66274202f8f13..104543b1969800b84e70e6640e333b148119a886 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -607,6 +607,8 @@ const testFirstNote = (status, causes = [], briefed = false) => (status === "abs
+     : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`)
+   // C68 D9 (T20): the durable marker, beside the evidence status. The Critic rubric (critic-protocol.md) reads it; nothing here refuses.
+   + ` testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
++const testFirstWarningOf = (status) => (status === "absent" || status === "red-harness-error"
++  ? { testFirstWarning: "RED test-first evidence was absent or failed in the test harness; review before Critic" } : {});
+ 
+ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
+   const binding = state.binding;
+@@ -825,7 +827,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       const delivery = publishNativeAuthorityTerminal({ physical, commonDir, pending, state, stored: null, published, terminalAssociation: null, record: drafted.record, noOp: true, lockWait: postCommitLockWait() });
+       const deliveryResult = state.delivery ? { ...delivery, pendingSha256: pending.sha256, ...(typeof state.delivery.sliceId === "string" ? { sliceId: state.delivery.sliceId } : {}) } : null;
+       const followUps = followUpNotes(observation.final);
+-      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
++      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), ...testFirstWarningOf(testFirstEvidence), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
+     }
+     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
+       expectedPendingSha256: observedAttempt.pendingSha256 });
+@@ -876,7 +878,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     }
+     // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
+     const followUps = followUpNotes(observation.final);
+-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
++    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), ...testFirstWarningOf(testFirstEvidence), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
+         authorship: "host-observed-local" } };
+   } catch(error) {
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index af015eb199e8ff24ac5cbf7eff8ef78073b7f36c..e93da8e9d65cbfb9c53a761d86a0301611155989 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1797,6 +1797,31 @@ const cases = [
+       assert.equal(epermRes.code, "CODEX-PREPARE-SANDBOX-EPERM", JSON.stringify(epermRes));
+     }, "codex", 2);
+   } },
++  { id: "NGHF89", name: "GF17-10: absent or red-harness-error testFirst on succeeded outcome emits non-blocking testFirstWarning; attested does not", run: () => {
++    const runCase = (testFirst, plant) => fixture(({ root, binding, dependencies, facts }) => {
++      if (plant !== null) writeFileSync(join(root, "evidence/red-run.txt"), plant);
++      const text = finalText(binding, testFirst === undefined ? {} : { testFirst });
++      const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
++        tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++        tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text }] } };
++      const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
++      return { result, record: facts.publishedRecord };
++    });
++    const absent = runCase(undefined, null);
++    assert.equal(absent.result.status, "authored-commit-recorded");
++    assert.equal(absent.result.testFirstWarning, "RED test-first evidence was absent or failed in the test harness; review before Critic");
++    assert.deepEqual(Object.keys(absent.record).filter((k) => /testFirst/u.test(k)), []);
++
++    const harnessErr = runCase(TF_BLOCK, "ReferenceError: require is not defined in ES module scope\n");
++    assert.equal(harnessErr.result.status, "authored-commit-recorded");
++    assert.equal(harnessErr.result.testFirstEvidence, "red-harness-error");
++    assert.equal(harnessErr.result.testFirstWarning, "RED test-first evidence was absent or failed in the test harness; review before Critic");
++
++    const attested = runCase(TF_BLOCK, "not ok 1\nAssertionError: expected 1\n");
++    assert.equal(attested.result.status, "authored-commit-recorded");
++    assert.equal(attested.result.testFirstEvidence, "attested");
++    assert.equal(attested.result.testFirstWarning, undefined);
++  } },
+ ];
+ 
+ const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/parallel-wave-gate.mjs b/plugins/pipeline-core/lib/parallel-wave-gate.mjs
+index d14c70e82f01a2a3ed3fa0681286429801cb0da7..9685e3a7c1d11c25c1b5ef69a15b20933a4bbec9 100644
+--- a/plugins/pipeline-core/lib/parallel-wave-gate.mjs
++++ b/plugins/pipeline-core/lib/parallel-wave-gate.mjs
+@@ -146,9 +146,20 @@ export function evaluateForegroundSplitShard({ commonDir, prompts = [], runInBac
+  * Enforce Codex `wait_agent` minimum polling timeout (`CODEX-WAIT-TIMEOUT-TOO-SHORT`) so workers are not
+  * interrupted by 20-30s micro-polls.
+  */
+-export function evaluateCodexWaitTimeout(toolInput = {}) {
++export function evaluateCodexWaitTimeout(toolInput = {}, options = {}) {
+   const raw = toolInput?.timeout_ms;
+-  if (raw === undefined || raw === null) return { ok: true };
++  const requireExplicit = options?.requireExplicit === true
++    || (Number.isSafeInteger(options?.activeWorkers) && options.activeWorkers > 0);
++  if (raw === undefined || raw === null) {
++    if (!requireExplicit) return { ok: true };
++    const countLabel = Number.isSafeInteger(options?.activeWorkers) && options.activeWorkers > 0
++      ? `${options.activeWorkers} bound worker(s)` : "bound worker(s)";
++    return {
++      ok: false,
++      code: "CODEX-WAIT-TIMEOUT-TOO-SHORT",
++      reason: `CODEX-WAIT-TIMEOUT-TOO-SHORT: wait_agent omitted timeout_ms while ${countLabel} are running (Codex defaults to 30s and causes repeated micro-polling turns). Repair: pass timeout_ms: ${CODEX_RECOMMENDED_WAIT_TIMEOUT_MS} (>= ${CODEX_MIN_WAIT_TIMEOUT_MS}).`,
++    };
++  }
+   const ms = Number(raw);
+   if (!Number.isFinite(ms) || ms < CODEX_MIN_WAIT_TIMEOUT_MS) {
+     return {
+@@ -160,6 +171,50 @@ export function evaluateCodexWaitTimeout(toolInput = {}) {
+   return { ok: true };
+ }
+ 
++/** Count currently live bound Codex Goldfish and Critic workers under `commonDir` / `projectRoot`. */
++export function countActiveCodexWorkers({ projectRoot = "", commonDir } = {}) {
++  if (typeof commonDir !== "string" || commonDir === "") return 0;
++  let count = 0;
++  const hostDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
++  try {
++    if (existsSync(hostDir) && lstatSync(hostDir).isDirectory()) {
++      for (const name of readdirSync(hostDir)) {
++        if (!/^agent-codex-[a-f0-9]{16,64}\.json$/u.test(name)) continue;
++        try {
++          const parsed = JSON.parse(readFileSync(join(hostDir, name), "utf8"));
++          if (parsed?.verification?.status === "terminal" || parsed?.terminal === true) continue;
++          if (typeof parsed?.pendingSha256 === "string" && existsSync(join(hostDir, `authority-terminal-${parsed.pendingSha256}.json`))) continue;
++          const dispatchId = parsed?.binding?.dispatchId ?? parsed?.dispatchId ?? null;
++          if (typeof projectRoot === "string" && projectRoot !== "" && typeof dispatchId === "string" && dispatchId !== ""
++            && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) continue;
++          count += 1;
++        } catch { /* ignore unreadable transient descriptor */ }
++      }
++    }
++  } catch { /* ignore */ }
++  const packetsRoot = join(commonDir, "agent-pipeline", "critic-packets");
++  try {
++    if (existsSync(packetsRoot) && lstatSync(packetsRoot).isDirectory()) {
++      for (const entry of readdirSync(packetsRoot, { withFileTypes: true })) {
++        if (!entry.isDirectory() || !PACKET_ID.test(entry.name)) continue;
++        const dir = join(packetsRoot, entry.name);
++        if (existsSync(join(dir, "consumed.json")) || existsSync(join(dir, "released.json"))
++          || existsSync(join(dir, "result.json")) || existsSync(join(dir, "source-return.json"))) continue;
++        if (!existsSync(join(dir, "session-admission.json")) && !existsSync(join(dir, "wave-launched.json"))) continue;
++        try {
++          const pktPath = join(dir, "packet.json");
++          if (existsSync(pktPath)) {
++            const runner = JSON.parse(readFileSync(pktPath, "utf8"))?.route?.runner;
++            if (typeof runner === "string" && runner !== "codex") continue;
++          }
++        } catch { /* ignore */ }
++        count += 1;
++      }
++    }
++  } catch { /* ignore */ }
++  return count;
++}
++
+ function readActiveImplementationPlan(projectRoot) {
+   for (const rel of [NEUTRAL_STATE, LEGACY_STATE]) {
+     const abs = join(projectRoot, rel);
+@@ -195,6 +250,7 @@ function readLiveCodexGoldfishSliceIds(projectRoot, commonDir) {
+     try {
+       const parsed = JSON.parse(readFileSync(join(hostDir, name), "utf8"));
+       if (parsed?.verification?.status === "terminal" || parsed?.terminal === true) continue;
++      if (typeof parsed?.pendingSha256 === "string" && existsSync(join(hostDir, `authority-terminal-${parsed.pendingSha256}.json`))) continue;
+       const dispatchId = parsed?.binding?.dispatchId ?? parsed?.dispatchId ?? null;
+       if (typeof dispatchId === "string" && dispatchId !== "" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) {
+         continue;
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index 22bdf66ccba9a0363b70651c1c8b0018fc75bebe..e1c652f698c0c23300793088c936cb136722cb29 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -212,9 +212,19 @@ export function prepareCodexNativeDispatch({ root, briefing, claim = false, env
+   // C75 M1 (T-C9 follow-up): the same wait as a command action, so the recorded onboarding consent (step dispatch-prepare) covers it at the output edge below and prints its
+   // escalation justification; the plain string above stays for every reader of it. Without a recorded yes the answer is returned unchanged.
+   const waitAction = waitCommand === null ? null : { kind: "command", executable: "node", argv: [WAIT_SCRIPT, "--root", physicalRoot, "--dispatch", dispatchId, "--after", waitAfter], mutation: false, requiresConfirmation: true };
++  const spawnAgent = { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" };
++  const allowedPathsCount = parsed.ok && Array.isArray(parsed.binding?.allowedPaths) ? parsed.binding.allowedPaths.length : 0;
++  const routeReadiness = {
++    role: spawnAgent.agent_type,
++    isolation: "worktree-or-disjoint-scope",
++    allowedPathsCount,
++    routeFilePresent: true,
++    lossRecovery: "If the child loses its dispatch route or hits stage-0, stop that attempt immediately and re-run prepare + spawn_agent fresh from the same bound briefing; never hand-edit in the coordinator.",
++  };
+   const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(claim === true ? { claimMode: "coupled" } : {}), ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
++    routeReadiness,
+     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+-    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
++    spawn_agent: spawnAgent,
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+     ...(warnings.length > 0 ? { warnings } : {}),
+     next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).${waitCommand === null ? "" : " When the child has stopped, run hostCommitWaitCommand (it waits for the host commit and prints its result)."}`,
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 98887ceff0adad079d94d91417f58d5fc0796746..9625aefbeacd02f47b9f06b311997b747429ac42 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -273,15 +273,18 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id, fileNoticeStore(root));
+   const redEvidence = canonicalRedEvidencePath(parsedPackage.id);
+   const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(redEvidence === null ? {} : { redEvidencePath: redEvidence }), ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
++  const readMode = runner === "codex" ? "shell-readonly" : "native-read-tools";
++  const roleTransportFor = (agentType) => ({ runner, agentType, readMode });
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
++    return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(prepared.value.spawn_agent?.agent_type ?? "worker"), recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
+   }
+   if (runner === "antigravity") {
+-    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
++    return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(parsedPackage.agentType ?? "goldfish-implementor"), next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+   }
+-  return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
++  const claudeAgentType = built.value.dispatchCall?.subagent_type ?? (typeof parsedPackage.agentType === "string" ? `pipeline-core:${parsedPackage.agentType}` : "pipeline-core:goldfish-implementor");
++  return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(claudeAgentType), next: built.value.dispatchCall ?? null });
+ }
+ 
+ /**
+@@ -418,8 +421,21 @@ export function prepareCriticDispatch(input, deps = {}) {
+     }
+     evidencePaths.push(out);
+   }
++  const supplementaryEvidence = [];
++  const preflightEvidence = [];
++  if (input.auto === true && label === null) {
++    for (const relPath of evidencePaths) {
++      let preflightAdmitted = true;
++      try {
++        const doc = JSON.parse(String((deps.readFile ?? readFileSync)(resolve(root, relPath), "utf8")));
++        preflightAdmitted = doc?.schema === "pipeline.critic-diagnostic-evidence.v1"
++          || (doc?.schema === "pipeline.verify-evidence.v0" && (doc?.selection?.mode ?? doc?.mode) === "critic");
++      } catch { preflightAdmitted = true; }
++      (preflightAdmitted ? preflightEvidence : supplementaryEvidence).push(relPath);
++    }
++  } else preflightEvidence.push(...evidencePaths);
+   const preflight = step("critic-dispatch-preflight.mjs", ["--root", root, "--base", base, "--candidate", candidate, "--spec", spec,
+-    ...guardrails.flatMap((path) => ["--guardrail", path]), ...evidencePaths.flatMap((path) => ["--evidence", path]),
++    ...guardrails.flatMap((path) => ["--guardrail", path]), ...preflightEvidence.flatMap((path) => ["--evidence", path]),
+     ...(registrationCommit === null ? [] : ["--registration-commit", registrationCommit]), ...(successorOf === null ? [] : ["--successor-of", successorOf]), ...(taskId === null ? [] : ["--task-id", taskId]),
+     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
+     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
+@@ -430,7 +446,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
+   if (value.admitRequest === undefined) return outcome(verb, "ready", { preflight: value, next: { nextStep: value.nextStep ?? "the preflight returned packet-ready without an admit request; follow its result" } });
+   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
+-  const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
++  const briefing = buildCriticBriefingFiles({ root, value, run, step, deps, supplementaryEvidence });
+   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
+   // C70-K: `critic-round prepare` hands the packet id its folder's round recorded (a re-run must not mint another); the fresh id is replaced wherever the printed result carries it.
+   const reusedPacketId = deps.reusePacketId?.(briefing.folder) ?? null;
+@@ -632,7 +648,7 @@ export function prepareCriticPointer({ root, briefing }, deps = {}) {
+ const TEMPLATE_PATH = join(HERE, "..", "templates", "prompts", "critic-review.md");
+ 
+ /** Correction input bindings file (derived once, never overwritten), the enumerated commits and the filled briefing text(s). */
+-function buildCriticBriefingFiles({ root, value, run, step, deps }) {
++function buildCriticBriefingFiles({ root, value, run, step, deps, supplementaryEvidence = [] }) {
+   const read = deps.readFile ?? readFileSync;
+   const exists = deps.exists ?? existsSync;
+   const base = value.base?.commit ?? value.dispatch?.reviewerInput?.baseCommit;
+@@ -692,7 +708,7 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   let rendered;
+   try {
+-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
++    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+   } catch (error) {
+     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
+   }
+@@ -771,6 +787,11 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+     briefing: built.briefingPath,
+     deltaDiff: built.deltaDiffPath,
+     briefingSha256: built.briefingSha256,
++    roleTransport: {
++      runner,
++      agentType: runner === "antigravity" ? "readiness-reviewer" : runner === "codex" ? "explorer" : "pipeline-core:readiness-reviewer",
++      readMode: runner === "codex" ? "shell-readonly" : "native-read-tools",
++    },
+     next: runner === "antigravity"
+       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
+       : runner === "codex"
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index ace23a678f66bd023897002c828231fce1eb3128..d1aa3947c97c16b7428e83dc069d7b6a4d6021e1 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1752,3 +1752,110 @@ test("C77b: prepare-dispatch design-review on Codex emits explorer spawn_agent w
+   const claudeText = readFileSync(join(repo, claude.briefing), "utf8");
+   assert.doesNotMatch(claudeText, /CODEX READ-ONLY ACCESS:/u);
+ });
++
++test("GF17-6: prepare-dispatch goldfish and design-review emit compact roleTransport summary per runner", (t) => {
++  const repo = mkdtempSync(join(tmpdir(), "prep-role-transport-"));
++  t.after(() => rmSync(repo, { recursive: true, force: true }));
++  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
++  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
++  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
++
++  const drCodex = runPrepareDispatch(
++    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
++    { env: { CODEX_THREAD_ID: "codex-thread-1" } },
++  );
++  assert.deepEqual(drCodex.roleTransport, { runner: "codex", agentType: "explorer", readMode: "shell-readonly" });
++
++  const drClaude = runPrepareDispatch(
++    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
++    { env: { CLAUDECODE: "1" } },
++  );
++  assert.deepEqual(drClaude.roleTransport, { runner: "claude", agentType: "pipeline-core:readiness-reviewer", readMode: "native-read-tools" });
++
++  const drAgy = runPrepareDispatch(
++    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
++    { env: { AI_AGENT: "antigravity" } },
++  );
++  assert.deepEqual(drAgy.roleTransport, { runner: "antigravity", agentType: "readiness-reviewer", readMode: "native-read-tools" });
++
++  const gfCodex = prepareGoldfishDispatch(input, {
++    ...withRunner("codex"),
++    runCommand: stub({
++      "dispatch-briefing.mjs probe": ok(READY),
++      "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
++      "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }),
++    }).runCommand,
++  });
++  assert.deepEqual(gfCodex.roleTransport, { runner: "codex", agentType: "worker", readMode: "shell-readonly" });
++
++  const gfClaude = prepareGoldfishDispatch(input, {
++    ...withRunner("claude"),
++    runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) }).runCommand,
++  });
++  assert.deepEqual(gfClaude.roleTransport, { runner: "claude", agentType: "pipeline-core:goldfish-deep", readMode: "native-read-tools" });
++
++  const gfAgy = prepareGoldfishDispatch(input, {
++    readFile: () => JSON.stringify({ runner: "antigravity", agentType: "goldfish-implementor" }),
++    runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: null }) }).runCommand,
++  });
++  assert.deepEqual(gfAgy.roleTransport, { runner: "antigravity", agentType: "goldfish-implementor", readMode: "native-read-tools" });
++});
++
++test("GF17-5: prepareCriticDispatch with auto: true keeps security evidence out of preflight --evidence while attaching it to the rendered Critic briefing", () => {
++  const preflightInput = {
++    status: "packet-ready",
++    base: { commit: "1".repeat(40), tree: "2".repeat(40) },
++    candidate: { commit: CANDIDATE, tree: "3".repeat(40) },
++    admitRequest: { packetId: "d".repeat(32), taskId: "feat-sec-r1", trigger: "T1", reviewerInput: {} },
++    dispatch: {
++      reviewerInput: {
++        baseCommit: "1".repeat(40),
++        candidateCommit: CANDIDATE,
++        rulesetSha: "4".repeat(40),
++        specPath: "specs/feat-sec/spec.md",
++        governanceConstraintPaths: [],
++        guardrailPaths: [],
++        evidencePaths: ["specs/feat-sec/evidence/verify-crit.json"],
++      },
++    },
++  };
++  const steps = stub({
++    "critic-dispatch-preflight.mjs": ok(preflightInput),
++    "git rev-list": () => ({ status: 0, stdout: `${CANDIDATE}\n`, stderr: "" }),
++  });
++  const written = new Map();
++  const files = {
++    "specs/feat-sec/evidence/verify-crit.json": JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic", candidate: { commit: CANDIDATE } }),
++    "evidence/security-scan-latest.json": JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: CANDIDATE }),
++  };
++  const result = prepareCriticDispatch(
++    {
++      root: ROOT,
++      spec: "specs/feat-sec/spec.md",
++      base: "1".repeat(40),
++      candidate: CANDIDATE,
++      auto: true,
++      evidence: ["specs/feat-sec/evidence/verify-crit.json", "evidence/security-scan-latest.json"],
++    },
++    {
++      env: { CLAUDECODE: "1" },
++      runCommand: steps.runCommand,
++      exists: () => false,
++      mkdir: () => {},
++      readFile: (path) => {
++        const key = Object.keys(files).find((k) => String(path).endsWith(k));
++        if (!key) throw new Error(`unexpected read: ${path}`);
++        return files[key];
++      },
++      readTemplate: () => TEMPLATE,
++      writeFile: (path, body) => written.set(String(path), body),
++    },
++  );
++  assert.equal(result.status, "ready", JSON.stringify(result));
++  const preflightCall = steps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs");
++  assert.ok(preflightCall.argv.includes("specs/feat-sec/evidence/verify-crit.json"));
++  assert.ok(!preflightCall.argv.includes("evidence/security-scan-latest.json"), "security evidence must not be sent to preflight --evidence");
++  const briefingKey = [...written.keys()].find((k) => k.endsWith("critic.briefing.md"));
++  assert.ok(briefingKey !== undefined);
++  assert.match(written.get(briefingKey), /evidence\/security-scan-latest\.json/u);
++});

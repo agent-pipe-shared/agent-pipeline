@@ -1,0 +1,965 @@
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record-read.mjs b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+index 07bfc6a8f750973947dbc213537b0d4fa13523fe..555193e855669237fab46f968b0c770f80f0406e 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record-read.mjs
+@@ -24,6 +24,7 @@ export const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
+ export const VERIFIED_SCOPE_HEADING = "## Verified scope";
+ export const ACCEPTED_OPEN_CHECKS_HEADING = "## Accepted open checks (informational)";
+ export const OPEN_CHECKS_NOTE = "- Note: accepted open checks are informational-only and never a release-blocking condition.";
++export const CLOSURE_STATUS_LINE = /^- Closure status: technical-close=complete; functional-acceptance=(complete|pending-manual-checks)\s*$/u;
+ const VERIFIED_SCOPE_LINE = /^- `([^`]+)`: (.*)$/u;
+ const ACCEPTED_OPEN_CHECK_LINE = /^- `([^`]+)` \(owner: `([^`]*)`, targetDate: `([^`]*)`, informationalOnly: true, releaseBlocking: false\): (.*)$/u;
+ 
+@@ -105,6 +106,8 @@ export function parseAcceptanceRecord(text) {
+   const verifiedScope = rawScope === null ? null : rawScope.map((line) => VERIFIED_SCOPE_LINE.exec(line)).filter(Boolean).map((m) => ({ id: m[1], description: m[2] }));
+   const acceptedOpenChecks = rawAccepted === null ? null : rawAccepted.map((line) => ACCEPTED_OPEN_CHECK_LINE.exec(line)).filter(Boolean)
+     .map((m) => ({ id: m[1], description: m[4], owner: m[2], targetDate: m[3], informationalOnly: true, releaseBlocking: false }));
++  const closureMatch = block.map((line) => CLOSURE_STATUS_LINE.exec(line)).find((match) => match !== null) ?? null;
++  const closureStatus = closureMatch === null ? null : { technicalClose: "complete", functionalAcceptance: closureMatch[1] };
+   return {
+     candidate: found[1],
+     answer: literal,
+@@ -114,6 +117,7 @@ export function parseAcceptanceRecord(text) {
+     ...(disposition === null ? {} : { criticDisposition: disposition }),
+     ...(verifiedScope === null ? {} : { verifiedScope }),
+     ...(acceptedOpenChecks === null ? {} : { acceptedOpenChecks }),
++    ...(closureStatus === null ? {} : { closureStatus }),
+   };
+ }
+ 
+@@ -140,6 +144,7 @@ export function isCloseWrittenAcceptanceSection(text) {
+     ...(record.criticDisposition === undefined ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(record.criticDisposition))}`]), "- Open checks:",
+     ...record.openChecks.map((check) => `  - ${check}`),
+     ...renderStructuredAcceptanceLines({ verifiedScope: record.verifiedScope, acceptedOpenChecks: record.acceptedOpenChecks }),
++    ...(record.closureStatus === undefined ? [] : [`- Closure status: technical-close=${record.closureStatus.technicalClose}; functional-acceptance=${record.closureStatus.functionalAcceptance}`]),
+     record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
+   const actual = all.slice(from, to + 1);
+   return actual.length === expected.length && expected.every((line, index) => line === actual[index]);
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 5871124b6e6f6ab7225061fc160a7db9e505c2e1..ba7c06c99df3285a68cd9921ade77d93c8df0249 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -427,13 +427,60 @@ function basisLineOf(basis, authority) {
+   }
+   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
+ }
+-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null }) {
++export function acceptanceClosureClassification({ openChecks = [], acceptedOpenChecks = [], resolvedBacklogItems = [] } = {}) {
++  const normalizedAccepted = normalizeAcceptedOpenChecks(acceptedOpenChecks);
++  const resolvedIds = new Set();
++  for (const item of (Array.isArray(resolvedBacklogItems) ? resolvedBacklogItems : [])) {
++    if (typeof item === "string") {
++      const trimmed = item.trim();
++      if (trimmed !== "") resolvedIds.add(trimmed);
++      continue;
++    }
++    if (item && typeof item === "object") {
++      const status = item.status === undefined || item.status === null ? "done" : String(item.status).trim().toLowerCase();
++      if (!["done", "closed", "resolved"].includes(status)) continue;
++      for (const candidateId of [item.checkId, item.openCheckId, item.id]) {
++        if (typeof candidateId === "string" && candidateId.trim() !== "") resolvedIds.add(candidateId.trim());
++      }
++    }
++  }
++  const openManualChecks = [];
++  const resolvedManualChecks = [];
++  const coveredDescriptions = new Set();
++  for (const entry of normalizedAccepted) {
++    coveredDescriptions.add(entry.description);
++    coveredDescriptions.add(entry.id);
++    if (resolvedIds.has(entry.id)) resolvedManualChecks.push({ ...entry, status: "resolved" });
++    else openManualChecks.push(entry);
++  }
++  for (const raw of (Array.isArray(openChecks) ? openChecks : [])) {
++    const check = typeof raw === "string" ? raw.trim() : "";
++    if (check === "" || check === STANDING_OPEN_CHECK || coveredDescriptions.has(check)) continue;
++    if (resolvedIds.has(check)) resolvedManualChecks.push({ id: check, description: check, informationalOnly: true, releaseBlocking: false, status: "resolved" });
++    else openManualChecks.push({ id: check, description: check, owner: "", targetDate: "", informationalOnly: true, releaseBlocking: false });
++  }
++  return {
++    technicalClose: "complete",
++    functionalAcceptance: openManualChecks.length > 0 ? "pending-manual-checks" : "complete",
++    openManualChecks,
++    resolvedManualChecks,
++  };
++}
++
++export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null, resolvedBacklogItems = null }) {
+   const basisLine = basisLineOf(basis, authority);
+   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
++  const closureLines = acceptedOpenChecks !== null || resolvedBacklogItems !== null
++    ? (() => {
++        const closure = acceptanceClosureClassification({ openChecks, acceptedOpenChecks: acceptedOpenChecks ?? [], resolvedBacklogItems: resolvedBacklogItems ?? [] });
++        return [`- Closure status: technical-close=${closure.technicalClose}; functional-acceptance=${closure.functionalAcceptance}`];
++      })()
++    : [];
+   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
+     `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
+     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
+     ...renderStructuredAcceptanceLines({ verifiedScope, acceptedOpenChecks }),
++    ...closureLines,
+     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
+     ACCEPTANCE_END].join("\n");
+ }
+@@ -564,3 +611,34 @@ export function closedHandoverLines(root, featureId, entry = null) {
+       : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (${record.basis === "signature" ? `a signed acceptance by the PO's key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof}; the close verified the proof when it wrote the record, it is not verified again here` : "an attribution record of the human's answer, not a signature"}); open checks: ${record.openChecks.join("; ")}.`,
+     "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."];
+ }
++
++/** Renders a handover acceptance summary distinguishing technical close from functional acceptance (open vs resolved manual checks). */
++export function renderHandoverAcceptanceSummary({ featureId = null, candidate = null, openChecks = [], acceptedOpenChecks = [], resolvedBacklogItems = [], record = null } = {}) {
++  const effectiveOpenChecks = Array.isArray(record?.openChecks) ? record.openChecks : openChecks;
++  const effectiveAccepted = Array.isArray(record?.acceptedOpenChecks) ? record.acceptedOpenChecks : acceptedOpenChecks;
++  const effectiveCandidate = candidate ?? record?.candidate ?? null;
++  const classification = acceptanceClosureClassification({
++    openChecks: effectiveOpenChecks,
++    acceptedOpenChecks: effectiveAccepted,
++    resolvedBacklogItems,
++  });
++  const out = [];
++  if (typeof featureId === "string" && featureId !== "") {
++    out.push(`### Acceptance summary (${featureId}${effectiveCandidate ? ` @ \`${effectiveCandidate}\`` : ""})`);
++  }
++  out.push(`- Closure status: technical-close=${classification.technicalClose}; functional-acceptance=${classification.functionalAcceptance}`);
++  if (classification.openManualChecks.length > 0) {
++    out.push("- Open manual checks (informational-only):");
++    for (const check of classification.openManualChecks) {
++      const meta = [check.owner ? `owner: \`${check.owner}\`` : "", check.targetDate ? `targetDate: \`${check.targetDate}\`` : ""].filter(Boolean).join(", ");
++      out.push(`  - \`${check.id}\`${meta ? ` (${meta})` : ""}: ${check.description}`);
++    }
++  }
++  if (classification.resolvedManualChecks.length > 0) {
++    out.push("- Resolved manual checks (via backlog):");
++    for (const check of classification.resolvedManualChecks) {
++      out.push(`  - \`${check.id}\`: resolved — ${check.description}`);
++    }
++  }
++  return out.join("\n");
++}
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+index 59b3d96d03714cc2c97d3448f07a7c4399caccfd..352c9279517b9a6288a8ffa97056e8a51b7ba786 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+@@ -188,3 +188,93 @@ test("C77-W2 GF16-21: structured acceptance record separates verifiedScope from
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++// C78 W2-3 GF17-3: explicit technical close vs functional acceptance classification & handover summary rendering.
++test("C78 W2-3 GF17-3: acceptanceClosureClassification distinguishes technicalClose from pending-manual-checks vs complete and renders closure status cleanly", async () => {
++  const mod = await import("./close-acceptance-record.mjs");
++  const readMod = await import("./close-acceptance-record-read.mjs");
++  assert.equal(typeof mod.acceptanceClosureClassification, "function");
++  assert.equal(typeof mod.renderHandoverAcceptanceSummary, "function");
++
++  const openChecksInput = [
++    { id: "CHK-ANDROID", description: "Manual flight-mode check on Android device", owner: "qa-lead", targetDate: "2026-12-15" },
++    { id: "CHK-SAFARI", description: "Safari tablet viewport verification", owner: "po", targetDate: "2026-12-20" },
++  ];
++
++  // 1. Both open -> pending-manual-checks
++  const pending = mod.acceptanceClosureClassification({
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++    resolvedBacklogItems: [],
++  });
++  assert.equal(pending.technicalClose, "complete");
++  assert.equal(pending.functionalAcceptance, "pending-manual-checks");
++  assert.equal(pending.openManualChecks.length, 2);
++  assert.equal(pending.resolvedManualChecks.length, 0);
++
++  // 2. Partial resolution (one done, one still open) -> still pending-manual-checks
++  const partial = mod.acceptanceClosureClassification({
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++    resolvedBacklogItems: [
++      { id: "CHK-ANDROID", status: "done" },
++      { id: "CHK-SAFARI", status: "open" },
++    ],
++  });
++  assert.equal(partial.technicalClose, "complete");
++  assert.equal(partial.functionalAcceptance, "pending-manual-checks");
++  assert.deepEqual(partial.openManualChecks.map((c) => c.id), ["CHK-SAFARI"]);
++  assert.deepEqual(partial.resolvedManualChecks.map((c) => c.id), ["CHK-ANDROID"]);
++
++  // 3. All resolved -> complete
++  const resolved = mod.acceptanceClosureClassification({
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++    resolvedBacklogItems: [
++      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done" },
++      "CHK-SAFARI",
++    ],
++  });
++  assert.equal(resolved.technicalClose, "complete");
++  assert.equal(resolved.functionalAcceptance, "complete");
++  assert.equal(resolved.openManualChecks.length, 0);
++  assert.equal(resolved.resolvedManualChecks.length, 2);
++
++  // 4. Only standing check and no acceptedOpenChecks -> complete
++  const noManual = mod.acceptanceClosureClassification({ openChecks: [STANDING_OPEN_CHECK] });
++  assert.equal(noManual.technicalClose, "complete");
++  assert.equal(noManual.functionalAcceptance, "complete");
++
++  // 5. renderAcceptanceSection emits Closure status line when acceptedOpenChecks or resolvedBacklogItems is supplied, and stays close-written
++  const candidate = "a".repeat(40);
++  const renderedPending = mod.renderAcceptanceSection({
++    candidate,
++    answer: "yes, I accept",
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++  });
++  assert.match(renderedPending, /^- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks$/mu);
++  assert.equal(readMod.isCloseWrittenAcceptanceSection(renderedPending), true);
++
++  const renderedComplete = mod.renderAcceptanceSection({
++    candidate,
++    answer: "yes, I accept",
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++    resolvedBacklogItems: ["CHK-ANDROID", "CHK-SAFARI"],
++  });
++  assert.match(renderedComplete, /^- Closure status: technical-close=complete; functional-acceptance=complete$/mu);
++  assert.equal(readMod.isCloseWrittenAcceptanceSection(renderedComplete), true);
++
++  // 6. renderHandoverAcceptanceSummary renders closure status and open/resolved manual checks
++  const summaryPending = mod.renderHandoverAcceptanceSummary({
++    featureId: "feature-abc",
++    candidate,
++    openChecks: [STANDING_OPEN_CHECK],
++    acceptedOpenChecks: openChecksInput,
++    resolvedBacklogItems: [{ id: "CHK-ANDROID", status: "done" }],
++  });
++  assert.match(summaryPending, /- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks/u);
++  assert.match(summaryPending, /CHK-SAFARI/u);
++  assert.match(summaryPending, /CHK-ANDROID/u);
++});
+diff --git a/plugins/pipeline-core/lib/onboarding-init-first-form.mjs b/plugins/pipeline-core/lib/onboarding-init-first-form.mjs
+index b766c02d5b0c91ba62e32a420ae7c50d293aae22..baa059dd3b0f39018c93d0f19a10e6871fdfd481 100644
+--- a/plugins/pipeline-core/lib/onboarding-init-first-form.mjs
++++ b/plugins/pipeline-core/lib/onboarding-init-first-form.mjs
+@@ -13,7 +13,8 @@
+  * Pure apart from the read-only `git config --get` calls of `proposedGitAuthor`; nothing is written.
+  */
+ import { spawnSync } from "node:child_process";
+-import { proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
++import { authorIdentityPreflight, proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
++export { authorIdentityPreflight };
+ 
+ const ACTOR_INPUT = Object.freeze({ name: "pipelineActorLabel", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 320, singleLine: true, rejectNul: true });
+ const PROPOSED_FIELDS = new Set(["gitAuthorName", "gitAuthorEmail", "pipelineActorLabel"]);
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
+index b8feafdfdf5dd0f1d4df2a574e0fc3198539bd7c..3d8492ea8a24cb531214be6ba154fe032bf36fdb 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
+@@ -22,6 +22,84 @@ function validAuthorValue(value) {
+   return typeof value === "string" && value.trim().length > 0 && value.length <= AUTHOR_IDENTITY_FIELD_MAX_BYTES && !/[\r\n\0]/u.test(value);
+ }
+ 
++const PLACEHOLDER_AUTHOR_VALUES = new Set([
++  "your name", "your full name", "full name", "name",
++  "your email", "email", "you@example.com", "your.email@example.com",
++  "your@email.com", "user@example.com", "name@example.com", "email@example.com",
++  "placeholder@example.com", "example@example.com", "someone@example.com",
++  "placeholder", "tbd", "todo", "changeme", "none", "null", "undefined", "unknown", "author",
++]);
++
++function isPlaceholderAuthorValue(value) {
++  if (!validAuthorValue(value)) return true;
++  const trimmed = value.trim();
++  if (/^<[^>]+>$/u.test(trimmed)) return true;
++  return PLACEHOLDER_AUTHOR_VALUES.has(trimmed.toLowerCase());
++}
++
++function isValidConfiguredAuthor(key, value) {
++  if (typeof value !== "string") return false;
++  const trimmed = value.trim();
++  if (!validAuthorValue(trimmed) || isPlaceholderAuthorValue(trimmed)) return false;
++  if (key === "user.email") return trimmed === "configured" || /^[^\s@]+@[^\s@]+$/u.test(trimmed);
++  return true;
++}
++
++/**
++ * GF17-9: One-pass preflight checking effective `git config` (`--local`, then `--global`, then effective `--get`),
++ * excluding empty, placeholder, and invalid email values.
++ */
++export function authorIdentityPreflight(root, fs = {}) {
++  const spawn = fs.spawnSync;
++  if (typeof spawn !== "function") return { status: "unavailable", source: null, name: null, email: null, missingKeys: [] };
++  const probeKey = (key) => {
++    const readScope = (args) => {
++      try {
++        const probe = spawn("git", args, { cwd: root, encoding: "utf8" });
++        const raw = isSuccessfulSpawn(probe) ? String(probe.stdout ?? "").trim() : "";
++        return { ok: isSuccessfulSpawn(probe), raw, error: false };
++      } catch {
++        return { ok: false, raw: "", error: true };
++      }
++    };
++    const local = readScope(["config", "--get", "--local", key]);
++    if (local.error) return { unprobeable: true };
++    if (local.ok && local.raw.length > 0) {
++      return isValidConfiguredAuthor(key, local.raw)
++        ? { valid: true, value: local.raw, source: "local" }
++        : { valid: false, value: null, source: null };
++    }
++    const global = readScope(["config", "--get", "--global", key]);
++    if (global.error) return { unprobeable: true };
++    if (global.ok && global.raw.length > 0) {
++      return isValidConfiguredAuthor(key, global.raw)
++        ? { valid: true, value: global.raw, source: "global" }
++        : { valid: false, value: null, source: null };
++    }
++    const effective = readScope(["config", "--get", key]);
++    if (effective.error) return { unprobeable: true };
++    if (effective.ok && effective.raw.length > 0) {
++      return isValidConfiguredAuthor(key, effective.raw)
++        ? { valid: true, value: effective.raw, source: "global" }
++        : { valid: false, value: null, source: null };
++    }
++    return { valid: false, value: null, source: null };
++  };
++  const nameRes = probeKey("user.name");
++  const emailRes = probeKey("user.email");
++  if (nameRes.unprobeable || emailRes.unprobeable) {
++    return { status: "unavailable", source: null, name: null, email: null, missingKeys: [] };
++  }
++  if (nameRes.valid && emailRes.valid) {
++    const source = nameRes.source === "local" && emailRes.source === "local" ? "local" : "global";
++    return { status: "configured", source, name: nameRes.value, email: emailRes.value, missingKeys: [] };
++  }
++  const missingKeys = [];
++  if (!nameRes.valid) missingKeys.push("user.name");
++  if (!emailRes.valid) missingKeys.push("user.email");
++  return { status: "missing", source: null, name: nameRes.value, email: emailRes.value, missingKeys };
++}
++
+ /**
+  * The Git author a read intake checkpoint holds, as `{ name, email }`, or null when the record is
+  * absent, not present, or does not hold BOTH a valid name and a valid email. Never invents a value.
+@@ -45,57 +123,17 @@ function intakeRecordHoldsGitAuthor(root, fs) {
+ /**
+  * Ask — never invent — the repository's commit author when it is unresolved.
+  *
+- * BOTH 2026-08-09 greenfield runs lost a PO turn to `Author identity unknown` at
+- * their first commit: onboarding initialized the repository and never looked at
+- * whether anything could commit into it. The agent then hit it several steps
+- * later, mid-implementation, where only the human could answer. A warn-only
+- * diagnostic (2026-08-09) fixed the discovery timing but not the interruption:
+- * it sat as one passive entry in the generic `diagnostics` array, next to dozens
+- * of unrelated diagnostic kinds, easy to miss and never blocking or asking
+- * anything (backlog: 2026-08-10-git-identity-warn-only-diagnostic-does-not-meet-
+- * po-expectation.md). This asks instead, at the exact same point, using the same
+- * `collect-input` shape `collectGoalAction()` already uses for the kickoff goal.
+- *
+- * This deliberately still does NOT set `user.name`/`user.email` itself. An
+- * author identity is a claim about who a human is; a seed inventing one would
+- * put a fabricated name in permanent history, which is worse than the stop it
+- * prevents — that safety property carries over unchanged; only the delivery
+- * mechanism (ask, not warn) changed.
+- *
+- * 2026-08-17 refinement (backlog: 2026-08-17-git-identity-must-be-set-
+- * immediately-before-first-commit-not-at-setup-time.md): a live Codex
+- * happy-path restart test showed the calling agent asking early as intended,
+- * then also running `git config` immediately, before onboarding readiness --
+- * the guidance below now explicitly defers the `git config` write until
+- * immediately before the repository's first commit; the ask itself is
+- * unchanged.
+- *
+- * Non-fatal by construction: an unreadable Git, a host-managed mount this seed
+- * does not own, or any probe failure resolves to "nothing missing" rather than
+- * a false alarm.
++ * GF17-9: accepts valid configured `user.name` and `user.email` via effective `git config`
++ * (local or global, excluding empty/placeholder/invalid values) so onboarding does not prompt
++ * unnecessarily when Git author identity is already configured.
+  */
+ export function unresolvedAuthorIdentityKeys(root, hostManaged, fs) {
+   if (hostManaged) return [];
+-  // A complete root-bound answer is durable consent to hold these values,
+-  // not evidence that Git config has already been written. Use this same
+-  // reader for the initial side-channel ask AND the later intake ask.
+   const receipt = initialAnswersReceipt(root, fs);
+   if (validAuthorValue(receipt?.gitAuthorName) && validAuthorValue(receipt?.gitAuthorEmail)) return [];
+-  const configured = (key) => {
+-    try {
+-      // Only repository-local identity satisfies this check.  A global or
+-      // system value is surfaced separately as a proposed candidate with
+-      // provenance; it is never treated as repository consent.
+-      const probe = fs.spawnSync("git", ["config", "--get", "--local", key], { cwd: root, encoding: "utf8" });
+-      return isSuccessfulSpawn(probe) && String(probe.stdout ?? "").trim().length > 0;
+-    } catch {
+-      return true; // Unprobeable is not "missing" -- never ask on evidence we do not have.
+-    }
+-  };
+-  const missing = ["user.name", "user.email"].filter((key) => !configured(key));
+-  // D98 (ALF-K2-GITAUTHOR): a complete author the typed intake record already holds is an answered
+-  // question, not a pending ask; scripts/onboarding-init.mjs takes the receipt's author from the record.
+-  // A one-sided, absent or unreadable record holds nothing, so the caller keeps asking for both.
++  const preflight = authorIdentityPreflight(root, fs);
++  if (preflight.status === "unavailable" || preflight.status === "configured") return [];
++  const missing = preflight.missingKeys;
+   if (missing.length > 0 && intakeRecordHoldsGitAuthor(root, fs)) return [];
+   return missing;
+ }
+diff --git a/plugins/pipeline-core/lib/rigor-floor-core.mjs b/plugins/pipeline-core/lib/rigor-floor-core.mjs
+index 80d7a67dfcc60669cd6b5857bec5a5853e63ac75..4b607eeb70908388989eb466b200451a00e89ad2 100644
+--- a/plugins/pipeline-core/lib/rigor-floor-core.mjs
++++ b/plugins/pipeline-core/lib/rigor-floor-core.mjs
+@@ -136,6 +136,30 @@ export function isContractPath(filePath) {
+   return CONTRACT_PATTERNS.some((pattern) => pattern.test(norm));
+ }
+ 
++const GENERATED_RIGOR_PATH = /^(?:(?:dist|build|evidence|audit-bundles|coverage)\/|(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$)/u;
++const GOVERNANCE_RIGOR_PATH = /^(?:docs\/state\.md$|(?:project|specs|\.claude|backlog|architecture)\/)/u;
++
++/** GF17-8: Classify a repository-relative path as "generated", "governance", or "product". */
++export function classifyRigorPath(filePath) {
++  const norm = normalizePath(filePath);
++  if (GENERATED_RIGOR_PATH.test(norm)) return "generated";
++  if (GOVERNANCE_RIGOR_PATH.test(norm)) return "governance";
++  return "product";
++}
++
++/** GF17-8: Count paths by rigor path class ({ product, generated, governance, total }). */
++export function countRigorPathClasses(paths) {
++  const counts = { product: 0, generated: 0, governance: 0, total: 0 };
++  if (!Array.isArray(paths)) return counts;
++  for (const entry of paths) {
++    const norm = normalizePath(entry);
++    if (!norm) continue;
++    counts[classifyRigorPath(norm)] += 1;
++    counts.total += 1;
++  }
++  return counts;
++}
++
+ /**
+  * Canonical JSON serialization with recursively sorted object keys.
+  */
+@@ -390,9 +414,11 @@ export function deriveMinimumRigor(inputs, policy = null) {
+ 
+   // 4. Evaluate plannedPaths vs actualPaths (Surface Expansion Asymmetry)
+   const pp = normalized.plannedPaths;
++  const plannedBreakdown = pp.status === "available" && Array.isArray(pp.value) ? countRigorPathClasses(pp.value) : null;
++  const actualBreakdown = ap.status === "available" && Array.isArray(ap.value) ? countRigorPathClasses(ap.value) : null;
+   if (pp.status === "available" && Array.isArray(pp.value) && ap.status === "available" && Array.isArray(ap.value)) {
+-    if (pp.value.length > maxChangedFiles) {
+-      escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned file count " + pp.value.length + " exceeds mini threshold " + maxChangedFiles);
++    if (plannedBreakdown.product > maxChangedFiles) {
++      escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned product file count " + plannedBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
+     }
+     const plannedSet = new Set(pp.value);
+     // Antigravity greenfield 2026-11-08: the design course's own records (ADR drafts, the feature folder) counted as implementation that left the plan.
+@@ -412,16 +438,16 @@ export function deriveMinimumRigor(inputs, policy = null) {
+   if (ds.status === "unavailable" || ds.status === "unknown") {
+     escalate("feature", "UNAVAILABLE_OR_UNKNOWN_INPUT:diffStats", "Diff stats status is " + ds.status);
+   } else if (ds.status === "available" && ds.value) {
+-    const files = ds.value.files || 0;
++    const files = actualBreakdown !== null ? actualBreakdown.product : (ds.value.files || 0);
+     const lines = ds.value.lines || 0;
+     if (files > maxChangedFiles || lines > maxChangedLines) {
+       escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Diff stats exceeded mini threshold (files: " + files + " > " + maxChangedFiles + " or lines: " + lines + " > " + maxChangedLines + ")");
+     }
+   }
+ 
+-  // Also check actualPaths count against maxChangedFiles
+-  if (ap.status === "available" && Array.isArray(ap.value) && ap.value.length > maxChangedFiles) {
+-    escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual file count " + ap.value.length + " exceeds mini threshold " + maxChangedFiles);
++  // Also check actualPaths product count against maxChangedFiles
++  if (actualBreakdown !== null && actualBreakdown.product > maxChangedFiles) {
++    escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual product file count " + actualBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
+   }
+ 
+   // Determine minProfile
+@@ -458,6 +484,10 @@ export function deriveMinimumRigor(inputs, policy = null) {
+     }
+   }
+ 
++  const pathBreakdown = actualBreakdown !== null && (actualBreakdown.total > 0 || plannedBreakdown === null || plannedBreakdown.total === 0)
++    ? actualBreakdown
++    : (plannedBreakdown ?? { product: 0, generated: 0, governance: 0, total: 0 });
++
+   const result = {
+     schema: SCHEMA_RIGOR_DERIVATION,
+     minProfile,
+@@ -465,7 +495,8 @@ export function deriveMinimumRigor(inputs, policy = null) {
+     escalationTriggers,
+     derivationRevision,
+     inputDigest,
+-    explanation
++    explanation,
++    pathBreakdown
+   };
+ 
+   if (disagreementLog) {
+diff --git a/plugins/pipeline-core/scripts/onboarding-init-intake-author.test.mjs b/plugins/pipeline-core/scripts/onboarding-init-intake-author.test.mjs
+index 5081275de9ac3b049fcb6672e65294d9317e03de..3ab9af84ba26bc6156186c1c5259a9fab98bed92 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init-intake-author.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init-intake-author.test.mjs
+@@ -14,7 +14,7 @@ import test from "node:test";
+ 
+ import { applyInitialOnboardingAnswers, driveOnboardingInit } from "./onboarding-init.mjs";
+ import { applyOnboardingIntakeConsent } from "../lib/onboarding-continuity.mjs";
+-import { unresolvedAuthorIdentityKeys } from "../lib/project-onboarding-v3-author-identity.mjs";
++import { authorIdentityPreflight, unresolvedAuthorIdentityKeys } from "../lib/project-onboarding-v3-author-identity.mjs";
+ 
+ const fresh = (label) => mkdtempSync(join(tmpdir(), `onboarding-init-intake-author-${label}-`));
+ const dispose = (path) => rmSync(path, { recursive: true, force: true });
+@@ -241,3 +241,65 @@ __actorTest("main refuses an invalid --pipeline-actor label before any write", (
+     __actorAssert.deepEqual(__actorReaddir(root), []);
+   } finally { __actorRm(root, { recursive: true, force: true }); }
+ });
++
++test("C78 W2-3 GF17-9: authorIdentityPreflight detects local/global effective git config, rejects placeholders/invalid emails, and suppresses unnecessary prompts", async () => {
++  const { execFileSync } = await import("node:child_process");
++  const { writeFileSync } = await import("node:fs");
++
++  // 1. Unit checks via spawnSync stub
++  const makeFs = (table) => ({
++    existsSync: () => false,
++    spawnSync: (cmd, args) => {
++      if (cmd !== "git" || args[0] !== "config") return { status: 1, stdout: "", stderr: "" };
++      const scope = args.includes("--local") ? "local" : args.includes("--global") ? "global" : "effective";
++      const key = args.at(-1);
++      const val = table[`${scope}:${key}`];
++      return val === undefined ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${val}\n`, stderr: "" };
++    },
++  });
++
++  const localOk = authorIdentityPreflight("/nonexistent", makeFs({ "local:user.name": "Local Dev", "local:user.email": "local@example.invalid" }));
++  assert.deepEqual({ status: localOk.status, source: localOk.source }, { status: "configured", source: "local" });
++  assert.deepEqual(unresolvedAuthorIdentityKeys("/nonexistent", false, makeFs({ "local:user.name": "Local Dev", "local:user.email": "local@example.invalid" })), []);
++
++  const globalOk = authorIdentityPreflight("/nonexistent", makeFs({ "global:user.name": "Global Dev", "global:user.email": "global@example.invalid" }));
++  assert.deepEqual({ status: globalOk.status, source: globalOk.source }, { status: "configured", source: "global" });
++  assert.deepEqual(unresolvedAuthorIdentityKeys("/nonexistent", false, makeFs({ "global:user.name": "Global Dev", "global:user.email": "global@example.invalid" })), []);
++
++  // Placeholders & invalid email must still prompt
++  for (const [name, email] of [
++    ["Your Name", "you@example.com"],
++    ["", "valid@example.invalid"],
++    ["Valid Name", "not-an-email"],
++    ["<name>", "valid@example.invalid"],
++    ["Valid Name", "placeholder@example.com"],
++  ]) {
++    const badFs = makeFs({ "global:user.name": name, "global:user.email": email });
++    const res = authorIdentityPreflight("/nonexistent", badFs);
++    assert.notEqual(res.status, "configured", `${name} / ${email} must not count as configured`);
++    assert.ok(unresolvedAuthorIdentityKeys("/nonexistent", false, badFs).length > 0, `${name} / ${email} must keep prompting`);
++  }
++
++  // 2. End-to-end driveOnboardingInit with isolated global gitconfig
++  const root = fresh("gf17-9-root");
++  const home = fresh("gf17-9-home");
++  try {
++    execFileSync("git", ["init", "-q"], { cwd: root });
++    const globalCfg = join(home, "global.gitconfig");
++    writeFileSync(globalCfg, "[user]\n\tname = Global Preflight\n\temail = preflight@example.invalid\n", "utf8");
++    const env = { ...environment(home), GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: "1" };
++    const result = driveOnboardingInit({ rootDir: root, runner: "claude", env });
++    assert.deepEqual(result.authorIdentity, { status: "configured", source: "global" });
++    assert.equal(askedNames(result).includes("gitAuthorName"), false);
++    assert.equal(askedNames(result).includes("gitAuthorEmail"), false);
++
++    // Local overrides global source
++    execFileSync("git", ["config", "--local", "user.name", "Local Preflight"], { cwd: root });
++    execFileSync("git", ["config", "--local", "user.email", "local-preflight@example.invalid"], { cwd: root });
++    const localResult = driveOnboardingInit({ rootDir: root, runner: "claude", env });
++    assert.deepEqual(localResult.authorIdentity, { status: "configured", source: "local" });
++  } finally {
++    dispose(root);
++    dispose(home);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 1ae706ea2a34d780c12ff51145000fb1a51297d0..ba6cea27639fd51df2570ecd6673c6c7c02fea03 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
+-import { withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
++import { authorIdentityPreflight, withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
+ import { probeOnboardingWritability, writabilityStop } from "../lib/onboarding-writability-probe.mjs";
+ import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
+ import { heldIdentityChoice, normalizePipelineActorAssignment, writePipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
+@@ -469,12 +469,14 @@ export function driveOnboardingInit(options = {}) {
+   }
+   const tools = FIRST_ROUND_OUTCOMES.includes(core.outcome) || core.outcome === "ready" ? readOpenRequiredTools(root, platform, openRequiredTools) : [];
+   const result = withActivationResume(withWindowsRightsAsk(withRequiredToolsStop(withRequiredToolAsks(core, tools), tools), root, platform, privateStateCause), root, options.runner ?? null, readResume);
++  const identityPreflight = authorIdentityPreflight(root, { spawnSync: gitConfigReader(options.env).spawnSync });
++  const withIdentity = identityPreflight.status === "configured" ? { ...result, authorIdentity: { status: "configured", source: identityPreflight.source } } : result;
+   for (const repositoryCapability of ["local", "host-managed"]) {
+     let choice = null;
+     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }
+-    if (choice !== null) return { ...result, heldIdentityChoice: choice };
++    if (choice !== null) return { ...withIdentity, heldIdentityChoice: choice };
+   }
+-  return result;
++  return withIdentity;
+ }
+ 
+ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STEP_CAP, run = spawnSync, env = null, runBudgetMs = DEFAULT_RUN_BUDGET_MS, now = () => performance.now(), onStep = () => {}, probeRoute = probeExecutionRoute } = {}) {
+diff --git a/plugins/pipeline-core/scripts/reconcile-backlog-delivery.mjs b/plugins/pipeline-core/scripts/reconcile-backlog-delivery.mjs
+index 18596a434f286eec988da94bdd0c4569949f40fc..802cd45fd5b22c79ff206f6e6079d396eef4ef5a 100644
+--- a/plugins/pipeline-core/scripts/reconcile-backlog-delivery.mjs
++++ b/plugins/pipeline-core/scripts/reconcile-backlog-delivery.mjs
+@@ -607,3 +607,107 @@ if (isDirectInvocation(import.meta.url)) {
+     }
+   }
+ }
++
++const RESOLVED_CHECKS_BEGIN = "<!-- pipeline:resolved-open-checks:begin -->";
++const RESOLVED_CHECKS_END = "<!-- pipeline:resolved-open-checks:end -->";
++const OPEN_CHECK_STRUCTURED_RE = /^- `([^`]+)` \(owner: `[^`]*`, targetDate: `[^`]*`, informationalOnly: true, releaseBlocking: false\): /u;
++const ALREADY_RESOLVED_RE = /\[resolved\b|\(resolved\b|:\s*resolved\b/iu;
++
++function normalizeResolvedHandoverItems(resolvedItems) {
++  const out = [];
++  const seen = new Set();
++  for (const raw of (Array.isArray(resolvedItems) ? resolvedItems : [])) {
++    if (typeof raw === "string") {
++      const checkId = raw.trim();
++      if (checkId !== "" && !seen.has(checkId)) {
++        seen.add(checkId);
++        out.push({ checkId, backlogId: checkId, description: "", resolvedAt: "" });
++      }
++      continue;
++    }
++    if (!plain(raw)) continue;
++    const status = raw.status === undefined || raw.status === null ? "done" : String(raw.status).trim().toLowerCase();
++    if (!["done", "closed", "resolved"].includes(status)) continue;
++    const checkId = [raw.checkId, raw.openCheckId, raw.id].find((v) => typeof v === "string" && v.trim() !== "")?.trim() ?? "";
++    if (checkId === "" || seen.has(checkId)) continue;
++    seen.add(checkId);
++    out.push({
++      checkId,
++      backlogId: typeof raw.id === "string" ? raw.id.trim() : checkId,
++      description: typeof raw.description === "string" ? raw.description.trim() : "",
++      resolvedAt: typeof raw.resolvedAt === "string" ? raw.resolvedAt.trim() : "",
++    });
++  }
++  return out;
++}
++
++/**
++ * GF17-3: Update or append resolved status in `docs/state.md` when backlog items linked to accepted open checks transition to `done`.
++ * Preserves line endings and is idempotent.
++ */
++export function syncHandoverResolvedOpenChecks(root = DEFAULT_ROOT, resolvedItems = [], deps = {}) {
++  const fs = { existsSync, lstatSync, readFileSync, mkdirSync, renameSync, writeFileSync, ...deps.fs };
++  const resolved = normalizeResolvedHandoverItems(resolvedItems);
++  const resolvedIds = resolved.map((entry) => entry.checkId);
++  if (resolved.length === 0) return { status: "skipped", updated: false, resolvedIds: [] };
++  const target = safePath(root, "docs/state.md");
++  if (!target || !fs.existsSync(target)) return { status: "skipped", updated: false, resolvedIds };
++  let stat;
++  try { stat = fs.lstatSync(target); } catch { return { status: "skipped", updated: false, resolvedIds }; }
++  if (!stat.isFile() || stat.isSymbolicLink()) return { status: "skipped", updated: false, resolvedIds };
++
++  const raw = fs.readFileSync(target, "utf8");
++  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
++  const lines = raw.split(/\r?\n/u);
++  const byId = new Map(resolved.map((entry) => [entry.checkId, entry]));
++  const updatedInPlace = new Set();
++
++  let nextLines = lines.map((line) => {
++    const structured = OPEN_CHECK_STRUCTURED_RE.exec(line);
++    if (structured && byId.has(structured[1])) {
++      updatedInPlace.add(structured[1]);
++      if (ALREADY_RESOLVED_RE.test(line)) return line;
++      const entry = byId.get(structured[1]);
++      return `${line} [resolved via backlog: done${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""}]`;
++    }
++    for (const [checkId, entry] of byId.entries()) {
++      if (line.includes(`\`${checkId}\``)) {
++        updatedInPlace.add(checkId);
++        if (ALREADY_RESOLVED_RE.test(line)) return line;
++        return `${line} [resolved via backlog: done${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""}]`;
++      }
++    }
++    return line;
++  });
++
++  const stillOpen = nextLines.some((line) => OPEN_CHECK_STRUCTURED_RE.test(line) && !ALREADY_RESOLVED_RE.test(line));
++  if (!stillOpen) {
++    nextLines = nextLines.map((line) => line === "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks"
++      ? "- Closure status: technical-close=complete; functional-acceptance=complete"
++      : line);
++  }
++
++  const missingInState = resolved.filter((entry) => !updatedInPlace.has(entry.checkId));
++  if (missingInState.length > 0) {
++    const blockLines = [
++      RESOLVED_CHECKS_BEGIN,
++      "## Resolved open checks",
++      "",
++      ...missingInState.map((entry) => `- \`${entry.checkId}\`: resolved via backlog (\`done\`${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""})${entry.description ? ` — ${entry.description}` : ""}`),
++      RESOLVED_CHECKS_END,
++    ];
++    const begin = nextLines.findIndex((line) => line.trim() === RESOLVED_CHECKS_BEGIN);
++    const end = begin >= 0 ? nextLines.findIndex((line, index) => index > begin && line.trim() === RESOLVED_CHECKS_END) : -1;
++    if (begin >= 0 && end >= 0) {
++      nextLines = [...nextLines.slice(0, begin), ...blockLines, ...nextLines.slice(end + 1)];
++    } else {
++      while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") nextLines.pop();
++      nextLines = [...nextLines, "", ...blockLines, ""];
++    }
++  }
++
++  const nextText = nextLines.join(eol);
++  if (nextText === raw) return { status: "current", updated: false, resolvedIds };
++  atomicWrite(target, Buffer.from(nextText, "utf8"), fs);
++  return { status: "updated", updated: true, resolvedIds, path: "docs/state.md" };
++}
+diff --git a/plugins/pipeline-core/scripts/reconcile-backlog-delivery.test.mjs b/plugins/pipeline-core/scripts/reconcile-backlog-delivery.test.mjs
+index f12032c70eb3d7362052db7f62f7d2d12847c2db..9110140e92ff2a88f9cfee207dff634c36c202cb 100644
+--- a/plugins/pipeline-core/scripts/reconcile-backlog-delivery.test.mjs
++++ b/plugins/pipeline-core/scripts/reconcile-backlog-delivery.test.mjs
+@@ -14,7 +14,7 @@ import {
+   canonicalJson,
+   validateBacklogReconciliationReceipt,
+ } from "../lib/backlog-delivery-reconciliation.mjs";
+-import { applyBacklogDelivery, checkPoWithdrawalProvenance, materializeBacklogDelivery, previewBacklogDelivery, recoverBacklogDelivery } from "./reconcile-backlog-delivery.mjs";
++import { applyBacklogDelivery, checkPoWithdrawalProvenance, materializeBacklogDelivery, previewBacklogDelivery, recoverBacklogDelivery, syncHandoverResolvedOpenChecks } from "./reconcile-backlog-delivery.mjs";
+ 
+ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+ const semanticDigest = (schema, value) => sha256(`${schema}\0${canonicalJson(value)}`);
+@@ -334,3 +334,70 @@ test("a PO-withdrawn binding cannot be admitted from a changed source or unreach
+     assert.match(checkPoWithdrawalProvenance(root, binding)[0], /^AUTHORITY: PO withdrawal reference is not the accepted historical decision/u);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("C78 W2-3 GF17-3: syncHandoverResolvedOpenChecks updates docs/state.md when linked backlog items transition to done and is idempotent", () => {
++  const root = mkdtempSync(join(tmpdir(), "reconcile-handover-sync-"));
++  try {
++    // 1. Missing docs/state.md -> skipped cleanly
++    const missing = syncHandoverResolvedOpenChecks(root, [{ id: "CHK-ANDROID", status: "done", description: "Android flight-mode check" }]);
++    assert.equal(missing.status, "skipped");
++    assert.equal(missing.updated, false);
++
++    // 2. docs/state.md with open manual check and pending-manual-checks status -> updated
++    mkdirSync(join(root, "docs"), { recursive: true });
++    const statePath = join(root, "docs", "state.md");
++    const initial = [
++      "# Project state",
++      "",
++      "## Current state",
++      "",
++      "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks",
++      "- `CHK-ANDROID` (owner: `qa-lead`, targetDate: `2026-12-15`, informationalOnly: true, releaseBlocking: false): Manual flight-mode check on Android device",
++      "",
++    ].join("\n");
++    writeFileSync(statePath, initial, "utf8");
++
++    // Non-done items do not resolve the check
++    const notDone = syncHandoverResolvedOpenChecks(root, [{ id: "CHK-ANDROID", status: "in_progress" }]);
++    assert.equal(notDone.updated, false);
++    assert.equal(readFileSync(statePath, "utf8"), initial);
++
++    // Done item resolves CHK-ANDROID and flips functional-acceptance to complete
++    const updated = syncHandoverResolvedOpenChecks(root, [
++      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done", description: "Manual flight-mode check on Android device", resolvedAt: "2026-12-05" },
++    ]);
++    assert.equal(updated.status, "updated");
++    assert.equal(updated.updated, true);
++    assert.deepEqual(updated.resolvedIds, ["CHK-ANDROID"]);
++    const after = readFileSync(statePath, "utf8");
++    assert.match(after, /functional-acceptance=complete/u);
++    assert.doesNotMatch(after, /functional-acceptance=pending-manual-checks/u);
++    assert.match(after, /CHK-ANDROID.*resolved/iu);
++
++    // 3. Idempotent on second call
++    const repeat = syncHandoverResolvedOpenChecks(root, [
++      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done", description: "Manual flight-mode check on Android device", resolvedAt: "2026-12-05" },
++    ]);
++    assert.equal(repeat.status, "current");
++    assert.equal(repeat.updated, false);
++    assert.equal(readFileSync(statePath, "utf8"), after);
++
++    // 4. Partial resolution keeps functional-acceptance=pending-manual-checks when another check remains open
++    const partialInitial = [
++      "# Project state",
++      "",
++      "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks",
++      "- `CHK-ANDROID` (owner: `qa-lead`, targetDate: `2026-12-15`, informationalOnly: true, releaseBlocking: false): Manual flight-mode check",
++      "- `CHK-SAFARI` (owner: `po`, targetDate: `2026-12-20`, informationalOnly: true, releaseBlocking: false): Safari viewport check",
++      "",
++    ].join("\r\n");
++    writeFileSync(statePath, partialInitial, "utf8");
++    const partialRes = syncHandoverResolvedOpenChecks(root, [{ checkId: "CHK-ANDROID", status: "done" }]);
++    assert.equal(partialRes.updated, true);
++    const partialAfter = readFileSync(statePath, "utf8");
++    assert.ok(partialAfter.includes("\r\n"), "preserves CRLF line endings");
++    assert.match(partialAfter, /functional-acceptance=pending-manual-checks/u);
++    assert.match(partialAfter, /CHK-ANDROID.*resolved/iu);
++    assert.doesNotMatch(partialAfter, /CHK-SAFARI.*resolved/iu);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/rigor-floor.mjs b/plugins/pipeline-core/scripts/rigor-floor.mjs
+index 6e14371284544259990ce959a23c3994498c9a66..2614c76eb021ba6ee76187443a70be7b0c6066d6 100644
+--- a/plugins/pipeline-core/scripts/rigor-floor.mjs
++++ b/plugins/pipeline-core/scripts/rigor-floor.mjs
+@@ -9,7 +9,7 @@
+ import fs from "node:fs";
+ import path from "node:path";
+ import { deriveMinimumRigor, inferInputsFromRepo, loadPolicy } from "../lib/rigor-floor-core.mjs";
+-export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
++export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, classifyRigorPath, countRigorPathClasses, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
+ 
+ /**
+  * CGR-16: the readout of a derivation. An escalation caused by an input nobody could observe is a precaution, not a finding about
+diff --git a/plugins/pipeline-core/scripts/rigor-floor.test.mjs b/plugins/pipeline-core/scripts/rigor-floor.test.mjs
+index 76ab8fbf3ea4fc4e43b7547f339ed50f7b74a48e..06bf4434c0e085e240fcced84b2a6132f06d84cb 100644
+--- a/plugins/pipeline-core/scripts/rigor-floor.test.mjs
++++ b/plugins/pipeline-core/scripts/rigor-floor.test.mjs
+@@ -604,3 +604,109 @@ describe("CGR-16: unknown inputs are named apart from real triggers, and answera
+     for (const bad of ["", "0", "01", "1.5", "x", -1, null]) assert.equal(collect(bad).status, "unknown", String(bad));
+   });
+ });
++
++// C78 W2-3 GF17-8: separate product, generated, and governance file counts for mini threshold evaluation.
++describe("C78 W2-3 GF17-8: classifyRigorPath, countRigorPathClasses, and mini product-vs-governance split", () => {
++  test("classifyRigorPath and countRigorPathClasses categorize generated, governance, and product paths", () => {
++    assert.equal(typeof rigorModule.classifyRigorPath, "function");
++    assert.equal(typeof rigorModule.countRigorPathClasses, "function");
++
++    for (const p of ["dist/app.js", "build/out.mjs", "evidence/run.json", "audit-bundles/b.json", "coverage/lcov.info", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"]) {
++      assert.equal(rigorModule.classifyRigorPath(p), "generated", p);
++    }
++    for (const p of ["docs/state.md", "project/pipeline-state.json", "specs/feat/spec.md", ".claude/settings.local.json", "backlog/items/a.md", "architecture/map/index.md"]) {
++      assert.equal(rigorModule.classifyRigorPath(p), "governance", p);
++    }
++    for (const p of ["src/app.mjs", "lib/util.mjs", "docs/guide.md", "README.md"]) {
++      assert.equal(rigorModule.classifyRigorPath(p), "product", p);
++    }
++
++    assert.deepEqual(rigorModule.countRigorPathClasses([
++      "src/app.mjs",
++      "lib/util.mjs",
++      "dist/app.js",
++      "coverage/lcov.info",
++      "package-lock.json",
++      "docs/state.md",
++      "specs/feat/spec.md",
++      "backlog/items/item.md",
++    ]), { product: 2, generated: 3, governance: 3, total: 8 });
++  });
++
++  test("mini file-count threshold evaluates against product count when paths are supplied, preserving line, protected, contract, and numeric fallbacks", () => {
++    const mixedPaths = [
++      "src/a.mjs",
++      "src/b.mjs",
++      "dist/a.js",
++      "evidence/r.json",
++      "coverage/c.json",
++      "docs/state.md",
++      "specs/f/spec.md",
++      "backlog/items/b.md",
++    ];
++    // 2 product files + 6 generated/governance = 8 total (> 5), but product count is 2 (<= 5) -> mini stays mini!
++    const miniResult = deriveMinimumRigor({
++      plannedPaths: mixedPaths,
++      actualPaths: mixedPaths,
++      protectedTouches: false,
++      contractDeltas: false,
++      reversibility: "high",
++      diffStats: { files: mixedPaths.length, lines: 40 },
++      selectedProfile: "mini",
++      ...BINDINGS,
++    }, policy);
++    assert.equal(miniResult.minProfile, "mini");
++    assert.deepEqual(miniResult.escalationTriggers, []);
++    assert.deepEqual(miniResult.pathBreakdown, { product: 2, generated: 3, governance: 3, total: 8 });
++    assert.equal(validateAgainstSchema(miniResult, schema).valid, true);
++
++    // 6 product files -> still escalates to feature
++    const sixProduct = ["src/1.mjs", "src/2.mjs", "src/3.mjs", "src/4.mjs", "src/5.mjs", "src/6.mjs"];
++    const tooManyProduct = deriveMinimumRigor({
++      plannedPaths: sixProduct,
++      actualPaths: sixProduct,
++      protectedTouches: false,
++      contractDeltas: false,
++      reversibility: "high",
++      diffStats: { files: 6, lines: 40 },
++      selectedProfile: "mini",
++      ...BINDINGS,
++    }, policy);
++    assert.equal(tooManyProduct.minProfile, "feature");
++    assert.ok(tooManyProduct.escalationTriggers.includes("PLANNED_SURFACE_EXCEEDS_THRESHOLD"));
++    assert.ok(tooManyProduct.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
++
++    // Lines > maxChangedLines still escalates even when product count <= 5
++    const tooManyLines = deriveMinimumRigor({
++      plannedPaths: mixedPaths,
++      actualPaths: mixedPaths,
++      protectedTouches: false,
++      contractDeltas: false,
++      reversibility: "high",
++      diffStats: { files: mixedPaths.length, lines: 200 },
++      selectedProfile: "mini",
++      ...BINDINGS,
++    }, policy);
++    assert.equal(tooManyLines.minProfile, "feature");
++    assert.ok(tooManyLines.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
++
++    // Protected path inside governance/still triggers epic
++    const protectedHit = deriveMinimumRigor({
++      plannedPaths: ["src/a.mjs", ".claude/settings.json"],
++      actualPaths: ["src/a.mjs", ".claude/settings.json"],
++      protectedTouches: false,
++      contractDeltas: false,
++      reversibility: "high",
++      diffStats: { files: 2, lines: 10 },
++      selectedProfile: "mini",
++      ...BINDINGS,
++    }, policy);
++    assert.equal(protectedHit.minProfile, "epic");
++    assert.ok(protectedHit.escalationTriggers.includes("TOUCHES_PROTECTED_BASELINE"));
++
++    // Pure numeric diffStats.files without path arrays remains unchanged
++    const numericOnly = deriveMinimumRigor({ diffStats: { files: 6, lines: 10 }, ...BINDINGS }, policy);
++    assert.equal(numericOnly.minProfile, "feature");
++    assert.ok(numericOnly.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
++  });
++});
+diff --git a/schemas/pipeline.rigor-derivation.v1.json b/schemas/pipeline.rigor-derivation.v1.json
+index 1278c107d3d0f618b5015eeafe90132de3586c51..25f0ef1708f9bd22e54d5f1d9f6542adc02e149c 100644
+--- a/schemas/pipeline.rigor-derivation.v1.json
++++ b/schemas/pipeline.rigor-derivation.v1.json
+@@ -76,6 +76,34 @@
+           "type": "string"
+         }
+       }
++    },
++    "pathBreakdown": {
++      "type": "object",
++      "required": [
++        "product",
++        "generated",
++        "governance",
++        "total"
++      ],
++      "additionalProperties": false,
++      "properties": {
++        "product": {
++          "type": "integer",
++          "minimum": 0
++        },
++        "generated": {
++          "type": "integer",
++          "minimum": 0
++        },
++        "governance": {
++          "type": "integer",
++          "minimum": 0
++        },
++        "total": {
++          "type": "integer",
++          "minimum": 0
++        }
++      }
+     }
+   }
+ }

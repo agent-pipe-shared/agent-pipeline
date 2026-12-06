@@ -1,0 +1,198 @@
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 1ca252b863a4631d68d3042a0ff1f9bf22a89b75..21f324bcb1134eee56877bdaffed094b5bedd5f2 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -456,7 +456,10 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs =
+     if (foundEvidence.length > 0) out.evidence = foundEvidence;
+   }
+   if (runner === "claude" || runner === "codex" || runner === "antigravity") {
+-    out.effort ??= "high";
++    if (options.effort === undefined) {
++      // PO Decision 1A: Claude R1 full review keeps `high`, R2+ delta defaults to `medium`; Codex/Antigravity match `critic_normal` (`medium`).
++      out.effort = runner === "claude" ? (out.delta === true ? "medium" : "high") : "medium";
++    }
+     if (runner === "codex") out.agentType ??= "critic";
+     else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
+   }
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index ad2e207362b915f1edd88f5e5b10f15bf5c8610a..4cbec9f14f351c5f40d7fec325e51950e4f5bb1e 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -578,7 +578,8 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and
+     assert.equal(derived.routeId, "session-critic");
+     assert.equal(derived.adapter, "session-functional-equivalent");
+     assert.equal(derived.provider, "anthropic");
+-    assert.equal(derived.effort, "high");
++    // PO Decision 1A: Claude R2+ delta rounds default to effort "medium" (R1 full review keeps "high").
++    assert.equal(derived.effort, "medium");
+     assert.ok(typeof derived.deltaInput === "string" && derived.deltaInput.startsWith("scratch/"), "derived deltaInput path");
+     const deltaDoc = JSON.parse(readFileSync(join(fx.root, derived.deltaInput), "utf8"));
+     assert.equal(deltaDoc.coordinatorImpactConfirmed, true);
+@@ -787,3 +788,62 @@ test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ wh
+     assert.ok(deltaCalls[0][0].endsWith("critic-delta-round.mjs"));
+   } finally { cleanup(fx); }
+ });
++
++test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to high, Claude R2+ delta (explicit or auto-delta) to medium, and Codex/Antigravity auto rounds to medium", async () => {
++  const mod = await lib();
++  const fx = fixture("claude");
++  try {
++    mkdirSync(join(fx.root, ".claude"), { recursive: true });
++    mkdirSync(join(fx.root, "specs", "feat-1a", "evidence"), { recursive: true });
++    mkdirSync(join(fx.root, "src"), { recursive: true });
++    writeFileSync(join(fx.root, "specs", "feat-1a", "spec.md"), "# Spec\n");
++    writeFileSync(join(fx.root, "specs", "feat-1a", "prd.md"), "# PRD\n");
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
++    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
++    assert.equal(git("add", ".").status, 0);
++    assert.equal(git("commit", "-m", "initial").status, 0);
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r1").status, 0);
++    const r1 = git("rev-parse", "HEAD").stdout.trim();
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 3;\n");
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r2").status, 0);
++    const r2 = git("rev-parse", "HEAD").stdout.trim();
++
++    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
++      activeFeature: { id: "feat-1a", planPath: "specs/feat-1a/prd.md" },
++      planSubmission: { featureId: "feat-1a", specPath: "specs/feat-1a/spec.md", planPath: "specs/feat-1a/prd.md" },
++    }));
++
++    // R1 (no prior candidate-evidence lineage): Claude defaults to "high", Codex/Antigravity to "medium"
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
++
++    // Record R1 lineage -> R2 auto-activates delta on small diff
++    writeFileSync(join(fx.root, "specs", "feat-1a", "lifecycle.json"), JSON.stringify({
++      featureId: "feat-1a",
++      artifacts: [{ class: "candidate-evidence", path: "specs/feat-1a/evidence/r1-lineage.json" }],
++    }));
++    writeFileSync(join(fx.root, "specs", "feat-1a", "evidence", "r1-lineage.json"), JSON.stringify({
++      course: { reviewRound: 1 }, candidateCommit: r1,
++    }));
++
++    const claudeAutoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2 } });
++    assert.equal(claudeAutoDelta.delta, true);
++    assert.equal(claudeAutoDelta.effort, "medium", "Claude R2+ auto-delta defaults to medium");
++
++    const claudeExplicitFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, confirmFullRound: true } });
++    assert.equal(claudeExplicitFull.delta, undefined);
++    assert.equal(claudeExplicitFull.effort, "high", "Claude R2+ confirmFullRound keeps high");
++
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
++
++    // Explicit effort is never overridden
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "high" } }).effort, "high");
++    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index d6585ac6fad79e9c1027aa6b6782b0c37c405d9c..27c685a68e693ea7069be9ef82e97858636a9a64 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -68,6 +68,14 @@ export const SPLIT_MAX_PART_LINES = 3000;
+ export const SPLIT_HEAVY_PART_FILES = 12;
+ export const DELTA_MICRO_TOUCH_MAX_LINES = 25;
+ export const DELTA_MICRO_TOUCH_FILE_WEIGHT = 0.25;
++// PO Decision 2A: pure Markdown docs, contracts, and architecture maps weigh 0.5x during split packing without relaxing SPLIT_MAX_CHANGED_FILES for product code.
++export const CRITIC_DOC_LINE_WEIGHT = 0.5;
++const CRITIC_NON_DOC_CODE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|sh|ps1|py)$/iu;
++export function isCriticDocPath(path) {
++  if (typeof path !== "string" || path === "") return false;
++  const norm = path.replace(/\\/gu, "/");
++  return !CRITIC_NON_DOC_CODE_EXT.test(norm) && (/\.md$/iu.test(norm) || /^(?:docs|architecture\/map)\//u.test(norm));
++}
+ /** The one overload rule every cut and every packing step uses. */
+ export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
+   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
+@@ -417,7 +425,10 @@ export function buildCriticSplit({ root, result }) {
+   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
+     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
+   const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
+-  const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
++  const weigh = (items) => items.reduce((sum, path) => {
++    const raw = lines.get(path) ?? 0;
++    return sum + (isCriticDocPath(path) ? Math.ceil(raw * CRITIC_DOC_LINE_WEIGHT) : raw);
++  }, 0);
+   const totalLines = weigh(reviewable);
+   if (isDelta) {
+     const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index 05e567d2ab617996a071f27969f9eba602506eca..3d449986d71615fe66062c231235c4824ce60d77 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -782,3 +782,69 @@ test("AGY17-1b and AGY17-9: split entries enforce scope-boundary and single glob
+   assert.match(criticMd, /evidence\/dispatch-critic-addendum-<taskId>\.json/u);
+ });
+ 
++test("C78-W4-2 (PO Decision 2A): pure Markdown docs/maps/contracts weigh 0.5x in split-Critic packing while JS/TS/JSON/HTML/CSS keep 1.0x and bounds stay unchanged", () => {
++  assert.equal(splitLib.CRITIC_DOC_LINE_WEIGHT, 0.5);
++  assert.equal(typeof splitLib.isCriticDocPath, "function");
++  assert.equal(splitLib.SPLIT_MAX_CHANGED_FILES, 18);
++  assert.equal(splitLib.SPLIT_MAX_PART_LINES, 3000);
++
++  for (const docPath of ["README.md", "specs/feat/spec.md", "specs/feat/prd.md", "docs/guide.md", "docs/contracts/api.yaml", "architecture/map/index.md", "architecture/map/overview.txt"]) {
++    assert.equal(splitLib.isCriticDocPath(docPath), true, `expected doc path ${docPath} to match`);
++  }
++  for (const codePath of ["src/a.mjs", "src/a.js", "src/a.ts", "src/a.json", "src/a.html", "src/a.css", "docs/helper.mjs", "docs/app.js", "docs/types.ts", "docs/config.json", "docs/page.html", "docs/style.css", "architecture/map/manifest.json", "architecture/map/gen.mjs", "", null]) {
++    assert.equal(splitLib.isCriticDocPath(codePath), false, `expected non-doc path ${String(codePath)} NOT to match`);
++  }
++
++  // 14 pure Markdown files x 320 lines = 4,480 raw lines, 2,240 weighted lines -> stays 1 Critic (null)
++  const docFx = rangeFixture(Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`docs/d${String(i).padStart(2, "0")}.md`, 320])));
++  try {
++    assert.equal(buildCriticSplit({ root: docFx.root, result: docFx.result }), null, "14 heavy doc files (2240 weighted <= 3000) fit 1 Critic");
++  } finally { rmSync(docFx.root, { recursive: true, force: true }); }
++
++  // 14 pure JS files x 320 lines = 4,480 weighted lines (> 3000, >= 12 files) -> splits!
++  const codeFx = rangeFixture(many(14, 320, "src/a"));
++  try {
++    const split = buildCriticSplit({ root: codeFx.root, result: codeFx.result });
++    assert.ok(split !== null && split.entries.length >= 2, "14 heavy JS files keep 1.0x weight and split");
++  } finally { rmSync(codeFx.root, { recursive: true, force: true }); }
++
++  // Boundary with Math.ceil: 15 x 400 lines (3000 weighted) fits 1 Critic, 15 x 401 lines (3015 weighted) splits
++  const fitFx = rangeFixture(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`docs/b${String(i).padStart(2, "0")}.md`, 400])));
++  const overFx = rangeFixture(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`docs/b${String(i).padStart(2, "0")}.md`, 401])));
++  try {
++    assert.equal(buildCriticSplit({ root: fitFx.root, result: fitFx.result }), null, "15 x 400 * 0.5 = 3000 fits 1 Critic");
++    assert.ok(buildCriticSplit({ root: overFx.root, result: overFx.result }) !== null, "15 x ceil(401 * 0.5) = 3015 splits");
++  } finally {
++    rmSync(fitFx.root, { recursive: true, force: true });
++    rmSync(overFx.root, { recursive: true, force: true });
++  }
++
++  // Multi-module packing: 3 doc modules of 8 files x 360 lines (2880 raw / 1440 weighted each, 24 files total)
++  // pack two modules together (16 files, 2880 weighted <= 3000) into 2 part entries instead of 3.
++  const packRoot = mkdtempSync(join(tmpdir(), "critic-split-doc-pack-"));
++  try {
++    git(packRoot, ["init", "-q"]);
++    mkdirSync(join(packRoot, "specs", "feat"), { recursive: true });
++    const design = {
++      schema: "pipeline.architecture-design.v1",
++      modules: [
++        { id: "doc-a", ownedPaths: ["docs/a/**"] },
++        { id: "doc-b", ownedPaths: ["docs/b/**"] },
++        { id: "map-c", ownedPaths: ["architecture/map/**"] },
++      ],
++    };
++    writeFileSync(join(packRoot, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
++    writeFileSync(join(packRoot, "specs", "feat", "spec.md"), "# Spec\n");
++    const base = commit(packRoot, "base");
++    for (const dir of ["docs/a", "docs/b", "architecture/map"]) {
++      mkdirSync(join(packRoot, dir), { recursive: true });
++      for (let i = 0; i < 8; i += 1) writeFileSync(join(packRoot, dir, `p${i}.md`), lines(360));
++    }
++    const candidate = commit(packRoot, "candidate");
++    const split = buildCriticSplit({ root: packRoot, result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } } });
++    assert.ok(split !== null, "24 files (> 18) split");
++    const nonSeams = split.entries.filter((e) => e.id !== splitLib.SPLIT_SEAMS_ENTRY_ID);
++    assert.equal(nonSeams.length, 2, `0.5x weighting packs 3 x 1440-weighted modules into 2 entries, got ${nonSeams.map((e) => e.id).join(", ")}`);
++  } finally { rmSync(packRoot, { recursive: true, force: true }); }
++});
++

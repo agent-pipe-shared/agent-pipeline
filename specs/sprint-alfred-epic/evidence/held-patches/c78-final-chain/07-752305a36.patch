@@ -1,0 +1,392 @@
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index df805091a06c5a7bde4f8e5277e979220af7f61e..119ac66ac7bf78a0248297aa0e2c5614eb1debf7 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -236,7 +236,7 @@ function isPreparedConsumerVerifyAdapter(entry, ctx) {
+  */
+ // The receipt module's constants and id rule are inlined, not imported: this file is a guard-maintenance kernel member and the kernel closure (GMWKC01) admits no new first-party import.
+ // critic-evidence-carry.test.mjs pins every one of them equal to lib/security-triage-receipt.mjs.
+-const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
++export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+ const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
+ const TRIAGE_DECISIONS = ["accepted-with-reason", "fixed"];
+ const TRIAGE_FINDING_ID = /^sf-[0-9a-f]{16}$/u;
+@@ -247,14 +247,29 @@ const receiptRowsOf = (bytes) => {
+   return isPlainObject(document) && document.schema === SECURITY_TRIAGE_RECEIPT_SCHEMA && Array.isArray(document.receipts) && Object.keys(document).length === 2 ? document.receipts : null;
+ };
+ 
+-function isTriageReceiptAppend(entry, ctx) {
++/**
++ * Pure byte-level triage receipt append predicate (shared with lib/stage0-commit-footprint.mjs):
++ * `afterBytes` must hold the closed receipts schema with every prior row byte-identical and at least one
++ * well-formed row appended. `beforeBytes` may be empty (`Buffer.alloc(0)`) for a newly created file.
++ */
++export function isTriageReceiptAppend(beforeBytes, afterBytes) {
++  try {
++    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes)) return false;
++    const before = beforeBytes.length === 0 ? [] : receiptRowsOf(beforeBytes);
++    const after = receiptRowsOf(afterBytes);
++    if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
++    // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
++    return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
++      && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
++  } catch { return false; }
++}
++
++function isTriageReceiptAppendEntry(entry, ctx) {
+   if (ctx === null || entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
+-  const before = entry.status === "A" ? [] : receiptRowsOf(blobBytes(ctx.root, ctx.from, entry.path));
+-  const after = receiptRowsOf(blobBytes(ctx.root, ctx.to, entry.path));
+-  if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
+-  // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
+-  return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
+-    && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
++  const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
++  if (entry.status === "M" && (before === null || before.length === 0)) return false;
++  const after = blobBytes(ctx.root, ctx.to, entry.path);
++  return before !== null && after !== null && isTriageReceiptAppend(before, after);
+ }
+ 
+ /**
+@@ -269,7 +284,7 @@ export function securityTriageReceiptOnlyCommit(repoRoot, commit) {
+     const ids = parents.stdout.trim().split(/\s+/u);
+     if (parents.status !== 0 || ids.length !== 2 || ids[0] !== commit) return false;
+     const entries = changedEntries(repoRoot, ids[1], commit);
+-    return entries !== null && entries.length === 1 && isTriageReceiptAppend(entries[0], { root: repoRoot, from: ids[1], to: commit });
++    return entries !== null && entries.length === 1 && isTriageReceiptAppendEntry(entries[0], { root: repoRoot, from: ids[1], to: commit });
+   } catch { return false; }
+ }
+ 
+@@ -312,7 +327,7 @@ function isProjectEvidenceIgnoreEntry(entry, ctx) {
+ function offending(entries, featureIds, ctx = null) {
+   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
+     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
+-      && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppend(entry, ctx)
++      && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppendEntry(entry, ctx)
+       && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx)
+       && !isProjectEvidenceIgnoreEntry(entry, ctx))).map((entry) => entry.path);
+ }
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index 18125eca91fc3b105a8a03cb573c414ae525a425..6932406abf2fe8284c81cd4bc58da4a83ee64144 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -11,6 +11,8 @@ import test from "node:test";
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { createHash } from "node:crypto";
+ import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isProjectEvidenceIgnoreChange, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, PROJECT_EVIDENCE_IGNORE_LINE, PROJECT_GITIGNORE_PATH } from "./critic-evidence-carry.mjs";
++import * as carryModule from "./critic-evidence-carry.mjs";
++import * as stage0FootprintModule from "./stage0-commit-footprint.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+@@ -719,3 +721,62 @@ test("C72 W2-SEC CEC-C61-2 the structural check still refuses every malformed or
+   attempt("an earlier row is rewritten", (m) => m.write(RECEIPTS, receiptsText([rowOf(MEDIUM, { reason: "other" }), rowOf(HIGH_TRIVY)])), false);
+   attempt("a row that is not an object", (m) => m.write(RECEIPTS, receiptsText([...base, "sf-0000000000000000"])), false);
+ });
++
++test("AGY17-7: isTriageReceiptAppend validates pure byte appends and rejects tampering", () => {
++  assert.equal(typeof carryModule.isTriageReceiptAppend, "function");
++  const rows15 = Array.from({ length: 15 }, (_, i) => rowOf({ tool: "semgrep", rule: `r-${i}`, path: "src/app.js", line: i + 1 }, { reason: `triaged finding ${i}` }));
++  const firstBytes = Buffer.from(receiptsText(rows15.slice(0, 13)), "utf8");
++  const appendedBytes = Buffer.from(receiptsText(rows15), "utf8");
++  assert.equal(carryModule.isTriageReceiptAppend(Buffer.alloc(0), firstBytes), true);
++  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, appendedBytes), true);
++  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from(receiptsText(rows15.slice(0, 12)), "utf8")), false);
++  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from(receiptsText([{ ...rows15[0], reason: "tampered" }, ...rows15.slice(1)]), "utf8")), false);
++  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from("{bad json\n", "utf8")), false);
++  assert.equal(carryModule.isTriageReceiptAppend("not-buffer", appendedBytes), false);
++});
++
++test("AGY17-7: stage0CommitFindings admits valid >60-line project/security-triage-receipts.json add/append and refuses malformed, rewritten, executable, or deleted changes", async (t) => {
++  assert.equal(typeof stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted, "function");
++  assert.equal(stage0FootprintModule.isStage0CommitExemptPath(RECEIPTS, { allowPlainScratch: true }), false);
++  const r = repo(t);
++  r.write("src/init.js", "1\n");
++  r.commit("init");
++  const manyRows = Array.from({ length: 15 }, (_, i) => rowOf({ tool: "semgrep", rule: `r-${i}`, path: "src/init.js", line: i + 1 }, { reason: `accepted ${i}` }));
++  const addText = receiptsText(manyRows.slice(0, 13));
++  assert.ok(addText.split("\n").length > 60, "fixture must exceed 60 lines");
++  r.write(RECEIPTS, addText);
++  r.git(["add", "--", RECEIPTS]);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), true);
++  const numstatOf = (path, lines) => `${lines}\t0\t${path}\0`;
++  const addVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, addText.split("\n").length), projectDir: r.root });
++  assert.deepEqual(addVerdict.findings, []);
++  r.commit("add triage receipts");
++
++  const modText = receiptsText(manyRows);
++  r.write(RECEIPTS, modText);
++  r.git(["add", "--", RECEIPTS]);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), true);
++  const modVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, 14), projectDir: r.root });
++  assert.deepEqual(modVerdict.findings, []);
++
++  // Rewriting an existing row is refused and trips GIT-03-STAGE0-EXCEEDS-BOUND when >60 lines.
++  const tamperedText = receiptsText([{ ...manyRows[0], reason: "rewritten" }, ...manyRows.slice(1)]);
++  r.write(RECEIPTS, tamperedText);
++  r.git(["add", "--", RECEIPTS]);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
++  const tamperedVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, 80), projectDir: r.root, devPlanGateVerdictFn: () => ({ verdict: "allow" }) });
++  assert.equal(tamperedVerdict.findings[0]?.code, stage0FootprintModule.STAGE0_EXCEEDS_BOUND_FINDING_CODE);
++
++  // Executable mode is refused.
++  r.write(RECEIPTS, modText);
++  chmodSync(join(r.root, RECEIPTS), 0o755);
++  r.git(["add", "--", RECEIPTS]);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
++
++  // Deletion is refused.
++  r.git(["rm", "-f", "--quiet", RECEIPTS]);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
++  const delVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: `0\t80\t${RECEIPTS}\0`, projectDir: r.root, devPlanGateVerdictFn: () => ({ verdict: "allow" }) });
++  assert.equal(delVerdict.findings[0]?.code, stage0FootprintModule.STAGE0_EXCEEDS_BOUND_FINDING_CODE);
++  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(""), false);
++});
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index a5d219a6d6514f5cd01be7a934e21c835cc96c56..af9f6d3d0b9d3b3188891f0758a7d5ea5ba6369d 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -18,7 +18,7 @@
+  */
+ import { spawnSync } from "node:child_process";
+ import { posix } from "node:path";
+-import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
++import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isTriageReceiptAppend, SECURITY_TRIAGE_RECEIPTS_PATH } from "./critic-evidence-carry.mjs";
+ import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
+ 
+ export const STAGE0_MAX_FILES = 3;
+@@ -130,6 +130,21 @@ function gitBytes(projectDir, args) {
+   return result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) ? null : result.stdout;
+ }
+ 
++function stagedFileAppendAdmitted(projectDir, filePath, validateFn, { requireNonEmptyBeforeOnModify = false } = {}) {
++  try {
++    if (typeof projectDir !== "string" || projectDir === "") return false;
++    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", filePath]);
++    if (raw === null) return false;
++    const fields = raw.toString("utf8").split("\0").filter(Boolean);
++    const meta = fields.length === 2 && fields[1] === filePath ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
++    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
++    const after = gitBytes(projectDir, ["cat-file", "blob", `:${filePath}`]);
++    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${filePath}`]);
++    if (requireNonEmptyBeforeOnModify && meta[3] === "M" && (before === null || before.length === 0)) return false;
++    return before !== null && after !== null && validateFn(before, after);
++  } catch { return false; }
++}
++
+ /**
+  * C70-D (AC-264; PRD and Spec unchanged). The close commit stages `.gitleaksignore` when its postimage stop wrote an ignore line
+  * (scripts/finish-feature.mjs), and after a close no feature is active. The file suppresses secret-scanner findings, so it is NOT exempt as a
+@@ -139,17 +154,16 @@ function gitBytes(projectDir, args) {
+  * file stays a product path. The staged bytes come from the index Git hands the hook, the earlier bytes from HEAD.
+  */
+ export function stagedGitleaksIgnoreAppendAdmitted(projectDir) {
+-  try {
+-    if (typeof projectDir !== "string" || projectDir === "") return false;
+-    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", GITLEAKS_IGNORE_PATH]);
+-    if (raw === null) return false;
+-    const fields = raw.toString("utf8").split("\0").filter(Boolean);
+-    const meta = fields.length === 2 && fields[1] === GITLEAKS_IGNORE_PATH ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
+-    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
+-    const after = gitBytes(projectDir, ["cat-file", "blob", `:${GITLEAKS_IGNORE_PATH}`]);
+-    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${GITLEAKS_IGNORE_PATH}`]);
+-    return before !== null && after !== null && isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path));
+-  } catch { return false; }
++  return stagedFileAppendAdmitted(projectDir, GITLEAKS_IGNORE_PATH, (before, after) => isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path)));
++}
++
++/**
++ * AGY17-7 (AC-264): valid `project/security-triage-receipts.json` commits (13+ Semgrep findings exceed the 60-line stage-0 bound)
++ * are admitted at commit time ONLY when the staged change is a regular non-executable file (`100644`, `A` or `M`) validated by
++ * `isTriageReceiptAppend`. Malformed/tampered writes, rewrites, or deletions remain refused; `isStage0ExemptPath` is untouched.
++ */
++export function stagedSecurityTriageReceiptsAdmitted(projectDir) {
++  return stagedFileAppendAdmitted(projectDir, SECURITY_TRIAGE_RECEIPTS_PATH, isTriageReceiptAppend, { requireNonEmptyBeforeOnModify: true });
+ }
+ 
+ /**
+@@ -161,9 +175,12 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
+   if (listed === null) {
+     return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
+   }
+-  // The exact root `.gitleaksignore` only, and only as the evidence-only append above; the Edit-time rule (isStage0ExemptPath) never sees this.
+-  const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
++  // Exact root `.gitleaksignore` and `project/security-triage-receipts.json` only, and only as validated appends above; `isStage0ExemptPath` never sees these.
++  let entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
+     ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
++  if (entries.some((entry) => entry.path === SECURITY_TRIAGE_RECEIPTS_PATH) && stagedSecurityTriageReceiptsAdmitted(projectDir)) {
++    entries = entries.filter((entry) => entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH);
++  }
+   const findings = [];
+   // C72 W2-S1 (B4, ADR-0101 addendum): a commit made ONLY of declared Pipeline writer output (and already-exempt paths) is outside the bound. All or nothing: one
+   // product path keeps the whole commit bounded, the writer file counted with it. The list is closed code, never a message, an environment variable or a file.
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index e47e20ba89f404dc6d174cc9a99e8b98862ce6d7..47b102de7d9a8261c4ea5f3acaf4098cd1d9cf13 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -72,6 +72,7 @@ const REQUIRED = ["repo", "feature", "report", "prd", "spec", "out"];
+ const DERIVED_VALUE_FLAG = /(?:time|date|stamp|reviewed|clock|now|sha|hash|digest|model|runner|reviewer)/iu;
+ 
+ const MAX_PATH_LENGTH = 240;
++const MAX_COMPANIONS = 64;
+ const DRIVE_PREFIX = /^[A-Za-z]:/u;
+ 
+ const refuse = (code, message) => ({ ok: false, code, message });
+@@ -100,6 +101,49 @@ export function detectRunner(env) {
+   return null;
+ }
+ 
++function isRepoEntry(repoReal, path, kind) {
++  if (!isSafePath(path)) return false;
++  const absolute = join(repoReal, ...path.split("/"));
++  try {
++    const stat = lstatSync(absolute);
++    if (stat.isSymbolicLink() || !(kind === "dir" ? stat.isDirectory() : stat.isFile())) return false;
++    return isInside(repoReal, realpathSync(absolute));
++  } catch {
++    return false;
++  }
++}
++
++/**
++ * AGY17-2: when --companion is omitted on the working tree for a spec under `specs/<feature>/...`,
++ * auto-attach canonical design companions ONLY when `specs/<feature>/design/prospective-architecture.json` exists:
++ * that manifest, `specs/<feature>/design/design.md` (if present), and regular `.md` files under
++ * `specs/<feature>/design/architecture-drafts/`. Sorted unique repo-relative paths, capped at MAX_COMPANIONS.
++ */
++function discoverDesignCompanions(repoReal, request) {
++  const match = /^specs\/([^/]+)\//u.exec(request.specPath ?? "");
++  if (!match) return [];
++  const designDir = `specs/${match[1]}/design`;
++  const manifest = `${designDir}/prospective-architecture.json`;
++  if (!isRepoEntry(repoReal, manifest, "file")) return [];
++  const found = [manifest];
++  const designDoc = `${designDir}/design.md`;
++  if (isRepoEntry(repoReal, designDoc, "file")) found.push(designDoc);
++  const draftsDir = `${designDir}/architecture-drafts`;
++  if (isRepoEntry(repoReal, draftsDir, "dir")) {
++    let entries = [];
++    try { entries = readdirSync(join(repoReal, ...draftsDir.split("/"))); } catch { entries = []; }
++    for (const name of entries) {
++      if (!name.endsWith(".md")) continue;
++      const rel = `${draftsDir}/${name}`;
++      if (isRepoEntry(repoReal, rel, "file")) found.push(rel);
++    }
++  }
++  const excluded = new Set([request.prdPath, request.specPath, request.reportPath, request.previousPath].filter(Boolean));
++  return [...new Set(found.filter((path) => !excluded.has(path)))]
++    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
++    .slice(0, MAX_COMPANIONS);
++}
++
+ /** A regular, non-symlink file whose real path stays inside the repository; its bytes, or a refusal. */
+ function readBound(repoReal, path, role) {
+   const absolute = join(repoReal, ...path.split("/"));
+@@ -310,6 +354,11 @@ export function createReceiptFromDisk(input, deps = {}) {
+     readSource = (path, role) => readBoundAt(repoReal, resolved.commit, path, role);
+   }
+ 
++  const autoAttachedCompanions = companionPaths.length === 0 && sourcesAtRef === null
++    ? discoverDesignCompanions(repoReal, request)
++    : [];
++  const effectiveCompanions = companionPaths.length > 0 ? companionPaths : autoAttachedCompanions;
++
+   const sources = {};
+   let specBytes = null;
+   for (const [key, role, path] of [["prd", "PRD", request.prdPath], ["spec", "Spec", request.specPath]]) {
+@@ -319,7 +368,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+     if (key === "spec") specBytes = read.bytes;
+   }
+   sources.companions = [];
+-  for (const path of companionPaths) {
++  for (const path of effectiveCompanions) {
+     const read = readSource(path, "companion");
+     if (!read.ok) return read;
+     sources.companions.push({ path, sha256: sha256Of(read.bytes) });
+@@ -435,12 +484,12 @@ export function createReceiptFromDisk(input, deps = {}) {
+       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-FINDING-IDS: ${why}`);
+     }
+     if (created.code === "DRR-SOURCES") {
+-      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
++      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths: effectiveCompanions });
+       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
+       // C72 C48: no rule of the list named the fault, so name every source and the ones that are not files in the repository.
+-      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...companionPaths.map((path) => ["companion", path])];
++      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...effectiveCompanions.map((path) => ["companion", path])];
+       const absent = sourcesNamed.filter(([, path]) => { try { return !statSync(join(repoReal, path)).isFile(); } catch { return true; } }).map(([role, path]) => `${role} ${path}`);
+-      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${companionPaths.length} companion(s)${companionPaths.length ? `: ${companionPaths.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
++      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${effectiveCompanions.length} companion(s)${effectiveCompanions.length ? `: ${effectiveCompanions.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
+     }
+     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
+     if (created.code === "DRR-ROUND-CAP") {
+@@ -479,6 +528,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+   return {
+     ok: true, path: request.outPath, sha256: created.sha256, receipt: created.receipt,
+     reviewerRole: REVIEWER_ROLE, requestedRoute, observedIdentity: model,
++    ...(autoAttachedCompanions.length === 0 ? {} : { autoAttachedCompanions }),
+     ...(created.receipt.fallback === undefined ? {} : { fallback: created.receipt.fallback }),
+     ...(reviewerObservation === undefined ? {} : { reviewerObservation: { assurance: reviewerObservation.assurance, model } }),
+     ...(reviewerObservation?.assurance === DESIGN_REVIEW_UNOBSERVED_ASSURANCE && runner === "claude"
+@@ -688,6 +738,7 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
+       reviewerRole: result.reviewerRole,
+       requestedRoute: result.requestedRoute,
+       observedIdentity: result.observedIdentity,
++      ...(result.autoAttachedCompanions === undefined ? {} : { autoAttachedCompanions: result.autoAttachedCompanions }),
+       ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
+       ...(result.reviewerObservation === undefined ? {} : { reviewerObservation: result.reviewerObservation }),
+       ...(result.notice === undefined ? {} : { notice: result.notice }),
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index c1705d7af253389ecf87c1f51a589bd791019409..b68069967ab211a02d2100d479fc18ecc8c4ba18 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -996,3 +996,50 @@ test("GF16-34: DRC-FINDINGS-SPLIT names the exact sections, line numbers, and an
+   assert.match(wrong.message, /"Blocking findings:"/u);
+   assert.match(wrong.message, /Example fix:.*--open-finding DESIGN-REVIEW-1 --open-finding DESIGN-REVIEW-2/u);
+ }));
++
++test("AGY17-2: auto-attaches prospective-architecture.json, design/design.md, and design/architecture-drafts/*.md when --companion is omitted on working tree", withRepo((repo) => {
++  const draftsDir = join(repo, "specs/feat-x/design/architecture-drafts");
++  mkdirSync(join(draftsDir, "nested-dir"), { recursive: true });
++  const manifest = "specs/feat-x/design/prospective-architecture.json";
++  const designDoc = "specs/feat-x/design/design.md";
++  const adrA = "specs/feat-x/design/architecture-drafts/0001-choice.md";
++  const adrB = "specs/feat-x/design/architecture-drafts/0002-storage.md";
++  writeFileSync(join(repo, manifest), "{\"schema\":\"pipeline.architecture-prospective-materialization.v1\",\"decisions\":[]}\n");
++  writeFileSync(join(repo, designDoc), "# Design carrier\n");
++  writeFileSync(join(repo, adrB), "# ADR 2\n");
++  writeFileSync(join(repo, adrA), "# ADR 1\n");
++  writeFileSync(join(repo, "specs/feat-x/design/architecture-drafts/ignore.txt"), "not markdown\n");
++  const run = runMain(baseArgv(repo));
++  assert.equal(run.code, 0, run.stderr);
++  const expected = [adrA, adrB, designDoc, manifest];
++  assert.deepEqual(run.json.autoAttachedCompanions, expected);
++  const parsed = parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1)));
++  assert.equal(parsed.ok, true);
++  assert.deepEqual(parsed.receipt.sources.companions, expected.map((path) => ({ path, sha256: sha(readFileSync(join(repo, path))) })));
++}));
++
++test("AGY17-2: does not auto-attach when prospective-architecture.json is absent, when --companion is explicit, or when --sources-at is used", withRepo((repo) => {
++  mkdirSync(join(repo, "specs/feat-x/design/architecture-drafts"), { recursive: true });
++  writeFileSync(join(repo, "specs/feat-x/design/design.md"), "# Design without manifest\n");
++  writeFileSync(join(repo, "specs/feat-x/design/architecture-drafts/0001-draft.md"), "# Draft\n");
++  const noManifest = runMain(baseArgv(repo));
++  assert.equal(noManifest.code, 0, noManifest.stderr);
++  assert.equal(Object.hasOwn(noManifest.json, "autoAttachedCompanions"), false);
++  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1))).receipt.sources.companions, []);
++
++  // With prospective-architecture.json present: explicit --companion skips auto-attach, and --sources-at skips working-tree auto-attach.
++  gitIn(repo, "init", "-q");
++  gitIn(repo, "add", "--", PRD, SPEC, REPORT1, REPORT2);
++  gitIn(repo, "commit", "-q", "-m", "base without manifest");
++  const baseCommit = gitIn(repo, "rev-parse", "HEAD");
++  writeFileSync(join(repo, "specs/feat-x/design/prospective-architecture.json"), "{\"schema\":\"pipeline.architecture-prospective-materialization.v1\",\"decisions\":[]}\n");
++  const explicit = runMain([...baseArgv(repo, { out: RECEIPT2 }), "--companion", DESIGN]);
++  assert.equal(explicit.code, 0, explicit.stderr);
++  assert.equal(Object.hasOwn(explicit.json, "autoAttachedCompanions"), false);
++  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT2))).receipt.sources.companions.map((c) => c.path), [DESIGN]);
++
++  const atRef = runMain(baseArgv(repo, { report: REPORT2, out: "specs/feat-x/review/at-ref.receipt.json", "sources-at": baseCommit }));
++  assert.equal(atRef.code, 0, atRef.stderr);
++  assert.equal(Object.hasOwn(atRef.json, "autoAttachedCompanions"), false);
++  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, "specs/feat-x/review/at-ref.receipt.json"))).receipt.sources.companions, []);
++}));
