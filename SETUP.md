@@ -912,6 +912,69 @@ What it keeps: `AGENTS.md`, `CLAUDE.md`, `architecture/`, `docs/`, `specs/`,
 Ordinary `git commit` and `git push` keep working throughout.
 
 Re-onboarding later is an ordinary enrollment of the same repository; the
-retained records stay intact. Removing the plugin from a runner globally
-(Claude Code, Codex or Antigravity) is a separate step in that runner's own
-plugin manager. This controller releases one repository only.
+retained records stay intact. Removing the plugin globally from a runner
+(Claude Code, Codex or Antigravity) is a separate step — see
+[Uninstalling the plugin from a runner (Claude Code, Codex, Antigravity)](#uninstalling-the-plugin-from-a-runner-claude-code-codex-antigravity).
+This controller releases one repository only.
+
+### Uninstalling the plugin from a runner (Claude Code, Codex, Antigravity)
+
+The plugin ships a unified, plan-then-apply runner uninstaller
+(`runner-uninstall.mjs`) covering `antigravity`, `claude`, `codex`, or `all`.
+**PO-terminal-only boundary:** `apply` must be run by the PO in their own
+interactive terminal (TTY) and requires typing `uninstall`. Agents are blocked
+by guards and fail closed with `RU-TTY-REQUIRED` if `apply` is invoked
+non-interactively.
+
+1. **Plan** (read-only; prints `planSha256` and exact actions/commands) or read `--help`:
+
+   ```sh
+   node "<plugin-root>/scripts/runner-uninstall.mjs" --help
+   node "<plugin-root>/scripts/runner-uninstall.mjs" plan --runner all
+   ```
+
+   PowerShell:
+
+   ```powershell
+   node "<plugin-root>\scripts\runner-uninstall.mjs" plan --runner all
+   ```
+
+2. **Apply** in your own terminal using the printed `planSha256` (add `--include-marketplace` to also remove the marketplace registration):
+
+   ```sh
+   node "<plugin-root>/scripts/runner-uninstall.mjs" apply --runner all --plan-sha256 "<planSha256>" --activate
+   ```
+
+   PowerShell:
+
+   ```powershell
+   node "<plugin-root>\scripts\runner-uninstall.mjs" apply --runner all --plan-sha256 "<planSha256>" --activate
+   ```
+
+Native per-runner commands (never hand-edit Claude or Codex cache/config files):
+
+- **Claude Code:**
+  ```sh
+  claude plugin uninstall pipeline-core@agent-pipeline --scope user   # or --scope project
+  claude plugin marketplace remove agent-pipeline                    # optional
+  claude plugin list --json                                          # readback
+  ```
+- **Codex:**
+  ```sh
+  codex plugin remove pipeline-core@agent-pipeline
+  codex plugin marketplace remove agent-pipeline                     # optional
+  codex plugin list --json                                           # readback
+  ```
+- **Antigravity:** `runner-uninstall.mjs --runner antigravity` removes only
+  Pipeline-owned entries in `~/.gemini/config/plugins.json`, `hooks.json`, and
+  `external-hooks.json`, plus `~/.agent-pipeline/agy-runner-view/view-*` and
+  stale managed copies under `~/.gemini/config/plugins/` (`pipeline-core` /
+  `agent-pipeline-core`); foreign entries stay intact, and malformed or symlinked
+  files fail closed with zero writes. When using the `agy` CLI, you can also run
+  `agy plugin uninstall agent-pipeline-core`.
+
+After uninstalling, **fully restart** the runner host (Claude Code, Codex, or
+Antigravity). Preserved across runner uninstall: PO signing keys
+(`~/.agent-pipeline/keys`, `~/.config/agent-pipeline`), Git history, user docs,
+and repository contents (run `project-uninstall.mjs` separately for each opted-in
+repository).
