@@ -744,7 +744,90 @@ check("a rules failure never fails the receipt, and a rejected receipt writes no
   assert.equal(existsSync(join(freshHome, "rules")), false);
 });
 
-assert.equal(cases.length, 17, "the complete installed-plugin-attestation host corpus must be registered before execution begins");
+check("CLD18-6: writeAtomic sets 0600 via fchmod before rename, readAuthorityFile retries transient IPA-HOST-RECEIPT-CHANGED up to 2 times, and readInstalledPluginList uses 15s timeout with 1 retry", async (t) => {
+  const core = await import("../lib/installed-plugin-attestation-host-core.mjs");
+  const { readInstalledPluginList } = await import("../lib/pipeline-start-preflight-plugin-core.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "ipa-cld18-6-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(typeof core.writeAtomic, "function", "writeAtomic is exported");
+  assert.equal(typeof core.readAuthorityFile, "function", "readAuthorityFile is exported");
+
+  const written = core.writeAtomic(dir, "receipt.json", Buffer.from("{\"ok\":true}\n"));
+  if (process.platform !== "win32") {
+    const { statSync } = await import("node:fs");
+    assert.equal(statSync(written).mode & 0o777, 0o600);
+  }
+  const coreSource = readFileSync(new URL("../lib/installed-plugin-attestation-host-core.mjs", import.meta.url), "utf8");
+  assert.match(coreSource, /fchmodSync\(fd,\s*0o600\)/u);
+  assert.doesNotMatch(coreSource, /chmodSync\(target/u);
+
+  // Transient IPA-HOST-RECEIPT-CHANGED succeeds on retry (up to 2 retries / 3 attempts).
+  let attempts = 0;
+  const recovered = core.readAuthorityFile(written, process.platform, {
+    readOnce(path, platform) {
+      attempts += 1;
+      if (attempts < 3) throw new Error("IPA-HOST-RECEIPT-CHANGED");
+      return core.readAuthorityFile(path, platform);
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.equal(Buffer.from(recovered.receiptBytes).toString("utf8"), "{\"ok\":true}\n");
+
+  // 3 consecutive IPA-HOST-RECEIPT-CHANGED errors exhaust retries and throw.
+  let exhaustedAttempts = 0;
+  assert.throws(() => core.readAuthorityFile(written, process.platform, {
+    readOnce() {
+      exhaustedAttempts += 1;
+      throw new Error("IPA-HOST-RECEIPT-CHANGED");
+    },
+  }), /IPA-HOST-RECEIPT-CHANGED/u);
+  assert.equal(exhaustedAttempts, 3);
+
+  // Other errors throw immediately on the 1st attempt without retry.
+  for (const code of ["IPA-HOST-RECEIPT-UNSAFE", "ENOENT"]) {
+    let calls = 0;
+    assert.throws(() => core.readAuthorityFile(written, process.platform, {
+      readOnce() {
+        calls += 1;
+        throw new Error(code);
+      },
+    }), new RegExp(code, "u"));
+    assert.equal(calls, 1, `${code} must not retry`);
+  }
+  if (process.platform !== "win32") {
+    chmodSync(written, 0o666);
+    assert.throws(() => core.readAuthorityFile(written, "linux"), /IPA-HOST-RECEIPT-UNSAFE/u);
+    chmodSync(written, 0o600);
+  }
+
+  // readInstalledPluginList uses 15_000 ms timeout and retries once on failure.
+  const spawnCalls = [];
+  const retried = readInstalledPluginList("claude", {
+    spawnSyncFn(exe, args, opts) {
+      spawnCalls.push({ exe, args, timeout: opts.timeout });
+      return spawnCalls.length === 1
+        ? { status: 1, stdout: null }
+        : { status: 0, stdout: "[]" };
+    },
+  });
+  assert.equal(retried, "[]");
+  assert.equal(spawnCalls.length, 2);
+  assert.equal(spawnCalls[0].exe, "claude");
+  assert.equal(spawnCalls[0].timeout, 15_000);
+  assert.equal(spawnCalls[1].timeout, 15_000);
+
+  let failCalls = 0;
+  const failed = readInstalledPluginList("claude", {
+    spawnSyncFn() {
+      failCalls += 1;
+      return { status: 1, stdout: "err" };
+    },
+  });
+  assert.equal(failed, null);
+  assert.equal(failCalls, 2);
+});
+
+assert.equal(cases.length, 18, "the complete installed-plugin-attestation host corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

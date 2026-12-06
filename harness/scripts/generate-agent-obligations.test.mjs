@@ -469,3 +469,14 @@ test("C73 S6: the Goldfish template points at section 11 and the references stat
   const continuation = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "skills", "pipeline-start", "references", "implementation-continuation.md"), "utf8");
   assert.match(continuation, /critic-round prepare[^\n]*commit-required/u);
 });
+
+test("CLD18-7: section 1 includes a compact admitted rg flag reference after the rg -r note", () => {
+  const doc = renderAgentObligations();
+  const rgNoteAt = doc.indexOf("Use `rg -n`.");
+  const windowsAt = doc.indexOf("On Windows the examples above");
+  assert.ok(rgNoteAt > 0 && windowsAt > rgNoteAt);
+  const block = doc.slice(rgNoteAt, windowsAt);
+  for (const token of ["-n", "-l", "-i", "-c", "-F", "-w", "-A", "-B", "-C", "-g '*.ext'", "-g '!*.patch'", "-P", "--pcre2", "| rg"]) {
+    assert.ok(block.includes(token), `expected ${token} in rg flag reference`);
+  }
+});

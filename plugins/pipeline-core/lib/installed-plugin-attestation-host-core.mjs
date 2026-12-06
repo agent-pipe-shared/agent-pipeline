@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync,
+  closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync,
   readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -136,7 +136,7 @@ function assertExternalDirectory(directory, sourcePluginRoot, installedPluginRoo
   return physicalDirectory(resolved, 0o700, platform);
 }
 
-function readAuthorityFile(path, platform = process.platform) {
+function readAuthorityFileOnce(path, platform = process.platform) {
   const before = lstatSync(path, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || (modeBitsApply(platform) && (before.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-RECEIPT-UNSAFE");
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -153,18 +153,28 @@ function readAuthorityFile(path, platform = process.platform) {
   } finally { closeSync(fd); }
 }
 
-function writeAtomic(directory, name, bytes, platform = process.platform) {
+export function readAuthorityFile(path, platform = process.platform, { readOnce = readAuthorityFileOnce } = {}) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return readOnce(path, platform);
+    } catch (error) {
+      if (error?.message !== "IPA-HOST-RECEIPT-CHANGED" || attempt === 2) throw error;
+    }
+  }
+}
+
+export function writeAtomic(directory, name, bytes, platform = process.platform) {
   const target = join(directory, name);
   const temp = join(directory, `.${name}.${process.pid}.${Date.now()}.tmp`);
   let fd;
   try {
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
     writeFileSync(fd, bytes);
+    if (modeBitsApply(platform)) fchmodSync(fd, 0o600);
     const info = fstatSync(fd, { bigint: true });
     if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(bytes.length) || (modeBitsApply(platform) && (info.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-WRITE");
     closeSync(fd); fd = undefined;
     renameSync(temp, target);
-    chmodSync(target, 0o600);
     return target;
   } catch (error) {
     if (fd !== undefined) closeSync(fd);

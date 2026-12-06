@@ -246,6 +246,9 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("One more, not enforced by a guard and therefore easy to miss: `rg -r` is");
   put("*replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.");
   put("Use `rg -n`.");
+  put("**Admitted `rg` flags:** `-n`, `-l`, `-i`, `-c`, `-F`, `-w`, `-A`/`-B`/`-C` `<N>`, `-g '*.ext'`,");
+  put("`-g '!*.patch'` (no `-P`/`--pcre2`, no unquoted globs). Narrow directory or file listings with");
+  put("`| rg <pattern>` (or `| head -n <N>`).");
   put();
   put("On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and");
   put("`grep` are not on PATH, `ls -1` is a different command, and `& \"node\"` is outside the grammar");

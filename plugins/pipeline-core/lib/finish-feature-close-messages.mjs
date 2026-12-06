@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the dirty-tree route text of the one-shot close, the close commit facts and the evidence follow-up commit,
 // the closed-local status facts (C66 CM) and the stop-free evidence writers (released rounds, dispatch projection, gate changes). Everything the closure of the close used to supply is an explicit parameter.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
@@ -153,12 +153,40 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
   } catch { return null; }
 }
 
+// PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside docs/specs/evidence/scratch/harness/tests and no browser-verifier report exists.
+const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte)$/iu;
+const WEB_UI_EXCLUDED = /^(?:docs|specs|evidence|scratch|harness|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
+const BROWSER_VERIFIER_REPORT = /browser[-_ ]?(?:verif|check|report)/iu;
+function hasBrowserVerifierReport(dir) {
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && hasBrowserVerifierReport(join(dir, entry.name))) return true;
+      if (entry.isFile() && BROWSER_VERIFIER_REPORT.test(entry.name)) return true;
+    }
+  } catch { /* directory missing or unreadable */ }
+  return false;
+}
+export function browserVerifierUnobservedForFeature({ root, featureId, runner }) {
+  try {
+    if (typeof runner !== "function") return false;
+    const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
+    const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
+    if (range.status !== "found") return false;
+    const listing = git(["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
+    if (listing?.status !== 0) return false;
+    const paths = String(listing.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+    const touchesUi = paths.some((path) => WEB_UI_FILE.test(path) && !WEB_UI_EXCLUDED.test(path));
+    if (!touchesUi) return false;
+    return !hasBrowserVerifierReport(resolve(root, "evidence")) && !hasBrowserVerifierReport(resolve(root, `specs/${featureId}/evidence`));
+  } catch { return false; }
+}
+
 // C73 S5a (Claude greenfield 2026-11-30): the three report-only gaps above and the README skeleton as ONE value for the acceptance stop and the closed-local summary (`acceptanceQualityGaps`: items and the `signing accepts:` line, or
 // null). Report-only by decision (C32, C67-TD T11, C68 D13: a hint, never a gate): this only makes them visible where the human decides; nothing here refuses, and an unreadable source is no gap.
-export function qualityGapsOf({ root, stageZero, testFirst }) {
+export function qualityGapsOf({ root, stageZero, testFirst, browserVerifierUnobserved = false }) {
   let readmeSkeleton = false;
   try { readmeSkeleton = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) }); } catch { readmeSkeleton = false; }
-  return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton });
+  return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton, browserVerifierUnobserved });
 }
 // C73 S5c (AGY greenfield 2026-11-30, 070_15): a stop BEFORE the acceptance (triage receipts pending or overflowing) named no way back to `implementing` for an agent that decides to fix code; the PO had to sign an override for the Pipeline's own
 // uncommitted close write. The decline is no route (it records the HUMAN's literal answer, and nobody was asked). The route is the package transition the planner admits while no acceptance is recorded or signed (lib/feature-package-topology.mjs).
@@ -166,7 +194,7 @@ export function fixCodeInsteadLine({ stateWriter, root, manifest }) {
   const flags = `--root ${root} --manifest ${manifest} --next-state implementing`;
   return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the stop itself restored the tracked package record, and the untracked Verify and scan evidence stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
 }
-export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
+export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }), browserVerifierUnobserved: browserVerifierUnobservedForFeature({ root, featureId, runner }) });
 
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
 // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.

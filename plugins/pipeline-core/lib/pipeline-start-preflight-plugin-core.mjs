@@ -86,19 +86,21 @@ export const PLUGIN_ID = "pipeline-core@agent-pipeline";
 
 export const LOCAL_PLUGIN_ID = "pipeline-core@agent-pipeline-local";
 
-export function readInstalledPluginList(runner) {
+export function readInstalledPluginList(runner, { spawnSyncFn = spawnSync } = {}) {
   const executable = runner === "claude" ? "claude" : runner === "antigravity" ? "agy" : "codex";
-  const result = spawnSync(executable, ["plugin", "list", "--json"], {
-    encoding: "utf8",
-    shell: false,
-    timeout: 5_000,
-    maxBuffer: 1024 * 1024,
-    windowsHide: true,
-    // The host CLI is a Node program: under the Codex `:workspace` sandbox it delivers nothing on a stdout pipe (sync-process.mjs).
-    outputThroughFiles: true,
-  });
-  if (result.status !== 0 || typeof result.stdout !== "string") return null;
-  return result.stdout;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = spawnSyncFn(executable, ["plugin", "list", "--json"], {
+      encoding: "utf8",
+      shell: false,
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+      // The host CLI is a Node program: under the Codex `:workspace` sandbox it delivers nothing on a stdout pipe (sync-process.mjs).
+      outputThroughFiles: true,
+    });
+    if (result.status === 0 && typeof result.stdout === "string") return result.stdout;
+  }
+  return null;
 }
 
 /** Reads the host's own `~/.claude/plugins/known_marketplaces.json` (Claude-only registry). */

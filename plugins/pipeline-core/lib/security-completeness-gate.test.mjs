@@ -493,6 +493,19 @@ test("C71 H TH-11 the push reader accepts the accepted candidate itself when the
   assert.equal(decision.ok, true, JSON.stringify(decision));
 });
 
+test("CLD18-8 securityTriageOpenItems includes the guard-admitted --record-triage-file batch hint while preserving length and existing tokens", async () => {
+  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
+  const dir = triageProject([domFinding(), domFinding({ line: 40 })]);
+  const open = securityTriageOpenItems({ projectDir: dir });
+  assert.equal(open.length, 2);
+  for (const item of open) {
+    assert.ok(item.includes('or batch via --record-triage-file scratch/triage.json (JSON array of {"id","decision","reason"})'), item);
+    assert.match(item, /--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason/u);
+    assert.match(item, /commit project\/security-triage-receipts\.json/u);
+    assert.equal(item.includes("|"), false);
+  }
+});
+
 after(() => {
   for (const dir of dirsToClean) {
     try {

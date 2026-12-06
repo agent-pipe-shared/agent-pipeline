@@ -536,7 +536,7 @@ function verbWave({ flags }) {
     reason: empty ? emptyAnswer.reason : null,
     instruction: empty
       ? emptyAnswer.instruction
-      :"Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
+      :"Dispatch every slice of `wave` now, one Agent call each (parallel write dispatches with disjoint write scopes in the same turn; serialize overlapping scopes), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
     counts: status.counts,
     warnings: status.warnings,
   };

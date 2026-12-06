@@ -243,12 +243,13 @@ export const readmeSkeletonOpen = (readers = {}) => readmeRow(readers).status ==
  * C73 S5a (Claude greenfield 2026-11-30, 070_15): the report-only gaps (a dispatch briefed test-first without attested RED evidence, a stage-0 commit without a test, the README skeleton) stay a hint, never a gate,
  * but the human who signs the acceptance must see them where they decide. ONE line, each open gap once: `signing accepts: 2 slices without RED (a, b); README skeleton`. Null when no gap is open.
  */
-export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false } = {}) {
+export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false, browserVerifierUnobserved = false } = {}) {
   const named = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
   const items = [];
   if (missingRed.length > 0) items.push(`${missingRed.length} ${missingRed.length === 1 ? "slice" : "slices"} without RED (${named(missingRed)})`);
   if (stageZeroWithoutTest.length > 0) items.push(`${stageZeroWithoutTest.length} stage-0 ${stageZeroWithoutTest.length === 1 ? "commit" : "commits"} without a test (${named(stageZeroWithoutTest)})`);
   if (readmeSkeleton === true) items.push("README skeleton");
+  if (browserVerifierUnobserved === true) items.push("browser-verifier not run for web/UI files (BROWSER-VERIFIER-UNOBSERVED; dispatch pipeline-core:browser-verifier from templates/prompts/browser-verifier.md)");
   return items.length === 0 ? null : { items, line: `signing accepts: ${items.join("; ")}` };
 }
 

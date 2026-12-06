@@ -54,6 +54,13 @@ test("C33-FAN: the reminder keeps the stated-reason rule and names the command t
   assert.ok(PARALLEL_REMINDER.length < 700, `the reminder stays short (${PARALLEL_REMINDER.length} characters)`);
 });
 
+test("PO E1-A: PARALLEL_REMINDER encourages parallel write dispatches with disjoint write scopes in the same turn", () => {
+  assert.match(PARALLEL_REMINDER, /parallel write dispatches with disjoint write scopes in the same turn are allowed and encouraged/u);
+  assert.match(PARALLEL_REMINDER, /serialize overlapping scopes/u);
+  assert.equal(PARALLEL_REMINDER.includes("one write dispatch per message"), false);
+  assert.ok(PARALLEL_REMINDER.length < 700, `stays short (${PARALLEL_REMINDER.length} chars)`);
+});
+
 test("the counter fires on the N-th, 2N-th call only, per session, under the once-per-session marker directory", () => {
   const commonDir = mkdtempSync(join(tmpdir(), "parallel-reminder-common-"));
   try {

@@ -34,18 +34,15 @@ slice of `wave` now, one Agent call per message. There is no wave barrier: each 
 soon as its own dependencies landed. After each `slice-queue.mjs finish`, dispatch the slices in that
 result's `nowReady` (those whose last unmet dependency was the finished slice, each with the same
 dispatch hint as a `wave` member) at once, without waiting for the rest of the wave. Call `wave` again
-only to recover the full picture. The limits below stay: one write dispatch per message, and never two
-heavy suites at once.
+only to recover the full picture. The limits below stay: serialize overlapping write scopes, and never
+two heavy test suites at once.
 
-**One writer per message.** A write dispatch is one Agent call per message. Fan-out means several
-messages in the same turn, each carrying one Agent call, never several Agent calls in one message.
-What the code does: each dispatch start takes the session registry lock and retries while a sibling
-start holds it, within the admission deadline. A start still refused after that consumes nothing
-and is sent again after the running start has settled, alone with one Agent call per message
-(`native-goldfish-host-state.mjs`). The parallel reminder (`parallel-reminder.mjs`) and the `wave`
-instruction (`slice-queue.mjs`) state the one-write-dispatch-per-message limit as text. No refusal
-keyed on the number of Agent calls in one message was found in these files or the hooks; the
-lock refusal is the observable cost. Read-only
+**Parallel disjoint write dispatches (PO decision E1-A).** Parallel write dispatches with disjoint write
+scopes in the same turn are allowed and encouraged — whether sent in separate messages or together in
+one turn. What the code does: each dispatch start takes the session registry lock and retries
+automatically while a sibling start holds it, within the admission deadline (`native-goldfish-host-state.mjs`).
+A start still refused after that consumes nothing and is sent again after the running start has settled.
+Overlapping write scopes stay serialized (`slice-queue.mjs wave` enforces disjoint scopes). Read-only
 scouts are not write dispatches and may share a message, and independent read-only tool calls are
 sent together.
 

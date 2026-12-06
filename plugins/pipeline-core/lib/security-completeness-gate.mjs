@@ -344,7 +344,7 @@ export function checkSecurityCompleteness({
 export function securityTriageOpenItems({ projectDir }) {
   const script = fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url));
   return untriagedFindings(projectDir).map((entry) =>
-    `Untriaged ${entry.severity} security finding ${entry.id} (${entry.tool} ${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) needs a triage receipt before the acceptance (a receipt never unblocks a blocking finding): node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
+    `Untriaged ${entry.severity} security finding ${entry.id} (${entry.tool} ${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) needs a triage receipt before the acceptance (a receipt never unblocks a blocking finding): node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), or batch via --record-triage-file scratch/triage.json (JSON array of {"id","decision","reason"}), then commit project/security-triage-receipts.json`);
 }
 
 /**

@@ -373,3 +373,72 @@ test("AC-239 audit index: paths with sha256 only where the file exists", () => {
   for (const id of ["prd", "spec", "plan", "verify-evidence", "critic-reports", "security-scan-evidence", "fitness-evidence", "push-threat-model"]) assert.ok(by[id], id);
   assert.deepEqual(index.qualityRows, []);
 });
+
+test("PO E2-A: acceptanceQualityGaps and browserVerifierUnobservedForFeature surface BROWSER-VERIFIER-UNOBSERVED only for web/UI features without a report", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const mod = await import("./close-quality-readback.mjs");
+  const closeMsgs = await import("./finish-feature-close-messages.mjs");
+
+  assert.equal(mod.acceptanceQualityGaps({ browserVerifierUnobserved: false }), null);
+  const gapOnly = mod.acceptanceQualityGaps({ browserVerifierUnobserved: true });
+  assert.deepEqual(gapOnly.items, [
+    "browser-verifier not run for web/UI files (BROWSER-VERIFIER-UNOBSERVED; dispatch pipeline-core:browser-verifier from templates/prompts/browser-verifier.md)",
+  ]);
+  assert.match(gapOnly.line, /^signing accepts: browser-verifier not run for web\/UI files \(BROWSER-VERIFIER-UNOBSERVED/u);
+
+  assert.equal(typeof closeMsgs.browserVerifierUnobservedForFeature, "function");
+
+  const makeRepo = (filesByCommit) => {
+    const root = mkdtempSync(join(tmpdir(), "e2a-ui-"));
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git(["init", "-q"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.invalid"]);
+    for (const [msg, files] of filesByCommit) {
+      for (const [rel, content] of Object.entries(files)) {
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), content);
+      }
+      git(["add", "."]);
+      git(["commit", "-q", "-m", msg]);
+    }
+    const runner = (cmd, args) => spawnSync(cmd, args, { cwd: root, encoding: "utf8" });
+    return { root, runner, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  };
+
+  // (a) UI feature without browser-verifier report -> unobserved = true
+  const uiMissing = makeRepo([
+    ["init", { "README.md": "ok\n" }],
+    ["feat: start ui-feat", { "specs/ui-feat/spec.md": "# Spec\n", "src/App.tsx": "export const App = () => null;\n" }],
+  ]);
+  try {
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: uiMissing.root, featureId: "ui-feat", runner: uiMissing.runner }), true);
+    const closedGaps = closeMsgs.closeQualityGaps({ root: uiMissing.root, featureId: "ui-feat", runner: uiMissing.runner });
+    assert.ok(closedGaps.items.some((item) => item.includes("BROWSER-VERIFIER-UNOBSERVED")));
+    assert.equal(closeMsgs.qualityGapsOf({ root: uiMissing.root, stageZero: null, testFirst: null }), null, "qualityGapsOf defaults browserVerifierUnobserved to false");
+  } finally { uiMissing.cleanup(); }
+
+  // (b) UI feature with specs/<feature>/evidence/browser-verifier-report.md or evidence/browser-verifier.md -> false
+  for (const reportPath of ["specs/ui-feat/evidence/browser-verifier-report.md", "evidence/browser-verifier.md"]) {
+    const uiWithReport = makeRepo([
+      ["init", { "README.md": "ok\n" }],
+      ["feat: ui with report", { "specs/ui-feat/spec.md": "# Spec\n", "public/index.html": "<html/>", [reportPath]: "# Report\n" }],
+    ]);
+    try {
+      assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: uiWithReport.root, featureId: "ui-feat", runner: uiWithReport.runner }), false, reportPath);
+    } finally { uiWithReport.cleanup(); }
+  }
+
+  // (c) Non-UI feature (and UI files under excluded dirs only) -> false
+  const nonUi = makeRepo([
+    ["init", { "README.md": "ok\n" }],
+    ["feat: non-ui", { "specs/api-feat/spec.md": "# Spec\n", "src/index.mjs": "export {};\n", "docs/demo.html": "<html/>", "tests/App.tsx": "export {};\n", "src/__tests__/Btn.jsx": "export {};\n" }],
+  ]);
+  try {
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: nonUi.root, featureId: "api-feat", runner: nonUi.runner }), false);
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: nonUi.root, featureId: "api-feat", runner: () => { throw new Error("boom"); } }), false, "fails open to false");
+  } finally { nonUi.cleanup(); }
+});
