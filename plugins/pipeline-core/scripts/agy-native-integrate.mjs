@@ -353,7 +353,12 @@ export function preserveWorktreeEvidence({ root, branch, dispatchId, briefingPat
     }
   } catch { redEvidencePath = null; }
   try {
-    if (typeof briefingPath === "string" && briefingPath !== "") {
+    let hasEvidenceDir = false;
+    try {
+      const evInfo = lstatSync(join(rootReal, "evidence"));
+      hasEvidenceDir = evInfo.isDirectory() && !evInfo.isSymbolicLink();
+    } catch { /* absent */ }
+    if (hasEvidenceDir && typeof briefingPath === "string" && briefingPath !== "") {
       const srcBrief = resolve(rootReal, briefingPath);
       const relBrief = relative(rootReal, srcBrief);
       if (relBrief !== "" && !relBrief.startsWith("..") && !isAbsolute(relBrief)) {
@@ -367,7 +372,6 @@ export function preserveWorktreeEvidence({ root, branch, dispatchId, briefingPat
             let skip = false;
             try { lstatSync(dstBriefAbs); skip = true; } catch { /* absent */ }
             if (!skip) {
-              mkdirSync(join(rootReal, "evidence"), { recursive: true });
               copyFileSync(srcReal, dstBriefAbs);
               briefingCopyPath = dstBriefRel;
             }
@@ -407,8 +411,8 @@ export function apply(options) {
   const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
   if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, worktreeCleanup, next };
-  const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
   const preservedEvidence = preserveWorktreeEvidence({ root: planned.root, branch: planned.branch, dispatchId: options.commitDispatchId, briefingPath: options.briefing ?? null });
+  const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
   return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, preservedEvidence, worktreeCleanup,
     next: commit.status !== "committed" ? next
       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"

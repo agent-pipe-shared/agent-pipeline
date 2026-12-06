@@ -183,3 +183,84 @@ test("AGY17-3: apply with keepAuthorship preserves child worktree RED log on AGY
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C78 W4b-2: preserveWorktreeEvidence never creates evidence/ without child-worktree RED, copies briefing when evidence/ exists, and apply --commit-dispatch-id preserves RED before commitThroughRecovery", () => {
+  const root = crlfRepository();
+  let wt = null;
+  try {
+    // 1. Non-worktree branch (childWorktree === null) and absent evidence/: must NOT create evidence/ even when briefingPath is passed
+    git(root, "checkout", "-q", "-b", "subagent-no-wt");
+    writeFileSync(join(root, FILE), "one\ntwo no wt\nthree\n");
+    git(root, "add", "--", FILE);
+    git(root, "commit", "-q", "-m", "feat: no wt branch");
+    git(root, "checkout", "-q", "main");
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, "scratch", "briefing-nowt.md"), "# Briefing no wt\n");
+    const noWtRes = agyi.preserveWorktreeEvidence({ root, branch: "subagent-no-wt", dispatchId: "NOWT-1", briefingPath: "scratch/briefing-nowt.md" });
+    assert.deepEqual(noWtRes, { redEvidencePath: null, briefingCopyPath: null });
+    assert.equal(existsSync(join(root, "evidence")), false, "must not create evidence/ when no child worktree RED exists");
+
+    // 2. Child worktree WITHOUT RED file and absent root/evidence/: must STILL not create evidence/
+    const bNoRed = "subagent-wt-nored";
+    const cNoRed = childBranch(root, bNoRed, { trailers: false });
+    wt = cNoRed.worktree;
+    const wtNoRedRes = agyi.preserveWorktreeEvidence({ root, branch: bNoRed, dispatchId: "WT-NORED", briefingPath: "scratch/briefing-nowt.md" });
+    assert.deepEqual(wtNoRedRes, { redEvidencePath: null, briefingCopyPath: null });
+    assert.equal(existsSync(join(root, "evidence")), false, "must not create evidence/ when child worktree has no RED file");
+    rmSync(wt, { recursive: true, force: true });
+    wt = null;
+
+    // 3. Patch route (--commit-dispatch-id) with real child worktree RED + valid v3 briefing + handback, starting with absent root/evidence/:
+    //    preserveWorktreeEvidence must run BEFORE commitThroughRecovery so the RED file is on disk when dispatch-record-write runs!
+    const id = "C78-W4B-PATCH-ATTESTED";
+    const bRed = "subagent-w4b-patch-red";
+    const headBefore = git(root, "rev-parse", "HEAD");
+    wt = join(root, "..", `${bRed}-worktree-${process.pid}`);
+    git(root, "worktree", "add", "-q", "-b", bRed, wt, "HEAD");
+    writeFileSync(join(wt, FILE), "one\ntwo w4b patch attested\nthree\n");
+    git(wt, "add", "--", FILE);
+    git(wt, "commit", "-q", "-m", "feat: w4b patch change");
+    mkdirSync(join(wt, "evidence"), { recursive: true });
+    writeFileSync(
+      join(wt, "evidence", `${id}-red-evidence.txt`),
+      "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n",
+    );
+    const block = {
+      dispatchId: id,
+      runner: "antigravity",
+      agentType: "goldfish-implementor",
+      model: "flash",
+      effort: "medium",
+      rulesetSha: "r".repeat(64),
+      candidateCommit: headBefore,
+      allowedPaths: [FILE],
+      criticDecision: {
+        schema: "pipeline.critic-required-decision.v1",
+        trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
+        appliedRow: "T1",
+      },
+    };
+    writeFileSync(join(root, "scratch", "b-w4b.md"), `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n`);
+    writeFileSync(join(root, "scratch", "h-w4b.txt"), "Delivered cleanly.\n");
+    const planned = plan({ root, branch: bRed, allowed: [FILE], expect: null });
+    assert.equal(planned.status, "ready", JSON.stringify(planned.refusals));
+    const applied = apply({ root, branch: bRed, allowed: [FILE], expect: planned.planSha256, commitDispatchId: id, briefing: "scratch/b-w4b.md", handback: "scratch/h-w4b.txt" });
+    assert.equal(applied.status, "applied", JSON.stringify(applied.refusals));
+    assert.equal(applied.commit?.status, "committed", JSON.stringify(applied.commit));
+    assert.ok(applied.commit?.record, "dispatch record must be written");
+    assert.deepEqual(applied.preservedEvidence, { redEvidencePath: `evidence/${id}-red-evidence.txt`, briefingCopyPath: `evidence/briefing-${id}.md` });
+    const rec = JSON.parse(readFileSync(join(root, "evidence", `dispatch-record-${id}.json`), "utf8"));
+    assert.match(rec.log[0].note, /testFirstEvidence: attested/u, "preserved RED file must be attested by commitThroughRecovery");
+    assert.doesNotMatch(rec.log[0].note, /recovery-landing-red-absent/u);
+    rmSync(wt, { recursive: true, force: true });
+    wt = null;
+
+    // 4. Now root/evidence/ exists: calling preserveWorktreeEvidence with childWorktree === null DOES copy briefingPath without needing RED
+    const withDirRes = agyi.preserveWorktreeEvidence({ root, branch: "subagent-no-wt", dispatchId: "NOWT-2", briefingPath: "scratch/briefing-nowt.md" });
+    assert.deepEqual(withDirRes, { redEvidencePath: null, briefingCopyPath: "evidence/briefing-NOWT-2.md" });
+    assert.equal(readFileSync(join(root, "evidence", "briefing-NOWT-2.md"), "utf8"), "# Briefing no wt\n");
+  } finally {
+    if (wt) rmSync(wt, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
