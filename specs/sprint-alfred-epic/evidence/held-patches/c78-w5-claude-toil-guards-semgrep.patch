@@ -1,0 +1,311 @@
+diff --git a/harness/scripts/generate-agent-obligations.mjs b/harness/scripts/generate-agent-obligations.mjs
+index 7a49d481f..294f41116 100644
+--- a/harness/scripts/generate-agent-obligations.mjs
++++ b/harness/scripts/generate-agent-obligations.mjs
+@@ -217,6 +217,8 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
+   put("read-only diagnostic pipelines (a read command into `head` or `tail`, or `rg`/`grep` into");
+   put("`rg`/`grep`); every grammar refusal prints the complete current list with its");
+   put("bounds, so read that list instead of guessing.");
++  put("For example, bounded read-only `&&` chains (e.g. `git status --short && git log -1`)");
++  put("are admitted, while mixed read+write `&&` chains are refused (run each command separately).");
+   put();
+   put("The two workarounds that cost the most time before they were written down:");
+   put();
+diff --git a/plugins/pipeline-core/config/security/semgrep-default-rules.test.mjs b/plugins/pipeline-core/config/security/semgrep-default-rules.test.mjs
+index 40c58c334..156c4e259 100644
+--- a/plugins/pipeline-core/config/security/semgrep-default-rules.test.mjs
++++ b/plugins/pipeline-core/config/security/semgrep-default-rules.test.mjs
+@@ -64,7 +64,12 @@ const FIXTURES = [
+   { rule: "pipeline-default-unvalidated-redirect", name: "literal targets", fires: false, code: "window.location.href = '/home';\nres.redirect('/login');" },
+   { rule: "pipeline-default-postmessage-no-origin-check", name: "arrow handler without an origin check", fires: true, code: "window.addEventListener('message', (e) => { render(e.data); });" },
+   { rule: "pipeline-default-postmessage-no-origin-check", name: "function handler without an origin check", fires: true, code: "window.addEventListener('message', function (e) { render(e.data); });" },
++  { rule: "pipeline-default-postmessage-no-origin-check", name: "window.onmessage without an origin check", fires: true, code: "window.onmessage = (e) => { render(e.data); };" },
+   { rule: "pipeline-default-postmessage-no-origin-check", name: "handler that checks the origin", fires: false, code: "window.addEventListener('message', (e) => {\n  if (e.origin !== 'https://app.example') return;\n  render(e.data);\n});" },
++  { rule: "pipeline-default-postmessage-no-origin-check", name: "inline BroadcastChannel addEventListener and onmessage", fires: false, code: "new BroadcastChannel('sync').addEventListener('message', (e) => { render(e.data); });\nnew BroadcastChannel('sync').onmessage = function (e) { render(e.data); };" },
++  { rule: "pipeline-default-postmessage-no-origin-check", name: "variable-assigned BroadcastChannel addEventListener and onmessage", fires: false, code: "const ch = new BroadcastChannel('sync');\nch.onmessage = (e) => { render(e.data); };\nch.addEventListener('message', function (e) { render(e.data); });" },
++  { rule: "pipeline-default-postmessage-no-origin-check", name: "this.channel BroadcastChannel in class", fires: false, code: "class Bus {\n  constructor() {\n    this.channel = new BroadcastChannel('sync');\n    this.channel.onmessage = (e) => { render(e.data); };\n  }\n  attach() {\n    this.channel.addEventListener('message', (e) => { render(e.data); });\n  }\n}" },
++  { rule: "pipeline-default-postmessage-no-origin-check", name: "window listener alongside BroadcastChannel still fires", fires: true, code: "const ch = new BroadcastChannel('sync');\nch.onmessage = (e) => { render(e.data); };\nwindow.addEventListener('message', (e) => { render(e.data); });" },
+   { rule: "pipeline-default-prototype-pollution", name: "__proto__ assignment", fires: true, code: "target.__proto__ = payload;" },
+   { rule: "pipeline-default-prototype-pollution", name: "constructor.prototype write", fires: true, code: "target.constructor.prototype.admin = true;" },
+   { rule: "pipeline-default-prototype-pollution", name: "nested dynamic write inside for-in", fires: true, code: "function merge(t, s) { for (const k in s) { t[k][s[k]] = s; } }" },
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 3d2380509..0e8e34117 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -113,6 +113,7 @@ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeR
+ // C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
+ // The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
+ const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
++const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$/u;
+ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+   try {
+     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
+@@ -127,7 +128,7 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+       const shown = git(["show", "--no-renames", "--name-only", "--format=", commit]);
+       if (shown?.status !== 0) continue;
+       const paths = String(shown.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+-      if (paths.every((path) => isEvidencePath(path, featureId)) || paths.some((path) => TEST_PATH.test(path))) continue;
++      if (paths.every((path) => isEvidencePath(path, featureId) || GOVERNANCE_OR_DOC_PATH.test(path)) || paths.some((path) => TEST_PATH.test(path))) continue;
+       commits.push({ commit: commit.slice(0, 12), subject: subject.join("\t").slice(0, 120) });
+     }
+     if (commits.length === 0) return null;
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index ca8d0c7f5..b2ad9873d 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -225,6 +225,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
+         const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
+         const opaqueLane = lane === "opaque-script-execution" || lane === "opaque-interpreter-code";
++        const unparsedLane = lane === "unparsed-command" || lane === "unparsed";
+         // C72 W1-G (C38): a composed command (`python3 -c ... | head`) and an option with a value in front of `-c` (`python3 -W ignore -c ...`) are inline programs too, and an option
+         // is never named as the file or as the product path: the refusal names the program the interpreter runs.
+         const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
+@@ -232,12 +233,18 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
+         // C72b G1 (070_15, Codex): a script of the loaded Pipeline plugin was called "an inline script outside the project", which sent the agent hunting for the wrong cause. Name the script instead.
+         const pipelineScript = lane === "opaque-script-execution" && words !== null && words.length >= 2 && isNodeInterpreterWord(words[0]) ? pipelineScriptName(words[1]) : null;
+-        const noFile = pipelineScript === null
+-          ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
+-          : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
++        const noFile = unparsedLane
++          ? `File: none (compound/unparseable shell command; candidate token '${candidate}' could not be parsed safely)`
++          : pipelineScript === null
++            ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
++            : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
++        const fileTarget = unparsedLane || optionAsFile || inlineFlag !== null ? `File: ${candidate}` : "File: .pipeline-opaque-execution";
++        const productSubject = unparsedLane
++          ? "the compound or unparseable shell command (contains an unapproved operator such as &&, ||, or ; with a non-read-only segment) cannot be inspected by this gate (run each command as its own tool call)"
++          : `${programSubject} is treated as a product path (the gate cannot inspect it)`;
+         const named = typeof result.reason === "string"
+-          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, noFile)
+-            .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
++          ? result.reason.replace(fileTarget, () => noFile)
++            .replace(unparsedLane || (flagLikeCandidate && opaqueLane) ? `"${candidate}" is a product path` : "\0", () => productSubject)
+           : result.reason;
+         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
+         const reason = typeof named === "string"
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index ccac48601..fa1d71092 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -11,6 +11,7 @@ import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mj
+ import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
+ import * as denials from "./grammar-denials.mjs";
+ import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
++import { devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
+ import { blocked } from "./denial-route.mjs";
+ 
+ const script = fileURLToPath(new URL("../../scripts/po-human-approval.mjs", import.meta.url));
+@@ -289,6 +290,14 @@ test("C72 W1-G (C38): the refusal of an inline interpreter program names the pro
+       }
+       assert.equal(run("python3 -c 'print(1)' > out.txt").exitCode, 2, "a real redirect target is still the named path");
+       assert.match(run("python3 -c 'print(1)' > out.txt").stderr, /out\.txt/u);
++      // C78 W5-1 (CLD17-5/6): compound read+write command stays refused by devPlanShellRefusalHit, names compound/unparseable command (never '"git" is a product path').
++      assert.equal(devPlanShellRefusalHit("git status --short && git log -1", root, W1G_READY), null, "bounded read-only && chain stays admitted");
++      const compound = devPlanShellRefusalHit("git status --short && rm scratch/probe.txt", root, W1G_READY);
++      assert.equal(compound?.verdict, "block", `${feature ? "active feature" : "no feature"}: compound read+write command is refused`);
++      assert.doesNotMatch(compound.reason, /"git" is a product path/u);
++      assert.doesNotMatch(compound.reason, /File:\s*git\b/u);
++      assert.match(compound.reason, /compound(?: or |\/)unparseable shell command/u);
++      assert.match(compound.reason, feature ? /File: none \(compound\/unparseable shell command; candidate token 'git' could not be parsed safely\)/u : /run each command as its own tool call/u);
+     } finally { rmSync(root, { recursive: true, force: true }); }
+   }
+ });
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-1-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-1-core.mjs
+index e2121f4be..9d95b4113 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-1-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-1-core.mjs
+@@ -51,18 +51,20 @@ export const MAX_REASON_BYTES = 500;
+ 
+ export const LIFECYCLE_NOT_READY_CODE = "GUARD-LIFECYCLE-NOT-READY";
+ 
+-// 30 minutes, not 5 (PO, 2026-08-08). The window is sized for a HUMAN, and the
++// 120 minutes (2 hours), raised from 30 minutes (C78 W5-1 / CLD17-4; originally
++// 30 minutes, not 5, PO 2026-08-08). The window is sized for a HUMAN, and the
+ // human step in the middle of it is: read the plan, recompute or read back the
+ // intent digest, switch to a second terminal, unlock a key, type a passphrase.
+-// At 5 minutes that flow only fits if nobody stops to check anything -- which
++// At 5 or 30 minutes that flow only fits if nobody stops to check anything -- which
+ // defeats the confirmation the ceremony exists to obtain, and was measured twice
+ // on 2026-08-08 (two expired requests, one of them expiring while the PO was
+-// signing it). Lengthening this does not widen WHAT is authorized by one byte:
++// signing it) and again in Claude 070_17 greenfield runs. Lengthening this does
++// not widen WHAT is authorized by one byte:
+ // the request stays bound to `toolInputSha256`, the plugin identity, the policy
+ // preimage and the repository observation -- head, tree AND `statusSha256` -- so
+ // any edit to the working tree, including the agent's own, still invalidates it
+ // immediately. The only thing that grows is how long a human may take to answer.
+-export const DEFAULT_TTL_MS = 30 * 60_000;
++export const DEFAULT_TTL_MS = 120 * 60_000;
+ 
+ // ---------------------------------------------------------------------------------
+ // Signed admission path (ADR-0059). A genuine, verified Ed25519 proof arms the
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index 5b237c75b..4a514e93d 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -1052,8 +1052,8 @@ test("ADR-0059 Decision 1: re-authorizing with an identical proof is an idempote
+ });
+ 
+ // C72 W1-E2 (B8 message part; AC-264 is the closest existing accepted criterion, Spec unchanged): the window is said BEFORE the PO signs, and an
+-// expired request refuses with the exact refreeze command. No TTL change, no signed byte changes.
+-test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end before the signing command, and the signed text is unchanged", () => {
++// expired request refuses with the exact refreeze command. No signed byte changes (window raised to 120m in C78 W5-1).
++test("C72-W1E2 B8: prepare-for-signature says the 120-minute window and its end before the signing command, and the signed text is unchanged", () => {
+   const root = fixtureSignature();
+   try {
+     const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "window.md", content: "window\n" }, denials: denial, nowMs: Date.now() });
+@@ -1062,7 +1062,7 @@ test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end b
+       humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"),
+     });
+     assert.equal(typeof signing.windowNotice, "string", "a plain line about the window is printed");
+-    assert.match(signing.windowNotice, /30 minutes from now/u);
++    assert.match(signing.windowNotice, /120 minutes from now/u);
+     assert.ok(signing.windowNotice.includes(signing.expiresAt), "the line names when the window ends");
+     assert.match(signing.windowNotice, /refreeze-plan --repo \S+ --request-sha256 [a-f0-9]{64}/u, "and the route when it ran out");
+     const keys = Object.keys(signing);
+@@ -6109,7 +6109,7 @@ test("Part A (f): refreeze-plan gives an expired exact request a fresh bounded p
+     assert.equal(refrozen.requestSha256, request.requestSha256, "the exact immutable denial remains bound");
+     assert.equal(refrozen.priorPlanSha256, plan.planSha256);
+     assert.notEqual(refrozen.planSha256, plan.planSha256, "expiry recovery must create a fresh signature subject");
+-    assert.equal(refrozen.expiresAt, new Date(5000 + 30 * 60_000).toISOString());
++    assert.equal(refrozen.expiresAt, new Date(5000 + 120 * 60_000).toISOString());
+ 
+     const refreshed = planHumanGuardOverride({
+       rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: request.requestSha256, nowMs: 5500, scriptPath,
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index e20388cb2..9536f540b 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3322,6 +3322,39 @@ test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test f
+   } finally { rmSync(r.root, { recursive: true, force: true }); }
+ });
+ 
++test("C78 W5-1 (CLD17-8): stage-0 governance/docs-only commits are excluded from stageZeroCommitsWithoutTest, while mixed or product-only stage-0 commits without a test still warn", async () => {
++  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
++  const r = c67Repo();
++  try {
++    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
++    r.commit({
++      "docs/state.md": "# state\n",
++      "specs/shop-demo/notes.md": "# notes\n",
++      "backlog/items/item.md": "# item\n",
++      "architecture/map/index.md": "# map\n",
++      "project/pipeline.json": "{}\n",
++      "audit-bundles/bundle.json": "{}\n",
++      ".claude/settings.json": "{}\n",
++      ".codex/config.toml": "# toml\n",
++      ".agents/readme.md": "# agents\n",
++      "README.md": "# readme\n",
++      "AGENTS.md": "# agents\n",
++      "CLAUDE.md": "# claude\n",
++      "GEMINI.md": "# gemini\n",
++      "SETUP.md": "# setup\n",
++      "CHANGELOG.md": "# changelog\n",
++      "packages/app/README.md": "# pkg\n",
++    }, "docs(governance): stage-0 governance and root docs only", "stage-0 (elephant)");
++    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "governance/docs-only stage-0 commit must not warn");
++
++    r.commit({ "docs/state.md": "# state\n", "src/mixed.mjs": "export const m = 1;\n" }, "fix: mixed doc and product without test", "stage-0 (elephant)");
++    r.commit({ "src/prod.mjs": "export const p = 1;\n" }, "fix: product only without test", "stage-0 (elephant)");
++    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
++    assert.equal(listed?.status, "listed", JSON.stringify(listed));
++    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: product only without test", "fix: mixed doc and product without test"]);
++  } finally { rmSync(r.root, { recursive: true, force: true }); }
++});
++
+ // C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
+ test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
+   const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
+diff --git a/plugins/pipeline-core/scripts/guard-human-override.test.mjs b/plugins/pipeline-core/scripts/guard-human-override.test.mjs
+index 381ad1ee3..569e06ae0 100644
+--- a/plugins/pipeline-core/scripts/guard-human-override.test.mjs
++++ b/plugins/pipeline-core/scripts/guard-human-override.test.mjs
+@@ -834,8 +834,8 @@ test("SIG-A1 prepare-for-signature names the full proof path in the agent channe
+   }
+ });
+ 
+-// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 30 minutes and what happens when it runs out.
+-test("C72 W2-E B8: the operator block says the 30-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
++// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 120 minutes (raised from 30 in C78 W5-1) and what happens when it runs out.
++test("C72 W2-E B8: the operator block says the 120-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
+   const root = fixture();
+   try {
+     const recorded = recordHumanGuardDenial({
+@@ -846,7 +846,7 @@ test("C72 W2-E B8: the operator block says the 30-minute window and its end befo
+     const captured = io();
+     assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], captured, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, captured.stderr);
+     const value = JSON.parse(captured.stdout);
+-    const window = captured.stderr.indexOf("30 minutes");
++    const window = captured.stderr.indexOf("120 minutes");
+     assert.ok(window >= 0, captured.stderr);
+     assert.ok(window < captured.stderr.indexOf("Step: sign-intent"), "the window is said before the signing command");
+     assert.ok(captured.stderr.includes(value.expiresAt), "the end of the window is named");
+diff --git a/plugins/pipeline-core/security/semgrep/pipeline.yml b/plugins/pipeline-core/security/semgrep/pipeline.yml
+index e287ed6c3..f9b2cf82d 100644
+--- a/plugins/pipeline-core/security/semgrep/pipeline.yml
++++ b/plugins/pipeline-core/security/semgrep/pipeline.yml
+@@ -147,6 +147,36 @@ rules:
+       - pattern-either:
+           - pattern: $W.addEventListener("message", $HANDLER, ...)
+           - pattern: $W.onmessage = $HANDLER
++      - pattern-not: new BroadcastChannel(...).addEventListener("message", $HANDLER, ...)
++      - pattern-not: new BroadcastChannel(...).onmessage = $HANDLER
++      - pattern-not-inside: |
++          $W = new BroadcastChannel(...)
++          ...
++      - pattern-not-inside: |
++          const $W = new BroadcastChannel(...)
++          ...
++      - pattern-not-inside: |
++          let $W = new BroadcastChannel(...)
++          ...
++      - pattern-not-inside: |
++          var $W = new BroadcastChannel(...)
++          ...
++      - pattern-not-inside: |
++          class $C {
++            ...
++            $W = new BroadcastChannel(...)
++            ...
++          }
++      - pattern-not-inside: |
++          class $C {
++            ...
++            $M(...) {
++              ...
++              $W = new BroadcastChannel(...)
++              ...
++            }
++            ...
++          }
+       - metavariable-pattern:
+           metavariable: $HANDLER
+           pattern-either:
+diff --git a/plugins/pipeline-core/templates/prompts/agent-obligations.md b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+index 5fce88457..c913ac9dc 100644
+--- a/plugins/pipeline-core/templates/prompts/agent-obligations.md
++++ b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+@@ -34,6 +34,8 @@ itself an admitted read-only shape (or the small always-safe-write allowlist:
+ read-only diagnostic pipelines (a read command into `head` or `tail`, or `rg`/`grep` into
+ `rg`/`grep`); every grammar refusal prints the complete current list with its
+ bounds, so read that list instead of guessing.
++For example, bounded read-only `&&` chains (e.g. `git status --short && git log -1`)
++are admitted, while mixed read+write `&&` chains are refused (run each command separately).
+ 
+ The two workarounds that cost the most time before they were written down:
+ 
+diff --git a/templates/prompts/agent-obligations.md b/templates/prompts/agent-obligations.md
+index 5fce88457..c913ac9dc 100644
+--- a/templates/prompts/agent-obligations.md
++++ b/templates/prompts/agent-obligations.md
+@@ -34,6 +34,8 @@ itself an admitted read-only shape (or the small always-safe-write allowlist:
+ read-only diagnostic pipelines (a read command into `head` or `tail`, or `rg`/`grep` into
+ `rg`/`grep`); every grammar refusal prints the complete current list with its
+ bounds, so read that list instead of guessing.
++For example, bounded read-only `&&` chains (e.g. `git status --short && git log -1`)
++are admitted, while mixed read+write `&&` chains are refused (run each command separately).
+ 
+ The two workarounds that cost the most time before they were written down:
+ 
