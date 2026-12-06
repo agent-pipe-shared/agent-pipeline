@@ -377,7 +377,7 @@
           "kind": "alias",
           "value": "opus"
         },
-        "effort": "max",
+        "effort": "xhigh",
         "unavailable": "defer",
         "evidence": "dispatch-receipt"
       },
@@ -490,7 +490,7 @@
               "kind": "alias",
               "value": "opus"
             },
-            "effort": "max",
+            "effort": "xhigh",
             "isolation": "fresh-read-only",
             "when": "native-opus-repeated-failure"
           }

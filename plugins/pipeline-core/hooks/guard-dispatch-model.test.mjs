@@ -266,7 +266,7 @@ function zoneRepo({ signedText = ZONE_SPEC, approve = true } = {}) {
 }
 const shortId = (id) => id.slice(0, 12);
 const criticPrompt = (range) => `Critic review.\n- Spec (the contract): specs/f/spec.md\n- Batch scope (MP-07): the reviewed range ${range}, one batch.\n`;
-function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "max", prompt }) {
+function zoneDispatch(root, { type = "pipeline-core:critic-high-risk", model = "opus", effort = "xhigh", prompt }) {
   const res = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Agent", cwd: root, tool_input: { subagent_type: type, model, effort, prompt } }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
   return { code: res.status, stderr: res.stderr ?? "" };
 }

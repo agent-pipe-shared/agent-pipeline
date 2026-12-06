@@ -100,8 +100,8 @@ const cases = [
       "mini.execution.antigravity": "gemini-4-neon-high / high",
       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
       "advisory.antigravity": "gemini-4-carbon-high / high",
-      "advisory.claude.consult": "opus / max",
-      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
+      "advisory.claude.consult": "opus / xhigh",
+      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / xhigh",
       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
       "critic-high-risk.antigravity": "inherit / high",
       "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",

@@ -362,7 +362,7 @@ function deltaSplitPreflight() {
     dispatch: { reviewerInput: reviewerInput() },
     admitRequest: { packetId: PACKET, trigger: "T1", review: { priorCriticEvidencePath: PRIOR, deltaRequest: DELTA_REQUEST } },
     criticDispatchPromptLines: [`Batch scope (MP-07): the reviewed range ${PREV.slice(0, 12)}..${HEAD.slice(0, 12)} (2 changed files in 2 top-level paths), one batch.`,
-      "Rationale (MP-07): the registered Critic route duty.critic_high_risk requests opus at effort max; it is used for critical architecture or security checks of this one batch only."],
+      "Rationale (MP-07): the registered Critic route duty.critic_high_risk requests opus at effort xhigh; it is used for critical architecture or security checks of this one batch only."],
     split: { entries: [entry("group-1", ["a.mjs"]), entry("group-2", ["b.mjs"])] } };
 }
 const BINDINGS_FILE = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}/correction-input-bindings.json`;
@@ -387,8 +387,8 @@ test("a split correction round gets one filled briefing per entry with its scope
     for (const value of FORBIDDEN) assert.equal(text.includes(value), false, `the briefing carries ${value}`);
     assert.deepEqual(placeholders, ["MODEL_ID", "EFFORT"]);
     // What the dispatcher sends: the briefing with its two values filled. The dispatch policy admits it as a clean Opus Critic prompt.
-    const prompt = text.replace("<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", "claude-opus-4-1").replace("<FILL EFFORT: the effort the dispatch call requests>", "max");
-    const codes = dispatchFindings({ subagentType: "critic", prompt: `Model/effort for this run: claude-opus-4-1 / max\n${prompt}` }).findings.map(({ code }) => code);
+    const prompt = text.replace("<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", "claude-opus-4-1").replace("<FILL EFFORT: the effort the dispatch call requests>", "xhigh");
+    const codes = dispatchFindings({ subagentType: "critic", prompt: `Model/effort for this run: claude-opus-4-1 / xhigh\n${prompt}` }).findings.map(({ code }) => code);
     assert.deepEqual(codes.filter((code) => code.startsWith("DISPATCH-CONTAMINATION") || code === "DISPATCH-OPUS-NO-BATCH-RATIONALE" || code.startsWith("DISPATCH-RECRITIC")), [], codes.join(", "));
   }
 });
@@ -610,7 +610,7 @@ test("C28 prepare-dispatch hands the preflight's review paths to the briefing, a
 const referenceLib = () => import("../lib/briefing-file-reference.mjs");
 const DRAFT_DIR = `scratch/critic-briefing/${PREV.slice(0, 12)}-${HEAD.slice(0, 12)}`;
 const DRAFT_PATH = `${DRAFT_DIR}/critic.briefing.md`;
-const FILL_VALUES = ["MODEL_ID=claude-opus-4-1", "EFFORT=max"];
+const FILL_VALUES = ["MODEL_ID=claude-opus-4-1", "EFFORT=xhigh"];
 const MODEL_SLOT = "<FILL MODEL_ID: the concrete model id the dispatch call passes as model>", EFFORT_SLOT = "<FILL EFFORT: the effort the dispatch call requests>";
 const draftFor = (runner = "claude", over = {}) => criticBriefingLib.renderCriticBriefings({ preflight: { ...deltaSplitPreflight(), split: undefined, ...over }, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner, root: "/repo/root", projectName: "p" }).briefings[0].text;
 const withNewline = (text) => (text.endsWith("\n") ? text : `${text}\n`);
@@ -632,7 +632,7 @@ test("C30D-G3 the fill step writes the final briefing beside the draft with a Cr
     assert.equal(result.path, `${DRAFT_DIR}/critic.final.md`);
     assert.equal(readFileSync(join(root, DRAFT_PATH), "utf8"), draft, "the draft is never overwritten");
     const final = readFileSync(join(root, result.path), "utf8");
-    const expected = withNewline(draft.replace(MODEL_SLOT, "claude-opus-4-1").replace(EFFORT_SLOT, "max"));
+    const expected = withNewline(draft.replace(MODEL_SLOT, "claude-opus-4-1").replace(EFFORT_SLOT, "xhigh"));
     assert.equal(ref.verifyCriticBriefing(final).body, expected, "only the two slots changed");
     assert.doesNotMatch(final, /<FILL/u);
     assert.equal(result.promptPointer, ref.renderPointerPrompt({ text: final, path: result.path }));
@@ -694,13 +694,13 @@ test("C33A PR-4 critic-pointer re-prints exactly the pointer critic-fill printed
 test("C34 the fill step refuses an EFFORT that contradicts the effort the draft's Rationale (MP-07) line names, and accepts the matching one", () => {
   const plain = draftFor();
   assert.match(plain, /^- Batch scope \(MP-07\): .*$/mu, "the draft carries the batch scope line the rationale follows");
-  const draft = plain.replace(/^(- Batch scope \(MP-07\): .*)$/mu, "$1\n- Rationale (MP-07): the registered Critic route duty.critic_high_risk requests claude-opus-4-1 at effort max; it is used for critical architecture or security checks of this one batch only.");
+  const draft = plain.replace(/^(- Batch scope \(MP-07\): .*)$/mu, "$1\n- Rationale (MP-07): the registered Critic route duty.critic_high_risk requests claude-opus-4-1 at effort xhigh; it is used for critical architecture or security checks of this one batch only.");
   const mismatch = fillRun(draft, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
   assert.equal(mismatch.result.status, "stopped");
   assert.equal(mismatch.result.stop.code, "CBB-FILL-EFFORT-MISMATCH");
-  assert.match(JSON.stringify(mismatch.result.stop), /EFFORT=max/u, "the refusal names the effort to pass");
+  assert.match(JSON.stringify(mismatch.result.stop), /EFFORT=xhigh/u, "the refusal names the effort to pass");
   assert.deepEqual(mismatch.written, []);
-  assert.equal(fillRun(draft, FILL_VALUES).result.status, "ready", "the effort the rationale names is accepted");
+  assert.equal(fillRun(draft, ["MODEL_ID=claude-opus-4-1", "EFFORT=xhigh"]).result.status, "ready", "the effort the rationale names is accepted");
   const bare = plain.replace(/^- Rationale \(MP-07\): .*\n/mu, "");
   assert.doesNotMatch(bare, /Rationale \(MP-07\)/u);
   const free = fillRun(bare, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
@@ -1106,7 +1106,7 @@ function memoryFs() {
 }
 const K_BASE_FLAGS = ["--root", ROOT, "--spec", "specs/f/spec.md", "--base", PREV, "--candidate", HEAD, "--evidence", "specs/f/evidence/suite-2.json"];
 const K_ROUTE = ["--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic"];
-const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "max", "--session-label", "review", ...K_ROUTE];
+const K_CLAUDE = ["--model-id", "claude-sonnet-5-5", "--effort", "xhigh", "--session-label", "review", ...K_ROUTE];
 const K_ENV = { claude: { CLAUDECODE: "1" }, codex: { CODEX_THREAD_ID: "Thread_1" }, antigravity: { AI_AGENT: "antigravity" } };
 /** One `critic-round prepare` run over stubbed steps; `admit` answers the in-process admission and every call to it is recorded. */
 function kPrepare(extra, { runner = "claude", memory = memoryFs(), packets = [PACKET], admit = () => ({ exitCode: 0, output: { status: "admitted" } }) } = {}) {
@@ -1126,7 +1126,7 @@ test("C70-K critic-round prepare on Claude: one run prepares, fills the request 
   assert.deepEqual(admitted, [["admit", "--root", ROOT, "--request", K_REQUEST]], "admitted once, in process, through the finalizer's own CLI");
   const filled = request();
   assert.match(filled.sessionId, /^review-[a-f0-9]{8}$/u);
-  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "max" });
+  assert.deepEqual(filled.route, { routeId: "session-critic", runner: "claude", adapter: "session-functional-equivalent", provider: "anthropic", modelTier: "claude-sonnet-5-5", effortTier: "xhigh" });
   assert.equal(filled.verdictPath, `${K_FOLDER}/verdict.json`);
   assert.equal(filled.event, null);
   assert.equal(filled.packetId, PACKET);
@@ -1199,10 +1199,10 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
 });
 
 test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
-  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"], { runner: "codex" });
+  const { result, request, admitted } = kPrepare(["--model-id", "gpt-5.5", "--effort", "xhigh", "--agent-type", "critic"], { runner: "codex" });
   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
   assert.equal(admitted.length, 1);
-  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "max" });
+  assert.deepEqual(request().route, { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "gpt-5.5", effortTier: "xhigh" });
   assert.equal(request().sessionId, "thread_1", "the Codex session id of the environment, as the helper sanitises it");
   assert.equal(request().verdictPath, `${K_FOLDER}/verdict.json`);
   assert.deepEqual(result.next.spawn.map((entry) => Object.keys(entry).sort()), [["agent_type", "briefing", "entryId", "fork_turns", "placeholders", "tool"]]);
@@ -1210,7 +1210,7 @@ test("C70-K critic-round prepare on Codex: the route defaults come from the exis
   assert.deepEqual(result.next.spawn[0].placeholders, [], "C70-M: the three slots the Codex draft held are filled, none stays named");
 });
 
-const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "max", "--agent-type", "critic"];
+const M_CODEX = ["--model-id", "gpt-5.5", "--effort", "xhigh", "--agent-type", "critic"];
 const M_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
 
 test("C70-M critic-round prepare on Codex fills MODEL_ID, EFFORT and T1_ASSURANCE: the final briefing has no unfilled slot, the spawn instruction names that file and no slot, and the draft stays as it was", () => {

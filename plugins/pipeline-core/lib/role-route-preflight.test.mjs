@@ -66,7 +66,7 @@ function makeSource({ unavailable = [] } = {}) {
       taskRoutes.push({ taskRoute, runner, role: "worker", effort: "high", state: down ? "unavailable" : "default", selector });
     }
   }
-  taskRoutes.push({ taskRoute: "duty.advisory.fallback", runner: "claude", role: "frontier", effort: "max", state: "default", selector });
+  taskRoutes.push({ taskRoute: "duty.advisory.fallback", runner: "claude", role: "frontier", effort: "xhigh", state: "default", selector });
   return {
     ok: true, code: "MODEL-ROLE-ROUTE-SOURCE-REGISTERED", taskRoutes,
     unavailableTaskRoutes: taskRoutes.filter((route) => route.state === "unavailable")

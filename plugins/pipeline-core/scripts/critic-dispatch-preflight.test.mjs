@@ -3255,7 +3255,7 @@ test("C66 CD3 the direct CLI prints the unrecorded commits and the repair on std
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
-// C71 F (ADR-0024 addendum 2026-11-29, AC-264): the normal Critic runs Sonnet at effort high; the high-risk Critic (Opus, max) runs only for a zone the SIGNED Spec
+// C71 F (ADR-0024 addendum 2026-11-29, AC-264): the normal Critic runs Sonnet at effort high; the high-risk Critic (Opus, xhigh) runs only for a zone the SIGNED Spec
 // declares in `## Critical zones` and the diff touches. Criterion-bound cases, written before the implementation existed.
 const C71F_CLAUDE = { env: { CLAUDE_CODE_SESSION_ID: "session-c71f" } };
 /** A fixture whose signed Spec is `specText` (bound in the project state) and whose diff adds `src/auth/login.mjs`; `signed` false leaves the state without a binding. */
@@ -3302,13 +3302,13 @@ test("C71 F a declared zone the diff touches selects the high-risk Critic, whate
     for (const taskId of ["C71F-ZONE-T1", "C71F-ZONE-T3"]) {
       const printed = g2069Printed(fx, { taskId }, C71F_CLAUDE);
       assert.equal(printed.criticDispatchPromptLines.length, 2, taskId);
-      assert.match(printed.criticDispatchPromptLines[1], /duty\.critic_high_risk requests opus at effort max/u);
+      assert.match(printed.criticDispatchPromptLines[1], /duty\.critic_high_risk requests opus at effort xhigh/u);
       assert.match(printed.criticDispatchPromptLines[1], /src\/auth\/\*\*/u, "the rationale names the declared zone");
       assert.doesNotMatch(printed.criticDispatchPromptLines[1], /src\/crypto/u, "only a zone the diff touches is named");
       for (const line of printed.criticDispatchPromptLines) assert.doesNotMatch(line, CRITIC_DISPATCH_PROSE, line);
       assert.equal(printed.criticHighRisk.specPath, "specs/spec.md");
       assert.deepEqual(printed.criticHighRisk.zones.map((zone) => zone.glob), ["src/auth/**"]);
-      const prompt = ["Model/effort for this run: claude-opus-4-1 / max", `Ruleset SHA: ${fx.candidate}`, ...printed.criticDispatchPromptLines].join("\n");
+      const prompt = ["Model/effort for this run: claude-opus-4-1 / xhigh", `Ruleset SHA: ${fx.candidate}`, ...printed.criticDispatchPromptLines].join("\n");
       assert.equal(dispatchFindings({ subagentType: "critic-high-risk", prompt }).findings.some(({ code }) => code === "DISPATCH-OPUS-NO-BATCH-RATIONALE"), false);
     }
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
@@ -3360,7 +3360,7 @@ test("C71 F an Opus Critic dispatch with no declared zone touched is refused wit
   try {
     n33bRequiredRecord(fx.root, "C71F-OPUS", fx.candidate);
     for (const model of ["opus", "claude-opus-4-1"]) {
-      const error = c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: model, criticEffort: "max" });
+      const error = c71fRefusal(fx, { taskId: "C71F-OPUS", criticModel: model, criticEffort: "xhigh" });
       assert.ok(error instanceof CriticDispatchPreflightError, model);
       assert.equal(error.code, "CDP-CRITIC-HIGH-RISK-NO-ZONE");
       assert.match(error.details.reason, /## Critical zones/u);
@@ -3370,7 +3370,7 @@ test("C71 F an Opus Critic dispatch with no declared zone touched is refused wit
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
-test("C71 F a normal Critic dispatch at an effort above its route cell is refused; the high-risk route at max is admitted for a touched zone", () => {
+test("C71 F a normal Critic dispatch at an effort above its route cell is refused; the high-risk route at xhigh is admitted for a touched zone", () => {
   const fx = c71fFixture(C71F_NO_ZONE_SPEC);
   const zoned = c71fFixture(C71F_ZONE_SPEC);
   try {
@@ -3382,18 +3382,18 @@ test("C71 F a normal Critic dispatch at an effort above its route cell is refuse
       assert.match(error.details.reason, /effort high/u);
     }
     for (const effort of ["low", "medium", "high"]) assert.equal(c71fRefusal(fx, { taskId: "C71F-EFF", criticModel: "sonnet", criticEffort: effort }), null, effort);
-    assert.equal(c71fRefusal(zoned, { taskId: "C71F-EFF-Z", criticModel: "opus", criticEffort: "max" }), null, "high risk by a touched signed zone");
+    assert.equal(c71fRefusal(zoned, { taskId: "C71F-EFF-Z", criticModel: "opus", criticEffort: "xhigh" }), null, "high risk by a touched signed zone");
   } finally { rmSync(fx.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
 });
 
-test("C71 F the CLI takes --critic-model and --critic-effort and the registered Claude cells are Sonnet/high (normal) and Opus/max (high risk)", () => {
-  const parsed = parseCriticDispatchPreflightArgs(["--critic-model", "opus", "--critic-effort", "max"]);
+test("C71 F the CLI takes --critic-model and --critic-effort and the registered Claude cells are Sonnet/high (normal) and Opus/xhigh (high risk)", () => {
+  const parsed = parseCriticDispatchPreflightArgs(["--critic-model", "opus", "--critic-effort", "xhigh"]);
   assert.equal(parsed.criticModel, "opus");
-  assert.equal(parsed.criticEffort, "max");
+  assert.equal(parsed.criticEffort, "xhigh");
   assert.throws(() => parseCriticDispatchPreflightArgs(["--critic-model"]), (error) => error.code === "CDP-ARGUMENT");
   const duties = loadRunnerProfilesV3Registry().duties;
   assert.deepEqual([duties.critic_normal.claude.selector.value, duties.critic_normal.claude.effort], ["sonnet", "high"]);
-  assert.deepEqual([duties.critic_high_risk.claude.selector.value, duties.critic_high_risk.claude.effort], ["opus", "max"]);
+  assert.deepEqual([duties.critic_high_risk.claude.selector.value, duties.critic_high_risk.claude.effort], ["opus", "xhigh"]);
   assert.deepEqual([duties.critic_normal.codex.selector.value, duties.critic_normal.codex.effort], ["gpt-6-sol", "medium"], "the Codex cell is unchanged");
   assert.equal(duties.critic_normal.antigravity.state, "unavailable", "the Antigravity cell is unchanged");
 });

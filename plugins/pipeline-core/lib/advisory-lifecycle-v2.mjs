@@ -517,7 +517,7 @@ function validClaudeAdvisorySessionSelection(selection) {
     && selection.runner === "claude"
     && selection.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE
     && selection.role === "frontier"
-    && selection.effort === "max"
+    && selection.effort === "xhigh"
     && MODEL_ID.test(selection.modelId ?? "")
     && ID.test(selection.sessionId ?? "")
     && SHA256.test(selection.readbackSha256 ?? "")
@@ -531,7 +531,7 @@ function validClaudeAdvisorySessionBinding(binding) {
     "receiptSha256", "selectionSha256"])
     && binding.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE
     && binding.role === "frontier"
-    && binding.effort === "max"
+    && binding.effort === "xhigh"
     && MODEL_ID.test(binding.modelId ?? "")
     && SHA256.test(binding.readbackSha256 ?? "")
     && SHA256.test(binding.receiptSha256 ?? "")

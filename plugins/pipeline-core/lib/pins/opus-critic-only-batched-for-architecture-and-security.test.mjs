@@ -36,15 +36,15 @@ function mp07() {
 }
 
 // C71 F3 (ADR-0024 addendum 2026-11-29, criterion AC-264): re-pinned from `effort: max` to `effort: high` in place. The normal Critic is Sonnet at the effort of its route cell
-// `duty.critic_normal` (high on Claude), the same value config/routing-authority.json assigns agents/critic.md; the Opus Critic at max is its own agent (agents/critic-high-risk.md),
+// `duty.critic_normal` (high on Claude), the same value config/routing-authority.json assigns agents/critic.md; the Opus Critic at xhigh is its own agent (agents/critic-high-risk.md),
 // chosen only by a zone of the signed Spec. The pin still asserts the model and an explicit effort; only the value follows the route.
-test("rule 4: the plugin Critic route is the Review tier (sonnet, effort high); the high-risk Critic is its own agent (opus, effort max)", () => {
+test("rule 4: the plugin Critic route is the Review tier (sonnet, effort high); the high-risk Critic is its own agent (opus, effort xhigh)", () => {
   const front = read("plugins/pipeline-core/agents/critic.md").split(/\r?\n---/)[0];
   assert.match(front, /^model:\s*sonnet\s*$/m);
   assert.match(front, /^effort:\s*high\s*$/m);
   const highRisk = read("plugins/pipeline-core/agents/critic-high-risk.md").split(/\r?\n---/)[0];
   assert.match(highRisk, /^model:\s*opus\s*$/m);
-  assert.match(highRisk, /^effort:\s*max\s*$/m);
+  assert.match(highRisk, /^effort:\s*xhigh\s*$/m);
 });
 
 test("rule 1: MP-07 limits the Design-tier (Opus) Critic to critical architecture or security", () => {

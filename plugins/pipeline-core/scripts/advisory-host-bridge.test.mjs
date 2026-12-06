@@ -420,7 +420,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
     const selectedModel = "claude-frontier-session-model";
     const selectedRoute = {
       runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
-      effort: "max", modelId: selectedModel, sessionId: "claude-session-bridge-01",
+      effort: "xhigh", modelId: selectedModel, sessionId: "claude-session-bridge-01",
       readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
     };
     const selectedRole = {
@@ -447,7 +447,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
           assert.equal(selectionRequest.taskRoute, "duty.advisory.fallback");
           return {
             ok: true, status: "ready", runner: "claude", taskRoute: "duty.advisory.fallback",
-            role: "frontier", effort: "max", modelId: selectedModel,
+            role: "frontier", effort: "xhigh", modelId: selectedModel,
             sessionId: "claude-session-bridge-01", readbackSha256: "1".repeat(64),
             receiptSha256: "2".repeat(64),
           };
@@ -459,7 +459,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
           }
           consultCalls.push(payload);
           return { status: "answered", answer: "Use the exact admitted route.",
-            identity: { provider: "anthropic", modelId: selectedModel, effort: "max" } };
+            identity: { provider: "anthropic", modelId: selectedModel, effort: "xhigh" } };
         },
       },
     ));
@@ -470,7 +470,7 @@ test("host bridge resolves Claude's admitted Frontier for fallback and preserves
       && call.effort === "not-applicable"));
     assert.equal(consultCalls.length, 1);
     assert.equal(consultCalls[0].model, selectedModel);
-    assert.equal(consultCalls[0].effort, "max");
+    assert.equal(consultCalls[0].effort, "xhigh");
     const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
     assert.equal(receipt.configuredRoute.selector.kind, "model-id");
     assert.equal(receipt.configuredRoute.selector.value, selectedModel);
@@ -506,13 +506,13 @@ test("a missing optional Claude session route uses the V3 fallback without block
           if (payload.role === "native-advisor") return { status: "unavailable" };
           consultCall = payload;
           return { status: "answered", answer: "Keep the valid route.",
-            identity: { provider: "anthropic", modelId: "claude-opus", effort: "max" } };
+            identity: { provider: "anthropic", modelId: "claude-opus", effort: "xhigh" } };
         },
       },
     ));
     assert.equal(code, 0);
     assert.equal(consultCall.model, "opus");
-    assert.equal(consultCall.effort, "max");
+    assert.equal(consultCall.effort, "xhigh");
     const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
     assert.deepEqual(receipt.configuredRoute.selector, { kind: "alias", value: "opus" });
     assert.equal(Object.hasOwn(receipt.configuredRoute, "sessionRoleBindingSha256"), false);

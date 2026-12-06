@@ -36,7 +36,7 @@ function files() {
   return { root, executable, contract, schema };
 }
 function repository({ references = [{ kind: "spec", path: "specs/work.md" }], diagnostic = false,
-  sessionBinding, routeModel = "opus", routeEffort = "max", trigger = "T1" } = {}) {
+  sessionBinding, routeModel = "opus", routeEffort = "xhigh", trigger = "T1" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "claude-packet-"));
   git(root, ["init", "--quiet"]); git(root, ["config", "user.email", "test@example.invalid"]); git(root, ["config", "user.name", "Test"]);
   mkdirSync(join(root, "specs")); writeFileSync(join(root, "specs", "work.md"), "base\n"); git(root, ["add", "."]); git(root, ["commit", "--quiet", "-m", "base"]); const base = git(root, ["rev-parse", "HEAD"]);
@@ -87,7 +87,7 @@ function repository({ references = [{ kind: "spec", path: "specs/work.md" }], di
 }
 function claudeCriticModelRole(modelId = "claude-opus-current") {
   return { schema: "pipeline.session-critic-model-role.v1", runner: "claude",
-    taskRoute: "duty.critic_high_risk", modelId, effort: "max",
+    taskRoute: "duty.critic_high_risk", modelId, effort: "xhigh",
     readbackSha256: "a".repeat(64), receiptSha256: "b".repeat(64) };
 }
 function claudeCriticSessionBinding(modelRole) {
@@ -181,7 +181,7 @@ check("refuses a stale Claude packet instead of guessing after V3 fallback", () 
       contractPath: f.contract, schemaPath: f.schema, neutralCwd: f.root }, {
       modelRoleEnvironment: {},
       selectModelRoleForTaskFn: () => ({ ok: true, status: "legacy-v3", runner: "claude",
-        taskRoute: "duty.critic_high_risk", v3Route: { selector: { kind: "alias", value: "opus" }, effort: "max" } }),
+        taskRoute: "duty.critic_high_risk", v3Route: { selector: { kind: "alias", value: "opus" }, effort: "xhigh" } }),
       now: new Date("2026-07-18T12:01:00.000Z"),
       spawnFn: () => { calls += 1; return { status: 0, stdout: stream(), stderr: "" }; },
     }), (error) => error instanceof ClaudeCriticHostError && error.code === "CLH-MODEL-ROLE-PACKET");

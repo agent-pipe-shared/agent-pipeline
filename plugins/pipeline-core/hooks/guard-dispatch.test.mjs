@@ -1506,7 +1506,7 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
     assert.equal(loaded.code, "DBG-REF-AMBIGUOUS", `${String(type)}: ${JSON.stringify(loaded)}`);
   }
   // C71 R (follow-up 1 of C71-F4): the carrier admission now names pipeline-core:critic-high-risk, so a high-risk Critic POINTER dispatch whose reviewed range
-  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort max) and the Critic receives the expanded briefing.
+  // touches a zone of the signed Spec is ALLOWED end to end (the Opus route: model opus, effort xhigh) and the Critic receives the expanded briefing.
   const zone = mkdtempSync(join(repoRoot, "scratch", "guard-dispatch-zone-"));
   process.once("exit", () => rmSync(zone, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: zone, encoding: "utf8" }).trim();
@@ -1539,7 +1539,7 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
     writeFileSync(join(zone, CRITIC_FINAL_DIR, name), text);
     return criticRef.renderPointerPrompt({ text, path: `${CRITIC_FINAL_DIR}/${name}` });
   };
-  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt: zonePointer(range, name) } });
+  const opusCall = (id, range, name) => ({ tool_use_id: id, tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "xhigh", prompt: zonePointer(range, name) } });
   const allowed = runAtOut(opusCall("gd86-zone", `${zoneBase}..${zoneTouched}`, "critic-zone-touched.final.md"), zone);
   assert.equal(allowed.code, ALLOW, `a high-risk Critic with a touched signed zone is admitted -- ${allowed.stderr.trim().slice(-700)}`);
   const answer = JSON.parse(allowed.stdout).hookSpecificOutput;

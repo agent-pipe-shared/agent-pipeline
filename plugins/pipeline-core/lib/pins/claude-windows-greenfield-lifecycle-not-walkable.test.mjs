@@ -354,7 +354,7 @@ describe("V-10 the digest binding also holds on the high-risk Critic route (sign
     sequence += 1;
     const res = spawnSync(process.execPath, [GUARD], {
       input: JSON.stringify({ tool_use_id: `v10-zone-pin-${process.pid}-${sequence}`, tool_name: "Task",
-        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "max", prompt } }),
+        tool_input: { subagent_type: "pipeline-core:critic-high-risk", model: "opus", effort: "xhigh", prompt } }),
       encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     });
     return { code: res.status, stderr: res.stderr ?? "" };

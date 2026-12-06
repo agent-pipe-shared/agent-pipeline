@@ -121,7 +121,7 @@ function resolvedClaudeAdvisoryFallbackSelection(rootDir,
       route.runner === "claude" && route.taskRoute === CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE);
     if (routes.length !== 1 || routes[0].state === "unavailable"
       || routes[0].role !== "frontier" || routes[0].selector?.kind !== "alias"
-      || typeof routes[0].selector.value !== "string" || routes[0].effort !== "max") return null;
+      || typeof routes[0].selector.value !== "string" || routes[0].effort !== "xhigh") return null;
     let selected;
     try {
       selected = selectRole({ rootDir, runner: "claude",

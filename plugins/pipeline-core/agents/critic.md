@@ -17,7 +17,7 @@ tools: [Read, Grep, Glob, Bash, Write, Edit]
 # ROUTE (C71 F/F3, ADR-0024 addendum 2026-11-29): this is the NORMAL Critic. Its `effort: high` is the effort of the route cell
 #   `duty.critic_normal` (Claude: Sonnet at effort high), the same value config/routing-authority.json assigns it (check-routing-projections);
 #   a dispatch above that effort is refused.
-#   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort max, the same tools and body); the
+#   The HIGH-RISK Critic is its own agent, `critic-high-risk` (Opus, effort xhigh, the same tools and body); the
 #   preflight selects it ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the
 #   reviewed diff touches, never on a trigger, a guardrail touch or a risk class alone. For T1 diffs use ONE
 #   fresh independently briefed session Critic with the fixed candidate/diff, refs-only input,

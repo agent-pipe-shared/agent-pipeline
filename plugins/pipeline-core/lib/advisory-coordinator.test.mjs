@@ -17,7 +17,7 @@ const DISPATCH = Object.freeze({
 function claudeFallbackSelection(overrides = {}) {
   const selection = {
     runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
-    effort: "max", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
+    effort: "xhigh", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
     readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
     ...overrides,
   };
@@ -100,7 +100,7 @@ test("Claude retries native Opus, then uses same-runner Opus consult and records
     },
     invokeConsult: async (call) => {
       consultCalls.push(call);
-      return { status: "answered", answer: "yes", identity: identity("anthropic", "claude-opus", "max") };
+      return { status: "answered", answer: "yes", identity: identity("anthropic", "claude-opus", "xhigh") };
     },
   }));
 
@@ -124,7 +124,7 @@ test("Claude falls through failed native adapters only to a fresh read-only Clau
     invokeNative: async () => ({ status: "timed-out" }),
     invokeConsult: async (call) => {
       consultCalls.push(call);
-      return { status: "answered", answer: "shadow first", identity: identity("anthropic", "claude-opus", "max") };
+      return { status: "answered", answer: "shadow first", identity: identity("anthropic", "claude-opus", "xhigh") };
     },
   }));
 
@@ -132,7 +132,7 @@ test("Claude falls through failed native adapters only to a fresh read-only Clau
   assert.equal(consultCalls.length, 1);
   assert.equal(consultCalls[0].runner, "claude");
   assert.equal(consultCalls[0].model, "opus");
-  assert.equal(consultCalls[0].effort, "max");
+  assert.equal(consultCalls[0].effort, "xhigh");
   assert.equal(consultCalls[0].freshContext, true);
   assert.deepEqual(consultCalls[0].tools, ["Read", "Grep", "Glob"]);
   assert.equal(result.receipt.adapter, "consult");
@@ -156,7 +156,7 @@ test("Claude uses the digest-bound session Frontier only for consult fallback", 
     invokeConsult: async (call) => {
       consultCalls.push(call);
       return { status: "answered", answer: "Use the admitted Frontier.",
-        identity: identity("anthropic", selection.modelId, "max") };
+        identity: identity("anthropic", selection.modelId, "xhigh") };
     },
   }));
   assert.equal(result.ok, true);
@@ -165,7 +165,7 @@ test("Claude uses the digest-bound session Frontier only for consult fallback", 
     && call.effort === "not-applicable"), true, "the selected fallback must never remap the native route");
   assert.equal(consultCalls.length, 1);
   assert.equal(consultCalls[0].model, selection.modelId);
-  assert.equal(consultCalls[0].effort, "max");
+  assert.equal(consultCalls[0].effort, "xhigh");
   assert.equal(result.receipt.configuredRoute.selector.kind, "model-id");
   assert.equal(result.receipt.configuredRoute.selector.value, selection.modelId);
   assert.equal(result.receipt.configuredRoute.sessionRoleBindingSha256, selection.selectionSha256);
@@ -181,7 +181,7 @@ test("invalid optional Claude session selection falls back to the registered V3 
     invokeNative: async () => ({ status: "failed" }),
     invokeConsult: async (call) => {
       consultCall = call;
-      return { status: "answered", answer: "Yes.", identity: identity("anthropic", "claude-opus", "max") };
+      return { status: "answered", answer: "Yes.", identity: identity("anthropic", "claude-opus", "xhigh") };
     },
   }));
   assert.equal(result.ok, true);

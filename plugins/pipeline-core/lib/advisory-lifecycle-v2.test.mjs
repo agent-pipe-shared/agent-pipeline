@@ -106,7 +106,7 @@ test("only a concrete trigger, one question and exact candidate/evidence binding
 test("Claude session-selected Advisor fallback is bound in v3 demand and material reuse", () => {
   const selectionBase = {
     runner: "claude", taskRoute: "duty.advisory.fallback", role: "frontier",
-    effort: "max", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
+    effort: "xhigh", modelId: "claude-frontier-reviewed", sessionId: "claude-session-01",
     readbackSha256: "1".repeat(64), receiptSha256: "2".repeat(64),
   };
   const selection = { ...selectionBase,

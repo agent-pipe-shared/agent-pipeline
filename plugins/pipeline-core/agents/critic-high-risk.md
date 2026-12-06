@@ -1,11 +1,11 @@
 ---
 name: critic-high-risk
-description: "Agent-Pipeline high-risk Critic - the same independent read-only reviewer as `critic`, on the higher-capability route (Opus, effort max). Dispatched ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the reviewed diff touches (ADR-0024 addendum 2026-11-29); never on a trigger, a guardrail touch or a risk class alone. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog."
+description: "Agent-Pipeline high-risk Critic - the same independent read-only reviewer as `critic`, on the higher-capability route (Opus, effort xhigh). Dispatched ONLY when the signed Spec declares a critical zone (`## Critical zones`) that the reviewed diff touches (ADR-0024 addendum 2026-11-29); never on a trigger, a guardrail touch or a risk class alone. Dispatch with PATHS/REFS ONLY (spec, fixed candidate/diff, guardrails, evidence, ruleset SHA); it constructs its own input and never accepts prose justifications. Two-phase protocol (adversarial hunt, then evidence-gated report); findings go to the Elephant exactly once; no fixes, no dialog."
 model: opus
-effort: max
+effort: xhigh
 maxTurns: 100
 tools: [Read, Grep, Glob, Bash, Write, Edit]
-# C71 F (ADR-0024 addendum 2026-11-29): this is the HIGH-RISK Critic, the duty `critic_high_risk` (Claude: Opus at effort max). It has the SAME tools,
+# C71 F (ADR-0024 addendum 2026-11-29): this is the HIGH-RISK Critic, the duty `critic_high_risk` (Claude: Opus at effort xhigh). It has the SAME tools,
 #   body and read-only contract as `critic` (agents/critic.md, keep the two bodies in step); only the route differs. The preflight
 #   (scripts/critic-dispatch-preflight.mjs) selects it ONLY when the Spec bound to the plan approval declares a critical zone and the reviewed diff touches it, and the
 #   dispatch model enforcement refuses an Opus Critic dispatch without that observation. The MP-07 batch-scope and rationale lines stay required; the rationale names the zone.

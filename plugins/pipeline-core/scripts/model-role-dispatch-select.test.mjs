@@ -114,15 +114,15 @@ test("a single Claude or Antigravity runner selects its own receipt without anot
       const fallback = selectModelRoleForTask({ ...base, runner, env,
         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE, makeStore: () => store });
       assert.equal(fallback.ok, true, JSON.stringify(fallback));
-      assert.equal(fallback.modelId, "approved-frontier-max");
-      assert.equal(fallback.effort, "max");
+      assert.equal(fallback.modelId, "approved-frontier-xhigh");
+      assert.equal(fallback.effort, "xhigh");
       const noOptionalSelection = selectModelRoleForTask({ ...base, runner, env,
         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE,
         makeStore: () => ({ inspect: () => ({ ok: true, status: "absent" }) }) });
       assert.equal(noOptionalSelection.status, "legacy-v3");
       assert.equal(noOptionalSelection.modelId, undefined);
       assert.deepEqual(noOptionalSelection.v3Route,
-        { selector: { kind: "alias", value: "opus" }, effort: "max" });
+        { selector: { kind: "alias", value: "opus" }, effort: "xhigh" });
     }
   }
 });

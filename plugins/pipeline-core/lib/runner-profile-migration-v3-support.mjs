@@ -60,6 +60,8 @@ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
   GEMINI3_PREDECESSOR_REGISTRY_SHA256,
   // C71 F4: the registry before the Claude Critic duties split into critic_normal (Sonnet, high) and critic_high_risk (Opus, max) (ADR-0024 addendum 2026-11-29).
   "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34",
+  // C78 W1-2: the registry before Claude Opus max duties (critic_high_risk and advisory consult fallback) lowered to xhigh.
+  "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e",
 ]));
 
 const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({

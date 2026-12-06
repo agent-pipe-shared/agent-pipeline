@@ -493,7 +493,7 @@ test("DME-T35b a web-fetch dispatch with a configured model is admitted: the rea
 // Critic needs a signed zone the diff touches (the observation `criticZone`, supplied by the dispatch guard); the normal Critic never runs above its route cell.
 const withEfforts = (overrides = {}) => {
   const source = routes(overrides);
-  const efforts = { critic_normal: "high", critic_high_risk: "max" };
+  const efforts = { critic_normal: "high", critic_high_risk: "xhigh" };
   source.taskRoutes = source.taskRoutes.map((route) => (route.runner === "claude" && efforts[route.taskRoute.slice(5)] ? { ...route, effort: efforts[route.taskRoute.slice(5)] } : route));
   return source;
 };
@@ -523,7 +523,7 @@ test("DME-C71F-b a normal Critic dispatch at an effort above its route cell is r
 test("DME-C71F-c an Opus Critic dispatch with no signed zone the diff touches is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE naming the Spec section", () => {
   for (const [type, call] of [["critic", critic], ["critic-high-risk", highRisk]]) {
     for (const criticZone of [undefined, null, { touched: false }, { touched: "yes" }, {}]) {
-      const result = call({ model: "opus", effort: "max", criticZone });
+      const result = call({ model: "opus", effort: "xhigh", criticZone });
       assert.equal(result.ok, false, `${type}/${JSON.stringify(criticZone)}`);
       assert.equal(result.findings[0].code, "DISPATCH-CRITIC-HIGH-RISK-NO-ZONE");
       assert.match(result.findings[0].message, /## Critical zones/u);
@@ -532,13 +532,13 @@ test("DME-C71F-c an Opus Critic dispatch with no signed zone the diff touches is
   }
 });
 
-test("DME-C71F-d the high-risk Critic type runs Opus at max for a touched signed zone, and only that", () => {
+test("DME-C71F-d the high-risk Critic type runs Opus at xhigh for a touched signed zone, and only that", () => {
   const touched = { touched: true };
-  const ok = highRisk({ model: "opus", effort: "max", criticZone: touched });
+  const ok = highRisk({ model: "opus", effort: "xhigh", criticZone: touched });
   assert.equal(ok.ok, true);
   assert.equal(ok.warnings, undefined, "the route cell is the one the dispatch names");
-  assert.equal(highRisk({ model: "claude-opus-4-1", effort: "max", criticZone: touched }).ok, true);
-  assert.equal(critic({ model: "opus", effort: "max", criticZone: touched }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH", "Opus on the normal type stays the warned escalation shape");
+  assert.equal(highRisk({ model: "claude-opus-4-1", effort: "xhigh", criticZone: touched }).ok, true);
+  assert.equal(critic({ model: "opus", effort: "xhigh", criticZone: touched }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH", "Opus on the normal type stays the warned escalation shape");
   // Sonnet on the high-risk type is a configured different selector: warned, never a way around the zone.
   assert.equal(highRisk({ model: "sonnet", effort: "high" }).warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH");
 });

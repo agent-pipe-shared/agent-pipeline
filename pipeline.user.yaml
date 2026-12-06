@@ -5,7 +5,7 @@ autonomy:
   branch_model: "feature-branch"
   push_policy: "gated"
   wip_limit: 3
-core_registry_sha256: "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e"
+core_registry_sha256: "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617"
 critic_export:
   mode: "allowlisted"
   rules:
@@ -67,7 +67,7 @@ routing:
         fallbacks:
           -
             adapter: "consult"
-            effort: "max"
+            effort: "xhigh"
             isolation: "fresh-read-only"
             runner: "claude"
             selector:
@@ -104,7 +104,7 @@ routing:
         state: "unavailable"
         unavailable: "defer"
       claude:
-        effort: "max"
+        effort: "xhigh"
         evidence: "dispatch-receipt"
         selector:
           kind: "alias"
