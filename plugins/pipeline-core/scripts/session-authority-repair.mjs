@@ -528,8 +528,31 @@ function markers(repository) {
   return existsSync(dir) && statSync(dir).isDirectory() ? readdirSync(dir).sort() : [];
 }
 
+const USAGE = `Usage:
+  node <plugin-root>/scripts/session-authority-repair.mjs <verb> --root <root> [options]
+
+Verbs:
+  inspect                 Read-only inspection of registry drift, bindings, and slice locks
+  inspect-aside           List retained files under session-authority-abandoned (--aside <name>)
+  heal                    Bind/re-anchor scratch descriptor and heal safe registry drift
+  move-aside              Retain registry aside for fresh initialization (--no-goldfish-running --reason "<why>")
+  retire-orphan           Retire unbound armed continuity members (--no-goldfish-running --reason "<why>")
+  release-lock            Retire stale registry lock (--no-pipeline-running --reason "<why>")
+  wait                    Wait until registry lock is free or owner gone ([--timeout <1..600>])
+  take-over               Cancel unfinished slices of a dead session (--from <session> --no-other-session-running --reason "<why>" --class <class>)
+  retire-settled-members  Retire settled native-goldfish members (--reason "<why>" [--dispatch-id <id>])
+
+Flags:
+  --root <root>  --aside <name>  --from <session>  --reason "<why>"  --timeout <seconds>  --dispatch-id <id>
+  --no-goldfish-running  --no-pipeline-running  --no-other-session-running
+  --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded>`;
+
 // `env` carries the session identity for the scratch binding; only the command line passes the process's own.
 export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.write(text), { env = {}, scratchDeps = {}, waitDeps = {}, releaseDeps = {}, bindingDeps = {} } = {}) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    out(`${USAGE}\n`);
+    return 0;
+  }
   const emit = (value, code) => { out(`${JSON.stringify({ schema: SCHEMA, ...value })}\n`); return code; };
   const scratch = { env, deps: scratchDeps };
   const parsed = parse(argv);

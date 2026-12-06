@@ -275,19 +275,140 @@ export function isNumberedFileReadArgs(args, root, extraRoots) {
 }
 
 const READER_ONLY_PIPELINE_NAMES = new Set(["cat", "head", "tail", "wc", "stat", "file", "ls", "rg", "grep", "nl"]);
+const RG_GREP_VALUE_FLAGS = new Set([
+  "-e", "--regexp", "-g", "--glob", "-m", "--max-count", "-A", "-B", "-C",
+  "-t", "--type", "-T", "--type-not", "--include", "--exclude", "--exclude-dir",
+  "--max-depth", "--sort", "--sortr", "--color", "--colors", "--encoding",
+  "-E", "--engine", "--pre", "-j", "--threads", "-M", "--max-columns",
+  "--field-match-separator", "--replace", "-r",
+]);
+
+function isSafeReaderOnlySegmentArgs(execName, argv, root) {
+  const isSearch = execName === "rg" || execName === "grep";
+  let afterDashDash = false;
+  let patternConsumed = false;
+  let sawPatternFlag = false;
+  let expectFlagFile = false;
+  let skipNextValue = false;
+  for (const arg of argv) {
+    if (skipNextValue) {
+      skipNextValue = false;
+      if (expectFlagFile) {
+        expectFlagFile = false;
+        const candidate = rawReadCandidatePath(arg, root);
+        if (!((candidate === null || isRealpathedWithinBoundary(candidate, root)) && isApprovedSingleCommandReadArg(arg, root, []))) return false;
+      }
+      continue;
+    }
+    if (!afterDashDash && arg === "--") { afterDashDash = true; continue; }
+    if (!afterDashDash && arg.startsWith("-") && arg !== "-") {
+      if (isSearch) {
+        if (arg === "-e" || arg === "--regexp") { sawPatternFlag = true; skipNextValue = true; continue; }
+        if (arg === "-f" || arg === "--file") { expectFlagFile = true; skipNextValue = true; continue; }
+        if (RG_GREP_VALUE_FLAGS.has(arg)) { skipNextValue = true; continue; }
+      }
+      const candidate = rawReadCandidatePath(arg, root);
+      if (!((candidate === null || isRealpathedWithinBoundary(candidate, root)) && isApprovedSingleCommandReadArg(arg, root, []))) return false;
+      continue;
+    }
+    if (isSearch && !sawPatternFlag && !patternConsumed) {
+      patternConsumed = true;
+      continue;
+    }
+    const candidate = rawReadCandidatePath(arg, root);
+    if (!((candidate === null || isRealpathedWithinBoundary(candidate, root)) && isApprovedSingleCommandReadArg(arg, root, []))) return false;
+  }
+  return true;
+}
 
 /**
  * CGF-10 (PO tile 2026-11-09): only plain readers joined by pipes, every operand an admitted passive target. Refused forms of this shape are a
  * spelling question and offer no signed override. A credential or outside-root operand is not harmless and keeps its existing refusal.
  */
 export function isReaderOnlyPipeline(parsed, root) {
-  return parsed?.parseStatus === "accepted" && parsed.redirects.length === 0 && parsed.segments.length >= 2
+  return parsed?.parseStatus === "accepted"
+    && parsed.redirects.every((redirect) => redirect.fd === 2 && redirect.direction === ">"
+      && (redirect.target === "/dev/null" || redirect.target.toLowerCase() === "nul"))
+    && parsed.segments.length >= 2
     && parsed.operators.every((entry) => entry.operator === "|")
-    && parsed.segments.every((segment) => READER_ONLY_PIPELINE_NAMES.has(basename(segment.executable).toLowerCase().replace(/\.exe$/u, ""))
-      && segment.argv.every((arg) => {
-        const candidate = rawReadCandidatePath(arg, root);
-        return (candidate === null || isRealpathedWithinBoundary(candidate, root)) && isApprovedSingleCommandReadArg(arg, root, []);
-      }));
+    && parsed.segments.every((segment) => {
+      const execName = basename(segment.executable).toLowerCase().replace(/\.exe$/u, "");
+      return READER_ONLY_PIPELINE_NAMES.has(execName) && isSafeReaderOnlySegmentArgs(execName, segment.argv, root);
+    });
+}
+
+function splitReaderOnlyChainSegments(command) {
+  if (typeof command !== "string" || command.trim() === "" || /[\0\r\n`]/u.test(command)) return null;
+  const parts = [];
+  let quote = null;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    if (escaped) { escaped = false; continue; }
+    if (quote !== "'" && char === "\\") { escaped = true; continue; }
+    if (quote !== null) {
+      if (quote === "\"" && char === "$") return null;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; continue; }
+    if ((char === "&" && command[index + 1] === "&") || (char === "|" && command[index + 1] === "|")) {
+      parts.push(command.slice(start, index).trim());
+      start = index + 2;
+      index += 1;
+      continue;
+    }
+    if ("$<>()|&".includes(char)) return null;
+    if (char === ";") {
+      parts.push(command.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  if (quote !== null || escaped) return null;
+  parts.push(command.slice(start).trim());
+  if (parts.length < 2 || parts.some((part) => part === "")) return null;
+  return parts;
+}
+
+function tokenizeSimpleChainSegment(segment) {
+  const words = [];
+  let current = "";
+  let inWord = false;
+  let quote = null;
+  let escaped = false;
+  for (let index = 0; index < segment.length; index += 1) {
+    const char = segment[index];
+    if (escaped) { current += char; escaped = false; inWord = true; continue; }
+    if (quote !== "'" && char === "\\") { escaped = true; inWord = true; continue; }
+    if (quote !== null) {
+      if (char === quote) { quote = null; continue; }
+      current += char;
+      inWord = true;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; inWord = true; continue; }
+    if (/\s/u.test(char)) {
+      if (inWord) { words.push(current); current = ""; inWord = false; }
+      continue;
+    }
+    current += char;
+    inWord = true;
+  }
+  if (quote !== null || escaped) return null;
+  if (inWord) words.push(current);
+  return words.length > 0 ? words : null;
+}
+
+export function isReaderOnlyRejectedChain(command, root) {
+  const segments = splitReaderOnlyChainSegments(command);
+  if (segments === null) return false;
+  return segments.every((segment) => {
+    const words = tokenizeSimpleChainSegment(segment);
+    if (words === null) return false;
+    const execName = basename(words[0]).toLowerCase().replace(/\.exe$/u, "");
+    return READER_ONLY_PIPELINE_NAMES.has(execName) && isSafeReaderOnlySegmentArgs(execName, words.slice(1), root);
+  });
 }
 
 export function isBoundedCatPipeline(parsed, root, extraRoots = []) {

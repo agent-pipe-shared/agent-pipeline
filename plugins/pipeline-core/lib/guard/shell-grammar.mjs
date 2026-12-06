@@ -10,7 +10,7 @@ import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./
 import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs,isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 import { STAT_METADATA_FORMATS, isChainEligibleSegment, isNullDeviceOutputRedirect, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
-export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isReaderOnlyRejectedChain, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 export { isNullDeviceOutputRedirect } from "./shell-grammar-core-2.mjs";
 
 // Expose the policy-owned binding; shell decisions continue through the same policy function.

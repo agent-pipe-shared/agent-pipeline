@@ -443,7 +443,7 @@ async function runShards(recorder) {
 // backlog item 2026-08-08-the-guard-refuses-the-recovery-the-inspection-
 // prescribes.md's AC-8 calls out).
 function temporaryBase() {
-  for (const candidate of [...new Set([tmpdir(), process.env.TMPDIR, process.env.TMP, process.env.TEMP, "/var/tmp", "/dev/shm"].filter(Boolean))]) {
+  for (const candidate of [...new Set([process.env.TMPDIR, process.env.TMP, process.env.TEMP, tmpdir(), "/var/tmp", "/dev/shm"].filter(Boolean))]) {
     let cursor;
     try { cursor = realpathSync(candidate); if (!lstatSync(cursor).isDirectory()) continue; }
     catch { continue; }
@@ -455,7 +455,14 @@ function temporaryBase() {
       if (parent === cursor) break;
       cursor = parent;
     }
-    if (clean) return realpathSync(candidate);
+    if (clean) {
+      const real = realpathSync(candidate);
+      try {
+        const probe = mkdtempSync(join(real, ".v3-probe-"));
+        rmSync(probe, { recursive: true, force: true });
+        return real;
+      } catch { continue; }
+    }
   }
   throw new Error("no writable temporary parent without an existing Git control is available for V3 fixtures");
 }

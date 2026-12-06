@@ -17,7 +17,11 @@ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
 import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
+import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+import { evaluateRepositoryCriticSkipCoverage } from "./check-critic-skip-coverage.mjs";
+import { deriveCriticAddenda, git as closeGit, stateSnapshot } from "./close-coordinator-support.mjs";
 import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
 
@@ -378,7 +382,32 @@ export function closeCriticRound(options, deps, host) {
       repair: "fix the cause the code names and run the identical close command again; a round that was already finalized is answered with its recorded outcome" }, "SCF-INTERNAL", output.recordedLineage === undefined ? {} : { recordedLineage: output.recordedLineage });
   }
   const lineage = output.lineage ?? null;
-  return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
+  const baseCommitPaths = [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])];
+  let derivedCommitPaths = [];
+  if (collected.verdict?.pass === true || collected.verdict?.verdict === "pass") {
+    try {
+      const feature = stateSnapshot(root).state?.activeFeature;
+      if (feature?.id && typeof feature?.planPath === "string" && feature.planPath !== "") {
+        const courseBytes = readSliceQueueSource(sliceQueueLocation({ root, planDir: dirname(feature.planPath) }), { maxBytes: SLICE_QUEUE_MAX_BYTES }).bytes;
+        const course = JSON.parse(courseBytes.toString("utf8"));
+        if (validateSliceQueue(course).ok && course.feature === feature.id) {
+          const coverage = evaluateRepositoryCriticSkipCoverage({ root, taskIds: course.slices.map((slice) => slice.id) });
+          if (coverage.requiredTaskIds.length > 0) {
+            const derived = deriveCriticAddenda(root, coverage.requiredTaskIds, { failOnWriteError: false });
+            derivedCommitPaths = [...new Set(derived.commitPaths)].sort();
+          }
+        }
+      }
+    } catch { /* best-effort: missing slice queue or unreadable state never fails closeCriticRound */ }
+    if (options.stage === true && derivedCommitPaths.length > 0) {
+      try { closeGit(root, ["add", "-f", "--", ...derivedCommitPaths]); } catch { /* best-effort staging */ }
+    }
+  }
+  const commitPaths = [...baseCommitPaths];
+  for (const path of derivedCommitPaths) {
+    if (!commitPaths.includes(path)) commitPaths.push(path);
+  }
+  return finished(host, state, commitPaths,
     { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
 

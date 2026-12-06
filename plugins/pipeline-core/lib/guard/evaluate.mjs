@@ -17,7 +17,7 @@ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PROJECT_UNIN
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";
 import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, refusedReadDiagnosis, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import { isProjectWritePath } from "./path-containment.mjs";
-import { grammarRemediation, isReaderOnlyPipeline, outsideReadTargetCause, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
+import { grammarRemediation, isReaderOnlyPipeline, isReaderOnlyRejectedChain, outsideReadTargetCause, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
 import { stateShellWriteHit } from "./state-path-shell-write.mjs";
 import { controlPlaneScriptBlocked, controlPlaneScriptHit, controlPlaneShellWriteBlocked, controlPlaneShellWriteHit, gitHooksOrControlPlaneWriteRefusal } from "./control-plane-script-scan.mjs";
 import { CROSS_REPO_DENIAL_CODE, CROSS_REPO_DENIAL_GUIDANCE, bootstrapAcknowledgementMarkerBlocked, crossRepositoryMutationBlocked, verdict, withLifts } from "./verdict.mjs";
@@ -44,6 +44,19 @@ import { envDumpClassifierErrorRefusal, envDumpShellRefusal } from "./env-dump-l
 const RUNNER_TRANSCRIPT_PATH = /(?:^|[\s"'=/])\.(?:claude\/(?:projects|sessions)|codex\/sessions|gemini\/(?:tmp|antigravity)|antigravity)\//u;
 const RUNNER_TRANSCRIPT_HINT = "a runner session transcript lies outside the project root, and a shell read of it stays refused; the Pipeline reads that data for you: "
   + "`node <plugin-root>/scripts/runner-transcript-recovery.mjs` (the transcript-recovery route) and `node <plugin-root>/scripts/usage-ledger.mjs` (the usage-ledger route)";
+export function sameProtectedStatePath(requested, expected) {
+  if (typeof requested !== "string" || typeof expected !== "string") return false;
+  const winDrive = /^[A-Za-z]:[\\/]/u;
+  const norm = (value) => value.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const fold = (value) => (process.platform === "win32" || (winDrive.test(requested) && winDrive.test(expected)) ? value.toLowerCase() : value);
+  if (fold(norm(requested)) === fold(norm(expected))) return true;
+  try {
+    return fold(norm(realpathSync(requested))) === fold(norm(realpathSync(expected)));
+  } catch {
+    return false;
+  }
+}
+
 const NO_OVERRIDE_FOR_A_READ = Object.freeze({ admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" });
 function overrideRouteUnlessRead(code, reason, root, toolName, toolInput, dependencies) {
   return code === READ_SCOPE_DENIAL_CODE
@@ -559,8 +572,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     }
     if (!memoryWrite && !machineWrite) {
       const requested = resolve(root, target);
-      if (requested === join(root, ".claude", "pipeline-state.json")
-        || requested === join(root, "project", "pipeline-state.json")) {
+      if (sameProtectedStatePath(requested, join(root, ".claude", "pipeline-state.json"))
+        || sameProtectedStatePath(requested, join(root, "project", "pipeline-state.json"))) {
         // NVA-REBDEAD-1 (backlog/items/2026-09-02-the-rebase-authority-is-resolved-and-advertised-but-not-executable.md, decision 1): the ONE relief, keyed
         // on `conflictPaths` membership -- never on "a rebase is active". A rebase conflicting
         // on the OTHER lifecycle state file must not make THIS one writable, so the resolved
@@ -774,8 +787,10 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
         : `${code}: ${GRAMMAR_DENIAL_GUIDANCE[code]}`;
       // C28-GUARD-LANES (AC-108): retryActions are non-empty only when EVERY `;`/newline-separated part is itself an admitted read-only command (all or nothing,
       // retryActionsForDeniedCommand), so the refusal is about composing reads: the typed actions are the admitted form and no signature is offered for it.
-      const retryActions = retryActionsForDeniedCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, sessionRoots);
-      const route = retryActions.length > 0 && !andChainReadScope
+      const rawCommand = input.tool_input.command ?? input.tool_input.CommandLine;
+      const retryActions = retryActionsForDeniedCommand(rawCommand, root, sessionRoots);
+      const readerOnlyChain = retryActions.length === 0 && !andChainReadScope && isReaderOnlyRejectedChain(rawCommand, root);
+      const route = (retryActions.length > 0 || readerOnlyChain) && !andChainReadScope
         ? humanOverrideRoute(code, reason, "command", root, toolName, input.tool_input, dependencies, { offer: false })
         : overrideRouteUnlessRead(
           code, reason, root, toolName, input.tool_input, dependencies,
@@ -828,7 +843,12 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       // CGF-10 (PO tile 2026-11-09): a pipeline of readers that is not an admitted shape is a spelling question, so no signed override is offered.
       if (!readScope && isReaderOnlyPipeline(parsed, root)) {
         const firstRead = isFirstDenialThisScope(input, root, READ_COMMAND_UNSUPPORTED_CODE, dependencies);
-        return withLifts(lifts, blocked(READ_COMMAND_UNSUPPORTED_CODE, null, [], "", rejectedGrammarElement("GUARD-OPERATOR-UNAPPROVED", (input.tool_input.command ?? input.tool_input.CommandLine), parsed), null, null, false, firstRead));
+        const seg0 = parsed.segments[0];
+        const seg0Command = [seg0.executable, ...seg0.argv].map((w) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)).join(" ");
+        const seg0Actions = isReadOnlyDiagnosticCommand(seg0Command, root, sessionRoots)
+          ? [{ executable: seg0.executable, argv: [...seg0.argv], mutation: false, requiresConfirmation: false, executionBoundary: "separate-tool-call", expected: { exitCodes: [0, 1] } }]
+          : [];
+        return withLifts(lifts, blocked(READ_COMMAND_UNSUPPORTED_CODE, null, seg0Actions, "", rejectedGrammarElement("GUARD-OPERATOR-UNAPPROVED", (input.tool_input.command ?? input.tool_input.CommandLine), parsed), null, null, false, firstRead));
       }
       const code = readScope
         ? READ_SCOPE_DENIAL_CODE

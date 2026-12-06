@@ -490,6 +490,11 @@ function halfMovedDir(prefix, siblingSpec) {
   });
   if (dedupBlock.status !== BLOCK || !(dedupBlock.stderr ?? "").includes("1 non-exempt file(s) (tests/domain/shopping.test.mjs), 65 changed line(s)")) {
     failures.push(`TP-12e2: expected deduplicated 1 non-exempt file and 65 lines, got ${dedupBlock.status}: ${dedupBlock.stderr}`);
+  } else if (!(dedupBlock.stderr ?? "").includes(`File: ${absTarget}`)
+    || !(dedupBlock.stderr ?? "").includes(`Current edit: ${absTarget}`)
+    || !(dedupBlock.stderr ?? "").includes("Measured Stage-0 footprint:")
+    || !(dedupBlock.stderr ?? "").includes("Accumulated uncommitted Stage-0 footprint (including this edit):")) {
+    failures.push(`TP-12e2-G4: expected separated Current edit and Accumulated uncommitted Stage-0 footprint lines, got: ${dedupBlock.stderr}`);
   } else {
     pass++;
     console.log("PASS  TP-12e2 BLOCK: absolute PIPELINE_APPLY_PATCH_PATHS deduplicates cleanly to 1 relative path");

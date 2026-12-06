@@ -2,7 +2,7 @@
 // Guard module "close-coordinator-support" (layer 0), split out of close-coordinator.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -15,8 +15,11 @@ import { readCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
 import { resolvePublicationReviewRequirement } from "../lib/publication-review-requirement.mjs";
 import { isTerminalOutcome } from "../lib/dispatch-record.mjs";
 import { collectAuditIndex, readAuditIndexEvidence, writeAuditIndexEvidence } from "./audit-index.mjs";
-import { walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
-import { criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
+import { criticAddendumBindingFinding, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+import { CRITIC_DISPOSITION_ADDENDUM_SCHEMA, criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
+import { CRITIC_EVIDENCE_SCHEMA } from "../lib/critic-skip-decision.mjs";
+import { preferOwnRangeCover } from "../lib/review-admission-read.mjs";
+import { writeCriticDispositionAddendumObject } from "./dispatch-record-write.mjs";
 import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
 import { criticDispositionOf, findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
 import { acceptedCriticDisposition } from "../lib/close-acceptance-record.mjs";
@@ -858,4 +861,63 @@ export function auditPackageIndex(root, coordinator) {
   const prdPath = state?.planSubmission?.planPath ?? state?.activeFeature?.planPath ?? `specs/${coordinator.featureId}/prd.md`;
   const specPath = state?.planSubmission?.specPath ?? `specs/${coordinator.featureId}/spec.md`;
   return buildAuditIndex({ featureId: coordinator.featureId, prdPath, specPath, rows: readQualityRows(root, coordinator), readers });
+}
+
+export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = true } = {}) {
+  const plans = [];
+  try {
+    const receipts = consumedCriticReceipts(root);
+    if (receipts.length === 0) return { written: [], commitPaths: [] };
+    const entries = walkDispatchRecords(root).records;
+    for (const taskId of [...uncoveredIds].sort()) {
+      try {
+        const recordPath = `evidence/dispatch-record-${taskId}.json`;
+        const entry = entries.find(({ path }) => path === recordPath);
+        const addendumPath = criticDispositionAddendumPath(taskId);
+        if (entry === undefined || entry.record?.taskId !== taskId) continue;
+        const stale = existsSync(join(root, addendumPath));
+        const draft = (receipt, path, digest) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath, recordSha256: entry.sha256, taskId,
+          candidateCommit: entry.record.candidateCommit, reviewCandidateCommit: receipt.reviewCandidateCommit, criticPacketId: receipt.packetId,
+          criticReceiptSha256: receipt.criticReceiptSha256,
+          criticEvidence: { schema: CRITIC_EVIDENCE_SCHEMA, taskId, candidateCommit: entry.record.candidateCommit, path, sha256: digest } });
+        const covers = receipts.filter((receipt) => {
+          try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
+          catch { return false; }
+        });
+        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null);
+        if (cover === null) continue;
+        const evidencePath = criticDispositionEvidencePath(taskId);
+        const evidenceBytes = Buffer.from(criticDispositionEvidenceText({ taskId, recordPath, recordSha256: entry.sha256, candidateCommit: entry.record.candidateCommit,
+          criticPacketId: cover.packetId, reviewCandidateCommit: cover.reviewCandidateCommit, criticReceiptSha256: cover.criticReceiptSha256 }), "utf8");
+        if (!stale && existsSync(join(root, evidencePath)) && !readFileSync(join(root, evidencePath)).equals(evidenceBytes)) continue;
+        plans.push({ taskId, addendumPath, evidencePath, evidenceBytes, cover, stale, addendum: draft(cover, evidencePath, sha256(evidenceBytes)) });
+      } catch { /* this record is not derivable */ }
+    }
+  } catch { return { written: [], commitPaths: [] }; }
+  const created = [], written = [], replaced = [];
+  let current = null;
+  try {
+    for (const plan of plans) {
+      current = plan.taskId;
+      if (plan.stale) {
+        for (const target of [join(root, plan.addendumPath), join(root, plan.evidencePath)]) {
+          if (existsSync(target)) { replaced.push({ target, bytes: readFileSync(target) }); unlinkSync(target); }
+        }
+      }
+      if (!existsSync(join(root, plan.evidencePath))) {
+        writeFileSync(join(root, plan.evidencePath), plan.evidenceBytes, { flag: "wx" });
+        created.push(join(root, plan.evidencePath));
+      }
+      const receipt = writeCriticDispositionAddendumObject({ repoRoot: root, addendum: plan.addendum }, { verifyBinding: criticAddendumBindingFinding });
+      created.push(join(root, receipt.target));
+      written.push({ taskId: plan.taskId, addendumPath: plan.addendumPath, evidencePath: plan.evidencePath, addendumSha256: receipt.sha256,
+        criticPacketId: plan.cover.packetId, reviewCandidateCommit: plan.cover.reviewCandidateCommit, criticReceiptSha256: plan.cover.criticReceiptSha256 });
+    }
+  } catch (error) {
+    for (const path of created.reverse()) { try { unlinkSync(path); } catch { /* already gone */ } }
+    for (const { target, bytes } of replaced) { try { writeFileSync(target, bytes); } catch { /* repository history still holds it */ } }
+    if (!failOnWriteError) return { written: [], commitPaths: [] };
+    fail("CLOSE-CRITIC-ADDENDA-WRITE-FAILED", `feature close preparation could not write the Critic addendum for ${current} (${error?.code ?? "write-failed"}); every file this attempt created was removed again and nothing was staged or committed; repair: remove what blocks the path or write the addendum by hand with node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json>, then plan the transition again`);
+  }
+  return { written, commitPaths: written.flatMap((entry) => [entry.addendumPath, entry.evidencePath]).sort() };
 }

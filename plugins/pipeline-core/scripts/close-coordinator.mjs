@@ -43,68 +43,9 @@ import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, 
  * exported one of the verb (writeCriticDispositionAddendumObject, verifying the binding again before its exclusive publication).
  * Nothing is staged or committed. A write failure removes every file this call created and refuses with its typed code.
  */
+import { deriveCriticAddenda as deriveCriticAddendaShared } from "./close-coordinator-support.mjs";
 function deriveCriticAddenda(root, uncoveredIds) {
-  const plans = [];
-  try {
-    const receipts = consumedCriticReceipts(root);
-    if (receipts.length === 0) return { written: [], commitPaths: [] };
-    const entries = walkDispatchRecords(root).records;
-    for (const taskId of [...uncoveredIds].sort()) {
-      try {
-        const recordPath = `evidence/dispatch-record-${taskId}.json`;
-        const entry = entries.find(({ path }) => path === recordPath);
-        const addendumPath = criticDispositionAddendumPath(taskId);
-        if (entry === undefined || entry.record?.taskId !== taskId) continue;
-        // CFC-3: every id here is uncovered, so an addendum that exists no longer binds (a later Critic round moved the course on). It used to end the derivation, and the exclusive writer left a human moving the files by hand.
-        // Replaced only when exactly one receipt covers the record (checked below); the old bytes stay in the repository history.
-        const stale = existsSync(join(root, addendumPath));
-        const draft = (receipt, path, digest) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath, recordSha256: entry.sha256, taskId,
-          candidateCommit: entry.record.candidateCommit, reviewCandidateCommit: receipt.reviewCandidateCommit, criticPacketId: receipt.packetId,
-          criticReceiptSha256: receipt.criticReceiptSha256,
-          criticEvidence: { schema: CRITIC_EVIDENCE_SCHEMA, taskId, candidateCommit: entry.record.candidateCommit, path, sha256: digest } });
-        // The probe's evidence reference is the record itself (an existing file under evidence/): the binding finding never depends on it.
-        const covers = receipts.filter((receipt) => {
-          try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
-          catch { return false; }
-        });
-        // C72 W4-K4 (B22): a slice of a passed split round is covered by that round's own range AND by the last round of its course; the receipt whose own range holds the commit decides (two such stay ambiguous).
-        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null);
-        if (cover === null) continue;
-        const evidencePath = criticDispositionEvidencePath(taskId);
-        const evidenceBytes = Buffer.from(criticDispositionEvidenceText({ taskId, recordPath, recordSha256: entry.sha256, candidateCommit: entry.record.candidateCommit,
-          criticPacketId: cover.packetId, reviewCandidateCommit: cover.reviewCandidateCommit, criticReceiptSha256: cover.criticReceiptSha256 }), "utf8");
-        if (!stale && existsSync(join(root, evidencePath)) && !readFileSync(join(root, evidencePath)).equals(evidenceBytes)) continue;
-        plans.push({ taskId, addendumPath, evidencePath, evidenceBytes, cover, stale, addendum: draft(cover, evidencePath, sha256(evidenceBytes)) });
-      } catch { /* this record is not derivable */ }
-    }
-  } catch { return { written: [], commitPaths: [] }; }
-  const created = [];
-  const written = [];
-  const replaced = [];
-  let current = null;
-  try {
-    for (const plan of plans) {
-      current = plan.taskId;
-      if (plan.stale) {
-        for (const target of [join(root, plan.addendumPath), join(root, plan.evidencePath)]) {
-          if (existsSync(target)) { replaced.push({ target, bytes: readFileSync(target) }); unlinkSync(target); }
-        }
-      }
-      if (!existsSync(join(root, plan.evidencePath))) {
-        writeFileSync(join(root, plan.evidencePath), plan.evidenceBytes, { flag: "wx" });
-        created.push(join(root, plan.evidencePath));
-      }
-      const receipt = writeCriticDispositionAddendumObject({ repoRoot: root, addendum: plan.addendum }, { verifyBinding: criticAddendumBindingFinding });
-      created.push(join(root, receipt.target));
-      written.push({ taskId: plan.taskId, addendumPath: plan.addendumPath, evidencePath: plan.evidencePath, addendumSha256: receipt.sha256,
-        criticPacketId: plan.cover.packetId, reviewCandidateCommit: plan.cover.reviewCandidateCommit, criticReceiptSha256: plan.cover.criticReceiptSha256 });
-    }
-  } catch (error) {
-    for (const path of created.reverse()) { try { unlinkSync(path); } catch { /* already gone */ } }
-    for (const { target, bytes } of replaced) { try { writeFileSync(target, bytes); } catch { /* the repository history still holds it */ } }
-    fail("CLOSE-CRITIC-ADDENDA-WRITE-FAILED", `feature close preparation could not write the Critic addendum for ${current} (${error?.code ?? "write-failed"}); every file this attempt created was removed again and nothing was staged or committed; repair: remove what blocks the path or write the addendum by hand with node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json>, then plan the transition again`);
-  }
-  return { written, commitPaths: written.flatMap((entry) => [entry.addendumPath, entry.evidencePath]).sort() };
+  return deriveCriticAddendaShared(root, uncoveredIds, { failOnWriteError: true });
 }
 
 /** C72 W2-K1 (B22): the refusal names the receipt the addendum binds to (the digest used to be dug out of the lineage files by hand). Empty when no consumed receipt can be read. */

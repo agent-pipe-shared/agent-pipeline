@@ -4350,3 +4350,61 @@ test("MAC18-6: SCF-REQUEST-PLACEHOLDER hints at --auto on critic-round prepare a
     assert.match(unfilled.output.detail, /critic-round prepare/u);
   } finally { cleanup(fx); }
 });
+
+test("COD18-5: passing closeCriticRound best-effort auto-derives missing Critic addenda, appends sorted/deduped commitPaths, and stages when --stage is set", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    const sliceId = "COD18-SLICE-1";
+    const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
+    const sliceRecord = {
+      schema: "pipeline.dispatch-record.v3",
+      taskId: sliceId,
+      agentType: "goldfish-implementor",
+      model: "claude-sonnet-5",
+      effort: "medium",
+      rulesetSha: "0.6.2+local",
+      dispatcher: "Elephant",
+      candidateCommit: fx.candidate,
+      resultSha256: sha("Done."),
+      outcome: "completed",
+      commits: [fx.candidate],
+      log: [],
+      report: { text: "Done.", changedFiles: ["specs/spec.md"] },
+      criticRequired: { schema: CRITIC_REQUIRED_SCHEMA, trigger, appliedRow: "T3" },
+    };
+    writeFileSync(join(fx.root, `evidence/dispatch-record-${sliceId}.json`), `${JSON.stringify(sliceRecord, null, 2)}\n`);
+    mkdirSync(join(fx.root, "specs", "feat-cod18"), { recursive: true });
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "feat-cod18", planPath: "specs/feat-cod18/prd.md", phase: "implementation" },
+    }, null, 2)}\n`);
+    writeFileSync(join(fx.root, "specs", "feat-cod18", "slice-queue.json"), `${JSON.stringify({
+      schema: "pipeline.slice-queue.v1",
+      feature: "feat-cod18",
+      slices: [{
+        id: sliceId,
+        title: "COD18 slice 1",
+        state: "ready",
+        tier: "implementor",
+        commitMode: "worktree",
+        writeScope: ["specs/spec.md"],
+      }],
+    }, null, 2)}\n`);
+    assert.equal(issueCriticSourceReturn({ commonDir: round.commonDir, runner: "claude", input: k1Stop(fx, criticReturn()) }).status, "issued");
+    const closed = closeCriticRound({ root: fx.root, folder: "f1", stage: true }, {}, K1_ROUND_HOST);
+    assert.equal(closed.status, "ready", JSON.stringify(closed));
+    assert.equal(closed.finalized, true);
+    const addendumPath = criticDispositionAddendumPath(sliceId);
+    const evidencePath = `evidence/critic-disposition-evidence-${sliceId}.md`;
+    assert.equal(existsSync(join(fx.root, addendumPath)), true, "derived addendum written");
+    assert.equal(existsSync(join(fx.root, evidencePath)), true, "derived disposition evidence written");
+    assert.equal(closed.commitPaths.includes(addendumPath), true, "addendumPath in commitPaths");
+    assert.equal(closed.commitPaths.includes(evidencePath), true, "evidencePath in commitPaths");
+    assert.equal(new Set(closed.commitPaths).size, closed.commitPaths.length, "commitPaths deduped");
+    const staged = git(fx.root, ["diff", "--cached", "--name-only"]).split("\n").map((s) => s.trim()).filter(Boolean);
+    assert.equal(staged.includes(addendumPath), true, "addendumPath staged with --stage");
+    assert.equal(staged.includes(evidencePath), true, "evidencePath staged with --stage");
+    assert.deepEqual(evaluateRepositoryCriticSkipCoverage({ root: fx.root, taskIds: [sliceId] }).requiredTaskIds, [], "slice is now covered");
+  } finally { cleanup(fx); }
+});

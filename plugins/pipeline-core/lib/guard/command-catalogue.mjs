@@ -133,7 +133,7 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
   ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "browser-evidence-preflight", "check-evidence-drift", "codex-critic-launch-route", "codex-native-dispatch-prepare", "codex-sandbox-preflight", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-round-cli", "critic-split-merge", "design-review-receipt", "design-size-budget", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
-    "publication-readback", "push-init", "report-interruptions", "repository-mode-promote", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+    "publication-readback", "push-init", "report-interruptions", "repository-mode-promote", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "session-authority-repair", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
@@ -158,7 +158,7 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
   "publication-gate-evidence", "push-batch-executor", "push-gate-satisfiability", "push-prepare", "reconcile-backlog-ledger", "recover-sentinel-backlog",
   "refresh-mandatory-hooks", "release-preflight-cli", "remote-provisional-approval", "repository-freshness", "resume-hint",
   "routine-repair", "ruleset-freshness", "ruleset-freshness-host", "runner-capabilities", "sbom-discovery", "scratch-custody-check",
-  "security-gate-configure", "session-authority-repair", "session-capability-diagnose", "session-cleanup", "session-power", "session-power-address-repair",
+  "security-gate-configure", "session-capability-diagnose", "session-cleanup", "session-power", "session-power-address-repair",
   "signing-ceremony", "toolchain-preflight", "worktree-create"].map((name) => `${name}.mjs`));
 
 const PLUGIN_SCRIPTS_DIR = fileURLToPath(new URL("../../scripts", import.meta.url));

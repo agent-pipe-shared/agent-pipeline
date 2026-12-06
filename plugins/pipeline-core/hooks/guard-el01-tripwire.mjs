@@ -605,8 +605,8 @@ export function evaluatePreToolUse(input, ctx = {}) {
     return emit(2, [
       `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
       `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
-      `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
-      `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
+      `File: ${filePath} (Current edit: ${filePath})${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
+      `Measured Stage-0 footprint: Accumulated uncommitted Stage-0 footprint (including this edit): ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
       `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
     ]);
   }

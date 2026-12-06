@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
+import { evaluateLifecycleReadyGuard, sameProtectedStatePath } from "./evaluate.mjs";
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 
 function seededRequests(toolName, toolInput) {
@@ -76,5 +76,57 @@ test("NRS02 refusals that offer a human override seed exactly one request", () =
     assert.equal(result.exitCode, 2, JSON.stringify(toolInput));
     assert.ok(result.stderr.includes(code), `${JSON.stringify(toolInput)}: ${result.stderr}`);
     assert.equal(seeded, 1, `${code} offers an override and seeds one request`);
+  }
+});
+
+test("NRS04 AGY18-P0-1: Edit/Write on project/pipeline-state.json is writer-owned and Windows drive/case variations match", () => {
+  assert.equal(sameProtectedStatePath("d:\\repo\\project\\pipeline-state.json", "D:\\repo\\project\\pipeline-state.json"), true);
+  assert.equal(sameProtectedStatePath("D:/repo/Project/Pipeline-State.json", "d:\\repo\\project\\pipeline-state.json"), true);
+  assert.equal(sameProtectedStatePath("d:\\repo\\.claude\\pipeline-state.json", "D:\\repo\\.claude\\pipeline-state.json"), true);
+  assert.equal(sameProtectedStatePath("d:\\repo\\project\\other.json", "D:\\repo\\project\\pipeline-state.json"), false);
+  for (const [toolName, relTarget] of [
+    ["Edit", "project/pipeline-state.json"],
+    ["Write", "project/pipeline-state.json"],
+    ["Edit", ".claude/pipeline-state.json"],
+    ["Write", ".claude/pipeline-state.json"],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), "agy18-p0-state-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: dir });
+      mkdirSync(join(dir, "project"), { recursive: true });
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(join(dir, "project", "pipeline-state.json"), "{\"schema\":\"pipeline.state.v0\"}\n");
+      writeFileSync(join(dir, ".claude", "pipeline-state.json"), "{\"schema\":\"pipeline.state.v0\"}\n");
+      for (const file_path of [relTarget, join(dir, relTarget)]) {
+        const result = evaluateLifecycleReadyGuard(
+          { tool_name: toolName, tool_input: { file_path, content: "{}", old_string: "a", new_string: "b" } },
+          {
+            projectDir: dir,
+            observeGovernanceScopeFn: () => ({ requiresEnforcement: true }),
+            requireProjectOnboardingReadyFn() { throw Object.assign(new Error("not ready"), { code: "PORG-NOT-READY" }); },
+          },
+        );
+        assert.equal(result.exitCode, 2, `${toolName} ${file_path}`);
+        assert.match(result.stderr, /Pipeline State is writer-owned/u, `${toolName} ${file_path}: ${result.stderr}`);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test("NRS05 COD18-2: harmless reader-only pipelines and rejected chains offer no PO override and seed zero requests", () => {
+  for (const [command, code, expectRetry] of [
+    ["rg -n 'foo/bar' a.txt 2>/dev/null | rg --pcre2 baz", "GUARD-READ-COMMAND-UNSUPPORTED", true],
+    ["rg -n 'foo/bar' a.txt 2>/dev/null | wc -l", "GUARD-READ-COMMAND-UNSUPPORTED", true],
+    ["rg -n foo a.txt || rg -n bar a.txt", "GUARD-PARSE-UNSUPPORTED", false],
+  ]) {
+    const { result, seeded } = seededRequests("Bash", { command });
+    assert.equal(result.exitCode, 2, command);
+    assert.ok(result.stderr.includes(code), `${command}: ${result.stderr}`);
+    assert.equal(seeded, 0, `${command} must offer no PO override and seed no request`);
+    if (expectRetry) {
+      const envelope = result.stderr.split("\n").find((line) => line.startsWith("{\"schema\":\"pipeline.guard-retry-actions.v1\""));
+      assert.ok(envelope, `${command} prints retryActions envelope`);
+      assert.equal(JSON.parse(envelope).retryActions.length, 1, `${command} offers segment 0 as single retryAction`);
+    }
   }
 });
