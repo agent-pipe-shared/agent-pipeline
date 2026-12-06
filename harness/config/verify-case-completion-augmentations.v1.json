@@ -720,7 +720,8 @@
           "CDPF149",
           "CDPF150",
           "CDPF151",
-          "CDPF152"
+          "CDPF152",
+          "CDPF153"
         ],
         "maxBytes": 65536
       }
@@ -850,7 +851,8 @@
           "NGHF85",
           "NGHF86",
           "NGHF87",
-          "NGHF88"
+          "NGHF88",
+          "NGHF89"
         ],
         "maxBytes": 65536
       }
@@ -1122,7 +1124,9 @@
           "DLR068",
           "DLR069",
           "DLR070",
-          "DLR071"
+          "DLR071",
+          "DLR072",
+          "DLR073"
         ],
         "maxBytes": 65536
       }
@@ -2748,7 +2752,10 @@
           "WPS037",
           "WPS038",
           "WPS039",
-          "WPS040"
+          "WPS040",
+          "WPS041",
+          "WPS042",
+          "WPS043"
         ],
         "maxBytes": 65536
       },
