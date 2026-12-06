@@ -24,7 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve, isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,7 @@ const BRANCH = /^subagent-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/u;
 const SYNTAX = "plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <digest>] [--commit-dispatch-id <briefed dispatch id> [--briefing <briefing file> --handback <hand-back file>] | --keep-authorship <briefed dispatch id>, apply only]";
 const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // the same token the recovery route accepts
 const MAX_COMMITS = 200;
+const MAX_PRESERVED_EVIDENCE_BYTES = 2 * 1024 * 1024;
 
 const git = (cwd, args, input, extraEnv = null) => {
   const res = spawnSync("git", args, {
@@ -299,6 +300,85 @@ export function integratedResultCovers({ root, commonDir, paths }) {
   });
 }
 
+/**
+ * AGY17-3: preserve ephemeral child worktree RED evidence and briefing text under `<root>/evidence/`
+ * before Antigravity deletes the child's branched worktree. Fail-open / non-blocking on any read error.
+ */
+export function preserveWorktreeEvidence({ root, branch, dispatchId, briefingPath = null } = {}) {
+  let redEvidencePath = null;
+  let briefingCopyPath = null;
+  if (typeof root !== "string" || root === "" || typeof dispatchId !== "string" || !DISPATCH_ID.test(dispatchId)) {
+    return { redEvidencePath, briefingCopyPath };
+  }
+  let rootReal;
+  try { rootReal = realpathSync(resolve(root)); } catch { return { redEvidencePath, briefingCopyPath }; }
+  try {
+    if (typeof branch === "string" && branch !== "") {
+      const list = git(rootReal, ["worktree", "list", "--porcelain"]);
+      if (list.ok) {
+        let childWorktree = null;
+        for (const block of list.out.split(/\r?\n\r?\n/u)) {
+          let wtPath = null;
+          let wtBranch = null;
+          for (const line of block.split(/\r?\n/u)) {
+            if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length).trim();
+            else if (line.startsWith("branch ")) wtBranch = line.slice("branch ".length).trim();
+          }
+          if (wtPath !== null && wtBranch === `refs/heads/${branch}`) {
+            try {
+              const wtReal = realpathSync(wtPath);
+              if (wtReal !== rootReal) { childWorktree = wtReal; break; }
+            } catch { /* unreadable worktree */ }
+          }
+        }
+        if (childWorktree !== null) {
+          const srcRed = join(childWorktree, "evidence", `${dispatchId}-red-evidence.txt`);
+          const srcInfo = lstatSync(srcRed);
+          if (srcInfo.isFile() && !srcInfo.isSymbolicLink() && srcInfo.size <= MAX_PRESERVED_EVIDENCE_BYTES) {
+            const dstRel = `evidence/${dispatchId}-red-evidence.txt`;
+            const dstAbs = join(rootReal, dstRel);
+            let skip = false;
+            try {
+              const dstInfo = lstatSync(dstAbs);
+              if (dstInfo.isSymbolicLink() || dstInfo.isDirectory() || (dstInfo.isFile() && dstInfo.size > 0)) skip = true;
+            } catch { /* absent */ }
+            if (!skip) {
+              mkdirSync(join(rootReal, "evidence"), { recursive: true });
+              copyFileSync(srcRed, dstAbs);
+              redEvidencePath = dstRel;
+            }
+          }
+        }
+      }
+    }
+  } catch { redEvidencePath = null; }
+  try {
+    if (typeof briefingPath === "string" && briefingPath !== "") {
+      const srcBrief = resolve(rootReal, briefingPath);
+      const relBrief = relative(rootReal, srcBrief);
+      if (relBrief !== "" && !relBrief.startsWith("..") && !isAbsolute(relBrief)) {
+        const srcInfo = lstatSync(srcBrief);
+        if (srcInfo.isFile() && !srcInfo.isSymbolicLink() && srcInfo.size <= MAX_PRESERVED_EVIDENCE_BYTES) {
+          const srcReal = realpathSync(srcBrief);
+          const realRel = relative(rootReal, srcReal);
+          if (realRel !== "" && !realRel.startsWith("..") && !isAbsolute(realRel)) {
+            const dstBriefRel = `evidence/briefing-${dispatchId}.md`;
+            const dstBriefAbs = join(rootReal, dstBriefRel);
+            let skip = false;
+            try { lstatSync(dstBriefAbs); skip = true; } catch { /* absent */ }
+            if (!skip) {
+              mkdirSync(join(rootReal, "evidence"), { recursive: true });
+              copyFileSync(srcReal, dstBriefAbs);
+              briefingCopyPath = dstBriefRel;
+            }
+          }
+        }
+      }
+    }
+  } catch { briefingCopyPath = null; }
+  return { redEvidencePath, briefingCopyPath };
+}
+
 export function apply(options) {
   if (!options.expect || !/^[a-f0-9]{64}$/u.test(options.expect)) {
     return { schema: PLAN_SCHEMA, status: "refused", code: "AGYI-EXPECT-SHA256-REQUIRED", paths: [],
@@ -310,7 +390,7 @@ export function apply(options) {
     return { ...planned, status: "refused", code: "AGYI-PLAN-DIGEST-MISMATCH", paths: [],
       refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...options.allowed.flatMap((p) => ["--allowed-path", p])].map(shellWord).join(" ")}`)] };
   }
-  if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship);
+  if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship, options.briefing ?? null);
   const fallbackReason = planned.replayAuthorship?.eligible === true
     ? "patch route (--commit-dispatch-id) selected instead of --keep-authorship"
     : (planned.replayAuthorship?.reason ?? planned.fastForward?.reason ?? "branch metadata could not be kept");
@@ -328,7 +408,8 @@ export function apply(options) {
   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
   if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, worktreeCleanup, next };
   const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
-  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, worktreeCleanup,
+  const preservedEvidence = preserveWorktreeEvidence({ root: planned.root, branch: planned.branch, dispatchId: options.commitDispatchId, briefingPath: options.briefing ?? null });
+  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, preservedEvidence, worktreeCleanup,
     next: commit.status !== "committed" ? next
       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"
         : "its change is committed with the dispatch trailer; no dispatch record is written (the briefing and hand-back files were not passed): write it with dispatch-record-write.mjs --attested-request, or pass --briefing and --handback next time" };
@@ -338,7 +419,7 @@ export function apply(options) {
  * C29 R5 (ADR-0099) + C34-AUD: land the child's commits keeping their original authorship and trailers — by fast-forward when `base === head`,
  * or by atomic commit-tree replay onto `HEAD` when a parallel sibling branch already moved `HEAD`.
  */
-function landWithAuthorship(planned, dispatchId) {
+function landWithAuthorship(planned, dispatchId, briefingPath = null) {
   const refused = (code, message, next) => ({ ...planned, status: "refused", code, paths: [], refusals: [refuse(code, message, next)] });
   const replay = planned.replayAuthorship;
   if (!planned.fastForward?.eligible && !replay?.eligible) {
@@ -363,9 +444,10 @@ function landWithAuthorship(planned, dispatchId) {
   }
   const landed = git(planned.root, ["merge", "--ff-only", "--quiet", targetTip]);
   if (!landed.ok) return refused("AGYI-FAST-FORWARD-FAILED", String(landed.err).trim().split("\n").slice(-2).join(" | "), "nothing was landed (a fast-forward is all-or-nothing); plan again");
+  const preservedEvidence = dispatchId != null ? preserveWorktreeEvidence({ root: planned.root, branch: planned.branch, dispatchId, briefingPath }) : null;
   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
   const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
-  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, worktreeCleanup,
+  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, ...(preservedEvidence ? { preservedEvidence } : {}), worktreeCleanup,
     next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --root ${shellWord(planned.root)} --attested-request <that file>` };
 }
 

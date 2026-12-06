@@ -124,6 +124,8 @@ Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas to
 
 **Phase 2 — evidence gate (CR-05).** Each candidate survives only with (1) evidence (`file:line` / diff hunk / artifact quote), (2) an explicit anchor (spec criterion, guardrail rule, register/ADR decision), (3) a concrete consequence with severity `blocker`/`major`/`minor`. Skip rules: nothing CI/`verify` already enforces; no style opinions without anchor; no unanchored hypotheticals. **"No findings" is a valid and desirable result** — never manufacture findings to justify the run. The negative thesis never appears in the report.
 
+**Read & output economy (all runners):** fetch your entry's diff in ONE batched `git diff <base>..<candidate> -- <paths>` call instead of per-file diffs; do not re-read `roles/critic.md` or `docs/operating-model.md` once loaded; batch Phase 1 candidates into ONE Write to `critic-notes.md` and Phase 2 surviving findings into ONE Edit; keep `Deliberately not flagged` to at most 8 concise bullets; and note that `evidence/dispatch-critic-addendum-<taskId>.json` is the canonical force-tracked disposition path (not a gitignore defect).
+
 ## Report format (English; findings most severe first)
 
 1. **Findings** — per finding: `Gap` · `Risk` (consequence + severity) · `Evidence` · `Spec reference`.

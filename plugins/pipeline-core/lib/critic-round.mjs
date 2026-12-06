@@ -410,6 +410,35 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
     if (lastLineageCommit !== null && lastLineageCommit !== out.candidate) out.base = lastLineageCommit;
     else if (FULL_HEX_40.test(String(out.candidate ?? ""))) { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
   }
+  if (
+    maxRound >= 1
+    && out.delta === undefined
+    && options.delta !== false
+    && out.confirmFullRound !== true
+    && lastLineageCommit !== null
+    && (options.base === undefined || options.base === lastLineageCommit)
+    && FULL_HEX_40.test(String(out.candidate ?? ""))
+    && lastLineageCommit !== out.candidate
+  ) {
+    const numstat = git(["diff", "--numstat", "--no-renames", lastLineageCommit, out.candidate]);
+    if (numstat !== null && numstat !== "") {
+      let changedFiles = 0;
+      let changedLines = 0;
+      for (const line of numstat.split(/\r?\n/u)) {
+        if (line === "") continue;
+        const parts = line.split("\t");
+        if (parts.length < 3) continue;
+        changedFiles += 1;
+        const added = parts[0] === "-" ? 50 : Number(parts[0]);
+        const deleted = parts[1] === "-" ? 50 : Number(parts[1]);
+        changedLines += (Number.isSafeInteger(added) ? added : 0) + (Number.isSafeInteger(deleted) ? deleted : 0);
+      }
+      if (changedFiles > 0 && changedFiles <= 18 && changedLines <= 3000) {
+        out.delta = true;
+        out.autoDeltaActivated = true;
+      }
+    }
+  }
   if (out.taskId === undefined) {
     let matchedTaskId = null;
     if (fs.existsSync(join(root, "evidence")) && FULL_HEX_40.test(String(out.candidate ?? ""))) {

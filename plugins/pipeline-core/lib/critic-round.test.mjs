@@ -608,7 +608,7 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and 
       },
       prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-4-6", prompt: "ok" } }),
     };
-    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
+    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, delta: false, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
     assert.equal(preparedAuto.status, "ready", JSON.stringify(preparedAuto));
     const reqWritten = JSON.parse(readFileSync(join(fx.root, "scratch", "req.json"), "utf8"));
     assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
@@ -676,5 +676,114 @@ test("GF17-5 deriveAutoRoundInputs discovers candidate-bound verify, full-test-s
     const reviewerAgent = readFileSync(new URL("../agents/readiness-reviewer.md", import.meta.url), "utf8");
     assert.match(criticAgent, /Input-path parity/u);
     assert.match(reviewerAgent, /Input-path parity/u);
+  } finally { cleanup(fx); }
+});
+
+test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ when diff <= 18 files and <= 3000 lines, and respects opt-outs and bounds", async () => {
+  const mod = await lib();
+  const fx = fixture("antigravity");
+  try {
+    mkdirSync(join(fx.root, ".claude"), { recursive: true });
+    mkdirSync(join(fx.root, "specs", "feat-r2", "evidence"), { recursive: true });
+    mkdirSync(join(fx.root, "src"), { recursive: true });
+    writeFileSync(join(fx.root, "specs", "feat-r2", "spec.md"), "# Spec\n");
+    writeFileSync(join(fx.root, "specs", "feat-r2", "prd.md"), "# PRD\n");
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "initial").status, 0);
+    const initial = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r1").status, 0);
+    const r1 = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 3;\nexport const b = 4;\n");
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r2 small").status, 0);
+    const r2Small = git("rev-parse", "HEAD").stdout.trim();
+
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-r2", planPath: "specs/feat-r2/prd.md" },
+      planSubmission: { featureId: "feat-r2", specPath: "specs/feat-r2/spec.md", planPath: "specs/feat-r2/prd.md" },
+    }));
+    writeFileSync(join(fx.root, "specs", "feat-r2", "lifecycle.json"), JSON.stringify({
+      featureId: "feat-r2",
+      artifacts: [{ class: "candidate-evidence", path: "specs/feat-r2/evidence/r1-lineage.json" }],
+    }));
+    writeFileSync(join(fx.root, "specs", "feat-r2", "evidence", "r1-lineage.json"), JSON.stringify({
+      course: { reviewRound: 1 }, candidateCommit: r1,
+    }));
+
+    const autoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true } });
+    assert.equal(autoDelta.base, r1);
+    assert.equal(autoDelta.candidate, r2Small);
+    assert.equal(autoDelta.delta, true, "R2+ small diff auto-activates delta");
+    assert.equal(autoDelta.autoDeltaActivated, true, "autoDeltaActivated flag set");
+    assert.ok(typeof autoDelta.deltaInput === "string" && autoDelta.deltaInput.startsWith("scratch/"));
+    assert.ok(typeof autoDelta.label === "string" && autoDelta.label.startsWith("critic-delta-"));
+
+    const confirmFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, confirmFullRound: true } });
+    assert.equal(confirmFull.delta, undefined, "confirmFullRound suppresses auto-delta");
+    assert.equal(confirmFull.autoDeltaActivated, undefined);
+
+    const optOut = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, delta: false } });
+    assert.equal(optOut.delta, false, "explicit delta:false suppresses auto-delta");
+    assert.equal(optOut.autoDeltaActivated, undefined);
+
+    const explicitBase = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, base: initial } });
+    assert.equal(explicitBase.delta, undefined, "explicit non-lineage base suppresses auto-delta");
+    assert.equal(explicitBase.autoDeltaActivated, undefined);
+
+    // 19 changed files exceeds file bound (18) -> no auto-delta
+    assert.equal(git("checkout", "-q", r1).status, 0);
+    for (let i = 0; i < 19; i += 1) writeFileSync(join(fx.root, "src", `m${i}.mjs`), `export const m${i} = ${i};\n`);
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r2 many files").status, 0);
+    const r2Many = git("rev-parse", "HEAD").stdout.trim();
+    const tooManyFiles = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2Many } });
+    assert.equal(tooManyFiles.delta, undefined, ">18 changed files does not auto-activate delta");
+    assert.equal(tooManyFiles.autoDeltaActivated, undefined);
+
+    // 1 file with > 3000 changed lines exceeds line bound (3000) -> no auto-delta
+    assert.equal(git("checkout", "-q", r1).status, 0);
+    writeFileSync(join(fx.root, "src", "big.mjs"), Array.from({ length: 3005 }, (_, i) => `export const x${i} = ${i};`).join("\n"));
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r2 many lines").status, 0);
+    const r2Heavy = git("rev-parse", "HEAD").stdout.trim();
+    const tooManyLines = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2Heavy } });
+    assert.equal(tooManyLines.delta, undefined, ">3000 changed lines does not auto-activate delta");
+    assert.equal(tooManyLines.autoDeltaActivated, undefined);
+
+    // End-to-end prepareCriticRound({ auto: true }) on R2+ small diff invokes critic-delta-round.mjs automatically
+    const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+    const deltaCalls = [];
+    const e2eHost = {
+      usageRepair: () => "usage",
+      stopped: (verb, step, info) => ({ status: "stopped", verb, step, stop: info }),
+      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+      criticArgv: () => ["critic"],
+      lastJson: (t) => JSON.parse(String(t)),
+      SELF: "prepare-dispatch.mjs",
+      prepareCriticDispatch: () => ({ status: "stopped", stop: { code: "E2E-REACHED-DISPATCH" } }),
+    };
+    const e2eDeps = {
+      env: { CLAUDECODE: "1" },
+      runCommand: (exe, args) => {
+        if (args[0] === "-C") return spawnSync(exe, args, { encoding: "utf8" });
+        deltaCalls.push(args);
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            status: "complete",
+            launch: `node x.mjs critic-round prepare --root ${fx.root} --spec specs/feat-r2/spec.md --base ${r1} --candidate ${r2Small} --model-id claude-sonnet-4-6 --effort high`,
+          }),
+          stderr: "",
+        };
+      },
+    };
+    const e2eRes = prepareCriticRound({ root: fx.root, auto: true, candidate: r2Small, modelId: "claude-sonnet-4-6" }, e2eDeps, e2eHost);
+    assert.equal(e2eRes.stop?.code, "E2E-REACHED-DISPATCH", JSON.stringify(e2eRes));
+    assert.equal(deltaCalls.length, 1, "prepareCriticRound auto-invoked critic-delta-round.mjs");
+    assert.ok(deltaCalls[0][0].endsWith("critic-delta-round.mjs"));
   } finally { cleanup(fx); }
 });

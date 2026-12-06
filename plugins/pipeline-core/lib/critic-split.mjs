@@ -453,17 +453,20 @@ export function buildCriticSplit({ root, result }) {
   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
   // A delta round reviews the correction diff only (its verdict is confined to the changed hunks), so it gets no cross-cutting pass.
   const seams = !isDelta && parts.length >= 2 && !parts.some((part) => part.id === SPLIT_SEAMS_ENTRY_ID) ? seamPaths(root, candidate, parts) : [];
+  const scopeOnlyPrefix = " Scope boundary: report findings ONLY for files in this entry (citing only another entry's path fails CSM-CHILD-OUT-OF-SCOPE)";
+  const globalOwnerDirective = " Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round.";
+  const delegateGlobalDirective = `${scopeOnlyPrefix}; global authorship/verify-evidence/dependency checks belong to the seams entry (or part 1 when no seams entry exists) — do not repeat them here.`;
   return {
     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
     plan: { status: plan.status, path: plan.path },
     entries: [...parts.map((group, index) => ({
       id: group.id, moduleId: group.moduleId, paths: group.paths, scopeMarker: splitScopeMarker(group.id),
       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: group.paths },
-      batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.`,
+      batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.${seams.length === 0 && index === 0 ? `${scopeOnlyPrefix}.${globalOwnerDirective}` : delegateGlobalDirective}`,
     })), ...(seams.length === 0 ? [] : [{
       id: SPLIT_SEAMS_ENTRY_ID, moduleId: null, paths: seams, scopeMarker: splitScopeMarker(SPLIT_SEAMS_ENTRY_ID),
       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: seams },
-      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.`,
+      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.${globalOwnerDirective}`,
     }])],
   };
 }

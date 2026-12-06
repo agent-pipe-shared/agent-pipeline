@@ -742,3 +742,43 @@ test("C77-GF16-29: criticToolBudget scales from base 40 up to 80 for large diffL
   }
 });
 
+test("AGY17-1b and AGY17-9: split entries enforce scope-boundary and single global-checks owner, and critic.md defines Read & output economy + addendum path", async () => {
+  // With seams entry: non-seams entries get scope boundary + do-not-repeat; seams gets Global checks owner
+  const fxSeams = seamFixture();
+  try {
+    const split = buildCriticSplit({ root: fxSeams.root, result: fxSeams.result });
+    assert.ok(split !== null);
+    const seams = split.entries.find((e) => e.id === splitLib.SPLIT_SEAMS_ENTRY_ID);
+    assert.ok(seams !== undefined);
+    for (const entry of split.entries.filter((e) => e.id !== splitLib.SPLIT_SEAMS_ENTRY_ID)) {
+      assert.match(entry.batchScopeLine, /Scope boundary: report findings ONLY for files in this entry \(citing only another entry's path fails CSM-CHILD-OUT-OF-SCOPE\)/u);
+      assert.match(entry.batchScopeLine, /do not repeat them here/u);
+      assert.doesNotMatch(entry.batchScopeLine, /Global checks owner:/u);
+    }
+    assert.match(seams.batchScopeLine, /Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round\./u);
+  } finally { rmSync(fxSeams.root, { recursive: true, force: true }); }
+
+  // Without seams entry: part 1 gets Global checks owner (and scope boundary); part 2+ gets scope boundary + do-not-repeat
+  const fxPlain = rangeFixture(many(SPLIT_MAX_CHANGED_FILES + 5, 5));
+  try {
+    const split = buildCriticSplit({ root: fxPlain.root, result: fxPlain.result });
+    assert.ok(split !== null && split.entries.length >= 2);
+    assert.equal(split.entries.some((e) => e.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false);
+    assert.match(split.entries[0].batchScopeLine, /Scope boundary: report findings ONLY for files in this entry/u);
+    assert.match(split.entries[0].batchScopeLine, /Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round\./u);
+    for (const entry of split.entries.slice(1)) {
+      assert.match(entry.batchScopeLine, /Scope boundary: report findings ONLY for files in this entry/u);
+      assert.match(entry.batchScopeLine, /do not repeat them here/u);
+      assert.doesNotMatch(entry.batchScopeLine, /Global checks owner:/u);
+    }
+  } finally { rmSync(fxPlain.root, { recursive: true, force: true }); }
+
+  // critic.md Read & output economy + AGY17-9 addendum path note
+  const { readFileSync } = await import("node:fs");
+  const criticMd = readFileSync(new URL("../agents/critic.md", import.meta.url), "utf8");
+  assert.match(criticMd, /Read & output economy/u);
+  assert.match(criticMd, /git diff <base>\.\.<candidate> -- <paths>/u);
+  assert.match(criticMd, /at most 8/u);
+  assert.match(criticMd, /evidence\/dispatch-critic-addendum-<taskId>\.json/u);
+});
+
