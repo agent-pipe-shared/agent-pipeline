@@ -65,13 +65,12 @@ was needed; capability evidence is not an Advisor answer.
    `--fallback-reason-code`, may carry a route). On Claude the plugin hooks
    record the end of each `readiness-reviewer` dispatch with the host's model;
    write the report with `node <plugin-root>/scripts/design-review-receipt.mjs
-   export-report --repo <root> --out <report path>` (it writes the returned
-   text as returned and prints one line; a sanitized publication goes in
-   `--report`, the exported text in `--original-report`; the unpublished
-   original lives under `evidence/` (for example
-   `evidence/design-review-original-<round>.md`): onboarding git-ignores
-   `/evidence/`, so it stays local and is never committed, while `create` binds
-   its digest; `scratch/` is not admitted for it), and `create` stamps
+   export-report --repo <root> --out specs/<feature>/evidence/design-review-report-<N>.md`
+   (it automatically redacts absolute host paths when writing `--out` and prints
+   one line; `create` verifies cleanly against that exported redacted report
+   without requiring `--original-report` on the happy path; if an unpublished
+   original is also kept separately under `evidence/` or `scratch/`, pass it
+   with `--original-report`), and `create` stamps
    the observed model into the receipt itself. A Claude round without that
    observation (a report written by hand, a session started before the hooks
    were loaded) says `unobserved`, and `present-plan` refuses it
@@ -86,7 +85,7 @@ was needed; capability evidence is not an Advisor answer.
 
    | Runner | Step before `create` |
    |---|---|
-   | Claude | `design-review-receipt.mjs export-report --repo <root> --out <report path>` |
+   | Claude | `design-review-receipt.mjs export-report --repo <root> --out specs/<feature>/evidence/design-review-report-<N>.md` |
    | Codex | no `export-report` (it needs a Claude observation); write the returned text to the report file as returned, then `create --report` (receipt says `unobserved`) |
    | Antigravity | no `export-report` (it needs a Claude observation); write the returned text to the report file as returned, then `create --report` (receipt says `unobserved`) |
    Dispatching the design review: the `critic-review` skill is for implementation

@@ -24,17 +24,24 @@
 const BLOCKING_HEADING = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*blocking(?:\s+findings?)?\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(?:\(.*\))?\s*$/iu;
 const QUESTIONS_HEADING = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:open\s+)?questions?(?:\s+to\s+the\s+elephant)?\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(?:\(.*\))?\s*$/iu;
 const OTHER_HEADING = /^\s*#{1,6}\s+\S/u;
-const ITEM_ID = /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__)?\[?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7})\]?(?:\*\*|__)?(?=[\s:.)\-—–]|$)/u;
+const NON_BLOCKING_SUBHEADING = /^\s*(?:\*\*|__)\s*(?:nicht[- ]blockierende\s+hinweise?|hinweise?|non[- ]blocking(?:\s+notes?)?|notes?|remarks?|anmerkungen?|fazit|summary)\s*:?\s*(?:\*\*|__)\s*:?\s*$/iu;
+const EMPTY_BLOCKING_MARKER = /^\s*(?:[-*+]\s*)?(?:\*\*|__)?(?:none|keine(?:\s+blockierenden\s+befunde)?)(?:\*\*|__)?(?:\s*\([^)]*\))?\s*\.?\s*$/iu;
+// Top-level items only: indented nested sub-bullets (e.g. `  - AC-15 ist jetzt ..., erledigt`) are never top-level findings.
+const ITEM_ID = /^(?!\s)(?:[-*+]|\d+[.)])?[ \t]*(?:\*\*|__)?\[?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7})\]?(?:\*\*|__)?(?=[\s:.)\-—–]|$)/u;
 // An unindented, non-bullet line of at least three words that ends in a colon. A one- or two-word "Repair:" inside an item does not end the section.
 const LABEL_LINE = /^(?![-*+]\s|\d+[.)]\s)\S+(?:[ \t]+\S+){2,}[ \t]*(?:\*\*|__)?[ \t]*$/u;
 const ENDS_WITH_COLON = /:\s*(?:\*\*|__)?\s*$/u;
-// A status token, not a sentence that happens to start with the word: the word stands alone or is followed by "in substance" / "for ...",
+const STATUS_WORD = "(?:resolved|withdrawn|closed|erledigt|behoben|geschlossen|aufgelöst|bestätigt|abgeschlossen|geklärt|zurückgezogen)";
+// A status token, not a sentence that happens to start with the word: the word stands alone or is followed by "in substance"/"inhaltlich"/"for ..."/"für ...",
 // then a sentence end. "DR-4: Resolved paths escape the root" and "DR-5 - Closed-loop retry has no cap" stay open findings.
-const RESOLVED_STATUS = /^\s*(?:\([^)]*\))?\s*[:\-—–]?\s*(?:\*\*|__)?(?:resolved|withdrawn|closed)(?:\*\*|__)?(?:[ \t]+(?:in[ \t]+substance|for[ \t]+[^.;\n]{1,60}?))?[ \t]*(?:[.;,)]|$)/iu;
+const RESOLVED_STATUS = new RegExp(
+  `^\\s*(?:\\([^)]*\\))?\\s*[:\\-—–]?\\s*(?:\\*\\*|__)?${STATUS_WORD}(?:\\*\\*|__)?(?:[ \\t]+(?:in[ \\t]+substance|inhaltlich|(?:for|für)[ \\t]+[^.;\\n]{1,60}?))?(?:[ \\t]+\\([^)\\n]{1,60}\\))?[ \\t]*(?:[.;,)]|\\s+[—–]|$)`,
+  "iu",
+);
 // C73 G4b (5): a status that stands in a bracket right after the id ("DR-2 (resolved in round 2): ..."): the bracket must BEGIN with the status word, so "(blocking: must be closed before build)" stays open.
-const RESOLVED_BRACKET = /^\s*\(\s*(?:resolved|withdrawn|closed)\b[^)]{0,80}\)/iu;
-// A label line names an earlier round's status list; it must say so (round, earlier, previous, prior, status) to end a section.
-const LABEL_KEYWORD = /\b(?:round|earlier|previous|prior|status)\b/iu;
+const RESOLVED_BRACKET = new RegExp(`^\\s*\\(\\s*${STATUS_WORD}\\b[^)]{0,80}\\)`, "iu");
+// A label line names an earlier round's status list; it must say so (round, earlier, previous, prior, status, or German equivalents) to end a section.
+const LABEL_KEYWORD = /\b(?:round|earlier|previous|prior|status|runde|früher(?:e[nrsm]?)?|vorherig(?:e[nrsm]?)?|geprüft(?:e[nrsm]?)?|keine[rsmn]?|hinweis(?:e[n]?)?)\b/iu;
 
 /** The report scanned once: each item with the 1-based line it was read from. */
 function scan(text) {
@@ -49,8 +56,9 @@ function scan(text) {
     const previousBlank = index === 0 || lines[index - 1].trim() === "";
     if (BLOCKING_HEADING.test(line)) { section = "blocking"; itemsInSection = 0; return; }
     if (QUESTIONS_HEADING.test(line)) { section = "questions"; itemsInSection = 0; return; }
-    if (OTHER_HEADING.test(line)) { section = null; return; }
+    if (OTHER_HEADING.test(line) || NON_BLOCKING_SUBHEADING.test(line)) { section = null; return; }
     if (section === null) return;
+    if (section === "blocking" && itemsInSection === 0 && EMPTY_BLOCKING_MARKER.test(line)) { section = null; return; }
     const match = ITEM_ID.exec(line);
     if (match === null) {
       // The section ends only at a label line that follows a blank line, comes after at least one item and names an earlier round's

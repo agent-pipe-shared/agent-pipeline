@@ -77,7 +77,10 @@ Questions:
 ```
 
 Write `- none` under a heading with no item. Keep every id on the line that
-starts its item.
+starts its item. Always emit repository-relative paths only in every finding,
+question, and reference (for example `specs/<feature>/spec.md`), and never
+include absolute host paths (`/home/...`, `/Users/...`, `/mnt/...`, `C:\...`,
+or the checkout root directory on disk).
 
 In a delta round the status of an earlier round's items goes under a label line
 of its own, at least three words and ending in a colon, for example
@@ -206,7 +209,8 @@ test or stated residual covers each. This is a question, never a block, and a Sp
 without the table is not asked. Ask it in the full round; in a delta round only
 when the correction changed that table.
 
-Return one concise readiness review with references in the report shape above.
+Return one concise readiness review with repository-relative references only
+(never absolute host paths) in the report shape above.
 The host, not this agent, creates the sanitized, dispatch-bound duty and
-execution receipts; never return or persist raw prompts, answers, paths,
-credentials, or private coordinates.
+execution receipts; never return or persist raw prompts, answers, absolute host
+paths, credentials, or private coordinates.

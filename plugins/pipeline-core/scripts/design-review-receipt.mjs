@@ -33,10 +33,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
+import { redactResidualHostPaths, redactText } from "../lib/capture-evidence-core.mjs";
 import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
-import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
+import { consumeDesignReviewObservation, designReviewObservationDir, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
 import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -210,7 +212,9 @@ function isCommittedInGitHead(repoReal, outPath) {
   try {
     execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     const entry = execFileSync("git", ["ls-tree", "HEAD", "--", outPath], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return entry !== "";
+    if (entry === "") return false;
+    const status = execFileSync("git", ["status", "--porcelain", "--", outPath], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return status === "";
   } catch {
     return false;
   }
@@ -251,6 +255,30 @@ function resolveOutput(repoReal, outPath, specPath = null, { createParent = fals
 }
 
 const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function redactExportedReport(text, repoReal, repoArg, homeDir) {
+  let redacted = redactText(text, repoReal, homeDir);
+  if (typeof repoArg === "string" && isAbsolute(repoArg) && repoArg !== repoReal) {
+    redacted = redactText(redacted, repoArg, homeDir);
+  }
+  return redactResidualHostPaths(redacted);
+}
+
+function findRedactedObservation({ commonDir, reportSha256, repoReal, repoArg, homeDir }) {
+  if (commonDir === null) return null;
+  const dir = designReviewObservationDir(commonDir);
+  let names;
+  try { names = readdirSync(dir); } catch { return null; }
+  for (const name of names.sort()) {
+    const match = /^([a-f0-9]{64})\.json$/u.exec(name);
+    if (match === null) continue;
+    const record = readDesignReviewObservation({ commonDir, resultSha256: match[1] });
+    if (record === null) continue;
+    const redacted = redactExportedReport(record.text, repoReal, repoArg, homeDir);
+    if (sha256Of(Buffer.from(redacted, "utf8")) === reportSha256) return record;
+  }
+  return null;
+}
 
 /** A sibling receipt that binds this report to other PRD or Spec bytes, or null. Unreadable siblings are not receipts and are skipped. */
 function priorReceiptOfReport(repoReal, outPath, reportSha256, sources) {
@@ -432,14 +460,32 @@ export function createReceiptFromDisk(input, deps = {}) {
   let commonDir = null;
   const replayRoute = "One observed review dispatch stamps one review: dispatch pipeline-core:readiness-reviewer again for this round, write its report with export-report, and pass the earlier receipt with --previous. A receipt made by mistake and not yet committed may be deleted and made again over the same PRD and Spec";
   if (fallbackReasonCode === null) {
-    const returnedSha256 = originalSha256 ?? sha256Of(reportRead.bytes);
+    const reportSha256 = sha256Of(reportRead.bytes);
+    let returnedSha256 = originalSha256 ?? reportSha256;
     let record = null;
     if (runner === "claude") {
       try { commonDir = typeof deps.commonDirFn === "function" ? deps.commonDirFn(repoReal) : resolveGitCommonDir(repoReal); } catch { commonDir = null; }
       record = commonDir === null ? null : readDesignReviewObservation({ commonDir, resultSha256: returnedSha256 });
+      if (record === null && originalSha256 === null) {
+        const redactedMatch = findRedactedObservation({
+          commonDir,
+          reportSha256,
+          repoReal,
+          repoArg: request.repo,
+          homeDir: deps.homeDir ?? homedir(),
+        });
+        if (redactedMatch !== null) {
+          record = redactedMatch;
+          returnedSha256 = redactedMatch.resultSha256;
+          if (returnedSha256 !== reportSha256) originalSha256 = returnedSha256;
+        }
+      }
     }
     const claimed = record === null ? null : receiptClaimingObservation(repoReal, request.outPath, previous, returnedSha256);
-    if (claimed !== null) {
+    const replacingUncommittedTarget = request.overwriteUncommitted === true
+      && claimed === request.outPath
+      && !isCommittedInGitHead(repoReal, request.outPath);
+    if (claimed !== null && !replacingUncommittedTarget) {
       return refuse("DRC-OBSERVATION-REPLAYED", `the host observation of this review text (${returnedSha256.slice(0, 12)}...) already stamps ${claimed}. ${replayRoute}`);
     }
     if (record === null) reviewerObservation = { assurance: DESIGN_REVIEW_UNOBSERVED_ASSURANCE, modelsUsed: [], resultSha256: null };
@@ -582,7 +628,8 @@ export function exportReportFromObservation(input, deps = {}) {
       if (!isInside(repoReal, realpathSync(dirname(output.absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${request.outPath}`);
     } catch { return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath)); }
   }
-  try { writeFileSync(output.absolute, record.text, { flag: "wx" }); }
+  const exportedText = redactExportedReport(record.text, repoReal, request.repo, deps.homeDir ?? homedir());
+  try { writeFileSync(output.absolute, exportedText, { flag: "wx" }); }
   catch (error) {
     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}`);
     return refuse("DRC-WRITE-FAILED", `the report could not be written: ${request.outPath}`);

@@ -1186,3 +1186,278 @@ test("C66-DR: DRR-DELTA-UNCHANGED stays the answer after an open-findings round;
   const changed = sourcesWith((s) => { s.companions[0].sha256 = sha("design-4"); }, SOURCES_2);
   assert.deepStrictEqual(create({ previous: roundThreePass, sources: changed, report: { path: "specs/feat-x/review/design-review-4.md", sha256: sha("report-4") } }), refuse("DRR-ROUND-CAP"));
 });
+
+// ------------------------------------------------------------------ C80-W1-3: Design-Review P0 fixes
+
+test("C80-W1-3 (4): nested indented sub-bullets and German status/notes never become open blocking findings, while genuine blockers stay open", () => {
+  const germanReady = [
+    "Verdict: READY",
+    "",
+    "### Blocking findings:",
+    "- keine (keine blockierenden Befunde offen)",
+    "  - AC-15 ist jetzt im Spec konkretisiert, erledigt.",
+    "  - DESIGN-REVIEW-1: behoben in Runde 2.",
+    "",
+    "**Hinweise**",
+    "- AC-22 wurde geprüft und ist geklärt.",
+    "",
+    "### Nicht-blockierende Hinweise",
+    "- SPEC-99: nur redaktionell.",
+    "",
+    "Questions:",
+    "- DESIGN-QUESTION-1 bleibt eine Frage an den Elefanten?",
+    "  - AC-18 Unterpunkt unter einer Frage.",
+  ].join("\n");
+  assert.deepStrictEqual(designReviewReportSections(germanReady), {
+    structured: true,
+    blocking: [],
+    questions: ["DESIGN-QUESTION-1"],
+  });
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(germanReady, []), { ok: true });
+
+  const germanDeltaWithResolved = [
+    "Verdict: READY",
+    "",
+    "Blocking findings:",
+    "- DESIGN-REVIEW-1: erledigt.",
+    "- DESIGN-REVIEW-2 (behoben in Runde 2): behoben.",
+    "- DESIGN-REVIEW-3 (Runde 1): zurückgezogen für AC-4.",
+    "- DESIGN-REVIEW-4: geschlossen.",
+    "- DESIGN-REVIEW-5: aufgelöst.",
+    "- DESIGN-REVIEW-6: bestätigt.",
+    "- DESIGN-REVIEW-7: abgeschlossen.",
+    "- DESIGN-REVIEW-8: geklärt.",
+    "",
+    "Frühere Punkte, Status:",
+    "- DESIGN-REVIEW-9: noch erwähnt als Hinweis.",
+  ].join("\n");
+  assert.deepStrictEqual(designReviewReportSections(germanDeltaWithResolved).blocking, []);
+  assert.deepStrictEqual(sectionsModule.designReviewReportResolved(germanDeltaWithResolved), [
+    "DESIGN-REVIEW-1",
+    "DESIGN-REVIEW-2",
+    "DESIGN-REVIEW-3",
+    "DESIGN-REVIEW-4",
+    "DESIGN-REVIEW-5",
+    "DESIGN-REVIEW-6",
+    "DESIGN-REVIEW-7",
+    "DESIGN-REVIEW-8",
+  ]);
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(germanDeltaWithResolved, []), { ok: true });
+
+  const genuineOpen = [
+    "Blocking findings:",
+    "- DESIGN-REVIEW-10: Geschlossene Schleife hat kein Retry-Limit.",
+    "- DESIGN-REVIEW-11: Behoben werden muss noch die Validierung.",
+    "  - AC-99: erledigt als Detailnotiz.",
+    "",
+    "**Hinweise**",
+    "- AC-100: nicht blockierend.",
+  ].join("\n");
+  assert.deepStrictEqual(designReviewReportSections(genuineOpen).blocking, ["DESIGN-REVIEW-10", "DESIGN-REVIEW-11"]);
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(genuineOpen, ["DESIGN-REVIEW-10", "DESIGN-REVIEW-11"]), { ok: true });
+
+  const noneBeforeHeading = [
+    "Blocking findings:",
+    "- none",
+    "**Hinweise**",
+    "- AC-50 sollte keine blockierende Feststellung wieder öffnen.",
+    "### Nicht-blockierende Hinweise",
+    "- AC-51 bleibt ebenfalls nicht-blockierend.",
+    "Questions:",
+    "- DESIGN-QUESTION-2 ist offen?",
+  ].join("\n");
+  assert.deepStrictEqual(designReviewReportSections(noneBeforeHeading), {
+    structured: true,
+    blocking: [],
+    questions: ["DESIGN-QUESTION-2"],
+  });
+});
+
+test("C80-W1-3 (1 & 3): export-report auto-redacts host paths, create verifies without --original-report, rejects tampering, and --overwrite-uncommitted replaces uncommitted draft receipts", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { existsSync, realpathSync, writeFileSync } = await import("node:fs");
+  const { exportReportFromObservation, createReceiptFromDisk, main } = await import("../scripts/design-review-receipt.mjs");
+  const { findResidualHostPath } = await import("./capture-evidence-core.mjs");
+
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "c80-drc-")));
+  const commonDir = mkdtempSync(join(tmpdir(), "c80-drc-common-"));
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(commonDir, { recursive: true, force: true });
+  });
+
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+  mkdirSync(join(repo, "specs/feat-x/evidence"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n\nproduct\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec\n\nspec\n");
+  execFileSync("git", ["add", "specs/feat-x/prd.md", "specs/feat-x/spec.md"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+  const rawReport = [
+    "Verdict: READY",
+    "",
+    "Blocking findings:",
+    "- none",
+    "",
+    "Questions:",
+    `- DESIGN-QUESTION-1 checked ${repo}/specs/feat-x/spec.md, /home/alice/work/a.md, /Users/bob/proj/b.md, /mnt/c/Users/carol/c.md, and C:\\Users\\dave\\d.md.`,
+    "",
+  ].join("\n");
+
+  const recorded = recordDesignReviewObservation({
+    commonDir,
+    runner: "claude",
+    input: {
+      hook_event_name: "PostToolUse",
+      tool_name: "Agent",
+      tool_input: { subagent_type: "pipeline-core:readiness-reviewer" },
+      tool_response: { status: "completed", resolvedModel: "claude-opus-4-7", modelsUsed: ["claude-opus-4-7"], content: [{ type: "text", text: rawReport }] },
+    },
+    nowMs: Date.parse("2026-12-06T12:00:00.000Z"),
+  });
+  assert.equal(recorded.status, "recorded");
+
+  const reportOut = "specs/feat-x/evidence/design-review-report-1.md";
+  const exported = exportReportFromObservation({ repo, outPath: reportOut, observation: null }, { commonDirFn: () => commonDir });
+  assert.equal(exported.ok, true, JSON.stringify(exported));
+  const exportedText = readFileSync(join(repo, reportOut), "utf8");
+  assert.equal(findResidualHostPath(exportedText), null, `exported report must have no residual host path: ${exportedText}`);
+  assert.ok(exportedText.includes("<repo-root>/specs/feat-x/spec.md"));
+  assert.ok(!exportedText.includes(repo));
+  assert.ok(!exportedText.includes("/home/alice/work"));
+  assert.ok(!exportedText.includes("/Users/bob/proj"));
+  assert.ok(!exportedText.includes("/mnt/c/Users/carol"));
+  assert.ok(!exportedText.includes("C:\\Users\\dave"));
+
+  // Happy path: create verifies against exported redacted report WITHOUT --original-report
+  const receiptOut = "specs/feat-x/evidence/design-review-1.receipt.json";
+  const created = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: reportOut,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: receiptOut,
+    openFindingIds: [],
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:01:00.000Z"), commonDirFn: () => commonDir });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(created.reviewerObservation.assurance, "host-observed-tool-use");
+  assert.equal(created.receipt.report.originalSha256, sha(rawReport));
+
+  // Bug 3: overwriting uncommitted draft receipt at same outPath with --overwrite-uncommitted succeeds instead of DRC-OBSERVATION-REPLAYED
+  const overwritten = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: reportOut,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: receiptOut,
+    openFindingIds: [],
+    overwriteUncommitted: true,
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:02:00.000Z"), commonDirFn: () => commonDir });
+  assert.equal(overwritten.ok, true, JSON.stringify(overwritten));
+
+  // Replay to a DIFFERENT receipt path is still refused even with --overwrite-uncommitted
+  const replayOther = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: reportOut,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: "specs/feat-x/evidence/design-review-2.receipt.json",
+    openFindingIds: [],
+    overwriteUncommitted: true,
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:03:00.000Z"), commonDirFn: () => commonDir });
+  assert.equal(replayOther.ok, false);
+  assert.equal(replayOther.code, "DRC-OBSERVATION-REPLAYED");
+
+  // Once committed and clean in HEAD, --overwrite-uncommitted is refused
+  execFileSync("git", ["add", reportOut, receiptOut], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "commit receipt"], { cwd: repo });
+  const committedOverwrite = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: reportOut,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: receiptOut,
+    openFindingIds: [],
+    overwriteUncommitted: true,
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:04:00.000Z"), commonDirFn: () => commonDir });
+  assert.equal(committedOverwrite.ok, false);
+  assert.equal(committedOverwrite.code, "DRC-OUT-EXISTS");
+
+  // Modified vs HEAD in working tree is uncommitted -> --overwrite-uncommitted succeeds
+  writeFileSync(join(repo, receiptOut), "{\"modified\":true}\n");
+  const modifiedOverwrite = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: reportOut,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: receiptOut,
+    openFindingIds: [],
+    overwriteUncommitted: true,
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:04:30.000Z"), commonDirFn: () => commonDir });
+  assert.equal(modifiedOverwrite.ok, true, JSON.stringify(modifiedOverwrite));
+
+  // Tampered report content is rejected (falls back to unobserved Claude review)
+  const tamperedReport = "specs/feat-x/evidence/design-review-tampered.md";
+  writeFileSync(join(repo, tamperedReport), exportedText.replace("Verdict: READY", "Verdict: TAMPERED"));
+  const tampered = createReceiptFromDisk({
+    repo,
+    featureId: "feat-x",
+    reportPath: tamperedReport,
+    prdPath: "specs/feat-x/prd.md",
+    specPath: "specs/feat-x/spec.md",
+    outPath: "specs/feat-x/evidence/design-review-tampered.receipt.json",
+    openFindingIds: [],
+  }, { env: { CLAUDECODE: "1" }, now: () => new Date("2026-12-06T12:05:00.000Z"), commonDirFn: () => commonDir });
+  assert.equal(tampered.ok, true);
+  assert.equal(tampered.reviewerObservation.assurance, "unobserved");
+  assert.ok(typeof tampered.notice === "string" && tampered.notice.includes("PLAN-DESIGN-REVIEW-UNOBSERVED"));
+  assert.equal(existsSync(join(repo, "specs/feat-x/evidence/design-review-tampered.receipt.json")), true);
+  void main;
+});
+
+test("C80-W1-3 (1 & 2): guard admits --original-report scratch/... and --overwrite-uncommitted, and docs state repo-relative & export paths", async (t) => {
+  const { realpathSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { sanctionedDesignReviewReceiptArgs } = await import("./guard/command-catalogue-core.mjs");
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c80-guard-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "specs/feat-x/evidence"), { recursive: true });
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  writeFileSync(join(root, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(root, "specs/feat-x/spec.md"), "# Spec\n");
+  writeFileSync(join(root, "specs/feat-x/evidence/report.md"), "Verdict: READY\n");
+  writeFileSync(join(root, "scratch/original-report.md"), "Verdict: READY\n");
+
+  const baseArgs = [
+    "create",
+    "--repo", root,
+    "--feature", "feat-x",
+    "--report", "specs/feat-x/evidence/report.md",
+    "--prd", "specs/feat-x/prd.md",
+    "--spec", "specs/feat-x/spec.md",
+    "--out", "specs/feat-x/evidence/receipt.json",
+  ];
+  assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--original-report", "scratch/original-report.md"], root), true);
+  assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--overwrite-uncommitted"], root), true);
+  assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--original-report", "scratch/original-report.md", "--overwrite-uncommitted"], root), true);
+  assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--overwrite-uncommitted", "--overwrite-uncommitted"], root), false);
+  assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--original-report", "scratch/../specs/feat-x/spec.md"], root), false);
+
+  try {
+    symlinkSync(join(root, "specs/feat-x/spec.md"), join(root, "scratch/link-orig.md"));
+    assert.equal(sanctionedDesignReviewReceiptArgs([...baseArgs, "--original-report", "scratch/link-orig.md"], root), false);
+  } catch { /* symlink unsupported on platform */ }
+
+  const reviewerDoc = readFileSync(new URL("../agents/readiness-reviewer.md", import.meta.url), "utf8");
+  assert.match(reviewerDoc, /repo(?:sitory)?-relative/iu);
+  assert.match(reviewerDoc, /never.*absolute host path/iu);
+  const courseDoc = readFileSync(new URL("../skills/pipeline-start/references/design-course.md", import.meta.url), "utf8");
+  assert.ok(courseDoc.includes("export-report --repo <root> --out specs/<feature>/evidence/design-review-report-<N>.md"));
+});

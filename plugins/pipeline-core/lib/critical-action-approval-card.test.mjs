@@ -484,3 +484,23 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
     }
   }
 });
+
+test("C80-W1-3 (6): non-push handover purposes do not authorize push while push/merged-acceptance state push and local-only consequences accurately", () => {
+  const nonPushKinds = cardModule.SIGNATURE_HANDOVER_KINDS.filter((kind) => kind !== "push");
+  for (const kind of nonPushKinds) {
+    for (const language of ["en", "de"]) {
+      const purpose = cardModule.signatureHandoverPurpose({ kind, language });
+      assert.doesNotMatch(purpose.approves, /\b(?:git\s+)?push(?:en|ing)?\b/iu, `${kind}/${language} approves must not authorize push`);
+    }
+  }
+  const pushEn = cardModule.signatureHandoverPurpose({ kind: "push", language: "en" });
+  assert.match(pushEn.withoutSigning, /local only/u);
+  const pushDe = cardModule.signatureHandoverPurpose({ kind: "push", language: "de" });
+  assert.match(pushDe.withoutSigning, /rein lokal/u);
+  const mergedEn = cardModule.signatureHandoverPurpose({ kind: cardModule.MERGED_ACCEPTANCE_PURPOSE_KIND, language: "en" });
+  assert.match(mergedEn.approves, /accept it, and it may be pushed/u);
+  assert.doesNotMatch(mergedEn.withoutSigning, /local only/u);
+  const mergedDe = cardModule.signatureHandoverPurpose({ kind: cardModule.MERGED_ACCEPTANCE_PURPOSE_KIND, language: "de" });
+  assert.match(mergedDe.approves, /nehme es ab, und es darf gepusht werden/u);
+  assert.doesNotMatch(mergedDe.withoutSigning, /rein lokal/u);
+});

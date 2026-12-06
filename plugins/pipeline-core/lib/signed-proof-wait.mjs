@@ -30,7 +30,7 @@ const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs
 export function inferSignatureActionKind({ actionKind = null, proofPath = "" } = {}) {
   if (typeof actionKind === "string" && SIGNATURE_ACTION_KINDS.includes(actionKind)) return actionKind;
   const n = typeof proofPath === "string" ? proofPath.replaceAll("\\", "/") : "";
-  return n.includes("acceptance") ? "acceptance" : (n.includes("critical-") || n.includes("push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
+  return n.includes("acceptance") ? "acceptance" : (n.includes("critical-push-") || n.includes("push-proof") || n.includes("/push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
 }
 export const signatureActionBanner = (k = "signature") => (ACTION_COPY[k] ?? ACTION_COPY.signature)[0];
 const defaultPurposeForKind = (k) => (ACTION_COPY[k] ?? ACTION_COPY.signature)[1];

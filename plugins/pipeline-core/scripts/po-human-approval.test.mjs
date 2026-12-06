@@ -6370,7 +6370,7 @@ test("C70-Q2-3: the readiness probe names no stdio, while the passphrase signing
     assert.ok(probe.some((call) => call.args[0] === "version"), "the readiness probe ran its version call");
     for (const call of probe) assert.equal(call.options.stdio, undefined, `probe call ${call.args[0]} must name no stdio so the real spawn closes stdin`);
     assert.ok(signing.length > 0, "the signing spawn ran");
-    for (const call of signing) assert.equal(call.options.stdio, "inherit", "the passphrase spawn keeps stdio inherit");
+    for (const call of signing) assert.deepEqual(call.options.stdio, ["ignore", "inherit", "inherit"], "the passphrase spawn keeps stdout/stderr inherit with stdin ignored (CI-77-3)");
   } finally { r76Release(env); }
 });
 
@@ -7998,8 +7998,8 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
 test("C68-D1 A17: every after-signing text and the collected proof say plainly that the PO pastes nothing back", async () => {
   const { awaitSignatureFields, waitForSignedProof } = await import("../lib/signed-proof-wait.mjs");
   const fields = awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this" });
-  assert.match(fields.poNow, /do not need to report back/u, "the sentence the PO is handed keeps its pinned wording (P2-6)");
-  assert.match(fields.afterSigning, /nothing to paste back/iu, "the agent's own after-signing instruction");
+  assert.match(fields.poNow, /reply in chat once signed[\s\S]*nothing to paste back/iu, "the sentence the PO is handed reflects ADR-0128 chat-reply flow with nothing to paste back");
+  assert.match(fields.afterSigning, /wait for the PO's chat reply/iu, "the agent's own after-signing instruction");
   assert.equal(fields.reportBackRequired, false);
   const present = waitForSignedProof({ root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
   assert.equal(present.status, "proof-present");
@@ -8033,23 +8033,23 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
 // C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
 import * as approvalCli from "./po-human-approval.mjs";
 const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
-test("C70-W1: the sign-intent success output ends with one English line: saved, and the fallback when the agent does not continue (C72: no promise that the agent sees it)", () => {
+test("C70-W1: the sign-intent success output ends with one English line: saved, and instructs the PO to type signed in chat", () => {
   assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
   const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
   assert.match(line, /signature is saved/iu);
-  assert.match(line, /if the agent does not continue within a few seconds, type "signed" in the chat/iu);
-  assert.doesNotMatch(line, /sees it on its own|nothing needs to be pasted/iu, "the line never promises that the agent observes the proof");
+  assert.match(line, /Type "signed" in the chat so the agent continues\./u);
+  assert.doesNotMatch(line, /within a few seconds|sees it on its own|nothing needs to be pasted/iu, "the line never claims automatic continuation within a few seconds");
   assert.doesNotMatch(line, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
   assert.equal(line.endsWith("\n"), true);
   assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
 });
 test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
   const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
-  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /type "signed" in the chat/iu);
+  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /Type "signed" in the chat so the agent continues\./u);
   const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
   assert.match(de, /Signatur ist gespeichert/u);
-  assert.match(de, /schreiben Sie „signiert“ in den Chat/u);
-  assert.doesNotMatch(de, /sieht sie selbst/u, "the German line makes no promise either");
+  assert.match(de, /Schreiben Sie jetzt „signiert“ in den Chat, damit der Agent weitermacht\./u);
+  assert.doesNotMatch(de, /innerhalb weniger Sekunden|sieht sie selbst/u, "the German line makes no automatic timing promise either");
   assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
 });
 test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {
@@ -8079,10 +8079,9 @@ async function w4e3Pair(libraryFile, fieldsName, requestName, proofName) {
   assert.equal(proofReferenceProblem(fields.proofPath), null);
   assert.equal(fields.reportBackRequired, false);
   assert.ok(fields.waitAction.argv.includes("--proof") && fields.waitAction.argv.includes(proofPath), "the wait names the same proof");
-  const signAt = fields.signAndWaitPair.indexOf("sign-intent");
-  const waitAt = fields.signAndWaitPair.indexOf("proof-wait.mjs");
-  assert.ok(signAt >= 0 && waitAt > signAt, "the pair prints the signing command first and its wait after it");
-  assert.ok(fields.signAndWaitPair.includes(proofPath), "the wait line carries the exact proof path");
+  assert.ok(fields.signAndWaitPair.includes("sign-intent"), "the pair prints the signing command");
+  assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128: signAndWaitPair does not instruct polling via proof-wait.mjs");
+  assert.ok(fields.afterSigning.includes(proofPath), "afterSigning carries the exact proof path");
   assert.ok(fields.poNow.includes("sign-intent"), "poNow carries the command lines");
   return fields;
 }

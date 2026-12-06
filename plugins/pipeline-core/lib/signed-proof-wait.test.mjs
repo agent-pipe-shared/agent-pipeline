@@ -337,3 +337,43 @@ test("C76 P1 (2-4) & ADR-0128 Decision 2: retired proof-wait guard, POSIX+PS, 3h
   const decisions = readOpenDecisionsForPo(sRoot, { timeZone: "Europe/Berlin" }), planE = decisions.find((e) => e.kind === "design-approval-request"), accE = decisions.find((e) => e.actionKind === "acceptance");
   assert.ok(planE?.actionKind === "plan" && planE.commands?.posix && planE.commands?.windows && accE && /ACCEPTANCE/u.test(accE.actionBanner) && accE.expiresAt === "2026-12-05T15:00:00.000Z" && /local time \(Europe\/Berlin\).*2026-12-05 15:00 UTC/u.test(accE.expiryText) && accE.commands.posix.includes("acceptance-push-request-0123456789abcdef.json") && accE.commands.windows.includes("acceptance-push-request-0123456789abcdef.json"));
 });
+
+test("C80-W1-3 (6): inferSignatureActionKind narrows push detection and non-push critical-* proofs never emit PUSH SIGNATURE", () => {
+  const { inferSignatureActionKind } = signedProofWait;
+  for (const pushProof of [
+    "scratch/critical-push-proof-0123456789ab.json",
+    "scratch/push-proof-0123456789ab.json",
+    "scratch/push/proof-1.json",
+  ]) {
+    assert.equal(inferSignatureActionKind({ proofPath: pushProof }), "push", pushProof);
+  }
+  for (const nonPushCritical of [
+    "scratch/critical-spec-addendum-proof-0123456789ab.json",
+    "scratch/critical-acknowledge-caller-authored-critic-proof-0123456789ab.json",
+    "scratch/critical-acknowledge-gate-definition-changes-proof-0123456789ab.json",
+    "scratch/critical-acknowledge-maintenance-red-check-proof-0123456789ab.json",
+    "scratch/critical-replace-verify-command-proof-0123456789ab.json",
+    "scratch/critical-deploy-proof-0123456789ab.json",
+  ]) {
+    assert.notEqual(inferSignatureActionKind({ proofPath: nonPushCritical }), "push", nonPushCritical);
+    const fields = awaitSignatureFields({ root: "/p", proofPath: nonPushCritical, signCommand: "node sign-critical" });
+    assert.notEqual(fields.actionKind, "push", nonPushCritical);
+    assert.doesNotMatch(fields.poNow, /PUSH SIGNATURE/u, nonPushCritical);
+    assert.doesNotMatch(fields.signAndWaitPair, /PUSH SIGNATURE/u, nonPushCritical);
+  }
+  const explicitOverride = awaitSignatureFields({
+    root: "/p",
+    proofPath: "scratch/critical-spec-addendum-proof-0123456789ab.json",
+    signCommand: "node sign-spec",
+    actionKind: "signature",
+  });
+  assert.equal(explicitOverride.actionKind, "signature");
+  assert.doesNotMatch(explicitOverride.poNow, /PUSH SIGNATURE/u);
+
+  const c34Twelve = readFileSync(fileURLToPath(new URL("../scripts/pipeline-state-c34-12.mjs", import.meta.url)), "utf8");
+  const calls = c34Twelve.split("\n").filter((line) => line.includes("awaitSignatureFields({"));
+  assert.equal(calls.length, 4);
+  for (const callLine of calls) {
+    assert.match(callLine, /actionKind:/u, `non-push caller in pipeline-state-c34-12.mjs must pass explicit actionKind: ${callLine}`);
+  }
+});
