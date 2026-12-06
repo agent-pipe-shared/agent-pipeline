@@ -996,3 +996,50 @@ test("GF16-34: DRC-FINDINGS-SPLIT names the exact sections, line numbers, and an
   assert.match(wrong.message, /"Blocking findings:"/u);
   assert.match(wrong.message, /Example fix:.*--open-finding DESIGN-REVIEW-1 --open-finding DESIGN-REVIEW-2/u);
 }));
+
+test("AGY17-2: auto-attaches prospective-architecture.json, design/design.md, and design/architecture-drafts/*.md when --companion is omitted on working tree", withRepo((repo) => {
+  const draftsDir = join(repo, "specs/feat-x/design/architecture-drafts");
+  mkdirSync(join(draftsDir, "nested-dir"), { recursive: true });
+  const manifest = "specs/feat-x/design/prospective-architecture.json";
+  const designDoc = "specs/feat-x/design/design.md";
+  const adrA = "specs/feat-x/design/architecture-drafts/0001-choice.md";
+  const adrB = "specs/feat-x/design/architecture-drafts/0002-storage.md";
+  writeFileSync(join(repo, manifest), "{\"schema\":\"pipeline.architecture-prospective-materialization.v1\",\"decisions\":[]}\n");
+  writeFileSync(join(repo, designDoc), "# Design carrier\n");
+  writeFileSync(join(repo, adrB), "# ADR 2\n");
+  writeFileSync(join(repo, adrA), "# ADR 1\n");
+  writeFileSync(join(repo, "specs/feat-x/design/architecture-drafts/ignore.txt"), "not markdown\n");
+  const run = runMain(baseArgv(repo));
+  assert.equal(run.code, 0, run.stderr);
+  const expected = [adrA, adrB, designDoc, manifest];
+  assert.deepEqual(run.json.autoAttachedCompanions, expected);
+  const parsed = parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1)));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.receipt.sources.companions, expected.map((path) => ({ path, sha256: sha(readFileSync(join(repo, path))) })));
+}));
+
+test("AGY17-2: does not auto-attach when prospective-architecture.json is absent, when --companion is explicit, or when --sources-at is used", withRepo((repo) => {
+  mkdirSync(join(repo, "specs/feat-x/design/architecture-drafts"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/design/design.md"), "# Design without manifest\n");
+  writeFileSync(join(repo, "specs/feat-x/design/architecture-drafts/0001-draft.md"), "# Draft\n");
+  const noManifest = runMain(baseArgv(repo));
+  assert.equal(noManifest.code, 0, noManifest.stderr);
+  assert.equal(Object.hasOwn(noManifest.json, "autoAttachedCompanions"), false);
+  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1))).receipt.sources.companions, []);
+
+  // With prospective-architecture.json present: explicit --companion skips auto-attach, and --sources-at skips working-tree auto-attach.
+  gitIn(repo, "init", "-q");
+  gitIn(repo, "add", "--", PRD, SPEC, REPORT1, REPORT2);
+  gitIn(repo, "commit", "-q", "-m", "base without manifest");
+  const baseCommit = gitIn(repo, "rev-parse", "HEAD");
+  writeFileSync(join(repo, "specs/feat-x/design/prospective-architecture.json"), "{\"schema\":\"pipeline.architecture-prospective-materialization.v1\",\"decisions\":[]}\n");
+  const explicit = runMain([...baseArgv(repo, { out: RECEIPT2 }), "--companion", DESIGN]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(Object.hasOwn(explicit.json, "autoAttachedCompanions"), false);
+  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT2))).receipt.sources.companions.map((c) => c.path), [DESIGN]);
+
+  const atRef = runMain(baseArgv(repo, { report: REPORT2, out: "specs/feat-x/review/at-ref.receipt.json", "sources-at": baseCommit }));
+  assert.equal(atRef.code, 0, atRef.stderr);
+  assert.equal(Object.hasOwn(atRef.json, "autoAttachedCompanions"), false);
+  assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, "specs/feat-x/review/at-ref.receipt.json"))).receipt.sources.companions, []);
+}));

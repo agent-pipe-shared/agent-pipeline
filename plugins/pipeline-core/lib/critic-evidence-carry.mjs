@@ -236,7 +236,7 @@ function isPreparedConsumerVerifyAdapter(entry, ctx) {
  */
 // The receipt module's constants and id rule are inlined, not imported: this file is a guard-maintenance kernel member and the kernel closure (GMWKC01) admits no new first-party import.
 // critic-evidence-carry.test.mjs pins every one of them equal to lib/security-triage-receipt.mjs.
-const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
 const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
 const TRIAGE_DECISIONS = ["accepted-with-reason", "fixed"];
 const TRIAGE_FINDING_ID = /^sf-[0-9a-f]{16}$/u;
@@ -247,14 +247,29 @@ const receiptRowsOf = (bytes) => {
   return isPlainObject(document) && document.schema === SECURITY_TRIAGE_RECEIPT_SCHEMA && Array.isArray(document.receipts) && Object.keys(document).length === 2 ? document.receipts : null;
 };
 
-function isTriageReceiptAppend(entry, ctx) {
+/**
+ * Pure byte-level triage receipt append predicate (shared with lib/stage0-commit-footprint.mjs):
+ * `afterBytes` must hold the closed receipts schema with every prior row byte-identical and at least one
+ * well-formed row appended. `beforeBytes` may be empty (`Buffer.alloc(0)`) for a newly created file.
+ */
+export function isTriageReceiptAppend(beforeBytes, afterBytes) {
+  try {
+    if (!Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes)) return false;
+    const before = beforeBytes.length === 0 ? [] : receiptRowsOf(beforeBytes);
+    const after = receiptRowsOf(afterBytes);
+    if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
+    // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
+    return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
+      && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
+  } catch { return false; }
+}
+
+function isTriageReceiptAppendEntry(entry, ctx) {
   if (ctx === null || entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
-  const before = entry.status === "A" ? [] : receiptRowsOf(blobBytes(ctx.root, ctx.from, entry.path));
-  const after = receiptRowsOf(blobBytes(ctx.root, ctx.to, entry.path));
-  if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
-  // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
-  return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
-    && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
+  const before = entry.status === "A" ? Buffer.alloc(0) : blobBytes(ctx.root, ctx.from, entry.path);
+  if (entry.status === "M" && (before === null || before.length === 0)) return false;
+  const after = blobBytes(ctx.root, ctx.to, entry.path);
+  return before !== null && after !== null && isTriageReceiptAppend(before, after);
 }
 
 /**
@@ -269,7 +284,7 @@ export function securityTriageReceiptOnlyCommit(repoRoot, commit) {
     const ids = parents.stdout.trim().split(/\s+/u);
     if (parents.status !== 0 || ids.length !== 2 || ids[0] !== commit) return false;
     const entries = changedEntries(repoRoot, ids[1], commit);
-    return entries !== null && entries.length === 1 && isTriageReceiptAppend(entries[0], { root: repoRoot, from: ids[1], to: commit });
+    return entries !== null && entries.length === 1 && isTriageReceiptAppendEntry(entries[0], { root: repoRoot, from: ids[1], to: commit });
   } catch { return false; }
 }
 
@@ -312,7 +327,7 @@ function isProjectEvidenceIgnoreEntry(entry, ctx) {
 function offending(entries, featureIds, ctx = null) {
   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
-      && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppend(entry, ctx)
+      && !isApprovedVerifyReplacementChange(entry, ctx) && !isTriageReceiptAppendEntry(entry, ctx)
       && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx)
       && !isProjectEvidenceIgnoreEntry(entry, ctx))).map((entry) => entry.path);
 }

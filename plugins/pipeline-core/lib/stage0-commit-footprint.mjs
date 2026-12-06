@@ -18,7 +18,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
-import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend } from "./critic-evidence-carry.mjs";
+import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isTriageReceiptAppend, SECURITY_TRIAGE_RECEIPTS_PATH } from "./critic-evidence-carry.mjs";
 import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
 
 export const STAGE0_MAX_FILES = 3;
@@ -130,6 +130,21 @@ function gitBytes(projectDir, args) {
   return result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) ? null : result.stdout;
 }
 
+function stagedFileAppendAdmitted(projectDir, filePath, validateFn, { requireNonEmptyBeforeOnModify = false } = {}) {
+  try {
+    if (typeof projectDir !== "string" || projectDir === "") return false;
+    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", filePath]);
+    if (raw === null) return false;
+    const fields = raw.toString("utf8").split("\0").filter(Boolean);
+    const meta = fields.length === 2 && fields[1] === filePath ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
+    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
+    const after = gitBytes(projectDir, ["cat-file", "blob", `:${filePath}`]);
+    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${filePath}`]);
+    if (requireNonEmptyBeforeOnModify && meta[3] === "M" && (before === null || before.length === 0)) return false;
+    return before !== null && after !== null && validateFn(before, after);
+  } catch { return false; }
+}
+
 /**
  * C70-D (AC-264; PRD and Spec unchanged). The close commit stages `.gitleaksignore` when its postimage stop wrote an ignore line
  * (scripts/finish-feature.mjs), and after a close no feature is active. The file suppresses secret-scanner findings, so it is NOT exempt as a
@@ -139,17 +154,16 @@ function gitBytes(projectDir, args) {
  * file stays a product path. The staged bytes come from the index Git hands the hook, the earlier bytes from HEAD.
  */
 export function stagedGitleaksIgnoreAppendAdmitted(projectDir) {
-  try {
-    if (typeof projectDir !== "string" || projectDir === "") return false;
-    const raw = gitBytes(projectDir, ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--", GITLEAKS_IGNORE_PATH]);
-    if (raw === null) return false;
-    const fields = raw.toString("utf8").split("\0").filter(Boolean);
-    const meta = fields.length === 2 && fields[1] === GITLEAKS_IGNORE_PATH ? /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AM])$/u.exec(fields[0]) : null;
-    if (meta === null || meta[2] !== "100644" || !["000000", "100644"].includes(meta[1])) return false;
-    const after = gitBytes(projectDir, ["cat-file", "blob", `:${GITLEAKS_IGNORE_PATH}`]);
-    const before = meta[3] === "A" ? Buffer.alloc(0) : gitBytes(projectDir, ["cat-file", "blob", `HEAD:${GITLEAKS_IGNORE_PATH}`]);
-    return before !== null && after !== null && isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path));
-  } catch { return false; }
+  return stagedFileAppendAdmitted(projectDir, GITLEAKS_IGNORE_PATH, (before, after) => isGitleaksIgnoreAppend(before, after, (path) => isEvidenceIgnorePath(path)));
+}
+
+/**
+ * AGY17-7 (AC-264): valid `project/security-triage-receipts.json` commits (13+ Semgrep findings exceed the 60-line stage-0 bound)
+ * are admitted at commit time ONLY when the staged change is a regular non-executable file (`100644`, `A` or `M`) validated by
+ * `isTriageReceiptAppend`. Malformed/tampered writes, rewrites, or deletions remain refused; `isStage0ExemptPath` is untouched.
+ */
+export function stagedSecurityTriageReceiptsAdmitted(projectDir) {
+  return stagedFileAppendAdmitted(projectDir, SECURITY_TRIAGE_RECEIPTS_PATH, isTriageReceiptAppend, { requireNonEmptyBeforeOnModify: true });
 }
 
 /**
@@ -161,9 +175,12 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
   if (listed === null) {
     return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
   }
-  // The exact root `.gitleaksignore` only, and only as the evidence-only append above; the Edit-time rule (isStage0ExemptPath) never sees this.
-  const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
+  // Exact root `.gitleaksignore` and `project/security-triage-receipts.json` only, and only as validated appends above; `isStage0ExemptPath` never sees these.
+  let entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
     ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
+  if (entries.some((entry) => entry.path === SECURITY_TRIAGE_RECEIPTS_PATH) && stagedSecurityTriageReceiptsAdmitted(projectDir)) {
+    entries = entries.filter((entry) => entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH);
+  }
   const findings = [];
   // C72 W2-S1 (B4, ADR-0101 addendum): a commit made ONLY of declared Pipeline writer output (and already-exempt paths) is outside the bound. All or nothing: one
   // product path keeps the whole commit bounded, the writer file counted with it. The list is closed code, never a message, an environment variable or a file.

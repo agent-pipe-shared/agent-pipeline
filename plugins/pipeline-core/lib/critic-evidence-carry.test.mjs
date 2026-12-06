@@ -11,6 +11,8 @@ import test from "node:test";
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
 import { createHash } from "node:crypto";
 import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isProjectEvidenceIgnoreChange, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, PROJECT_EVIDENCE_IGNORE_LINE, PROJECT_GITIGNORE_PATH } from "./critic-evidence-carry.mjs";
+import * as carryModule from "./critic-evidence-carry.mjs";
+import * as stage0FootprintModule from "./stage0-commit-footprint.mjs";
 import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
 import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
@@ -718,4 +720,63 @@ test("C72 W2-SEC CEC-C61-2 the structural check still refuses every malformed or
   attempt("a duplicate of an earlier row is an append, not a rewrite", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(MEDIUM)])), true);
   attempt("an earlier row is rewritten", (m) => m.write(RECEIPTS, receiptsText([rowOf(MEDIUM, { reason: "other" }), rowOf(HIGH_TRIVY)])), false);
   attempt("a row that is not an object", (m) => m.write(RECEIPTS, receiptsText([...base, "sf-0000000000000000"])), false);
+});
+
+test("AGY17-7: isTriageReceiptAppend validates pure byte appends and rejects tampering", () => {
+  assert.equal(typeof carryModule.isTriageReceiptAppend, "function");
+  const rows15 = Array.from({ length: 15 }, (_, i) => rowOf({ tool: "semgrep", rule: `r-${i}`, path: "src/app.js", line: i + 1 }, { reason: `triaged finding ${i}` }));
+  const firstBytes = Buffer.from(receiptsText(rows15.slice(0, 13)), "utf8");
+  const appendedBytes = Buffer.from(receiptsText(rows15), "utf8");
+  assert.equal(carryModule.isTriageReceiptAppend(Buffer.alloc(0), firstBytes), true);
+  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, appendedBytes), true);
+  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from(receiptsText(rows15.slice(0, 12)), "utf8")), false);
+  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from(receiptsText([{ ...rows15[0], reason: "tampered" }, ...rows15.slice(1)]), "utf8")), false);
+  assert.equal(carryModule.isTriageReceiptAppend(firstBytes, Buffer.from("{bad json\n", "utf8")), false);
+  assert.equal(carryModule.isTriageReceiptAppend("not-buffer", appendedBytes), false);
+});
+
+test("AGY17-7: stage0CommitFindings admits valid >60-line project/security-triage-receipts.json add/append and refuses malformed, rewritten, executable, or deleted changes", async (t) => {
+  assert.equal(typeof stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted, "function");
+  assert.equal(stage0FootprintModule.isStage0CommitExemptPath(RECEIPTS, { allowPlainScratch: true }), false);
+  const r = repo(t);
+  r.write("src/init.js", "1\n");
+  r.commit("init");
+  const manyRows = Array.from({ length: 15 }, (_, i) => rowOf({ tool: "semgrep", rule: `r-${i}`, path: "src/init.js", line: i + 1 }, { reason: `accepted ${i}` }));
+  const addText = receiptsText(manyRows.slice(0, 13));
+  assert.ok(addText.split("\n").length > 60, "fixture must exceed 60 lines");
+  r.write(RECEIPTS, addText);
+  r.git(["add", "--", RECEIPTS]);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), true);
+  const numstatOf = (path, lines) => `${lines}\t0\t${path}\0`;
+  const addVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, addText.split("\n").length), projectDir: r.root });
+  assert.deepEqual(addVerdict.findings, []);
+  r.commit("add triage receipts");
+
+  const modText = receiptsText(manyRows);
+  r.write(RECEIPTS, modText);
+  r.git(["add", "--", RECEIPTS]);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), true);
+  const modVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, 14), projectDir: r.root });
+  assert.deepEqual(modVerdict.findings, []);
+
+  // Rewriting an existing row is refused and trips GIT-03-STAGE0-EXCEEDS-BOUND when >60 lines.
+  const tamperedText = receiptsText([{ ...manyRows[0], reason: "rewritten" }, ...manyRows.slice(1)]);
+  r.write(RECEIPTS, tamperedText);
+  r.git(["add", "--", RECEIPTS]);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
+  const tamperedVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: numstatOf(RECEIPTS, 80), projectDir: r.root, devPlanGateVerdictFn: () => ({ verdict: "allow" }) });
+  assert.equal(tamperedVerdict.findings[0]?.code, stage0FootprintModule.STAGE0_EXCEEDS_BOUND_FINDING_CODE);
+
+  // Executable mode is refused.
+  r.write(RECEIPTS, modText);
+  chmodSync(join(r.root, RECEIPTS), 0o755);
+  r.git(["add", "--", RECEIPTS]);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
+
+  // Deletion is refused.
+  r.git(["rm", "-f", "--quiet", RECEIPTS]);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(r.root), false);
+  const delVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: `0\t80\t${RECEIPTS}\0`, projectDir: r.root, devPlanGateVerdictFn: () => ({ verdict: "allow" }) });
+  assert.equal(delVerdict.findings[0]?.code, stage0FootprintModule.STAGE0_EXCEEDS_BOUND_FINDING_CODE);
+  assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(""), false);
 });

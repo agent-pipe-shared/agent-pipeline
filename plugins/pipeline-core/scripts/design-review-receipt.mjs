@@ -72,6 +72,7 @@ const REQUIRED = ["repo", "feature", "report", "prd", "spec", "out"];
 const DERIVED_VALUE_FLAG = /(?:time|date|stamp|reviewed|clock|now|sha|hash|digest|model|runner|reviewer)/iu;
 
 const MAX_PATH_LENGTH = 240;
+const MAX_COMPANIONS = 64;
 const DRIVE_PREFIX = /^[A-Za-z]:/u;
 
 const refuse = (code, message) => ({ ok: false, code, message });
@@ -98,6 +99,49 @@ export function detectRunner(env) {
   const nonEmpty = (value) => typeof value === "string" && value.length > 0;
   if (nonEmpty(source.CODEX_SESSION_ID) || nonEmpty(source.CODEX_THREAD_ID)) return "codex";
   return null;
+}
+
+function isRepoEntry(repoReal, path, kind) {
+  if (!isSafePath(path)) return false;
+  const absolute = join(repoReal, ...path.split("/"));
+  try {
+    const stat = lstatSync(absolute);
+    if (stat.isSymbolicLink() || !(kind === "dir" ? stat.isDirectory() : stat.isFile())) return false;
+    return isInside(repoReal, realpathSync(absolute));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * AGY17-2: when --companion is omitted on the working tree for a spec under `specs/<feature>/...`,
+ * auto-attach canonical design companions ONLY when `specs/<feature>/design/prospective-architecture.json` exists:
+ * that manifest, `specs/<feature>/design/design.md` (if present), and regular `.md` files under
+ * `specs/<feature>/design/architecture-drafts/`. Sorted unique repo-relative paths, capped at MAX_COMPANIONS.
+ */
+function discoverDesignCompanions(repoReal, request) {
+  const match = /^specs\/([^/]+)\//u.exec(request.specPath ?? "");
+  if (!match) return [];
+  const designDir = `specs/${match[1]}/design`;
+  const manifest = `${designDir}/prospective-architecture.json`;
+  if (!isRepoEntry(repoReal, manifest, "file")) return [];
+  const found = [manifest];
+  const designDoc = `${designDir}/design.md`;
+  if (isRepoEntry(repoReal, designDoc, "file")) found.push(designDoc);
+  const draftsDir = `${designDir}/architecture-drafts`;
+  if (isRepoEntry(repoReal, draftsDir, "dir")) {
+    let entries = [];
+    try { entries = readdirSync(join(repoReal, ...draftsDir.split("/"))); } catch { entries = []; }
+    for (const name of entries) {
+      if (!name.endsWith(".md")) continue;
+      const rel = `${draftsDir}/${name}`;
+      if (isRepoEntry(repoReal, rel, "file")) found.push(rel);
+    }
+  }
+  const excluded = new Set([request.prdPath, request.specPath, request.reportPath, request.previousPath].filter(Boolean));
+  return [...new Set(found.filter((path) => !excluded.has(path)))]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, MAX_COMPANIONS);
 }
 
 /** A regular, non-symlink file whose real path stays inside the repository; its bytes, or a refusal. */
@@ -310,6 +354,11 @@ export function createReceiptFromDisk(input, deps = {}) {
     readSource = (path, role) => readBoundAt(repoReal, resolved.commit, path, role);
   }
 
+  const autoAttachedCompanions = companionPaths.length === 0 && sourcesAtRef === null
+    ? discoverDesignCompanions(repoReal, request)
+    : [];
+  const effectiveCompanions = companionPaths.length > 0 ? companionPaths : autoAttachedCompanions;
+
   const sources = {};
   let specBytes = null;
   for (const [key, role, path] of [["prd", "PRD", request.prdPath], ["spec", "Spec", request.specPath]]) {
@@ -319,7 +368,7 @@ export function createReceiptFromDisk(input, deps = {}) {
     if (key === "spec") specBytes = read.bytes;
   }
   sources.companions = [];
-  for (const path of companionPaths) {
+  for (const path of effectiveCompanions) {
     const read = readSource(path, "companion");
     if (!read.ok) return read;
     sources.companions.push({ path, sha256: sha256Of(read.bytes) });
@@ -435,12 +484,12 @@ export function createReceiptFromDisk(input, deps = {}) {
       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-FINDING-IDS: ${why}`);
     }
     if (created.code === "DRR-SOURCES") {
-      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
+      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths: effectiveCompanions });
       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
       // C72 C48: no rule of the list named the fault, so name every source and the ones that are not files in the repository.
-      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...companionPaths.map((path) => ["companion", path])];
+      const sourcesNamed = [["PRD", request.prdPath], ["Spec", request.specPath], ...effectiveCompanions.map((path) => ["companion", path])];
       const absent = sourcesNamed.filter(([, path]) => { try { return !statSync(join(repoReal, path)).isFile(); } catch { return true; } }).map(([role, path]) => `${role} ${path}`);
-      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${companionPaths.length} companion(s)${companionPaths.length ? `: ${companionPaths.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
+      return refuse(created.code, `design review receipt refused: DRR-SOURCES: the review sources must be distinct files (PRD ${request.prdPath}, Spec ${request.specPath}, ${effectiveCompanions.length} companion(s)${effectiveCompanions.length ? `: ${effectiveCompanions.join(", ")}` : ""})${absent.length ? `; not a file in the repository: ${absent.join("; ")}` : ""}.`);
     }
     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
     if (created.code === "DRR-ROUND-CAP") {
@@ -479,6 +528,7 @@ export function createReceiptFromDisk(input, deps = {}) {
   return {
     ok: true, path: request.outPath, sha256: created.sha256, receipt: created.receipt,
     reviewerRole: REVIEWER_ROLE, requestedRoute, observedIdentity: model,
+    ...(autoAttachedCompanions.length === 0 ? {} : { autoAttachedCompanions }),
     ...(created.receipt.fallback === undefined ? {} : { fallback: created.receipt.fallback }),
     ...(reviewerObservation === undefined ? {} : { reviewerObservation: { assurance: reviewerObservation.assurance, model } }),
     ...(reviewerObservation?.assurance === DESIGN_REVIEW_UNOBSERVED_ASSURANCE && runner === "claude"
@@ -688,6 +738,7 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
       reviewerRole: result.reviewerRole,
       requestedRoute: result.requestedRoute,
       observedIdentity: result.observedIdentity,
+      ...(result.autoAttachedCompanions === undefined ? {} : { autoAttachedCompanions: result.autoAttachedCompanions }),
       ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
       ...(result.reviewerObservation === undefined ? {} : { reviewerObservation: result.reviewerObservation }),
       ...(result.notice === undefined ? {} : { notice: result.notice }),
