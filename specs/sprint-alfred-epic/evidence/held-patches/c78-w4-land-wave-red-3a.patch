@@ -1,0 +1,147 @@
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index 5596b3d72..ddbb58a4b 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -572,7 +572,7 @@ export function apply(options, deps = {}) {
+   }
+   // C28: the dispatch's own commit exists and only the record after it was lost: no commit is made, the record is written for exactly that commit.
+   if (planned.mode === "record-only") return landRecord(planned, planned.commit, { schema: PLAN_SCHEMA, status: "recorded", code: "GHCR-RECORDED", dispatchId: planned.dispatchId, commit: planned.commit,
+-    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps);
++    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps, options.noRedReason);
+   const messageFile = join(planned.root, planned.messagePath);
+   mkdirSync(join(planned.root, "scratch", "commit-msg"), { recursive: true });
+   writeFileSync(messageFile, buildMessage({ dispatchId: planned.dispatchId, stopFailure: planned.stopFailure }), "utf8");
+@@ -588,7 +588,7 @@ export function apply(options, deps = {}) {
+   }
+   const commit = git(planned.root, ["rev-parse", "HEAD"]).out.trim();
+   return landRecord(planned, commit, { schema: PLAN_SCHEMA, status: "committed", code: "GHCR-COMMITTED", dispatchId: planned.dispatchId, commit,
+-    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] }, deps);
++    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] }, deps, options.noRedReason);
+ }
+ 
+ /** The hint of a dispatch whose recovery is done is cleared (C28); records of other dispatches stay. */
+@@ -598,8 +598,8 @@ function clearHints(planned) {
+ 
+ /** C67-TN1B (toil T37): the dispatch's own commit exists, so its reservation is settled by commit; the member it left armed is retired for THAT dispatch only
+  * (best effort, reported as `memberRetire`; the commit and the record stand whatever it answers). */
+-function landRecord(planned, commit, committedResult, deps = {}) {
+-  const landed = landRecordOnly(planned, commit, committedResult);
++function landRecord(planned, commit, committedResult, deps = {}, noRedReason = null) {
++  const landed = landRecordOnly(planned, commit, committedResult, noRedReason);
+   return { ...landed, ...memberRelease(planned, commit, deps, "landed") };
+ }
+ 
+@@ -615,7 +615,7 @@ function memberRelease(planned, commit, deps, what) {
+   return { memberRetire, ...(memberRetire?.status === "retired" ? {} : { memberRetireNext: next }) };
+ }
+ 
+-function landRecordOnly(planned, commit, committedResult) {
++function landRecordOnly(planned, commit, committedResult, noRedReason = null) {
+   if (!planned.record) { clearHints(planned); return committedResult; }
+ 
+   // Record route: the commit exists now, so the typed record is written for exactly that commit by the one writer that
+@@ -629,7 +629,8 @@ function landRecordOnly(planned, commit, committedResult) {
+       if (bare !== null) { handbackPath = `scratch/handback-${planned.dispatchId}.json`; writeFileSync(join(planned.root, handbackPath), bare, "utf8"); }
+     }
+     writeFileSync(join(planned.root, requestPath), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1",
+-      briefingPath: planned.briefing, handbackPath, commits: [commit] }, null, 2)}\n`, "utf8");
++      briefingPath: planned.briefing, handbackPath, commits: [commit],
++      noRedReason: typeof noRedReason === "string" ? noRedReason : "recovery-landing-red-absent" }, null, 2)}\n`, "utf8");
+     const receipt = runAttestedRequest({ repoRoot: planned.root, attestedRequestPath: requestPath });
+     clearHints(planned);
+     return { ...committedResult, record: { kind: "orchestrator-attested", hostObserved: false, target: receipt.target, sha256: receipt.sha256 },
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index 5cc252b38..a5f76457a 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -957,3 +957,26 @@ test("C75 AM: a cause without a sibling names its class and gives no wait step;
+   const malformed = fixture({ stopOver: driftOver({ cause: "made-up", paths: ["/abs"], attempts: 3 }) });
+   try { const { json } = run(malformed.root, "plan"); assert.equal(json.causeLine, undefined); assert.equal(json.stopFailure.drift, undefined); } finally { cleanup(malformed.root); }
+ });
++
++test("C78 W4-3 (PO Decision 3A): recover record route attests RED evidence when present and falls back to recovery-landing-red-absent when absent", () => {
++  for (const withRed of [true, false]) {
++    const { root, head } = fixture({ pending: false, stop: false });
++    try {
++      mkdirSync(join(root, "evidence"), { recursive: true });
++      mkdirSync(join(root, "scratch"), { recursive: true });
++      if (withRed) writeFileSync(join(root, "evidence", `${DISPATCH}-red-evidence.txt`), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
++      const block = { dispatchId: DISPATCH, runner: "claude", agentType: "goldfish-implementor", model: "sonnet", effort: "medium", rulesetSha: "r".repeat(64), candidateCommit: head,
++        allowedPaths: ["allowed/x.txt"], criticDecision: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
++      writeFileSync(join(root, "scratch", "briefing.md"), `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n`);
++      writeFileSync(join(root, "scratch", "handback.txt"), "Delivered cleanly.\n");
++      const flags = ["--briefing", "scratch/briefing.md", "--handback", "scratch/handback.txt"];
++      const planned = run(root, "plan", ...flags).json;
++      assert.equal(planned.status, "ready", JSON.stringify(planned));
++      const applied = run(root, "apply", ...flags, "--expect-sha256", planned.planSha256).json;
++      assert.equal(applied.status, "committed", JSON.stringify(applied));
++      const note = JSON.parse(readFileSync(join(root, "evidence", `dispatch-record-${DISPATCH}.json`), "utf8")).log[0].note;
++      if (withRed) { assert.match(note, /testFirstEvidence: attested/u); assert.doesNotMatch(note, /recovery-landing-red-absent/u); }
++      else assert.match(note, /testFirstEvidence: absent; no-RED reason: recovery-landing-red-absent\./u);
++    } finally { cleanup(root); }
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index 29025f87b..cebddbcf6 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -320,11 +320,11 @@ function landByRecover(root, d) {
+ }
+ 
+ /** The typed attested record over commits that the keep-authorship route landed (that route writes none itself): the same request the recovery route writes. */
+-function attestLanded(root, d, commits) {
++function attestLanded(root, d, commits, noRedReason = null) {
+   const request = `scratch/attested-${d.dispatchId}.json`;
+   try {
+     mkdirSync(join(root, "scratch"), { recursive: true });
+-    writeFileSync(join(root, request), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: d.facts.briefing, handbackPath: d.facts.handback, commits }, null, 2)}\n`, "utf8");
++    writeFileSync(join(root, request), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: d.facts.briefing, handbackPath: d.facts.handback, commits, noRedReason: typeof noRedReason === "string" ? noRedReason : "recovery-landing-red-absent" }, null, 2)}\n`, "utf8");
+     runAttestedRequest({ repoRoot: root, attestedRequestPath: request });
+     return null;
+   } catch (error) { return `${error?.code ?? "error"}: ${String(error?.message ?? error).split("\n")[0].slice(0, 160)}`; }
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index 7eefe1ba4..48a2ebdc1 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -783,3 +783,41 @@ test("C73 S7: a derived member names no hand-back path, so a leftover hand-back
+     assert.equal(readFileSync(join(root, "scratch/handback-CP.txt"), "utf8"), "a leftover of an earlier attempt\n", "the file is never overwritten");
+   } finally { cleanup(root); }
+ });
++
++test("C78 W4-3 (PO Decision 3A): land-wave attests RED evidence when present and falls back to recovery-landing-red-absent when absent", () => {
++  const { root, base } = fixture(["RED-PRESENT", "RED-ABSENT", "KEEP-RED", "KEEP-NORED"]);
++  try {
++    for (const id of ["RED-PRESENT", "RED-ABSENT"]) {
++      briefing(root, base, id);
++      outcome(root, id, "checkpoint-recorded", "NGHF-CHECKPOINT");
++      write(root, `allowed/${id}.txt`, `result of ${id}\n`);
++    }
++    for (const id of ["KEEP-RED", "KEEP-NORED"]) briefing(root, base, id, { runner: "antigravity" });
++    write(root, "evidence/RED-PRESENT-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
++    write(root, "evidence/KEEP-RED-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
++    const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
++    git(root, "checkout", "-q", "-b", "subagent-keep-red", base);
++    landCommit(root, "KEEP-RED");
++    git(root, "checkout", "-q", "-b", "subagent-keep-nored", base);
++    landCommit(root, "KEEP-NORED");
++    git(root, "checkout", "-q", current);
++    manifest(root, [
++      "RED-PRESENT",
++      "RED-ABSENT",
++      { dispatchId: "KEEP-RED", briefing: "scratch/briefing-KEEP-RED.md", handback: "scratch/handback-KEEP-RED.txt", branch: "subagent-keep-red" },
++      { dispatchId: "KEEP-NORED", briefing: "scratch/briefing-KEEP-NORED.md", handback: "scratch/handback-KEEP-NORED.txt", branch: "subagent-keep-nored" },
++    ]);
++    const r = applyWave(root);
++    assert.equal(r.status, 0, r.stdout + r.stderr);
++    assert.equal(r.json.status, "landed");
++    for (const id of ["RED-PRESENT", "KEEP-RED"]) {
++      const note = record(root, id).log[0].note;
++      assert.match(note, /testFirstEvidence: attested/u, id);
++      assert.doesNotMatch(note, /recovery-landing-red-absent/u, id);
++    }
++    for (const id of ["RED-ABSENT", "KEEP-NORED"]) {
++      const note = record(root, id).log[0].note;
++      assert.match(note, /testFirstEvidence: absent; no-RED reason: recovery-landing-red-absent\./u, id);
++    }
++  } finally { cleanup(root); }
++});
