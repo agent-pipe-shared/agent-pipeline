@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
+import { isCredentialReadTarget, isHostCredentialLocation, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
 import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
 
@@ -681,6 +682,26 @@ export function sanctionedAuditBundleRunStoreArgs(args, root) {
 
 const SAFE_LEDGER_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,127}$/u;
 const SAFE_LEDGER_MODEL = /^[A-Za-z0-9._-]{1,80}$/u;
+const AGY_BRAIN_TRANSCRIPT = /^((?:\/|[A-Za-z]:\/).+?)\/\.gemini\/(antigravity[A-Za-z0-9._-]*)\/brain\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/\.system_generated\/logs\/transcript\.jsonl$/u;
+function safeAntigravityBrainTranscriptPath(value, root) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f]/u.test(value)) return false;
+  const normalized = value.replace(/\\/gu, "/");
+  const parts = normalized.split("/");
+  if (parts.some((part, index) => part === "." || part === ".." || (part === "" && index > 0))) return false;
+  const match = AGY_BRAIN_TRANSCRIPT.exec(normalized);
+  if (match === null) return false;
+  const lower = normalized.toLowerCase();
+  if (PASSIVE_READ_CREDENTIAL_ROOTS.posixAbsolutePaths.some((entry) => lower === entry.toLowerCase() || lower.startsWith(`${entry.toLowerCase()}/`))) return false;
+  if (PASSIVE_READ_CREDENTIAL_ROOTS.systemPseudoRoots.some((entry) => lower === entry.toLowerCase() || lower.startsWith(`${entry.toLowerCase()}/`))) return false;
+  if (isHostCredentialLocation(normalized)) return false;
+  const lowerHome = `${match[1].toLowerCase()}/`;
+  if (PASSIVE_READ_CREDENTIAL_ROOTS.homeRelativePaths.some((entry) => lowerHome.includes(`/${entry.toLowerCase()}/`))) return false;
+  if (/^[a-z]:\//u.test(lowerHome) && PASSIVE_READ_CREDENTIAL_ROOTS.windowsProfileRelativePaths.some((entry) => lowerHome.includes(`/${entry.toLowerCase()}/`))) return false;
+  if (isAbsolute(value)) {
+    try { if (isCredentialReadTarget(value, { rootDir: root })) return false; } catch { return false; }
+  }
+  return true;
+}
 function safeContainedLedgerPath(value, root) {
   if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f\\]/u.test(value)) return false;
   const parts = value.split("/");
@@ -691,7 +712,7 @@ function safeContainedLedgerPath(value, root) {
   return normRoot.length > 0 && value.startsWith(`${normRoot}/`) && value.length > normRoot.length + 1;
 }
 
-/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-file> [--model <name>]`. */
+/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-or-brain-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-or-brain-file> [--model <name>]`. */
 export function sanctionedUsageLedgerRunArgs(args, root) {
   const runFlags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
   if (runFlags !== null && runFlags.switches.has("--run")) {
@@ -699,7 +720,8 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
   }
   const timelineFlags = readFlagsStrict(args, 0, { valued: ["--timeline"], switches: ["--json"] });
   if (timelineFlags !== null && timelineFlags.values.has("--timeline")) {
-    return safeContainedLedgerPath(timelineFlags.values.get("--timeline"), root);
+    const file = timelineFlags.values.get("--timeline");
+    return safeContainedLedgerPath(file, root) || safeAntigravityBrainTranscriptPath(file, root);
   }
   let rowSeen = false, transcriptFlag = null, transcriptFile = null, modelSeen = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -713,8 +735,10 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
         index += 1;
       }
     } else if (token === "--codex-rollout" || token === "--antigravity-transcript") {
-      if (transcriptFlag !== null || !safeContainedLedgerPath(args[index + 1], root)) return false;
-      transcriptFlag = token; transcriptFile = args[index + 1]; index += 1;
+      const file = args[index + 1];
+      const allowed = safeContainedLedgerPath(file, root) || (token === "--antigravity-transcript" && safeAntigravityBrainTranscriptPath(file, root));
+      if (transcriptFlag !== null || !allowed) return false;
+      transcriptFlag = token; transcriptFile = file; index += 1;
     } else if (token === "--model") {
       const value = args[index + 1];
       if (modelSeen || typeof value !== "string" || value.startsWith("-") || !SAFE_LEDGER_MODEL.test(value)) return false;

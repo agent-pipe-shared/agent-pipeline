@@ -410,4 +410,46 @@ check('GF17-4b: read-only usage-ledger --timeline and --row transcript analysis 
   }
 });
 
+// AGY17-8 (AC-264): Antigravity brain transcript paths admitted for read-only --timeline and --row --antigravity-transcript.
+check('AGY17-8: read-only usage-ledger --timeline and --row --antigravity-transcript admit exact Antigravity brain paths and refuse traversal, control chars, and credential roots', async () => {
+  const { sanctionedUsageLedgerRunArgs } = await import(new URL('./command-catalogue-core.mjs', import.meta.url));
+  const convId = '11111111-1111-4111-8111-111111111111';
+  const posixCli = `/home/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/transcript.jsonl`;
+  const macBrain = `/Users/alice/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`;
+  const winSlash = `C:/Users/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/transcript.jsonl`;
+  const winBackslash = `C:\\Users\\alice\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`;
+
+  for (const command of [
+    `node ${usageLedgerScript} --timeline ${posixCli}`,
+    `node ${usageLedgerScript} --timeline ${macBrain} --json`,
+    `node ${usageLedgerScript} --timeline ${winSlash} --json`,
+    `node ${usageLedgerScript} --timeline '${winBackslash}'`,
+    `node ${usageLedgerScript} --row C78 --antigravity-transcript ${posixCli}`,
+    `node ${usageLedgerScript} --row "C78 W3" --antigravity-transcript ${winSlash} --model gemini-4-neon-high`,
+    `node ${usageLedgerScript} --row --antigravity-transcript '${winBackslash}'`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(command, root), true, command);
+    assert.equal(isSanctionedLifecycleCommand(command, root, { notReady: true }), true, `notReady: ${command}`);
+  }
+  assert.equal(sanctionedUsageLedgerRunArgs(['--timeline', winBackslash, '--json'], root), true);
+  assert.equal(sanctionedUsageLedgerRunArgs(['--row', '--antigravity-transcript', winBackslash], root), true);
+
+  for (const badPath of [
+    `/home/alice/.gemini/antigravity-cli/brain/${convId}/../oauth_creds.json`,
+    `/home/alice/.gemini/antigravity-cli/brain/not-a-uuid/.system_generated/logs/transcript.jsonl`,
+    `/home/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/other.jsonl`,
+    `/home/alice/.gemini/oauth_creds.json`,
+    `/etc/shadow/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
+    `/home/alice/.ssh/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
+    `/home/alice/.config/gcloud/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
+    `C:\\Users\\alice\\.aws\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`,
+    `C:\\Users\\alice\\AppData\\Roaming\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`,
+    `/home/alice/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl\x07`,
+  ]) {
+    assert.equal(sanctionedUsageLedgerRunArgs(['--timeline', badPath], root), false, `timeline reject: ${badPath}`);
+    assert.equal(sanctionedUsageLedgerRunArgs(['--row', '--antigravity-transcript', badPath], root), false, `row reject: ${badPath}`);
+  }
+  assert.equal(isSanctionedLifecycleCommand(`node ${usageLedgerScript} --row --codex-rollout ${posixCli}`, root), false);
+});
+
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });

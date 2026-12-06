@@ -4784,3 +4784,45 @@ test("C77-GF16-30: packageAdvisories, build and probe warn DBG-MECHANIC-CAP-RISK
   assert.ok(probed.warnings.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK"), `probe must surface DBG-MECHANIC-CAP-RISK, got ${JSON.stringify(probed.warnings)}`);
 });
 
+test("AGY17-5: transient SDC-LOCK-HELD retries up to 4 times with pause(50) when softRefusals is undefined, and never in probe mode", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  let clock = 0; let observed = 0; const pauses = [];
+  const recovered = runDispatchBriefing(argvOf(fx), depsOf(fx, {
+    observePreflight: () => { observed += 1; if (observed <= 4) { const error = new Error("held"); error.code = "SDC-LOCK-HELD"; throw error; } return availableObserver(); },
+    snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+    registryLock: () => ({ status: "absent" }),
+    now: () => clock,
+    pause: (ms) => { pauses.push(ms); clock += ms; },
+  }));
+  assert.equal(recovered.ok, true, JSON.stringify(recovered).slice(0, 300));
+  assert.equal(recovered.binding.rulesetSha, RULESET);
+  assert.equal(observed, 5);
+  assert.deepEqual(pauses, [50, 50, 50]);
+
+  let probeObserved = 0; const probePauses = [];
+  const probed = runDispatchBriefing(argvOf(fx), depsOf(fx, {
+    softRefusals: [],
+    observePreflight: () => { probeObserved += 1; const error = new Error("held"); error.code = "SDC-LOCK-HELD"; throw error; },
+    snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+    registryLock: () => ({ status: "absent" }),
+    pause: (ms) => { probePauses.push(ms); },
+  }));
+  assert.equal(probed.ok, false);
+  assert.equal(probed.code, "DBG-RULESET-LOCK-HELD");
+  assert.equal(probeObserved, 2);
+  assert.deepEqual(probePauses, []);
+});
+
+test("AGY17-6: admittedShellShapesBlock includes the compact Windows/POSIX shell positive-list rule right after the admitted-shapes line", async () => {
+  const { runDispatchBriefing } = await lib();
+  const g = await guardGrammar();
+  const { fx, argv } = packageFixture();
+  const { text } = runDispatchBriefing(argv, depsOf(fx));
+  const expectedRule = "Windows/POSIX shell rule: run one simple command per tool call (no ';', '&&', '|', or 'node -e'); run tests directly with 'node --test <file>' and edit files only with native write/edit tools.";
+  const lines = text.split("\n");
+  const shapesIndex = lines.indexOf(g.GRAMMAR_DENIAL_REMEDY_SHORT[2]);
+  assert.ok(shapesIndex >= 0, "admitted-shapes line must be present");
+  assert.equal(lines[shapesIndex + 1], expectedRule);
+});
+

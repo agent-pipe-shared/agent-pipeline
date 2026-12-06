@@ -621,6 +621,10 @@ export function generateDispatchBinding(options, deps = {}) {
     }
     if (waited || observationFault === "SDC-LOCK-HELD") {
       observeOnce();
+      for (let attempt = 0; attempt < 4 && observationFault === "SDC-LOCK-HELD" && deps.softRefusals === undefined && now() - waitStartedMs < waitLimitMs(); attempt += 1) {
+        pause(50);
+        observeOnce();
+      }
       identity = observation?.rulesetSource?.loadedIdentity;
       identityStatus = observationFault ?? (identity ? String(identity.status) : "absent");
       if (observationFault === "SDC-LOCK-HELD") refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock was still contended when the ruleset identity was read again, so no fallback identity is taken; repair: retry this command`);

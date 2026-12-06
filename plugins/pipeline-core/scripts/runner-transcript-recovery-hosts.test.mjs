@@ -564,3 +564,27 @@ test("AC-175C: the stale-handoff sweep removes expired and foreign leftovers and
 // ---------------------------------------------------------------------------------------------
 // C20 G20-31: the forensics reader paginates and separates 'metadata complete' from 'all events read'.
 // ---------------------------------------------------------------------------------------------
+
+test("AGY17-4: extractRunnerUsage aggregates Antigravity PLANNER_RESPONSE tokens when turn.completed is absent while keeping turn.completed precedence", () => {
+  const stepRecords = [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:02.000Z", input_tokens: 10, cache_read_tokens: 2, output_tokens: 3 },
+    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:05.000Z", input_tokens: 5, output_tokens: 1 },
+  ];
+  assert.deepEqual(recovery.extractRunnerUsage("antigravity", stepRecords), {
+    status: "available",
+    source: "antigravity-planner-response",
+    observations: 2,
+    counters: { input_tokens: 15, cached_input_tokens: 2, output_tokens: 4 },
+  });
+  const mixed = [
+    ...stepRecords,
+    { type: "turn.completed", timestamp: stamp("11:00:02"), usage: { input_tokens: 10, cached_input_tokens: 1, output_tokens: 2 } },
+  ];
+  assert.deepEqual(recovery.extractRunnerUsage("antigravity", mixed), {
+    status: "available",
+    source: "antigravity-turn-completed",
+    observations: 1,
+    counters: { input_tokens: 10, cached_input_tokens: 1, output_tokens: 2 },
+  });
+});

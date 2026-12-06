@@ -696,6 +696,7 @@ export function admittedShellShapesBlock() {
   return [
     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
     GRAMMAR_DENIAL_REMEDY_SHORT[2],
+    "Windows/POSIX shell rule: run one simple command per tool call (no ';', '&&', '|', or 'node -e'); run tests directly with 'node --test <file>' and edit files only with native write/edit tools.",
     `Inline \`node -e\`/\`-p\` refused: Write \`scratch/<name>.mjs\`, run \`node scratch/<name>.mjs\` as its own tool call. \`${READ_COMMAND_UNSUPPORTED_CODE}\`/\`${READ_SCOPE_DENIAL_CODE}\`/\`${READ_TARGET_CODE}\`/${Object.keys(GRAMMAR_DENIAL_GUIDANCE).join("/")}: \`agent-obligations.md\` §1.`,
   ].join("\n");
 }

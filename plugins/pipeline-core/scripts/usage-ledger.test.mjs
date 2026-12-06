@@ -1696,6 +1696,9 @@ test("C75-C --run (antigravity): the brain of the per-user home is listed for th
     const roles = runRoles(data);
     assert.deepEqual([data.runner, data.sessionsListed, data.sessionsRead], ["antigravity", 2, 2]);
     assert.deepEqual([roles.main.sessions, roles.critic.sessions, roles.unclassified.sessions], [1, 1, 0], "the foreign conversation is not this project's");
+    assert.deepEqual(data.total.tokens, { input: 20, output: 4, cacheWrite: null, cacheRead: 2 });
+    assert.deepEqual(roles.main.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
+    assert.deepEqual(roles.critic.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
     assert.equal(data.completeness, "partial");
     assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
     for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");

@@ -31,7 +31,7 @@ function claudeUsage(records) {
   return summedUsage("claude-assistant-message-usage", [...byMessage.values()]);
 }
 
-/** Antigravity: the sum of every turn.completed usage. Pure; no storage adapter exists for this runner yet. */
+/** Antigravity: turn.completed usage, or PLANNER_RESPONSE step tokens when no turn.completed exists. */
 function antigravityUsage(records) {
   const turns = [];
   for (const row of records) {
@@ -39,7 +39,14 @@ function antigravityUsage(records) {
     const counters = observedCounters(row.usage, ANTIGRAVITY_USAGE_KEYS);
     if (counters !== null) turns.push(counters);
   }
-  return summedUsage("antigravity-turn-completed", turns);
+  if (turns.length > 0) return summedUsage("antigravity-turn-completed", turns);
+  const stepTurns = [];
+  for (const row of records) {
+    if (row?.type !== "PLANNER_RESPONSE") continue;
+    const counters = observedCounters({ input_tokens: row.input_tokens ?? undefined, cached_input_tokens: row.cache_read_tokens ?? undefined, output_tokens: row.output_tokens ?? undefined }, ANTIGRAVITY_USAGE_KEYS);
+    if (counters !== null) stepTurns.push(counters);
+  }
+  return summedUsage("antigravity-planner-response", stepTurns);
 }
 
 /** Per-runner usage over already-parsed, merged records; `{status:"unavailable"}` when the transcript carries none. */
