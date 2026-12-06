@@ -2453,3 +2453,55 @@ test("C76 P-2: push-prepare emits read-only gh account and remote owner notice b
     assert.match(offlineNotice.message, /octo-owner/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C80-W4-4B D4: pushPrepareReport auto-discards consumed untracked project/resume-hint.json before clean-tree check while preserving unconsumed or tracked ones", () => {
+  const makeGitRoot = () => {
+    const root = mkdtempSync(join(tmpdir(), "pp-d4-"));
+    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline.json"), `${JSON.stringify({ project: "p", repositoryMode: "remote-tracked" }, null, 2)}\n`);
+    writeFileSync(join(root, "project", "push-threat-model.md"), "# Threat model\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    return { root, git };
+  };
+
+  // 1. Consumed untracked resume-hint.json is auto-discarded -> working-tree-clean passes
+  const consumed = makeGitRoot();
+  try {
+    writeFileSync(join(consumed.root, "project", "resume-hint.json"), JSON.stringify({ intent: "x" }));
+    const res = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: consumed.root, gitStatus: undefined, anyConsumptionReceiptFn: () => ({ outcome: "found" }) }),
+      { foldPendingApprovalWrite: false });
+    assert.equal(existsSync(join(consumed.root, "project", "resume-hint.json")), false, "consumed untracked hint is auto-removed");
+    assert.equal(res.report.checks.find((c) => c.id === "working-tree-clean")?.ok, true);
+  } finally { rmSync(consumed.root, { recursive: true, force: true }); }
+
+  // 2. Unconsumed untracked resume-hint.json is preserved -> working-tree-clean fails
+  const unconsumed = makeGitRoot();
+  try {
+    writeFileSync(join(unconsumed.root, "project", "resume-hint.json"), JSON.stringify({ intent: "x" }));
+    const res = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: unconsumed.root, gitStatus: undefined, anyConsumptionReceiptFn: () => ({ outcome: "absent" }) }),
+      { foldPendingApprovalWrite: false });
+    assert.equal(existsSync(join(unconsumed.root, "project", "resume-hint.json")), true, "unconsumed untracked hint is preserved");
+    assert.equal(res.report.checks.find((c) => c.id === "working-tree-clean")?.ok, false);
+  } finally { rmSync(unconsumed.root, { recursive: true, force: true }); }
+
+  // 3. Tracked consumed resume-hint.json is never auto-removed
+  const tracked = makeGitRoot();
+  try {
+    writeFileSync(join(tracked.root, "project", "resume-hint.json"), JSON.stringify({ intent: "x" }));
+    tracked.git("add", "project/resume-hint.json");
+    tracked.git("commit", "-q", "-m", "track hint");
+    writeFileSync(join(tracked.root, "project", "resume-hint.json"), JSON.stringify({ intent: "y" }));
+    const res = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: tracked.root, gitStatus: undefined, anyConsumptionReceiptFn: () => ({ outcome: "found" }) }),
+      { foldPendingApprovalWrite: false });
+    assert.equal(existsSync(join(tracked.root, "project", "resume-hint.json")), true, "tracked hint is never auto-removed");
+    assert.equal(res.report.checks.find((c) => c.id === "working-tree-clean")?.ok, false);
+  } finally { rmSync(tracked.root, { recursive: true, force: true }); }
+});

@@ -78,7 +78,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/guard-dispatch-budget-core.mjs";
 import { describeWindowsAuthorityRefusal } from "../lib/windows-authority-readiness.mjs";
 import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
-import { porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+import { discardConsumedUntrackedResumeHint, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
@@ -530,6 +530,19 @@ export function findReusableProductReceipt({ root, commit, tree, command, allowF
   } catch { return null; }
 }
 
+export function resolveTriageOnlyReuseAncestor(root, startedCommit, policySha256ForCommit) {
+  try {
+    const parentCommit = git(root, ["rev-parse", "--verify", `${startedCommit}~1`]);
+    const changed = git(root, ["diff", "--name-only", "-z", `${parentCommit}..${startedCommit}`, "--"]).split("\0").filter(Boolean);
+    if (changed.length === 0 || !changed.every((p) => p === "project/security-triage-receipts.json" || p.startsWith("backlog/"))) return null;
+    const parentTree = git(root, ["rev-parse", "--verify", `${parentCommit}^{tree}`]);
+    const parentPolicySha256 = typeof policySha256ForCommit === "function" ? policySha256ForCommit(parentCommit) : null;
+    return { commit: parentCommit, tree: parentTree, policySha256: parentPolicySha256 };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Run the project's configured verify command and, only on an honest pass,
  * write `pipeline.verify-evidence.v0` bound to the exact commit and tree that
@@ -554,6 +567,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   }
   const target = safeOutPath(root, outPath);
   const canonicalTarget = safeOutPath(root, VERIFY_EVIDENCE_DEFAULT_PATH);
+  discardConsumedUntrackedResumeHint(root);
   let eventPlan = null;
   let configuration;
   let started;
@@ -627,6 +641,13 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   policyInputs ??= consumerVerifyPolicy(root);
   const attempt = randomBytes(16).toString("hex");
   const { selection, suites } = planVerifyRegistration({ root, mode, base, commit: started.commit, configuration, file, attempt, reuseProductSuite: reuseProduct === true && reuseReceipts === true && mode !== "release" });
+  const triageOnlyReuseAncestor = reuseProduct === true && reuseReceipts === true && mode === "candidate"
+    ? resolveTriageOnlyReuseAncestor(root, started.commit, (parentCommit) => {
+        const parentBase = base ?? resolveCommit(root, `${parentCommit}^1`);
+        const parentPlanned = planVerifyRegistration({ root, mode, base: parentBase, commit: parentCommit, configuration, file, attempt, reuseProductSuite: true });
+        return verifyRunPolicySha256(verifyRunPolicyInputs(policyInputs, parentPlanned.selection));
+      })
+    : null;
   // ALFRED-RDY-20261005 (PO decision "Readiness root fix", 2026-10-05): this producer is a tool run,
   // not a session. It records its cleanup duty in a private Verify run record (PID + process start
   // evidence) instead of starting a session descriptor and a cleanup manifest, so a killed run can
@@ -638,7 +659,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
       repoRoot: root,
       gitCommonDir: resolve(root, git(root, ["rev-parse", "--git-common-dir"])),
       candidate: { commit: started.commit, tree: started.tree },
-      suites, policyInputs: verifyRunPolicyInputs(policyInputs, selection), allowCrossCandidateReuse: selection.execution === "impacted", reuseReceipts,
+      suites, policyInputs: verifyRunPolicyInputs(policyInputs, selection), allowCrossCandidateReuse: selection.execution === "impacted", reuseReceipts, triageOnlyReuseAncestor,
       registerRun({ runId, runPath }) {
         // runPath is <git-common-dir>/agent-pipeline/verify/runs/<runId>
         const gitCommonDir = dirname(dirname(dirname(dirname(runPath))));

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -270,4 +271,59 @@ test("closed Verify schemas expose the exact Spec root keys and public run cover
   assert.deepEqual(evidence.$defs.manualVerifyStatus.required, ["status"]);
   assert.deepEqual(evidence.$defs.manualVerifyStatus.properties.status.enum, ["not-configured-yet", "placeholder-rejected", "declared"]);
   assert.equal(evidence.$defs.manualVerifyStatus.additionalProperties, false);
+});
+
+test("C80-W4-4B D1: triageOnlyReuseAncestor reuses non-security suites with declared-tree:root and ancestor policySha256 while baseline-security re-runs, and stays strict otherwise", () => {
+  const sha = (value) => createHash("sha256").update(value).digest("hex");
+  const ancestorCandidate = { commit: "3".repeat(40), tree: "4".repeat(40) };
+  const headCandidate = { commit: "5".repeat(40), tree: "6".repeat(40) };
+  const ancestorPolicy = "d".repeat(64);
+  const headPolicy = "e".repeat(64);
+  const ancestorInputs = (id) => ({ files: [{ path: `${id}.mjs`, fileSha256: A }], nonFiles: [{ kind: "declared-tree:root", path: null, sha256: sha(ancestorCandidate.tree) }, { kind: "suite-arguments", path: null, sha256: B }] });
+  const headInputs = (id) => ({ files: [{ path: `${id}.mjs`, fileSha256: A }], nonFiles: [{ kind: "declared-tree:root", path: null, sha256: sha(headCandidate.tree) }, { kind: "suite-arguments", path: null, sha256: B }] });
+  const prodHead = suite("configured-verify", { inputs: headInputs("configured-verify") });
+  const secHead = suite("baseline-security", { inputs: headInputs("baseline-security") });
+  const prodReceipt = sealVerifySuiteReceipt({ runId: "verify-prev", candidate: ancestorCandidate, suite: "configured-verify", implementationSha256: A, inputs: ancestorInputs("configured-verify"), environmentContractSha256: B, policySha256: ancestorPolicy, status: "completed", exitCode: 0, log: log("configured-verify"), startedAt: "2026-12-06T00:00:00.000Z", completedAt: "2026-12-06T00:00:01.000Z" });
+  const secReceipt = sealVerifySuiteReceipt({ runId: "verify-prev", candidate: ancestorCandidate, suite: "baseline-security", implementationSha256: A, inputs: ancestorInputs("baseline-security"), environmentContractSha256: B, policySha256: ancestorPolicy, status: "completed", exitCode: 0, log: log("baseline-security"), startedAt: "2026-12-06T00:00:00.000Z", completedAt: "2026-12-06T00:00:01.000Z" });
+
+  // (a) With triageOnlyReuseAncestor, non-security suite reuses cleanly while baseline-security still re-runs
+  const withAncestor = planVerifyResume({
+    runId: "verify-next",
+    candidate: headCandidate,
+    suites: [prodHead, secHead],
+    receipts: { "configured-verify": prodReceipt, "baseline-security": secReceipt },
+    logs: { "configured-verify": log("configured-verify"), "baseline-security": log("baseline-security") },
+    policySha256: headPolicy,
+    triageOnlyReuseAncestor: { commit: ancestorCandidate.commit, tree: ancestorCandidate.tree, policySha256: ancestorPolicy },
+  });
+  assert.deepEqual(withAncestor.reusable, ["configured-verify"]);
+  assert.deepEqual(withAncestor.rerun, ["baseline-security"]);
+
+  // (b) Without triageOnlyReuseAncestor, declared-input-drift/candidate-drift/verify-policy-drift still fire
+  const withoutAncestor = planVerifyResume({
+    runId: "verify-next",
+    candidate: headCandidate,
+    suites: [prodHead, secHead],
+    receipts: { "configured-verify": prodReceipt, "baseline-security": secReceipt },
+    logs: { "configured-verify": log("configured-verify"), "baseline-security": log("baseline-security") },
+    policySha256: headPolicy,
+  });
+  assert.deepEqual(withoutAncestor.reusable, []);
+  assert.deepEqual(withoutAncestor.rerun, ["baseline-security", "configured-verify"]);
+
+  // (c) If another input differs (e.g. suite-arguments), declared-input-drift still fires even with triageOnlyReuseAncestor
+  const changedOtherInput = suite("configured-verify", {
+    inputs: { files: [{ path: "configured-verify.mjs", fileSha256: A }], nonFiles: [{ kind: "declared-tree:root", path: null, sha256: sha(headCandidate.tree) }, { kind: "suite-arguments", path: null, sha256: C }] },
+  });
+  const strict = planVerifyResume({
+    runId: "verify-next",
+    candidate: headCandidate,
+    suites: [changedOtherInput],
+    receipts: { "configured-verify": prodReceipt },
+    logs: { "configured-verify": log("configured-verify") },
+    policySha256: headPolicy,
+    triageOnlyReuseAncestor: { commit: ancestorCandidate.commit, tree: ancestorCandidate.tree, policySha256: ancestorPolicy },
+  });
+  assert.deepEqual(strict.reusable, []);
+  assert.deepEqual(strict.reasons, [{ suite: "configured-verify", code: "declared-input-drift", dependency: null }]);
 });

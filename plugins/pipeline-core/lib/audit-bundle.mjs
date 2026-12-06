@@ -75,15 +75,24 @@ const INDEX_KINDS = Object.freeze({
 });
 const proofPhase = (kind) => (kind === "plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
 const proofFingerprint = (proof) => (exact(proof, PROOF_FIELDS) && typeof proof.publicKey === "string" ? digest(Buffer.from(proof.publicKey, "utf8")).slice(0, 16) : null);
+const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt", "recordedAt", "evaluatedAt", "reviewedAt", "signedAt", "writtenAt", "issuedAt", "updatedAt", "timestamp"];
 function indexRecordFacts(base, record) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
   const token = (value) => (typeof value === "string" && INDEX_TOKEN.test(value) ? value : null);
   const result = Number.isSafeInteger(record.exitCode) ? `exit ${record.exitCode}${base === "security-scan" && Array.isArray(record.findings) ? `, ${record.findings.length} finding(s)` : ""}`
-    : typeof record.verdict?.blocking === "boolean" ? (record.verdict.blocking ? "blocking" : "not blocking") : token(record.status) ?? token(record.verdict) ?? token(record.outcome) ?? INDEX_NOT_RECORDED;
-  const time = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt"].map((key) => record[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
+    : typeof record.verdict?.blocking === "boolean" ? (record.verdict.blocking ? "blocking" : "not blocking")
+    : token(record.status) ?? token(record.verdict) ?? token(record.outcome) ?? token(record.overall)
+    ?? (typeof record.pass === "boolean" ? (record.pass ? "pass" : "fail") : null)
+    ?? token(record.decision) ?? token(record.result) ?? token(record.disposition)
+    ?? (Array.isArray(record.dispatches) ? `${record.dispatches.length} dispatch(es)` : null)
+    ?? (Array.isArray(record.changes) ? `${record.changes.length} change(s)` : null)
+    ?? (Array.isArray(record.components) ? `${record.components.length} component(s)` : null)
+    ?? (Array.isArray(record.approvals) ? `${record.approvals.length} approval(s)` : null)
+    ?? (base === "critic-addendum" && typeof record.criticPacketId === "string" ? "bound" : null) ?? INDEX_NOT_RECORDED;
+  const time = [...INDEX_TIME_KEYS.map((key) => record[key]), record.metadata?.timestamp].find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
   return { result, time };
 }
-function readableIndexSection(manifest, output) {
+export function readableIndexSection(manifest, output) {
   if (typeof output !== "string") return "";
   const carriedJson = (path) => { try { return parseStrictJson(readFileSync(join(output, path))); } catch { return null; } };
   const rows = [];
@@ -97,7 +106,8 @@ function readableIndexSection(manifest, output) {
   }
   for (const entry of manifest.proofs ?? []) {
     const proof = carriedJson(entry.path);
-    rows.push({ phase: proofPhase(entry.kind), what: `Signed approval proof (${entry.kind})`, who: "PO (signer)", result: proof === null ? INDEX_NOT_RECORDED : proofSignatureHolds(proof) ? "signature holds" : "signature does not hold", time: INDEX_NOT_RECORDED, fingerprint: proofFingerprint(proof) ?? INDEX_NOT_RECORDED, item: entry.path });
+    const proofTime = [proof?.signedAt, proof?.approvedAt, proof?.recordedAt, proof?.createdAt].find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
+    rows.push({ phase: proofPhase(entry.kind), what: `Signed approval proof (${entry.kind})`, who: "PO (signer)", result: proof === null ? INDEX_NOT_RECORDED : proofSignatureHolds(proof) ? "signature holds" : "signature does not hold", time: proofTime, fingerprint: proofFingerprint(proof) ?? INDEX_NOT_RECORDED, item: entry.path });
   }
   if (rows.length === 0) return "";
   const timeKey = (row) => (INDEX_TIME.test(row.time) ? row.time : "￿");

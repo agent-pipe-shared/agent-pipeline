@@ -25,6 +25,7 @@ export const VERIFIED_SCOPE_HEADING = "## Verified scope";
 export const ACCEPTED_OPEN_CHECKS_HEADING = "## Accepted open checks (informational)";
 export const OPEN_CHECKS_NOTE = "- Note: accepted open checks are informational-only and never a release-blocking condition.";
 export const CLOSURE_STATUS_LINE = /^- Closure status: technical-close=complete; functional-acceptance=(complete|pending-manual-checks)\s*$/u;
+export const PO_TEST_NOTE_LINE = /^\*\*PO manual test confirmation \(confirmed-by-po-in-chat\):\*\* (.+) \(([0-9]{4}-[0-9]{2}-[0-9]{2}T[^)]+)\)\s*$/u;
 const VERIFIED_SCOPE_LINE = /^- `([^`]+)`: (.*)$/u;
 const ACCEPTED_OPEN_CHECK_LINE = /^- `([^`]+)` \(owner: `([^`]*)`, targetDate: `([^`]*)`, informationalOnly: true, releaseBlocking: false\): (.*)$/u;
 
@@ -96,7 +97,7 @@ export function parseAcceptanceRecord(text) {
     const out = [];
     for (let index = start + 1; index < block.length; index += 1) {
       const line = block[index];
-      if (line.startsWith("## ") || line === CHAT_RECORD_TYPE || line === SIGNED_RECORD_TYPE) break;
+      if (line.startsWith("## ") || line === CHAT_RECORD_TYPE || line === SIGNED_RECORD_TYPE || PO_TEST_NOTE_LINE.test(line)) break;
       out.push(line);
     }
     return out;
@@ -108,6 +109,8 @@ export function parseAcceptanceRecord(text) {
     .map((m) => ({ id: m[1], description: m[4], owner: m[2], targetDate: m[3], informationalOnly: true, releaseBlocking: false }));
   const closureMatch = block.map((line) => CLOSURE_STATUS_LINE.exec(line)).find((match) => match !== null) ?? null;
   const closureStatus = closureMatch === null ? null : { technicalClose: "complete", functionalAcceptance: closureMatch[1] };
+  const poTestNoteMatch = block.map((line) => PO_TEST_NOTE_LINE.exec(line)).find((match) => match !== null) ?? null;
+  const poTestNote = poTestNoteMatch === null ? null : { note: poTestNoteMatch[1], recordedAt: poTestNoteMatch[2] };
   return {
     candidate: found[1],
     answer: literal,
@@ -118,6 +121,7 @@ export function parseAcceptanceRecord(text) {
     ...(verifiedScope === null ? {} : { verifiedScope }),
     ...(acceptedOpenChecks === null ? {} : { acceptedOpenChecks }),
     ...(closureStatus === null ? {} : { closureStatus }),
+    ...(poTestNote === null ? {} : { poTestNote }),
   };
 }
 
@@ -145,6 +149,7 @@ export function isCloseWrittenAcceptanceSection(text) {
     ...record.openChecks.map((check) => `  - ${check}`),
     ...renderStructuredAcceptanceLines({ verifiedScope: record.verifiedScope, acceptedOpenChecks: record.acceptedOpenChecks }),
     ...(record.closureStatus === undefined ? [] : [`- Closure status: technical-close=${record.closureStatus.technicalClose}; functional-acceptance=${record.closureStatus.functionalAcceptance}`]),
+    ...(record.poTestNote === undefined ? [] : [`**PO manual test confirmation (confirmed-by-po-in-chat):** ${record.poTestNote.note} (${record.poTestNote.recordedAt})`]),
     record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
   const actual = all.slice(from, to + 1);
   return actual.length === expected.length && expected.every((line, index) => line === actual[index]);

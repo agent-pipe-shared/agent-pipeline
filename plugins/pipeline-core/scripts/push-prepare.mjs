@@ -18,6 +18,7 @@ import { PUSH_THREAT_MODEL_UNCHANGED_MARKER } from "../lib/push-threat-model-mat
 import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { declaredRepositoryMode, repositoryModeDisagreement } from "./repository-freshness.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
+import { discardConsumedUntrackedResumeHint } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { exportHandoverQueue, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { authorizeCriticalPushCommand, criticalPushScratchArtifactPaths, parseHumanArgs, resolvePoKeyDirectory } from "./po-human-approval.mjs";
@@ -681,6 +682,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     };
   }
 
+  (deps.discardConsumedUntrackedResumeHint ?? discardConsumedUntrackedResumeHint)(dir, deps);
   // Runs BEFORE anything below that assumes a clean tree (NVA-PUSHFOLD-1): a pending trailing
   // write from a prior `approve-push` is folded in here first, so `checkWorkingTreeClean`
   // never has to be manually chased by a human/session noticing the dirty state file.

@@ -4925,4 +4925,28 @@ test("C77-W2 GF16-16: skeleton README blocks close with CLOSE-README-SKELETON fo
   } finally { rmSync(ok.root, { recursive: true, force: true }); }
 });
 
+test("C80-W4-4B D3: --po-test-note is parsed, validated, recorded as confirmed-by-po-in-chat in acceptance.md and docs/state.md, and stale proof-wait.mjs repair text is removed", async () => {
+  const { FINISH_HELP, parseOneShot } = await import("./finish-feature-support.mjs");
+  const { isCloseWrittenAcceptanceSection, parseAcceptanceRecord } = await import("../lib/close-acceptance-record-read.mjs");
+  assert.match(FINISH_HELP, /--po-test-note/u);
+  const parsed = parseOneShot(["--one-shot", "--by", "tester", "--architecture-impact", "no-architecture-impact", "--po-test-note", "PO tested checkout manually"]);
+  assert.equal(parsed.poTestNote, "PO tested checkout manually");
+
+  const f = oneShotFixture({ handover: true });
+  try {
+    assert.throws(() => oneShotClose({ ...f.input, poTestNote: "/Users/private/path" }, { runCommand: f.runner }), (err) => err?.code === "FINISH-PO-TEST-NOTE");
+    const res = oneShotClose({ ...f.input, poTestNote: "PO verified flow on staging (v2)" }, { runCommand: f.runner, nowFn: () => "2026-12-06T12:00:00.000Z" });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    const acceptanceText = readFileSync(join(f.root, "specs", "feature-abc", "acceptance.md"), "utf8");
+    assert.match(acceptanceText, /\*\*PO manual test confirmation \(confirmed-by-po-in-chat\):\*\* PO verified flow on staging \(v2\) \(2026-12-06T12:00:00\.000Z\)/u);
+    assert.equal(isCloseWrittenAcceptanceSection(acceptanceText), true, "close-written acceptance section remains valid with poTestNote");
+    const parsedRec = parseAcceptanceRecord(acceptanceText);
+    assert.deepEqual(parsedRec.poTestNote, { note: "PO verified flow on staging (v2)", recordedAt: "2026-12-06T12:00:00.000Z" });
+    const handoverLines = (await import("../lib/close-acceptance-record.mjs")).closedHandoverLines(f.root, "feature-abc", null);
+    assert.ok(handoverLines.some((l) => l.includes("confirmed-by-po-in-chat") && l.includes("PO verified flow on staging (v2)")));
+    const src = readFileSync(new URL("./finish-feature.mjs", import.meta.url), "utf8");
+    assert.doesNotMatch(src, /proof-wait\.mjs --proof/u, "stale proof-wait.mjs repair instructions are removed");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 

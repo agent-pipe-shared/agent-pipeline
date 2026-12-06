@@ -166,10 +166,29 @@ function firstDrift(suite, receipt, context) {
   if (receipt.exitCode !== 0) return "not-successful";
   if (receipt.suite !== suite.id) return "suite-identity-drift";
   if (receipt.implementationSha256 !== suite.implementationSha256) return "suite-implementation-drift";
-  if (digestJson(receipt.inputs) !== digestJson(suite.inputs)) return "declared-input-drift";
+  const ancestor = context.triageOnlyReuseAncestor;
+  const ancestorMatch = ancestor !== null && typeof ancestor === "object"
+    && suite.id !== "baseline-security"
+    && OID.test(ancestor.commit ?? "") && OID.test(ancestor.tree ?? "")
+    && receipt.candidate?.commit === ancestor.commit
+    && receipt.candidate?.tree === ancestor.tree;
+  let effectiveInputs = suite.inputs;
+  if (ancestorMatch && digestJson(receipt.inputs) !== digestJson(suite.inputs)) {
+    const currentTreeSha = createHash("sha256").update(context.candidate.tree).digest("hex");
+    const ancestorTreeSha = createHash("sha256").update(ancestor.tree).digest("hex");
+    if (suite.inputs.nonFiles.some((entry) => entry.kind === "declared-tree:root" && entry.sha256 === currentTreeSha)) {
+      effectiveInputs = {
+        ...suite.inputs,
+        nonFiles: suite.inputs.nonFiles.map((entry) => (entry.kind === "declared-tree:root" ? { ...entry, sha256: ancestorTreeSha } : entry)),
+      };
+    }
+  }
+  if (digestJson(receipt.inputs) !== digestJson(effectiveInputs)) return "declared-input-drift";
   if (receipt.environmentContractSha256 !== suite.environmentContractSha256) return "environment-contract-drift";
-  if ((isTierARegistration(suite) || !context.allowCrossCandidateReuse) && (receipt.candidate.commit !== context.candidate.commit || receipt.candidate.tree !== context.candidate.tree)) return "candidate-drift";
-  if (receipt.policySha256 !== context.policySha256) return "verify-policy-drift";
+  if (!ancestorMatch && (isTierARegistration(suite) || !context.allowCrossCandidateReuse) && (receipt.candidate.commit !== context.candidate.commit || receipt.candidate.tree !== context.candidate.tree)) return "candidate-drift";
+  const policyMatch = receipt.policySha256 === context.policySha256
+    || (ancestorMatch && typeof ancestor.policySha256 === "string" && ancestor.policySha256.length > 0 && receipt.policySha256 === ancestor.policySha256);
+  if (!policyMatch) return "verify-policy-drift";
   const requiredCompletion = suite.caseCompletion ?? null;
   if (requiredCompletion !== null) {
     if (receipt.schema !== VERIFY_SUITE_RECEIPT_SCHEMA || receipt.caseCompletion === null) return "case-completion-missing";
@@ -217,7 +236,7 @@ export function createPublicVerifyRunEvidence({ runId, policySha256, resumePlanS
   });
 }
 
-export function planVerifyResume({ runId, candidate: currentCandidate, suites, receipts = {}, logs = {}, policySha256, allowCrossCandidateReuse = false, reuseReceipts = true }) {
+export function planVerifyResume({ runId, candidate: currentCandidate, suites, receipts = {}, logs = {}, policySha256, allowCrossCandidateReuse = false, reuseReceipts = true, triageOnlyReuseAncestor = null }) {
   if (!ID.test(runId) || !candidate(currentCandidate) || !Array.isArray(suites) || suites.length === 0 || !SHA256.test(policySha256) || typeof reuseReceipts !== "boolean") throw new TypeError("Verify registration is invalid");
   const ids = new Set();
   for (const [index, suite] of suites.entries()) {
@@ -236,7 +255,7 @@ export function planVerifyResume({ runId, candidate: currentCandidate, suites, r
     ? { code: "missing-receipt", dependency: null }
     : !reuseReceipts
       ? { code: "reuse-disabled", dependency: null }
-      : { code: firstDrift(suite, receipts[suite.id], { candidate: currentCandidate, logs, policySha256, allowCrossCandidateReuse }), dependency: null });
+      : { code: firstDrift(suite, receipts[suite.id], { candidate: currentCandidate, logs, policySha256, allowCrossCandidateReuse, triageOnlyReuseAncestor }), dependency: null });
   let changed = true;
   while (changed) {
     changed = false;

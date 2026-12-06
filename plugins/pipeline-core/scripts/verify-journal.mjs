@@ -575,7 +575,7 @@ function reuseSuite({ suite, registration, sourceReceipt, sourceLog, run, candid
 // calibration > DEFAULT_VERIFY_CONCURRENCY), raising real production concurrency above 1 for the
 // first time. `environment` mirrors compileVerifySuites' own existing convention (defaults to
 // `process.env`, overridable so a test never depends on ambient environment or leaks into it).
-export async function runVerifyJournal({ gitCommonDir, repoRoot, candidate, suites, policyInputs, registerRun, environment = process.env, clock = Date.now, spawn = spawnAsync, signal = null, runId = `verify-${Date.now()}-${randomBytes(8).toString("hex")}`, tierBDeclarations = TIER_B_DECLARATIONS, allowCrossCandidateReuse = false, reuseReceipts = true, concurrency = resolveDefaultConcurrency(repoRoot, environment), serialLaneSuites = SERIAL_LANE_SUITES, exclusiveSuites = EXCLUSIVE_SUITES, resumeFromRunId = typeof environment?.PIPELINE_VERIFY_RESUME_RUN === "string" && environment.PIPELINE_VERIFY_RESUME_RUN !== "" ? environment.PIPELINE_VERIFY_RESUME_RUN : null }) {
+export async function runVerifyJournal({ gitCommonDir, repoRoot, candidate, suites, policyInputs, registerRun, environment = process.env, clock = Date.now, spawn = spawnAsync, signal = null, runId = `verify-${Date.now()}-${randomBytes(8).toString("hex")}`, tierBDeclarations = TIER_B_DECLARATIONS, allowCrossCandidateReuse = false, reuseReceipts = true, triageOnlyReuseAncestor = null, concurrency = resolveDefaultConcurrency(repoRoot, environment), serialLaneSuites = SERIAL_LANE_SUITES, exclusiveSuites = EXCLUSIVE_SUITES, resumeFromRunId = typeof environment?.PIPELINE_VERIFY_RESUME_RUN === "string" && environment.PIPELINE_VERIFY_RESUME_RUN !== "" ? environment.PIPELINE_VERIFY_RESUME_RUN : null }) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new TypeError("VERIFY-JOURNAL-CONCURRENCY");
   // WINVERIFY: the win32 hard maximum also binds an explicit argument; recorded poolWidth is the effective one.
   concurrency = clampWindowsVerifyConcurrency(concurrency);
@@ -635,7 +635,7 @@ export async function runVerifyJournal({ gitCommonDir, repoRoot, candidate, suit
     run = createVerifyRun({ gitCommonDir, runId, candidate, policySha256, suites: registrations, cleanupRegistration, clock });
     const resume = resumeFromRunId === null ? null : loadVerifyResumeSource({ runsRoot: run.runsRoot, sourceRunId: resumeFromRunId, currentRunId: runId, candidate, registrations });
     const prior = loadVerifyResumeArtifacts({ runsRoot: run.runsRoot, currentRunId: runId, suites: registrations });
-    const plan = planVerifyResume({ runId, candidate, suites: registrations, receipts: prior.receipts, logs: prior.logs, policySha256, allowCrossCandidateReuse, reuseReceipts });
+    const plan = planVerifyResume({ runId, candidate, suites: registrations, receipts: prior.receipts, logs: prior.logs, policySha256, allowCrossCandidateReuse, reuseReceipts, triageOnlyReuseAncestor });
     atomicJson(join(run.runDir, "resume-plan.json"), plan);
     // durationMs (inside runSuitePool) is derived from each receipt's OWN startedAt/completedAt,
     // never borrowed from a prior run's receipt. For a freshly executed suite that is its real

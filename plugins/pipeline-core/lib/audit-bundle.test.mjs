@@ -1127,3 +1127,39 @@ test("GF16-17: acceptance-signature-proof.json is copied into proofs/ and report
     assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
+
+test("C80-W4-4B D2: readableIndexSection populates Result and Time for verify-record, dispatch-projection, gate-changes, sbom-document, critic-addendum, and proof with signedAt", async () => {
+  const mod = await import("./audit-bundle.mjs");
+  assert.equal(typeof mod.readableIndexSection, "function");
+  const root = mkdtempSync(join(tmpdir(), "ab-d2-"));
+  try {
+    mkdirSync(join(root, "artifacts"), { recursive: true });
+    mkdirSync(join(root, "proofs"), { recursive: true });
+    writeFileSync(join(root, "artifacts/verify.json"), JSON.stringify({ overall: "pass", evaluatedAt: "2026-12-06T10:00:00.000Z" }));
+    writeFileSync(join(root, "artifacts/dispatches.json"), JSON.stringify({ dispatches: [{ taskId: "T1" }, { taskId: "T2" }], generatedAt: "2026-12-06T10:01:00.000Z" }));
+    writeFileSync(join(root, "artifacts/gates.json"), JSON.stringify({ changes: [{ path: "x" }], recordedAt: "2026-12-06T10:02:00.000Z" }));
+    writeFileSync(join(root, "artifacts/sbom.json"), JSON.stringify({ components: [{ name: "a" }, { name: "b" }, { name: "c" }], metadata: { timestamp: "2026-12-06T10:03:00.000Z" } }));
+    writeFileSync(join(root, "artifacts/addendum.json"), JSON.stringify({ criticPacketId: "a".repeat(32), reviewedAt: "2026-12-06T10:04:00.000Z" }));
+    const proof = { ...signedProof("4".repeat(64)), signedAt: "2026-12-06T10:05:00.000Z" };
+    writeFileSync(join(root, "proofs/001-push.json"), JSON.stringify(proof));
+    const manifest = {
+      evidence: {
+        items: [
+          { item: "verify-record", status: "carried", bundlePath: "artifacts/verify.json" },
+          { item: "dispatch-projection", status: "carried", bundlePath: "artifacts/dispatches.json" },
+          { item: "gate-changes", status: "carried", bundlePath: "artifacts/gates.json" },
+          { item: "sbom-document:cyclonedx", status: "carried", bundlePath: "artifacts/sbom.json" },
+          { item: "critic-addendum:1", status: "carried", bundlePath: "artifacts/addendum.json" },
+        ],
+      },
+      proofs: [{ kind: "push", path: "proofs/001-push.json" }],
+    };
+    const section = mod.readableIndexSection(manifest, root);
+    assert.match(section, /\| Verify record \|[^|]+\| pass \| 2026-12-06T10:00:00\.000Z \|/u);
+    assert.match(section, /\| Dispatch projection \|[^|]+\| 2 dispatch\(es\) \| 2026-12-06T10:01:00\.000Z \|/u);
+    assert.match(section, /\| Gate-definition changes \|[^|]+\| 1 change\(s\) \| 2026-12-06T10:02:00\.000Z \|/u);
+    assert.match(section, /\| Software bill of materials document \|[^|]+\| 3 component\(s\) \| 2026-12-06T10:03:00\.000Z \|/u);
+    assert.match(section, /\| Critic disposition addendum \|[^|]+\| bound \| 2026-12-06T10:04:00\.000Z \|/u);
+    assert.match(section, /\| Signed approval proof \(push\) \|[^|]+\| signature holds \| 2026-12-06T10:05:00\.000Z \|/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

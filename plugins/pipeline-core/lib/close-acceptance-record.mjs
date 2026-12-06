@@ -251,6 +251,7 @@ const validOpenChecks = (checks) => Array.isArray(checks) && checks.length >= 1 
 // At most 500 characters, one line, no control character, no path (the repository carries no machine path): the note is shown to the signer and kept in the record.
 const PATH_IN_NOTE = /(?:^|[\s"'(=])(?:\/[^\s/]+\/|~\/|[A-Za-z]:[\\/]|\\\\)/u;
 const validNote = (note) => note === null || (typeof note === "string" && note !== "" && note.length <= 500 && note === note.trim() && !/[\u0000-\u001f\u007f]/u.test(note) && !PATH_IN_NOTE.test(note));
+export const isValidAcceptanceNote = validNote;
 const validCourseKey = (key) => key === null || (typeof key === "string" && SHA.test(key));
 const subjectSha256Of = (subject) => createHash("sha256").update(canonical({ schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, ...subject })).digest("hex");
 
@@ -467,9 +468,12 @@ export function acceptanceClosureClassification({ openChecks = [], acceptedOpenC
   };
 }
 
-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null, resolvedBacklogItems = null }) {
+export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null, resolvedBacklogItems = null, poTestNote = null, poTestNoteRecordedAt = null }) {
   const basisLine = basisLineOf(basis, authority);
   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
+  const normalizedPoNote = poTestNote ?? null;
+  if (normalizedPoNote !== null && !validNote(normalizedPoNote)) throw new TypeError("the PO test note must be one line of at most 500 characters, without a control character, leading or trailing space or a path");
+  const poTestNoteLines = normalizedPoNote === null ? [] : [`**PO manual test confirmation (confirmed-by-po-in-chat):** ${normalizedPoNote} (${typeof poTestNoteRecordedAt === "string" && poTestNoteRecordedAt !== "" ? poTestNoteRecordedAt : new Date().toISOString()})`];
   const closureLines = acceptedOpenChecks !== null || resolvedBacklogItems !== null
     ? (() => {
         const closure = acceptanceClosureClassification({ openChecks, acceptedOpenChecks: acceptedOpenChecks ?? [], resolvedBacklogItems: resolvedBacklogItems ?? [] });
@@ -481,6 +485,7 @@ export function renderAcceptanceSection({ candidate, answer, openChecks, basis, 
     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
     ...renderStructuredAcceptanceLines({ verifiedScope, acceptedOpenChecks }),
     ...closureLines,
+    ...poTestNoteLines,
     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
 }
@@ -571,7 +576,9 @@ export function featureStatusVocabulary({ packageState = null, phase = null, res
 export function writeAcceptanceRecord({ root, featureId, record, now = () => new Date().toISOString() }) {
   const target = acceptanceTarget(root, featureId); const file = resolve(root, target.path); const written = [];
   let before = null; try { before = readFileSync(file, "utf8"); } catch { before = null; }
-  const text = applyAcceptanceSection(before, renderAcceptanceSection(record));
+  const existingNote = before === null ? null : parseAcceptanceRecord(before)?.poTestNote;
+  const noteRecord = record?.poTestNote === undefined || record?.poTestNote === null ? record : { ...record, poTestNoteRecordedAt: record.poTestNoteRecordedAt ?? (existingNote?.note === record.poTestNote ? existingNote.recordedAt : now()) };
+  const text = applyAcceptanceSection(before, renderAcceptanceSection(noteRecord));
   if (text !== before) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); written.push(target.path); }
   if (target.entry !== null) {
     const manifestFile = resolve(root, target.manifestPath); const manifest = JSON.parse(readFileSync(manifestFile, "utf8")); const index = manifest.artifacts.findIndex((item) => item?.class === "acceptance");
@@ -609,6 +616,7 @@ export function closedHandoverLines(root, featureId, entry = null) {
     technicalCloseLine(entry),
     record === null ? "**Product acceptance:** not recorded in this feature's acceptance record; the human has not answered the acceptance question through the close."
       : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (${record.basis === "signature" ? `a signed acceptance by the PO's key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof}; the close verified the proof when it wrote the record, it is not verified again here` : "an attribution record of the human's answer, not a signature"}); open checks: ${record.openChecks.join("; ")}.`,
+    ...(record?.poTestNote ? [`**PO manual test confirmation (confirmed-by-po-in-chat):** ${record.poTestNote.note} (${record.poTestNote.recordedAt})`] : []),
     "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."];
 }
 
