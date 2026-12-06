@@ -5,7 +5,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, posix } from "node:path";
 import { isatty as nodeIsatty } from "node:tty";
 import { CRITIC_ACKNOWLEDGEMENT_KIND } from "../lib/critic-acknowledgement.mjs";
 import { SPEC_ADDENDUM_KIND } from "../lib/spec-addendum.mjs";
@@ -341,16 +341,63 @@ const WINDOWS_ENVIRONMENT_ROOTS = Object.freeze(["ProgramFiles", "ProgramW6432",
 
 const WINDOWS_OPENSSL_LOCATIONS = Object.freeze(["Git/mingw64/bin", "Git/ucrt64/bin", "Git/usr/bin", "Git/bin", "Programs/Git/mingw64/bin", "Programs/Git/ucrt64/bin", "Programs/Git/usr/bin", "OpenSSL-Win64/bin", "OpenSSL/bin"]);
 
-const POSIX_OPENSSL_DIRECTORIES = Object.freeze(["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]);
+const POSIX_OPENSSL_DIRECTORIES = Object.freeze([
+  "/opt/homebrew/opt/openssl@3/bin",
+  "/usr/local/opt/openssl@3/bin",
+  "/usr/bin",
+  "/usr/local/bin",
+  "/opt/homebrew/bin",
+]);
+
+const HOMEBREW_OPENSSL_DIR = /^\/(?:opt\/homebrew|usr\/local)\/(?:opt|Cellar)\/openssl[^/]*(?:\/|$)/u;
+const HOMEBREW_GIT_PREFIXES = new Set(["/opt/homebrew", "/usr/local/Homebrew"]);
+
+function gitAncestors(directory, { exists = existsSync, realpath = realpathSync } = {}) {
+  try {
+    let current = realpath(directory);
+    const found = [];
+    for (;;) {
+      if (exists(posix.join(current, ".git"))) found.push(current);
+      const parent = posix.dirname(current);
+      if (parent === current) return found;
+      current = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isDarwinHomebrewOpensslDirectory(directory, { platform, exists = existsSync, realpath = realpathSync } = {}) {
+  if (platform !== "darwin") return false;
+  if (typeof directory !== "string" || directory.split("/").includes("..")) return false;
+  const resolved = posix.resolve(directory);
+  if (!HOMEBREW_OPENSSL_DIR.test(resolved)) return false;
+  let realDir;
+  try {
+    realDir = realpath(resolved);
+  } catch {
+    return false;
+  }
+  if (!HOMEBREW_OPENSSL_DIR.test(realDir)) return false;
+  const ancestors = gitAncestors(realDir, { exists, realpath });
+  if (ancestors === null || ancestors.length !== 1 || !HOMEBREW_GIT_PREFIXES.has(ancestors[0])) return false;
+  const logicalAncestors = gitAncestors(resolved, { exists, realpath: (p) => p });
+  if (logicalAncestors === null || logicalAncestors.some((ancestor) => !HOMEBREW_GIT_PREFIXES.has(ancestor))) return false;
+  return true;
+}
 
 /** Resolve the OpenSSL executable to an ABSOLUTE path outside every repository (ALF-C-N1-04). Never searches
  * the working directory: relative or empty PATH entries are skipped. Candidates, in order: the PATH entries
  * of the signing terminal, then the known install locations. A candidate must be an existing file whose
- * directory lies outside every Git repository. Returns null when none qualifies. Reads `dependencies.env`
- * and `dependencies.platform` only so a test can drive it; the production caller injects neither. */
+ * directory lies outside every Git repository (or on darwin is a canonical Homebrew OpenSSL directory whose
+ * only .git ancestor is the Homebrew prefix). Returns null when none qualifies. Reads `dependencies.env`
+ * and `dependencies.platform` (plus optional fs seams in tests); the production caller injects none. */
 export function resolveOpensslExecutable(dependencies = {}) {
   const platform = dependencies.platform ?? process.platform;
   const env = dependencies.env ?? process.env;
+  const stat = dependencies.statSync ?? statSync;
+  const exists = dependencies.existsSync ?? existsSync;
+  const realpath = dependencies.realpathSync ?? realpathSync;
   const read = (name) => { const key = Object.keys(env).find((entry) => entry.toUpperCase() === name.toUpperCase()); return key === undefined ? "" : String(env[key] ?? ""); };
   const suffix = platform === "win32" ? WINDOWS_EXECUTABLE_SUFFIX : "";
   const directories = read("PATH").split(platform === "win32" ? ";" : ":").map((entry) => entry.trim().replace(/^"(.*)"$/u, "$1"));
@@ -360,11 +407,16 @@ export function resolveOpensslExecutable(dependencies = {}) {
       if (base !== "") for (const relative of WINDOWS_OPENSSL_LOCATIONS) directories.push(join(base, ...relative.split("/")));
     }
   } else directories.push(...POSIX_OPENSSL_DIRECTORIES);
-  const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
+  const isFile = (path) => { try { return stat(path).isFile(); } catch { return false; } };
+  const isOutsideRepos = (directory) => (exists === existsSync && realpath === realpathSync
+    ? outsideEveryRepository(directory)
+    : gitAncestors(directory, { exists, realpath })?.length === 0);
   for (const directory of directories) {
     if (directory === "" || !isAbsolute(directory)) continue;
     const candidate = join(directory, `${OPENSSL}${suffix}`);
-    if (isFile(candidate) && outsideEveryRepository(dirname(candidate))) return candidate;
+    if (!isFile(candidate)) continue;
+    const dir = dirname(candidate);
+    if (isOutsideRepos(dir) || isDarwinHomebrewOpensslDirectory(dir, { platform, exists, realpath })) return candidate;
   }
   return null;
 }

@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { applyTrustAnchorBootstrap } from "./onboarding-init.mjs";
 
@@ -90,10 +91,15 @@ export function planBootstrapTrustRecovery({ rootDir, mode, directory, humanName
   if (intent.sourceSha256 === null || intent.policySha256 === null) return refusal("BTR-ONBOARDING-PREIMAGE-UNREADABLE");
   if (mode === "existing" && intent.existingKeySha256 === null) return refusal("BTR-EXISTING-KEY-UNAVAILABLE");
   const planSha256 = sha(JSON.stringify(intent));
+  const argv = [SCRIPT, "apply", "--root", root, "--mode", mode, "--directory", target,
+    "--human-name", humanName, "--existing-key", existingKey, "--plan-sha256", planSha256];
+  const { copyCommand, text } = renderHumanCopySafeCommand({
+    label: "bootstrap trust anchor recovery",
+    executable: process.execPath,
+    argv,
+  });
   return { schema: SCHEMA, ok: true, code: "BTR-PLAN-READY", intent, planSha256,
-    applyAction: { kind: "external-operator", executable: process.execPath,
-      argv: [SCRIPT, "apply", "--root", root, "--mode", mode, "--directory", target,
-        "--human-name", humanName, "--existing-key", existingKey, "--plan-sha256", planSha256] },
+    applyAction: { kind: "external-operator", executable: process.execPath, argv, copyCommand, text },
     effect: "First public trust anchor and exact machine/repository key-directory pointers only; no lifecycle or gate override." };
 }
 

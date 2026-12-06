@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
+import nodeTest from "node:test";
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
@@ -7,6 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registeredFunctionalTaskRoutes } from "../lib/model-role-route-source.mjs";
 import { registeredModelFamilyTaskRoutes } from "../lib/model-family-route-source.mjs";
+import * as modelRoleBootstrap from "./model-role-bootstrap.mjs";
 import { modelRoleBootstrapCliResult, modelRoleBootstrapExitCode,
   observeAgyModelRoleHookSession, runModelRoleBootstrap,
   prepareFamilyBootstrapProjection,
@@ -570,3 +572,76 @@ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefine
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 registerTestCaseCompletion({ cases: cases, fd: completionFd,
   maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "131072") });
+
+nodeTest("MAC18-5: interactive stdin prompting on non-TTY stdin fails fast with exit 2 and MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE", async () => {
+  const f = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
+  const stderr = [];
+  let promptBuilt = 0;
+  const result = await runModelRoleBootstrapTransport({
+    ...f.input,
+    bootstrapOptions: f.input,
+    interactive: true,
+    isTTY: false,
+    write: (text) => stderr.push(text),
+    question: createModelRoleBootstrapQuestion({
+      interactive: true,
+      isTTY: false,
+      input: { isTTY: false },
+      output: {},
+      createPrompt: () => { promptBuilt += 1; throw new Error("must not build readline prompt on non-TTY"); },
+    }),
+  });
+  assert.equal(promptBuilt, 0, "must not open readline prompt on non-TTY");
+  assert.equal(result.ok, false);
+  assert.equal(result.status, "refused");
+  assert.equal(result.code, "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE");
+  assert.equal(typeof result.reason, "string");
+  assert.ok(result.reason.length > 0);
+  assert.equal(result.attendedAction?.kind, "command");
+  assert.equal(result.attendedAction?.executionBoundary, "attended-terminal");
+  assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult(result)), 2);
+
+  // Direct main() invocation with injectable !isTTY and interactive prompting returns exit 2 and typed JSON on stdout.
+  assert.equal(typeof modelRoleBootstrap.main, "function", "main must be exported for direct CLI boundary tests");
+  const stdoutLines = [];
+  const stderrLines = [];
+  const exitCode = await modelRoleBootstrap.main(["--repo-root", "/repo", "--runner", "codex"], {
+    isTTY: false,
+    interactive: true,
+    env: { CODEX_THREAD_ID: "observed-session-42" },
+    bootstrapOptions: f.input,
+    stdout: { write: (text) => stdoutLines.push(text) },
+    stderr: { write: (text) => stderrLines.push(text) },
+  });
+  assert.equal(exitCode, 2);
+  const parsed = JSON.parse(stdoutLines.join(""));
+  assert.equal(parsed.status, "refused");
+  assert.equal(parsed.code, "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE");
+  assert.equal(typeof parsed.reason, "string");
+  assert.equal(parsed.attendedAction?.kind, "command");
+});
+
+nodeTest("MAC18-5: non-interactive or non-prompting paths keep working unchanged when !isTTY", async () => {
+  // Policy-required never prompts stdin, so even with interactive: true and isTTY: false it stays informational exit 0.
+  const noPolicy = fixture({ readApprovedPolicy: () => ({ ok: false, code: "unsigned" }) });
+  const info = await runModelRoleBootstrapTransport({
+    ...noPolicy.input,
+    bootstrapOptions: noPolicy.input,
+    interactive: true,
+    isTTY: false,
+  });
+  assert.equal(info.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
+  assert.equal(modelRoleBootstrapExitCode(info), 0);
+
+  // Reused session never prompts stdin, so it stays ready exit 0.
+  const reused = fixture();
+  assert.equal((await runModelRoleBootstrap({ ...reused.input, confirm: async () => true })).ok, true);
+  const second = await runModelRoleBootstrapTransport({
+    ...reused.input,
+    bootstrapOptions: reused.input,
+    interactive: true,
+    isTTY: false,
+  });
+  assert.equal(second.code, "MODEL-ROLE-BOOTSTRAP-REUSED");
+  assert.equal(modelRoleBootstrapExitCode(second), 0);
+});

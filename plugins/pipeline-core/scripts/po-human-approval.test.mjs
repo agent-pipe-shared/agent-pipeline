@@ -57,7 +57,7 @@ import test, { after } from "node:test";
 
 import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, criticalScratchArtifactPaths, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
 import { organizationArchitectureConfigIntentSha256 } from "../lib/organization-architecture-source-store.mjs";
-import { spawnOpenssl } from "./po-human-approval-part-2.mjs";
+import { resolveOpensslExecutable, spawnOpenssl } from "./po-human-approval-part-2.mjs";
 import { run as runApprovalGate } from "./po-approval-gate.mjs";
 import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
 import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
@@ -8153,5 +8153,130 @@ test("C76 CI-G10: the key lever puts -passin directly after the openssl subcomma
     assert.deepEqual(seen[2][1], ["version"], "a call that does not name the key is untouched");
     assert.equal(seen[2][2]?.stdio, "inherit", "non-key spawn options are untouched");
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("MAC18-1: darwin resolveOpensslExecutable admits canonical Homebrew OpenSSL directories before /usr/bin and rejects project git repos and non-darwin", () => {
+  const makeFs = ({ files, symlinks = {}, gitDirs = [] }) => {
+    const fileSet = new Set(files);
+    const gitSet = new Set(gitDirs);
+    const dirSet = new Set(["/"]);
+    for (const entry of [...fileSet, ...Object.keys(symlinks), ...Object.values(symlinks), ...gitSet]) {
+      let cur = dirname(entry);
+      while (cur && !dirSet.has(cur)) {
+        dirSet.add(cur);
+        cur = dirname(cur);
+      }
+    }
+    const resolveLink = (p) => {
+      for (const [link, target] of Object.entries(symlinks)) {
+        if (p === link) return target;
+        if (p.startsWith(`${link}/`)) return `${target}${p.slice(link.length)}`;
+      }
+      return p;
+    };
+    return {
+      existsSync: (p) => fileSet.has(p) || dirSet.has(p) || gitSet.has(p) || Object.hasOwn(symlinks, p),
+      statSync: (p) => {
+        const resolved = resolveLink(p);
+        if (fileSet.has(resolved)) return { isFile: () => true, isDirectory: () => false };
+        if (dirSet.has(resolved)) return { isFile: () => false, isDirectory: () => true };
+        throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+      },
+      realpathSync: (p) => {
+        const resolved = resolveLink(p);
+        if (fileSet.has(resolved) || dirSet.has(resolved)) return resolved;
+        throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+      },
+    };
+  };
+
+  // Apple Silicon Homebrew: /opt/homebrew/.git exists, /opt/homebrew/opt/openssl@3/bin resolves into Cellar.
+  const appleSiliconFs = makeFs({
+    files: ["/opt/homebrew/Cellar/openssl@3/3.4.0/bin/openssl", "/usr/bin/openssl"],
+    symlinks: { "/opt/homebrew/opt/openssl@3": "/opt/homebrew/Cellar/openssl@3/3.4.0" },
+    gitDirs: ["/opt/homebrew/.git"],
+  });
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "" }, ...appleSiliconFs }),
+    "/opt/homebrew/opt/openssl@3/bin/openssl",
+    "Apple Silicon Homebrew openssl@3 must be admitted and preferred before /usr/bin/openssl",
+  );
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "/opt/homebrew/Cellar/openssl@3/3.4.0/bin" }, ...appleSiliconFs }),
+    "/opt/homebrew/Cellar/openssl@3/3.4.0/bin/openssl",
+    "canonical Cellar openssl* bin on PATH must be admitted on darwin",
+  );
+  assert.equal(
+    resolveOpensslExecutable({ platform: "linux", env: { PATH: "/opt/homebrew/opt/openssl@3/bin" }, ...appleSiliconFs }),
+    "/usr/bin/openssl",
+    "non-darwin must NOT admit /opt/homebrew inside a .git prefix",
+  );
+
+  // Intel Homebrew: /usr/local/Homebrew/.git exists.
+  const intelFs = makeFs({
+    files: ["/usr/local/Cellar/openssl@3/3.4.0/bin/openssl", "/usr/bin/openssl"],
+    symlinks: { "/usr/local/opt/openssl@3": "/usr/local/Cellar/openssl@3/3.4.0" },
+    gitDirs: ["/usr/local/Homebrew/.git"],
+  });
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "" }, ...intelFs }),
+    "/usr/local/opt/openssl@3/bin/openssl",
+    "Intel Homebrew openssl@3 must be admitted before /usr/bin/openssl",
+  );
+
+  // Nested .git inside Cellar or user repo symlink target must stay refused.
+  const nestedGitFs = makeFs({
+    files: ["/opt/homebrew/Cellar/openssl@3/3.4.0/bin/openssl"],
+    symlinks: { "/opt/homebrew/opt/openssl@3": "/opt/homebrew/Cellar/openssl@3/3.4.0" },
+    gitDirs: ["/opt/homebrew/.git", "/opt/homebrew/Cellar/openssl@3/3.4.0/.git"],
+  });
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "" }, ...nestedGitFs }),
+    null,
+    "a nested .git ancestor inside Homebrew Cellar must remain refused",
+  );
+
+  const escapedSymlinkFs = makeFs({
+    files: ["/tmp/user-repo/bin/openssl"],
+    symlinks: { "/opt/homebrew/opt/openssl@3/bin": "/tmp/user-repo/bin" },
+    gitDirs: ["/opt/homebrew/.git", "/tmp/user-repo/.git"],
+  });
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "" }, ...escapedSymlinkFs }),
+    null,
+    "a symlink escaping Homebrew into a user git repo must remain refused",
+  );
+
+  const nonOpensslHomebrewDir = makeFs({
+    files: ["/opt/homebrew/bin/openssl"],
+    gitDirs: ["/opt/homebrew/.git"],
+  });
+  assert.equal(
+    resolveOpensslExecutable({ platform: "darwin", env: { PATH: "/opt/homebrew/bin" }, ...nonOpensslHomebrewDir }),
+    null,
+    "non-(opt|Cellar)/openssl* directory under /opt/homebrew/.git stays refused",
+  );
+
+  // Real filesystem: user git repo on darwin is still refused, and probeSigningReadiness still enforces outsideEveryRepository().
+  const dirs = fixtureDirs();
+  try {
+    const repoBin = join(dirs.repoRoot, "bin");
+    mkdirSync(repoBin, { recursive: true });
+    writeFileSync(join(repoBin, "openssl"), "#!/bin/sh\nexit 0\n");
+    assert.notEqual(
+      resolveOpensslExecutable({ platform: "darwin", env: { PATH: repoBin } }),
+      join(repoBin, "openssl"),
+      "user git repository openssl on PATH stays refused even on darwin",
+    );
+    const probe = probeSigningReadiness({
+      repository: dirs.repoRoot,
+      directory: dirs.directory,
+      dependencies: { platform: "darwin", homedirFn: () => dirs.repoRoot, tmpdirFn: () => dirs.repoRoot },
+    });
+    assert.equal(probe.ok, false);
+    assert.match(probe.findings[0].cause, /^probe-environment-unavailable:/u);
+  } finally {
+    cleanup(dirs);
+  }
 });
 

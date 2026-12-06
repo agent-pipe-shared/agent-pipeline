@@ -128,3 +128,26 @@ test("successful attended recovery writes a bounded, replay-safe private audit r
   assert.equal(second.code, "BTR-RECOVERED");
   assert.equal(second.auditPath, first.auditPath);
 }));
+
+test("MAC18-2: planBootstrapTrustRecovery attaches copy-safe POSIX and PowerShell copyCommand lines <= 72 chars to applyAction", () => fixture(async (options) => {
+  const plan = planBootstrapTrustRecovery(options);
+  assert.equal(plan.code, "BTR-PLAN-READY");
+  assert.ok(plan.applyAction.copyCommand && typeof plan.applyAction.copyCommand === "object", "applyAction must carry copyCommand");
+  assert.equal(plan.applyAction.copyCommand.maxColumns, 72);
+  assert.equal(typeof plan.applyAction.copyCommand.posix, "string");
+  assert.equal(typeof plan.applyAction.copyCommand.powershell, "string");
+  assert.ok(plan.applyAction.copyCommand.posix.length > 0);
+  assert.ok(plan.applyAction.copyCommand.powershell.length > 0);
+  for (const line of plan.applyAction.copyCommand.posix.split(/\r?\n/u)) {
+    assert.ok(line.length <= 72, `POSIX copyCommand line exceeds 72 chars: ${line}`);
+  }
+  for (const line of plan.applyAction.copyCommand.powershell.split(/\r?\n/u)) {
+    assert.ok(line.length <= 72, `PowerShell copyCommand line exceeds 72 chars: ${line}`);
+  }
+  assert.equal(typeof plan.applyAction.text, "string");
+  assert.match(plan.applyAction.text, /POSIX:/u);
+  assert.match(plan.applyAction.text, /PowerShell:/u);
+  for (const line of plan.applyAction.text.split(/\r?\n/u)) {
+    assert.ok(line.length <= 72, `copy-safe text line exceeds 72 chars: ${line}`);
+  }
+}));

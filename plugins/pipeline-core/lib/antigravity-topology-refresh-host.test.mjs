@@ -9,10 +9,10 @@ function test(name, run) {
 }
 import assert from 'node:assert/strict';
 import focusedTest from 'node:test';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,cpSync,existsSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,cpSync,existsSync,symlinkSync,chmodSync,realpathSync} from 'node:fs';
 import {tmpdir, devNull} from 'node:os';
-import {join} from 'node:path';
-import {createAntigravityRefreshHost,observeAntigravityLoadedTopologyWithWiring} from './antigravity-topology-refresh-host.mjs';
+import {join,delimiter} from 'node:path';
+import {createAntigravityRefreshHost,observeAntigravityLoadedTopologyWithWiring,resolveAntigravityCliPath} from './antigravity-topology-refresh-host.mjs';
 import {observeAntigravityLoadedTopology,observeAntigravityPluginTopology,planAntigravityTopologyRefresh} from './antigravity-plugin-topology.mjs';
 function fixture(t,cliVersion='1.2.12'){
  const scratch=join(process.cwd(),'scratch');mkdirSync(scratch,{recursive:true});const base=mkdtempSync(join(scratch,'agy-refresh-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
@@ -263,3 +263,39 @@ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefine
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 registerTestCaseCompletion({ cases: completionCases, fd: completionFd,
   maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+
+focusedTest('MAC18-3: resolveAntigravityCliPath resolves symlinks to regular files and refuses broken symlinks, directories, relative paths, and non-files', t => {
+ const scratch = join(process.cwd(), 'scratch');
+ mkdirSync(scratch, { recursive: true });
+ const base = mkdtempSync(join(scratch, 'agy-cli-symlink-'));
+ t.after(() => rmSync(base, { recursive: true, force: true }));
+ const binDir = join(base, 'bin');
+ const cellarBin = join(base, 'Cellar', 'agy', '1.5.0', 'bin');
+ mkdirSync(binDir, { recursive: true });
+ mkdirSync(cellarBin, { recursive: true });
+ const realTarget = join(cellarBin, 'agy');
+ writeFileSync(realTarget, '#!/bin/sh\necho 1.5.0\n');
+ if (process.platform !== 'win32') chmodSync(realTarget, 0o755);
+ const symlinked = join(binDir, 'agy');
+ symlinkSync(realTarget, symlinked);
+
+ const savedPath = process.env.PATH;
+ try {
+  process.env.PATH = savedPath ? `${binDir}${delimiter}${savedPath}` : binDir;
+  if (process.platform !== 'win32') {
+   assert.equal(resolveAntigravityCliPath(), realpathSync(realTarget), 'symlinked agy CLI must resolve to its regular target realpath');
+  }
+  const broken = join(base, 'broken-agy');
+  symlinkSync(join(base, 'missing-agy'), broken);
+  assert.equal(resolveAntigravityCliPath({ spawn: () => ({ status: 0, stdout: `${broken}\n` }) }), null, 'broken symlink stays refused');
+  assert.equal(resolveAntigravityCliPath({ spawn: () => ({ status: 0, stdout: `${cellarBin}\n` }) }), null, 'directory stays refused');
+  const dirLink = join(base, 'dir-link');
+  symlinkSync(cellarBin, dirLink);
+  assert.equal(resolveAntigravityCliPath({ spawn: () => ({ status: 0, stdout: `${dirLink}\n` }) }), null, 'symlink to directory stays refused');
+  assert.equal(resolveAntigravityCliPath({ spawn: () => ({ status: 0, stdout: 'bin/agy\n' }) }), null, 'relative path stays refused');
+  assert.equal(resolveAntigravityCliPath({ spawn: () => ({ status: 0, stdout: '\n' }) }), null, 'empty path stays refused');
+ } finally {
+  if (savedPath === undefined) delete process.env.PATH;
+  else process.env.PATH = savedPath;
+ }
+});

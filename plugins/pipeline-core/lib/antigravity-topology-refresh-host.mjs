@@ -115,7 +115,7 @@ function registryBound(final,selected,scope,source){
  return pipeline.length===0&&(selected!==scope||tracked.some(e=>e.root===source.root));
 }
 function physicalCli(path){if(typeof path!=='string'||!isAbsolute(path)||!sameAntigravityCanonicalPath(resolve(path),path)||!lstatSync(path).isFile())throw Error('ATR-CLI');return realpathSync(path);}
-export function resolveAntigravityCliPath(){const r=spawnSync(process.platform==='win32'?'where.exe':'which',['agy'],{encoding:'utf8',timeout:5000,maxBuffer:65536});if(r.status!==0||r.error)return null;try{return physicalCli(r.stdout.trim().split(/\r?\n/)[0]);}catch{return null;}}
+export function resolveAntigravityCliPath({spawn=spawnSync}={}){const r=spawn(process.platform==='win32'?'where.exe':'which',['agy'],{encoding:'utf8',timeout:5000,maxBuffer:65536});if(r.status!==0||r.error)return null;try{const candidate=r.stdout.trim().split(/\r?\n/)[0];if(!isAbsolute(candidate))return null;return physicalCli(realpathSync(candidate));}catch{return null;}}
 export function observeAntigravityLoadedTopologyWithWiring(args){
  const result=observeAntigravityLoadedTopology(args);if(result.status==='unavailable')return result;
  try{const observation=observeAntigravityPluginTopology({configRoot:args.configRoot,workspaceRoot:args.workspaceRoot,approvedSourceRoot:result.sourcePluginRoot});const plans=wiring(observation,args.configRoot,args.workspaceRoot);return Object.freeze({...result,status:result.status==='current'&&plans.some(p=>p.changes>0)?'refresh-required':result.status,wiringStatus:plans.some(p=>p.changes>0)?'stale-owned':'current-or-foreign'});}

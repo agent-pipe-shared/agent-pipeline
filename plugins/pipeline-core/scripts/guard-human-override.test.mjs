@@ -789,8 +789,11 @@ test("prepare-for-signature emits the exact §3.3 output shape, with real resolv
     assert.doesNotMatch(first.stderr, /Step: authorize-by-signature/u);
     assert.equal(first.stderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, first.stderr);
     assert.doesNotMatch(first.stderr, /available on demand|render-copy-safe/u);
-    assert.doesNotMatch(first.stdout, /Step:|POSIX:|PowerShell:/u,
-      "the JSON stdout channel must remain machine-readable without human prose");
+    assert.doesNotMatch(first.stdout, /Step:/u,
+      "the JSON stdout channel must remain machine-readable without Step: human prose");
+    const nonCommandJson = { ...value, poNow: undefined, signAndWaitPair: undefined };
+    assert.doesNotMatch(JSON.stringify(nonCommandJson), /Step:|POSIX:|PowerShell:/u,
+      "JSON stdout outside ADR-0128 poNow/signAndWaitPair fields must remain free of POSIX:/PowerShell:/Step: prose");
 
     // Reproducibility: a second call against the same (requestSha256, null
     // authorSourceRoot) pair reads the same persisted plan back unchanged

@@ -35,10 +35,25 @@ export function modelRoleBootstrapFailureFromError(error) {
   const erofs = error?.code === "EROFS" || /\bEROFS\b/u.test(String(error?.message ?? ""));
   return erofs ? { ...fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE"), cause: "EROFS", notice: EROFS_NOTICE } : fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
 }
-/** C75 R-5: without a TTY nothing is read from stdin: no prompt is built and the answer is empty, so the digest check fails typed instead of waiting. */
-export function createModelRoleBootstrapQuestion({ interactive, input, output, createPrompt = createInterface } = {}) {
+function resolveTtyFlag(isTTY, input) {
+  if (typeof isTTY === "function") return Boolean(isTTY());
+  if (typeof isTTY === "boolean") return isTTY;
+  if (input === process.stdin) return isatty(0);
+  if (typeof input?.isTTY === "boolean") return input.isTTY;
+  return true;
+}
+
+/** C75 R-5: without a TTY nothing is read from stdin: no prompt is built and the answer is empty, so the digest check fails typed instead of waiting.
+ * MAC18-5: when interactive stdin prompting would run on a non-TTY stdin, fail fast instead of hanging. */
+export function createModelRoleBootstrapQuestion({ interactive, input, output, createPrompt = createInterface, isTTY } = {}) {
   if (interactive !== true) return async () => "";
   return async (text) => {
+    if (!resolveTtyFlag(isTTY, input)) {
+      throw Object.assign(
+        new Error("Interactive confirmation requires a TTY stdin; run the attended command in an interactive terminal."),
+        { code: "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE" },
+      );
+    }
     const prompt = createPrompt({ input, output });
     try { return await prompt.question(text); } finally { prompt.close(); }
   };
@@ -52,6 +67,7 @@ const gitStateFailure = (error, { family }) => (error?.code === NO_COMMIT_CODE
 export function modelRoleBootstrapCliResult(result) {
   if (result?.ok) return result;
   if (result?.fallbackForbidden === true) return result;
+  if (result?.code === "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE") return result;
   const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
   // C73 G1 (CX23): the printed line leads with the notice; the machine code stays (consumers key on it).
   return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
@@ -61,6 +77,7 @@ export function modelRoleBootstrapCliResult(result) {
 }
 
 export function modelRoleBootstrapExitCode(result) {
+  if (result?.code === "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE") return 2;
   return result?.ok || (result?.fallback === "legacy-v3" && result.lifecycleImpact === "none") ? 0 : 1;
 }
 
@@ -110,7 +127,7 @@ export async function confirmModelRoleMapping(readback, { question, write, retry
 
 /** The same terminal transport is exercised by the CLI and disposable tests. */
 export async function runModelRoleBootstrapTransport({ rootDir, runner, env = process.env,
-  hostHookSessionId = null, interactive = false, question, write = () => {},
+  hostHookSessionId = null, interactive = false, isTTY, question, write = () => {},
   bootstrapOptions = {} } = {}) {
   const identity = modelRoleBootstrapTerminalIdentity({ runner, env, hostHookSessionId, interactive });
   if (!identity.ok) return modelRoleBootstrapCliResult(fail(identity.code));
@@ -121,10 +138,43 @@ export async function runModelRoleBootstrapTransport({ rootDir, runner, env = pr
     : runner === "claude" ? { ...env, CLAUDE_CODE_SESSION_ID: identity.sessionId } : env;
   const attendedAction = modelRoleBootstrapAttendedAction({ rootDir, runner,
     sessionId: identity.sessionId });
+  let nonInteractiveRefusal = null;
+  const confirm = interactive
+    ? async (readback) => {
+      if (isTTY === false || (typeof isTTY === "function" && !isTTY())) {
+        nonInteractiveRefusal = {
+          ok: false,
+          status: "refused",
+          code: "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE",
+          reason: "Interactive confirmation requires a TTY stdin; run the attended command in an interactive terminal.",
+          attendedAction,
+        };
+        return false;
+      }
+      try {
+        return await confirmModelRoleMapping(readback, { question, write, retryAction: attendedAction });
+      } catch (error) {
+        if (error?.code === "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE") {
+          nonInteractiveRefusal = {
+            ok: false,
+            status: "refused",
+            code: "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE",
+            reason: error.message,
+            attendedAction,
+          };
+          return false;
+        }
+        throw error;
+      }
+    }
+    : null;
   const result = await runModelRoleBootstrap({ ...bootstrapOptions, rootDir, runner,
     env: identityEnv, hostHookSessionId: runner === "antigravity" ? identity.sessionId : null,
-    confirm: interactive ? (readback) => confirmModelRoleMapping(readback,
-      { question, write, retryAction: attendedAction }) : null });
+    confirm });
+  if (nonInteractiveRefusal !== null) {
+    if (attendedAction) write(`${nonInteractiveRefusal.reason}\n${attendedAction.text}\n`);
+    return nonInteractiveRefusal;
+  }
   const diagnostic = modelRoleBootstrapCliResult(result);
   if (result.status === "confirmation-required") {
     if (attendedAction) {
@@ -347,8 +397,12 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
     : { ...fail("MODEL-ROLE-BOOTSTRAP-ADMISSION-FAILED"), admissionCode: admitted.code };
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+export async function main(argv = process.argv.slice(2), dependencies = {}) {
+  const args = argv;
+  const stdoutStream = dependencies.stdout ?? stdout;
+  const stderrStream = dependencies.stderr ?? process.stderr;
+  const stdinStream = dependencies.stdin ?? process.stdin;
+  const env = dependencies.env ?? process.env;
   const basic = args.length === 4 && args[0] === "--repo-root" && args[2] === "--runner"
     && ["codex", "claude"].includes(args[3]);
   const transferred = args.length === 6 && args[0] === "--repo-root" && args[2] === "--runner"
@@ -363,34 +417,40 @@ async function main() {
     catch { source = { ok: false }; }
     if (!functionalTaskRoutesForRunner(source, "antigravity").ok) {
       const diagnostic = modelRoleBootstrapCliResult(fail("MODEL-ROLE-BOOTSTRAP-SOURCE"));
-      stdout.write(`${JSON.stringify(diagnostic)}\n`);
-      process.exitCode = modelRoleBootstrapExitCode(diagnostic);
-      return;
+      stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
+      return modelRoleBootstrapExitCode(diagnostic);
     }
     const hook = observeAgyModelRoleHookSession({ rootDir: args[1], sessionId: args[5] });
     if (!hook.ok) {
       const diagnostic = modelRoleBootstrapCliResult(hook);
-      stdout.write(`${JSON.stringify(diagnostic)}\n`);
-      process.exitCode = modelRoleBootstrapExitCode(diagnostic);
-      return;
+      stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
+      return modelRoleBootstrapExitCode(diagnostic);
     }
   }
   // C75 R-5: the TTY check uses the file descriptors, so a non-TTY run (a pipe held open by the host) never touches or waits on stdin.
-  const interactive = isatty(0) && isatty(1);
+  const tty = typeof dependencies.isTTY === "function"
+    ? Boolean(dependencies.isTTY())
+    : typeof dependencies.isTTY === "boolean"
+      ? dependencies.isTTY
+      : (isatty(0) && isatty(1));
+  const interactive = dependencies.interactive ?? tty;
   let result;
   try {
-    result = await runModelRoleBootstrapTransport({ rootDir: args[1], runner: args[3],
-      hostHookSessionId: transferred ? args[5] : null, interactive,
-      write: (text) => process.stderr.write(text),
-      question: createModelRoleBootstrapQuestion({ interactive, input: interactive ? process.stdin : undefined, output: stdout }) });
+    result = await runModelRoleBootstrapTransport({ rootDir: args[1], runner: args[3], env,
+      hostHookSessionId: transferred ? args[5] : null, interactive, isTTY: tty,
+      write: (text) => stderrStream.write(text),
+      question: dependencies.question ?? createModelRoleBootstrapQuestion({
+        interactive, isTTY: tty, input: interactive ? stdinStream : undefined, output: stdoutStream,
+      }),
+      bootstrapOptions: dependencies.bootstrapOptions ?? {} });
   } catch (error) {
     result = modelRoleBootstrapFailureFromError(error);
   }
   const diagnostic = modelRoleBootstrapCliResult(result);
-  stdout.write(`${JSON.stringify(diagnostic)}\n`);
-  process.exitCode = modelRoleBootstrapExitCode(diagnostic);
+  stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
+  return modelRoleBootstrapExitCode(diagnostic);
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
+  main().then((code) => { process.exitCode = code; }).catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }
