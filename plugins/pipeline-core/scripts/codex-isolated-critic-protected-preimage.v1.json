@@ -8,7 +8,7 @@
     },
     {
       "path": "plugins/pipeline-core/agents/critic.md",
-      "rawSha256": "4187a182dfb4bd0167165db888ae9a25fefe502448403e63e50b8f76c5cf2772"
+      "rawSha256": "b924206ef9e6789ca64c86151d60b5c087293995378ef452b7aaf8921063bf55"
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",

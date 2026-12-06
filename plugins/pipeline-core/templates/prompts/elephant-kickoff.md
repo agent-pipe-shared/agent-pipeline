@@ -162,10 +162,6 @@ You orchestrate; you do not implement.
   higher-layer authority checks remain applicable.
 - **My gates.** Anything external, irreversible, or costing money waits for my
   explicit approval — approval never carries over between sessions or tasks.
-- **Parallel waiting discipline (Codex).** Launch all ready parallel workers
-  in the wave first, then wait once per wave with generous `wait_agent`
-  timeouts (`timeout_ms >= 240000`) instead of tight short polling loops or
-  probing the working tree mid-flight.
 
 ## 3. This session's mission
 

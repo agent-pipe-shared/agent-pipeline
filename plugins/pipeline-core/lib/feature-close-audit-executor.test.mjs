@@ -88,7 +88,9 @@ test("C75 Z close with a readable ledger: the run audit manifest names the runne
   const manifest = manifestOf(f, plan);
   assert.equal(manifest.runner, "claude"); assert.equal(manifest.runnerReason, null);
   assert.deepEqual(manifest.roles.find(role => role.id === "main-session").tokens, { input: 11, cacheRead: 5, cacheWrite: 3, output: 7 });
-  assert.equal(manifest.ledger.completeness, "complete");
+  // GF17-1b: ramAssemble merges bundle-unobserved reasons (child tokens, phase timings, readiness model), so manifest.ledger.completeness is "partial".
+  assert.equal(manifest.ledger.completeness, "partial");
+  assert.deepEqual(manifest.ledger.incompleteReasons, ["child-tokens-unobserved", "phase-timings-unobserved", "readiness-model-unobserved"]);
   for (const phase of manifest.phases) { assert.equal(phase.netAgentMs, null); assert.equal(typeof phase.reason, "string", "no phase source exists in the close: null with its reason"); }
   assert.equal((await executeFeatureCloseAudit(input)).status, "replayed");
 });

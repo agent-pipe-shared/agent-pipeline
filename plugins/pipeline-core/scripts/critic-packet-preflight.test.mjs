@@ -478,7 +478,7 @@ function writeAttestedInputs(f) {
   writeFileSync(join(f.root, "scratch", "briefing.md"), `Briefing.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDo it.\n`);
   writeFileSync(join(f.root, "scratch", "handback.txt"), "Delivered the change.\n");
   writeFileSync(join(f.root, "scratch", "attested-request.json"), JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1",
-    briefingPath: "scratch/briefing.md", handbackPath: "scratch/handback.txt", commits: [f.candidate] }));
+    briefingPath: "scratch/briefing.md", handbackPath: "scratch/handback.txt", commits: [f.candidate], noRedReason: "fixture attested dispatch without RED evidence" }));
 }
 const producerRoute = /dispatch-record-write\.mjs --repo-root \. --attested-request/u;
 // The preflight-specific sentence (critic-packet-preflight.mjs) that appears only when the range carries a Goldfish Dispatch trailer.

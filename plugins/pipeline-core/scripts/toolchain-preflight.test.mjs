@@ -110,7 +110,7 @@ check("browser evidence preflight never probes when a weaker evidence class is e
 
 check("browser evidence preflight CLI grammar rejects duplicate and malformed declarations", () => {
   assert.deepEqual(parseBrowserEvidencePreflightArgs(["--required-evidence", "browser-e2e", "--fallback-evidence", "offline-behaviour"]), {
-    rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: "offline-behaviour",
+    rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: "offline-behaviour", emitUnavailable: null,
   });
   assert.equal(parseBrowserEvidencePreflightArgs(["--root", "one", "--root", "two"]), null);
   assert.equal(parseBrowserEvidencePreflightArgs(["--required-evidence"]), null);

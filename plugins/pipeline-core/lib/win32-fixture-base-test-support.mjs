@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: SUL-1.0
 // Test-support only (not a product module): the directory test fixtures are created under.
 // On native Windows the OS temp root sits under %LOCALAPPDATA%, which the recursive tree screens of
 // passive-read-policy.mjs refuse by design, so fixtures there cannot exercise the cases they were

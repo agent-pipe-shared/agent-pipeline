@@ -29,13 +29,20 @@ const DERIVED_REFRESH_SUBJECT = /^chore\(inventory\): refresh the derived files/
 // The case-completion augmentations are wholly derived as well: refresh-derived-files.mjs writes them with check-verify-case-completion.mjs
 // --sync-augmentations, from the suites whose test file changed since the inventory baseline. A chain whose excluded refresh commits moved them left the
 // next lane's augmentation hunk without its context (the candidate 71 rehearsal stopped on one), so they are dropped and the final refresh writes them.
-const DERIVED_FILES = /^(plugins\/pipeline-core\/(reader-inputs\/|lib\/doc-reader-documentation-snapshot\.mjs$)|harness\/config\/verify-case-completion-augmentations\.v1\.json$)/u;
+const DERIVED_FILES = /^(plugins\/pipeline-core\/reader-inputs\/|harness\/config\/verify-case-completion-augmentations\.v1\.json$)/u;
 function withoutDerivedHunks(diff) {
   const sections = diff.split(/^(?=diff --git )/mu).filter((section) => section.length > 0);
   const kept = [];
   for (const section of sections) {
     const path = /^diff --git a\/(\S+) b\//u.exec(section)?.[1] ?? "";
     if (DERIVED_FILES.test(path)) continue;
+    if (path === "plugins/pipeline-core/lib/doc-reader-documentation-snapshot.mjs") {
+      const [header, ...hunks] = section.split(/^(?=@@ )/mu);
+      const keptHunks = hunks.filter((hunk) => /^[+-]export const policySha256=/mu.test(hunk));
+      if (keptHunks.length === 0) continue;
+      kept.push(header + keptHunks.join(""));
+      continue;
+    }
     if (path === "docs/product-capability-inventory.json") {
       const [header, ...hunks] = section.split(/^(?=@@ )/mu);
       const keptHunks = hunks.filter((hunk) => !/"sourceBaseline"/u.test(hunk));

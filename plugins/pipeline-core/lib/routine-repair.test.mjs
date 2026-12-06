@@ -349,7 +349,9 @@ test("C21: heal retires the Codex agent association of a retired pending state a
   const left = readdirSync(commitDir(ap)).sort();
   for (const name of [settled.name, ofSettled, stranded]) assert.ok(!left.includes(name), `${name} left`);
   for (const name of [live.name, ofLive, unreadable]) assert.ok(left.includes(name), `${name} moved`);
-  assert.deepEqual(result.settledPending.retiredOrphanAuthority.map((row) => row.name).sort(), [ofSettled, stranded].sort());
+  // C77 W2-5 (agentSiblingOf in settled-pending-plan.mjs): ofSettled retires with its settled pending state as a sibling; stranded leaves as an orphan.
+  assert.ok(result.settledPending.retiredPending.some((row) => row.name === settled.name && row.siblings.includes(ofSettled)), JSON.stringify(result.settledPending.retiredPending));
+  assert.deepEqual(result.settledPending.retiredOrphanAuthority.map((row) => row.name), [stranded]);
   assert.deepEqual(result.settledPending.keptOrphanAuthority.map((row) => row.name), [unreadable], "an unreadable association is kept, never guessed");
   const aside = files(join(ap, "session-authority-abandoned"));
   for (const name of [ofSettled, stranded]) assert.ok(aside.some((file) => file.endsWith(`-settled-pending/${name}`)), `${name} retained aside`);
