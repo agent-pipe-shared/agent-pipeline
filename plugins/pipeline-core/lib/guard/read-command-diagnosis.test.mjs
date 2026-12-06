@@ -214,12 +214,13 @@ const CLUSTER_ROWS = [
   ["rg -nt md needle README.md", "rg -n -t md needle README.md", false, true],
   ["rg -ng *.md needle README.md", "rg -n -g *.md needle README.md", false, true],
   ["rg -nf README.md README.md", "rg -n -f README.md README.md", false, true],
-  // rg: members that are not admitted on their own (follow, unrestricted, search-zip, help, replace, pcre2, mutating or hidden-reaching)
+  // QG-04 restatement (C80 W2-2 / C77 Hidden #2, denial-telemetry.test.mjs:257): read-only `-r`/`--replace` formatting is admitted on its own, while `-nr` stays refused as a cluster holding a value-taking flag.
+  ["rg -nr x needle README.md", "rg -n -r x needle README.md", false, true],
+  // rg: members that are not admitted on their own (follow, unrestricted, search-zip, help, pcre2, mutating or hidden-reaching)
   ["rg -nu needle README.md", "rg -n -u needle README.md", false, false],
   ["rg -nL needle README.md", "rg -n -L needle README.md", false, false],
   ["rg -nz needle README.md", "rg -n -z needle README.md", false, false],
   ["rg -nh needle README.md", "rg -n -h needle README.md", false, false],
-  ["rg -nr x needle README.md", "rg -n -r x needle README.md", false, false],
   ["rg -nP needle README.md", "rg -n -P needle README.md", false, false],
   // rg: a cluster never widens the target
   ["rg -ln needle ../outside.txt", "rg -l -n needle ../outside.txt", false, false],

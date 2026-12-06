@@ -6,6 +6,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
 import { isCredentialReadTarget, isHostCredentialLocation, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+import { isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
 import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
 import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
 
@@ -289,8 +290,19 @@ export function sanctionedDesignReviewReceiptArgs(args, root) {
     if (companions.length > 32 || findings.length > 64
       || new Set(companions).size !== companions.length || new Set(findings).size !== findings.length) return false;
     const input = (path) => physicalDesignCoursePath(root, path, { required: true });
+    // C80 W2: admit repo-relative physical `scratch/...` paths (no traversal, symlink, or directory) for `--original-report`.
+    const scratchOriginalReport = (path) => {
+      if (typeof path !== "string" || !path.startsWith("scratch/") || /[\\:\0]/u.test(path)
+        || path.split("/").some((part) => part === "" || part === "." || part === "..")
+        || !isPhysicalScratchTarget(path, { rootDir: root })) return false;
+      try { return lstatSync(join(root, path)).isFile(); }
+      catch (error) { return error?.code === "ENOENT"; }
+    };
     if (!companions.every(input) || !findings.every((id) => FINDING_ID.test(id))) return false;
     return matchFlagSpec(remainder, {
+      optional: {
+        "--overwrite-uncommitted": true,
+      },
       requiredValue: {
         "--repo": (value) => value === root,
         "--feature": (value) => DESIGN_COURSE_ID.test(value),
@@ -301,7 +313,7 @@ export function sanctionedDesignReviewReceiptArgs(args, root) {
       },
       optionalValue: {
         "--previous": input,
-        "--original-report": input,
+        "--original-report": (path) => input(path) || scratchOriginalReport(path),
         "--sources-at": (value) => /^[0-9a-f]{7,40}$/u.test(value),
         "--requested-route": (value) => REQUESTED_ROUTE.test(value),
         "--observed-identity": (value) => OBSERVED_IDENTITY.test(value),

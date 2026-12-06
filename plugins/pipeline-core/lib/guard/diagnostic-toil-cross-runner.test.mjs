@@ -179,7 +179,9 @@ test('DTC008', 'literal browser inline-code request stays denied and scratch fil
   assert.equal(consumed.stdout, 'synthetic browser probe\n');
 });
 test('DTC009', 'global-root find with stderr suppression retains a truthful refusal', () => {
-  deny('find / -name "libnspr4.so" 2>/dev/null', /GUARD-REDIRECT-UNAPPROVED/u);
+  // QG-04 restatement (C80 W2-2): `2>/dev/null` is now admitted on read-only commands (`shell-grammar-core-2.mjs:170`),
+  // so `find / -name "libnspr4.so" 2>/dev/null` is still refused truthfully on `/` with `GUARD-READ-SCOPE-OUTSIDE-ROOT`.
+  deny('find / -name "libnspr4.so" 2>/dev/null', /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
 });
 test('DTC010', 'calibration checkout is still protected on all three transports', () => {
   deny('git checkout HEAD -- project/pipeline.json .claude/pipeline.json', /GUARD-GATE-STRENGTH-SHELL/u);
