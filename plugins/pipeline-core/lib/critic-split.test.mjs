@@ -782,3 +782,69 @@ test("AGY17-1b and AGY17-9: split entries enforce scope-boundary and single glob
   assert.match(criticMd, /evidence\/dispatch-critic-addendum-<taskId>\.json/u);
 });
 
+test("C78-W4-2 (PO Decision 2A): pure Markdown docs/maps/contracts weigh 0.5x in split-Critic packing while JS/TS/JSON/HTML/CSS keep 1.0x and bounds stay unchanged", () => {
+  assert.equal(splitLib.CRITIC_DOC_LINE_WEIGHT, 0.5);
+  assert.equal(typeof splitLib.isCriticDocPath, "function");
+  assert.equal(splitLib.SPLIT_MAX_CHANGED_FILES, 18);
+  assert.equal(splitLib.SPLIT_MAX_PART_LINES, 3000);
+
+  for (const docPath of ["README.md", "specs/feat/spec.md", "specs/feat/prd.md", "docs/guide.md", "docs/contracts/api.yaml", "architecture/map/index.md", "architecture/map/overview.txt"]) {
+    assert.equal(splitLib.isCriticDocPath(docPath), true, `expected doc path ${docPath} to match`);
+  }
+  for (const codePath of ["src/a.mjs", "src/a.js", "src/a.ts", "src/a.json", "src/a.html", "src/a.css", "docs/helper.mjs", "docs/app.js", "docs/types.ts", "docs/config.json", "docs/page.html", "docs/style.css", "architecture/map/manifest.json", "architecture/map/gen.mjs", "", null]) {
+    assert.equal(splitLib.isCriticDocPath(codePath), false, `expected non-doc path ${String(codePath)} NOT to match`);
+  }
+
+  // 14 pure Markdown files x 320 lines = 4,480 raw lines, 2,240 weighted lines -> stays 1 Critic (null)
+  const docFx = rangeFixture(Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`docs/d${String(i).padStart(2, "0")}.md`, 320])));
+  try {
+    assert.equal(buildCriticSplit({ root: docFx.root, result: docFx.result }), null, "14 heavy doc files (2240 weighted <= 3000) fit 1 Critic");
+  } finally { rmSync(docFx.root, { recursive: true, force: true }); }
+
+  // 14 pure JS files x 320 lines = 4,480 weighted lines (> 3000, >= 12 files) -> splits!
+  const codeFx = rangeFixture(many(14, 320, "src/a"));
+  try {
+    const split = buildCriticSplit({ root: codeFx.root, result: codeFx.result });
+    assert.ok(split !== null && split.entries.length >= 2, "14 heavy JS files keep 1.0x weight and split");
+  } finally { rmSync(codeFx.root, { recursive: true, force: true }); }
+
+  // Boundary with Math.ceil: 15 x 400 lines (3000 weighted) fits 1 Critic, 15 x 401 lines (3015 weighted) splits
+  const fitFx = rangeFixture(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`docs/b${String(i).padStart(2, "0")}.md`, 400])));
+  const overFx = rangeFixture(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`docs/b${String(i).padStart(2, "0")}.md`, 401])));
+  try {
+    assert.equal(buildCriticSplit({ root: fitFx.root, result: fitFx.result }), null, "15 x 400 * 0.5 = 3000 fits 1 Critic");
+    assert.ok(buildCriticSplit({ root: overFx.root, result: overFx.result }) !== null, "15 x ceil(401 * 0.5) = 3015 splits");
+  } finally {
+    rmSync(fitFx.root, { recursive: true, force: true });
+    rmSync(overFx.root, { recursive: true, force: true });
+  }
+
+  // Multi-module packing: 3 doc modules of 8 files x 360 lines (2880 raw / 1440 weighted each, 24 files total)
+  // pack two modules together (16 files, 2880 weighted <= 3000) into 2 part entries instead of 3.
+  const packRoot = mkdtempSync(join(tmpdir(), "critic-split-doc-pack-"));
+  try {
+    git(packRoot, ["init", "-q"]);
+    mkdirSync(join(packRoot, "specs", "feat"), { recursive: true });
+    const design = {
+      schema: "pipeline.architecture-design.v1",
+      modules: [
+        { id: "doc-a", ownedPaths: ["docs/a/**"] },
+        { id: "doc-b", ownedPaths: ["docs/b/**"] },
+        { id: "map-c", ownedPaths: ["architecture/map/**"] },
+      ],
+    };
+    writeFileSync(join(packRoot, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
+    writeFileSync(join(packRoot, "specs", "feat", "spec.md"), "# Spec\n");
+    const base = commit(packRoot, "base");
+    for (const dir of ["docs/a", "docs/b", "architecture/map"]) {
+      mkdirSync(join(packRoot, dir), { recursive: true });
+      for (let i = 0; i < 8; i += 1) writeFileSync(join(packRoot, dir, `p${i}.md`), lines(360));
+    }
+    const candidate = commit(packRoot, "candidate");
+    const split = buildCriticSplit({ root: packRoot, result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } } });
+    assert.ok(split !== null, "24 files (> 18) split");
+    const nonSeams = split.entries.filter((e) => e.id !== splitLib.SPLIT_SEAMS_ENTRY_ID);
+    assert.equal(nonSeams.length, 2, `0.5x weighting packs 3 x 1440-weighted modules into 2 entries, got ${nonSeams.map((e) => e.id).join(", ")}`);
+  } finally { rmSync(packRoot, { recursive: true, force: true }); }
+});
+

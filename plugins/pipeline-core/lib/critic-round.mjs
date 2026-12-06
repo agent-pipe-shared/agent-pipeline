@@ -456,7 +456,10 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
     if (foundEvidence.length > 0) out.evidence = foundEvidence;
   }
   if (runner === "claude" || runner === "codex" || runner === "antigravity") {
-    out.effort ??= "high";
+    if (options.effort === undefined) {
+      // PO Decision 1A: Claude R1 full review keeps `high`, R2+ delta defaults to `medium`; Codex/Antigravity match `critic_normal` (`medium`).
+      out.effort = runner === "claude" ? (out.delta === true ? "medium" : "high") : "medium";
+    }
     if (runner === "codex") out.agentType ??= "critic";
     else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
   }

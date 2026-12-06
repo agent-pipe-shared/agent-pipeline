@@ -68,6 +68,14 @@ export const SPLIT_MAX_PART_LINES = 3000;
 export const SPLIT_HEAVY_PART_FILES = 12;
 export const DELTA_MICRO_TOUCH_MAX_LINES = 25;
 export const DELTA_MICRO_TOUCH_FILE_WEIGHT = 0.25;
+// PO Decision 2A: pure Markdown docs, contracts, and architecture maps weigh 0.5x during split packing without relaxing SPLIT_MAX_CHANGED_FILES for product code.
+export const CRITIC_DOC_LINE_WEIGHT = 0.5;
+const CRITIC_NON_DOC_CODE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|sh|ps1|py)$/iu;
+export function isCriticDocPath(path) {
+  if (typeof path !== "string" || path === "") return false;
+  const norm = path.replace(/\\/gu, "/");
+  return !CRITIC_NON_DOC_CODE_EXT.test(norm) && (/\.md$/iu.test(norm) || /^(?:docs|architecture\/map)\//u.test(norm));
+}
 /** The one overload rule every cut and every packing step uses. */
 export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
@@ -417,7 +425,10 @@ export function buildCriticSplit({ root, result }) {
   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
   const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
-  const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
+  const weigh = (items) => items.reduce((sum, path) => {
+    const raw = lines.get(path) ?? 0;
+    return sum + (isCriticDocPath(path) ? Math.ceil(raw * CRITIC_DOC_LINE_WEIGHT) : raw);
+  }, 0);
   const totalLines = weigh(reviewable);
   if (isDelta) {
     const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);

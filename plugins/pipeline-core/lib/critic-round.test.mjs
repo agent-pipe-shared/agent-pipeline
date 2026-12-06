@@ -578,7 +578,8 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and 
     assert.equal(derived.routeId, "session-critic");
     assert.equal(derived.adapter, "session-functional-equivalent");
     assert.equal(derived.provider, "anthropic");
-    assert.equal(derived.effort, "high");
+    // PO Decision 1A: Claude R2+ delta rounds default to effort "medium" (R1 full review keeps "high").
+    assert.equal(derived.effort, "medium");
     assert.ok(typeof derived.deltaInput === "string" && derived.deltaInput.startsWith("scratch/"), "derived deltaInput path");
     const deltaDoc = JSON.parse(readFileSync(join(fx.root, derived.deltaInput), "utf8"));
     assert.equal(deltaDoc.coordinatorImpactConfirmed, true);
@@ -785,5 +786,64 @@ test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ wh
     assert.equal(e2eRes.stop?.code, "E2E-REACHED-DISPATCH", JSON.stringify(e2eRes));
     assert.equal(deltaCalls.length, 1, "prepareCriticRound auto-invoked critic-delta-round.mjs");
     assert.ok(deltaCalls[0][0].endsWith("critic-delta-round.mjs"));
+  } finally { cleanup(fx); }
+});
+
+test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to high, Claude R2+ delta (explicit or auto-delta) to medium, and Codex/Antigravity auto rounds to medium", async () => {
+  const mod = await lib();
+  const fx = fixture("claude");
+  try {
+    mkdirSync(join(fx.root, ".claude"), { recursive: true });
+    mkdirSync(join(fx.root, "specs", "feat-1a", "evidence"), { recursive: true });
+    mkdirSync(join(fx.root, "src"), { recursive: true });
+    writeFileSync(join(fx.root, "specs", "feat-1a", "spec.md"), "# Spec\n");
+    writeFileSync(join(fx.root, "specs", "feat-1a", "prd.md"), "# PRD\n");
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "initial").status, 0);
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r1").status, 0);
+    const r1 = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 3;\n");
+    assert.equal(git("add", "src").status, 0);
+    assert.equal(git("commit", "-m", "r2").status, 0);
+    const r2 = git("rev-parse", "HEAD").stdout.trim();
+
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-1a", planPath: "specs/feat-1a/prd.md" },
+      planSubmission: { featureId: "feat-1a", specPath: "specs/feat-1a/spec.md", planPath: "specs/feat-1a/prd.md" },
+    }));
+
+    // R1 (no prior candidate-evidence lineage): Claude defaults to "high", Codex/Antigravity to "medium"
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
+
+    // Record R1 lineage -> R2 auto-activates delta on small diff
+    writeFileSync(join(fx.root, "specs", "feat-1a", "lifecycle.json"), JSON.stringify({
+      featureId: "feat-1a",
+      artifacts: [{ class: "candidate-evidence", path: "specs/feat-1a/evidence/r1-lineage.json" }],
+    }));
+    writeFileSync(join(fx.root, "specs", "feat-1a", "evidence", "r1-lineage.json"), JSON.stringify({
+      course: { reviewRound: 1 }, candidateCommit: r1,
+    }));
+
+    const claudeAutoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2 } });
+    assert.equal(claudeAutoDelta.delta, true);
+    assert.equal(claudeAutoDelta.effort, "medium", "Claude R2+ auto-delta defaults to medium");
+
+    const claudeExplicitFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, confirmFullRound: true } });
+    assert.equal(claudeExplicitFull.delta, undefined);
+    assert.equal(claudeExplicitFull.effort, "high", "Claude R2+ confirmFullRound keeps high");
+
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
+
+    // Explicit effort is never overridden
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "high" } }).effort, "high");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
   } finally { cleanup(fx); }
 });
