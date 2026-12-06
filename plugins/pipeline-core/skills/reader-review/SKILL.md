@@ -136,6 +136,17 @@ runtime limitation; a same-context self-review is not a substitute. The source
 checker validates committed closure evidence; these coordination rules do not
 claim that a shipped prelaunch controller mechanically prevents excess rounds.
 
+### Fresh read-only carrier per runner
+
+Select the admitted fresh read-only subagent carrier for the active runner
+(applicable to both source-bound and consumer reviews):
+
+- **Antigravity:** shipped read-only role `readiness-reviewer` prepared via
+  `antigravity-native-dispatch-prepare.mjs` — never runner-native `research`,
+  which is refused (`DISPATCH-WRITE-CARRIER-REQUIRED`).
+- **Claude Code:** `Explore` or `pipeline-core:readiness-reviewer`.
+- **Codex:** `explorer` or `pipeline-core:readiness-reviewer`.
+
 ## Release relationship
 
 The Agent-Pipeline source release preflight already checks the committed reader

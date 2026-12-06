@@ -264,3 +264,14 @@ test("C78 W4b-2: preserveWorktreeEvidence never creates evidence/ without child-
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("MAC18-7: parseArgs refuses --worktree with an explicit error naming --branch <subagent-...>", () => {
+  for (const argv of [
+    ["plan", "--root", "/repo", "--worktree", "/tmp/wt", "--allowed-path", "a.txt"],
+    ["apply", "--root", "/repo", "--worktree"],
+  ]) {
+    const parsed = agyi.parseArgs(argv);
+    assert.equal(typeof parsed.error, "string", JSON.stringify(argv));
+    assert.match(parsed.error, /--branch <subagent-\.\.\.> instead of --worktree/u);
+  }
+});

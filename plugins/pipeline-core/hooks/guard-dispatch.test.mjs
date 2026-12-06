@@ -1580,6 +1580,7 @@ manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view
   assert.equal(claude.stderr.includes("DISPATCH-PLUGIN-VIEW-STALE"), false, "a Claude dispatch is never refused for a plugin view");
 });
 
+// C79 W1-2 (MAC18-4, QG-04 restated in place): 98 -> 99, GD88 for Antigravity research refusal guidance and reader-review carrier docs.
 // C75 L1 (QG-04, restated in place): 97 -> 98, the one GD87 case for the plugin-view gate (T-B27).
 // C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
 // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
@@ -1587,7 +1588,27 @@ manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view
 // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
 // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
 // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
-assert.equal(cases.length, 98,"the complete dispatch guard corpus must register before execution");
+manualCheck("GD88 block  MAC18-4: Antigravity runner-native research stays refused DISPATCH-WRITE-CARRIER-REQUIRED with readiness-reviewer guidance and reader-review SKILL names per-runner carriers", () => {
+  const agyResearch = runAtOut({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "research", Role: "Researcher", Model: "flash", Prompt: "Review docs." }] } }, bindingRepo);
+  assert.equal(agyResearch.code, BLOCK, agyResearch.stderr.slice(0, 300));
+  for (const needle of ["DISPATCH-WRITE-CARRIER-REQUIRED", "readiness-reviewer", "antigravity-native-dispatch-prepare.mjs", "reader-review"]) {
+    assert.ok(agyResearch.stderr.includes(needle), `stderr missing "${needle}": ${agyResearch.stderr.slice(0, 500)}`);
+  }
+  const directResearch = runAtOut({ tool_name: "Agent", tool_input: { subagent_type: "research", model: "sonnet", prompt: "Review docs." } }, bindingRepo);
+  assert.equal(directResearch.code, BLOCK, directResearch.stderr.slice(0, 300));
+  assert.ok(directResearch.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"));
+  assert.equal(directResearch.stderr.includes("reader-review"), false, "non-antigravity transport must not receive the Antigravity research note");
+  const agyUnknown = runAtOut({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "other-unknown", Role: "Other", Model: "flash", Prompt: "Review docs." }] } }, bindingRepo);
+  assert.equal(agyUnknown.code, BLOCK, agyUnknown.stderr.slice(0, 300));
+  assert.ok(agyUnknown.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"));
+  assert.equal(agyUnknown.stderr.includes("reader-review"), false, "other unknown Antigravity types must not receive the research-specific note");
+  const skill = readFileSync(join(repoRoot, "plugins", "pipeline-core", "skills", "reader-review", "SKILL.md"), "utf8");
+  for (const needle of ["readiness-reviewer", "antigravity-native-dispatch-prepare.mjs", "DISPATCH-WRITE-CARRIER-REQUIRED", "Explore", "explorer"]) {
+    assert.ok(skill.includes(needle), `reader-review/SKILL.md missing "${needle}"`);
+  }
+});
+
+assert.equal(cases.length, 99,"the complete dispatch guard corpus must register before execution");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

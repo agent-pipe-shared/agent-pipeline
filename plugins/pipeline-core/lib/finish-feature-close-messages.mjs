@@ -113,7 +113,7 @@ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeR
 // C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
 // The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
-const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$/u;
+const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$|(?:^|\/)\.(?:gitignore|gitattributes|gitleaksignore)$/u;
 export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
   try {
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);

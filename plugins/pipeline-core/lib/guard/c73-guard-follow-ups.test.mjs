@@ -472,4 +472,34 @@ test("C75 AA: a ready session names the harmless empty legacy State as a one-lin
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(clean, { recursive: true, force: true }); }
 });
 
+test("C79 W1-2: resume-hint discard --root <root> is admitted, and wider spellings stay refused", () => {
+  assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `discard --root ${root}`), root), true, "discard --root");
+  for (const args of [
+    "discard",
+    "discard --root /elsewhere",
+    `discard --root ${root} --extra`,
+    `discard --root ${root} extra`,
+    `--root ${root} discard`,
+    `discard --root ${root} --session-id abc`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", args), root), false, args);
+  }
+});
+
+test("C79 W1-2: commit-pipeline-owned.mjs --root <root> --agent is admitted, and --human or wider spellings stay refused", () => {
+  assert.equal(isSanctionedLifecycleCommand(node("commit-pipeline-owned.mjs", `--root ${root} --agent`), root), true, "--root <root> --agent");
+  for (const args of [
+    `--root ${root} --human`,
+    `--root ${root}`,
+    "--agent",
+    "--root /elsewhere --agent",
+    `--root ${root} --agent --dry-run`,
+    `--root ${root} --agent extra`,
+    `--agent --root ${root}`,
+    `--root ${root} --agent --acknowledge-goldfish t1`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("commit-pipeline-owned.mjs", args), root), false, args);
+  }
+});
+
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

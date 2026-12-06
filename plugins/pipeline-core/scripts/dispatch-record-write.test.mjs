@@ -1101,8 +1101,35 @@ check("GF16-8b classifies harness/import errors as red-harness-error and refuses
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22); the corpus is otherwise unchanged.
-assert.equal(cases.length, 56,"the complete dispatch-record writer corpus must be registered before execution begins");
+check("MAC18-7: attestedInputPath refuses absolute paths and appends a repo-relative repair hint for /scratch/, /evidence/, or /specs/", () => {
+  for (const [abs, rel] of [
+    ["/abs/repo/scratch/briefing.md", "scratch/briefing.md"],
+    ["/abs/repo/evidence/handback.txt", "evidence/handback.txt"],
+    ["/abs/repo/specs/feat/handback.md", "specs/feat/handback.md"],
+    ["/scratch/briefing.md", "scratch/briefing.md"],
+    ["C:\\abs\\repo\\scratch\\briefing.md", "scratch/briefing.md"],
+  ]) {
+    assert.throws(
+      () => writerModule.attestedInputPath(abs, "briefingPath"),
+      (error) => error?.code === "attested-request-path"
+        && /repository-relative path under scratch\/, evidence\/ or specs\//u.test(error.message)
+        && error.message.includes(rel)
+        && !error.message.includes("/abs/repo")
+        && !error.message.includes("C:\\abs"),
+      abs,
+    );
+  }
+  for (const noHint of ["/etc/passwd", "/abs/repo/scratch/../etc/passwd"]) {
+    assert.throws(
+      () => writerModule.attestedInputPath(noHint, "briefingPath"),
+      (error) => error?.code === "attested-request-path" && !/pass the repo-relative path/u.test(error.message),
+      noHint,
+    );
+  }
+});
+
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint); the corpus is otherwise unchanged.
+assert.equal(cases.length, 57,"the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

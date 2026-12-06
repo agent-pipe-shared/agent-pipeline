@@ -3355,6 +3355,22 @@ test("C78 W5-1 (CLD17-8): stage-0 governance/docs-only commits are excluded from
   } finally { rmSync(r.root, { recursive: true, force: true }); }
 });
 
+test("MAC18-9: stage-0 commits touching only .gitignore, .gitattributes, or .gitleaksignore do not emit a stage-0-without-test warning, while mixed commits still warn", async () => {
+  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
+  const r = c67Repo();
+  try {
+    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
+    r.commit({ ".gitignore": "node_modules/\n" }, "chore: gitignore only", "stage-0 (elephant)");
+    r.commit({ ".gitattributes": "* text=auto\n", "packages/app/.gitignore": "dist/\n", ".gitleaksignore": "fp-1\n" }, "chore: ignore and attributes dotfiles only", "stage-0 (elephant)");
+    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "ignore/attribute dotfiles alone must not warn");
+
+    r.commit({ ".gitignore": "tmp/\n", "src/prod.mjs": "export const p = 1;\n" }, "fix: gitignore and product without test", "stage-0 (elephant)");
+    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
+    assert.equal(listed?.status, "listed", JSON.stringify(listed));
+    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: gitignore and product without test"]);
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
 // C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
 test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
   const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");

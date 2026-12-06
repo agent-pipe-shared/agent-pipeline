@@ -59,6 +59,7 @@ export function parseArgs(argv) {
   const out = { verb, root: null, branch: null, allowed: [], expect: null, commitDispatchId: null, keepAuthorship: null, briefing: null, handback: null };
   for (let i = 0; i < rest.length; i += 2) {
     const flag = rest[i], value = rest[i + 1];
+    if (flag === "--worktree") return { error: `agy-native-integrate.mjs has no --worktree flag; pass --branch <subagent-...> instead of --worktree (git worktree list names the branch); usage: ${SYNTAX}` };
     if (typeof value !== "string" || value === "" || /[\u0000-\u001f\u007f]/u.test(value)) return { error: `flag ${flag} needs one value; usage: ${SYNTAX}` };
     if (flag === "--root" && out.root === null) out.root = value;
     else if (flag === "--branch" && out.branch === null) out.branch = value;

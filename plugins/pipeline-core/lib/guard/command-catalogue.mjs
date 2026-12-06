@@ -368,9 +368,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === PUSH_INIT_SCRIPT) return sanctionedPushInitArgs(args, root);
   if (script === TRANSCRIPT_RECOVERY_SCRIPT) return sanctionedTranscriptRecoveryArgs(args, root);
   if (script === MIGRATION_SCRIPT) return sanctionedMigrationArgs(args, root);
-  if (script === V3_BOOTSTRAP_AUTHORITY_SCRIPT) {
-    return exactRoot(args, root, 0) && args.length === 2;
-  }
+  if (script === V3_BOOTSTRAP_AUTHORITY_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
   if (script === LAUNCH_SCRIPT) {
     return exactRoot(args, root, 0)
       && args[2] === "--barrier-sha256" && HEX.test(args[3] ?? "")
@@ -394,9 +392,10 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === CLONE_HOOK_READINESS_SCRIPT) return exactRoot(args, root, 0) && args[2] === "--apply" && args.length === 3;
   if (script === REFRESH_MANDATORY_HOOKS_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
   if (script === OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT) return exactRoot(args, root, 0) && args.length === 2;
+  if (script === fileURLToPath(new URL("../../scripts/commit-pipeline-owned.mjs", import.meta.url))) return exactRoot(args, root, 0) && args[2] === "--agent" && args.length === 3;
   // AC-123 (PF-21): the bootstrap's mandatory resume-hint read, exactly `inspect --root <this root>`, in every lifecycle state.
   if (script === fileURLToPath(new URL("../../scripts/resume-hint.mjs", import.meta.url))) {
-    if (args[0] === "inspect") return exactRoot(args, root, 1) && args.length === 3;
+    if (args[0] === "inspect" || args[0] === "discard") return exactRoot(args, root, 1) && args.length === 3;
     // Candidate 29 (AGY run 3, R7): `consume` and `query` record or read only whether this session received the card (observation,
     // no readiness/authority/approval effect; lib/resume-hint.mjs). The bootstrap tells the agent to run `consume` once delivery
     // begins, which in a draft project used to be refused as an opaque script. Exactly `<verb> --root <this root> --session-id <id>`.

@@ -165,7 +165,16 @@ function testFirstLogNote(tf, briefed) {
 export function attestedInputPath(value, label) {
   if (typeof value !== "string" || value === "" || value.startsWith("/") || /^[A-Za-z]:/u.test(value) || value.includes("\\")
     || value.split("/").some((part) => part === ".." || part === "." || part === "")
-    || !ATTESTED_PATH_PREFIXES.some((prefix) => value.startsWith(prefix))) fail("attested-request-path", `${label} must be a repository-relative path under scratch/, evidence/ or specs/`);
+    || !ATTESTED_PATH_PREFIXES.some((prefix) => value.startsWith(prefix))) {
+    const match = typeof value === "string" && (value.startsWith("/") || /^[A-Za-z]:/u.test(value))
+      ? /(?:^|\/)((?:scratch|evidence|specs)\/.+)$/u.exec(value.replace(/\\/gu, "/"))
+      : null;
+    const rel = match?.[1];
+    const hint = rel && !rel.split("/").some((part) => part === ".." || part === "." || part === "")
+      ? `; pass the repo-relative path ${rel} instead`
+      : "";
+    fail("attested-request-path", `${label} must be a repository-relative path under scratch/, evidence/ or specs/${hint}`);
+  }
   return value;
 }
 function inAllowedScope(path, allowed) { return allowed.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry)); }
