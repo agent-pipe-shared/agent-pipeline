@@ -1052,8 +1052,8 @@ test("ADR-0059 Decision 1: re-authorizing with an identical proof is an idempote
 });
 
 // C72 W1-E2 (B8 message part; AC-264 is the closest existing accepted criterion, Spec unchanged): the window is said BEFORE the PO signs, and an
-// expired request refuses with the exact refreeze command. No TTL change, no signed byte changes.
-test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end before the signing command, and the signed text is unchanged", () => {
+// expired request refuses with the exact refreeze command. No signed byte changes (window raised to 120m in C78 W5-1).
+test("C72-W1E2 B8: prepare-for-signature says the 120-minute window and its end before the signing command, and the signed text is unchanged", () => {
   const root = fixtureSignature();
   try {
     const armed = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "window.md", content: "window\n" }, denials: denial, nowMs: Date.now() });
@@ -1062,7 +1062,7 @@ test("C72-W1E2 B8: prepare-for-signature says the 30-minute window and its end b
       humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"),
     });
     assert.equal(typeof signing.windowNotice, "string", "a plain line about the window is printed");
-    assert.match(signing.windowNotice, /30 minutes from now/u);
+    assert.match(signing.windowNotice, /120 minutes from now/u);
     assert.ok(signing.windowNotice.includes(signing.expiresAt), "the line names when the window ends");
     assert.match(signing.windowNotice, /refreeze-plan --repo \S+ --request-sha256 [a-f0-9]{64}/u, "and the route when it ran out");
     const keys = Object.keys(signing);
@@ -6109,7 +6109,7 @@ test("Part A (f): refreeze-plan gives an expired exact request a fresh bounded p
     assert.equal(refrozen.requestSha256, request.requestSha256, "the exact immutable denial remains bound");
     assert.equal(refrozen.priorPlanSha256, plan.planSha256);
     assert.notEqual(refrozen.planSha256, plan.planSha256, "expiry recovery must create a fresh signature subject");
-    assert.equal(refrozen.expiresAt, new Date(5000 + 30 * 60_000).toISOString());
+    assert.equal(refrozen.expiresAt, new Date(5000 + 120 * 60_000).toISOString());
 
     const refreshed = planHumanGuardOverride({
       rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: request.requestSha256, nowMs: 5500, scriptPath,

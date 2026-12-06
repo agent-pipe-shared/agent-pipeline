@@ -11,6 +11,7 @@ import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mj
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 import * as denials from "./grammar-denials.mjs";
 import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
+import { devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
 import { blocked } from "./denial-route.mjs";
 
 const script = fileURLToPath(new URL("../../scripts/po-human-approval.mjs", import.meta.url));
@@ -289,6 +290,14 @@ test("C72 W1-G (C38): the refusal of an inline interpreter program names the pro
       }
       assert.equal(run("python3 -c 'print(1)' > out.txt").exitCode, 2, "a real redirect target is still the named path");
       assert.match(run("python3 -c 'print(1)' > out.txt").stderr, /out\.txt/u);
+      // C78 W5-1 (CLD17-5/6): compound read+write command stays refused by devPlanShellRefusalHit, names compound/unparseable command (never '"git" is a product path').
+      assert.equal(devPlanShellRefusalHit("git status --short && git log -1", root, W1G_READY), null, "bounded read-only && chain stays admitted");
+      const compound = devPlanShellRefusalHit("git status --short && rm scratch/probe.txt", root, W1G_READY);
+      assert.equal(compound?.verdict, "block", `${feature ? "active feature" : "no feature"}: compound read+write command is refused`);
+      assert.doesNotMatch(compound.reason, /"git" is a product path/u);
+      assert.doesNotMatch(compound.reason, /File:\s*git\b/u);
+      assert.match(compound.reason, /compound(?: or |\/)unparseable shell command/u);
+      assert.match(compound.reason, feature ? /File: none \(compound\/unparseable shell command; candidate token 'git' could not be parsed safely\)/u : /run each command as its own tool call/u);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });

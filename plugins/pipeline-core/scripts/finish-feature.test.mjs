@@ -3322,6 +3322,39 @@ test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test f
   } finally { rmSync(r.root, { recursive: true, force: true }); }
 });
 
+test("C78 W5-1 (CLD17-8): stage-0 governance/docs-only commits are excluded from stageZeroCommitsWithoutTest, while mixed or product-only stage-0 commits without a test still warn", async () => {
+  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
+  const r = c67Repo();
+  try {
+    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
+    r.commit({
+      "docs/state.md": "# state\n",
+      "specs/shop-demo/notes.md": "# notes\n",
+      "backlog/items/item.md": "# item\n",
+      "architecture/map/index.md": "# map\n",
+      "project/pipeline.json": "{}\n",
+      "audit-bundles/bundle.json": "{}\n",
+      ".claude/settings.json": "{}\n",
+      ".codex/config.toml": "# toml\n",
+      ".agents/readme.md": "# agents\n",
+      "README.md": "# readme\n",
+      "AGENTS.md": "# agents\n",
+      "CLAUDE.md": "# claude\n",
+      "GEMINI.md": "# gemini\n",
+      "SETUP.md": "# setup\n",
+      "CHANGELOG.md": "# changelog\n",
+      "packages/app/README.md": "# pkg\n",
+    }, "docs(governance): stage-0 governance and root docs only", "stage-0 (elephant)");
+    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "governance/docs-only stage-0 commit must not warn");
+
+    r.commit({ "docs/state.md": "# state\n", "src/mixed.mjs": "export const m = 1;\n" }, "fix: mixed doc and product without test", "stage-0 (elephant)");
+    r.commit({ "src/prod.mjs": "export const p = 1;\n" }, "fix: product only without test", "stage-0 (elephant)");
+    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
+    assert.equal(listed?.status, "listed", JSON.stringify(listed));
+    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: product only without test", "fix: mixed doc and product without test"]);
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
 // C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
 test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
   const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");

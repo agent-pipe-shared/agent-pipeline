@@ -217,6 +217,8 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("read-only diagnostic pipelines (a read command into `head` or `tail`, or `rg`/`grep` into");
   put("`rg`/`grep`); every grammar refusal prints the complete current list with its");
   put("bounds, so read that list instead of guessing.");
+  put("For example, bounded read-only `&&` chains (e.g. `git status --short && git log -1`)");
+  put("are admitted, while mixed read+write `&&` chains are refused (run each command separately).");
   put();
   put("The two workarounds that cost the most time before they were written down:");
   put();

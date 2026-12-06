@@ -225,6 +225,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
         const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
         const opaqueLane = lane === "opaque-script-execution" || lane === "opaque-interpreter-code";
+        const unparsedLane = lane === "unparsed-command" || lane === "unparsed";
         // C72 W1-G (C38): a composed command (`python3 -c ... | head`) and an option with a value in front of `-c` (`python3 -W ignore -c ...`) are inline programs too, and an option
         // is never named as the file or as the product path: the refusal names the program the interpreter runs.
         const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
@@ -232,12 +233,18 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
         // C72b G1 (070_15, Codex): a script of the loaded Pipeline plugin was called "an inline script outside the project", which sent the agent hunting for the wrong cause. Name the script instead.
         const pipelineScript = lane === "opaque-script-execution" && words !== null && words.length >= 2 && isNodeInterpreterWord(words[0]) ? pipelineScriptName(words[1]) : null;
-        const noFile = pipelineScript === null
-          ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
-          : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
+        const noFile = unparsedLane
+          ? `File: none (compound/unparseable shell command; candidate token '${candidate}' could not be parsed safely)`
+          : pipelineScript === null
+            ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
+            : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
+        const fileTarget = unparsedLane || optionAsFile || inlineFlag !== null ? `File: ${candidate}` : "File: .pipeline-opaque-execution";
+        const productSubject = unparsedLane
+          ? "the compound or unparseable shell command (contains an unapproved operator such as &&, ||, or ; with a non-read-only segment) cannot be inspected by this gate (run each command as its own tool call)"
+          : `${programSubject} is treated as a product path (the gate cannot inspect it)`;
         const named = typeof result.reason === "string"
-          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, noFile)
-            .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
+          ? result.reason.replace(fileTarget, () => noFile)
+            .replace(unparsedLane || (flagLikeCandidate && opaqueLane) ? `"${candidate}" is a product path` : "\0", () => productSubject)
           : result.reason;
         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
         const reason = typeof named === "string"

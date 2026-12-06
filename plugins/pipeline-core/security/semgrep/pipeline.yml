@@ -147,6 +147,36 @@ rules:
       - pattern-either:
           - pattern: $W.addEventListener("message", $HANDLER, ...)
           - pattern: $W.onmessage = $HANDLER
+      - pattern-not: new BroadcastChannel(...).addEventListener("message", $HANDLER, ...)
+      - pattern-not: new BroadcastChannel(...).onmessage = $HANDLER
+      - pattern-not-inside: |
+          $W = new BroadcastChannel(...)
+          ...
+      - pattern-not-inside: |
+          const $W = new BroadcastChannel(...)
+          ...
+      - pattern-not-inside: |
+          let $W = new BroadcastChannel(...)
+          ...
+      - pattern-not-inside: |
+          var $W = new BroadcastChannel(...)
+          ...
+      - pattern-not-inside: |
+          class $C {
+            ...
+            $W = new BroadcastChannel(...)
+            ...
+          }
+      - pattern-not-inside: |
+          class $C {
+            ...
+            $M(...) {
+              ...
+              $W = new BroadcastChannel(...)
+              ...
+            }
+            ...
+          }
       - metavariable-pattern:
           metavariable: $HANDLER
           pattern-either:

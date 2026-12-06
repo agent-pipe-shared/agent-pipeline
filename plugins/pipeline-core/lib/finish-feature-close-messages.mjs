@@ -113,6 +113,7 @@ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeR
 // C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
 // The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
+const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$/u;
 export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
   try {
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
@@ -127,7 +128,7 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
       const shown = git(["show", "--no-renames", "--name-only", "--format=", commit]);
       if (shown?.status !== 0) continue;
       const paths = String(shown.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
-      if (paths.every((path) => isEvidencePath(path, featureId)) || paths.some((path) => TEST_PATH.test(path))) continue;
+      if (paths.every((path) => isEvidencePath(path, featureId) || GOVERNANCE_OR_DOC_PATH.test(path)) || paths.some((path) => TEST_PATH.test(path))) continue;
       commits.push({ commit: commit.slice(0, 12), subject: subject.join("\t").slice(0, 120) });
     }
     if (commits.length === 0) return null;

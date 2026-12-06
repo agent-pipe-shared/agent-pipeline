@@ -834,8 +834,8 @@ test("SIG-A1 prepare-for-signature names the full proof path in the agent channe
   }
 });
 
-// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 30 minutes and what happens when it runs out.
-test("C72 W2-E B8: the operator block says the 30-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
+// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 120 minutes (raised from 30 in C78 W5-1) and what happens when it runs out.
+test("C72 W2-E B8: the operator block says the 120-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
   const root = fixture();
   try {
     const recorded = recordHumanGuardDenial({
@@ -846,7 +846,7 @@ test("C72 W2-E B8: the operator block says the 30-minute window and its end befo
     const captured = io();
     assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], captured, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, captured.stderr);
     const value = JSON.parse(captured.stdout);
-    const window = captured.stderr.indexOf("30 minutes");
+    const window = captured.stderr.indexOf("120 minutes");
     assert.ok(window >= 0, captured.stderr);
     assert.ok(window < captured.stderr.indexOf("Step: sign-intent"), "the window is said before the signing command");
     assert.ok(captured.stderr.includes(value.expiresAt), "the end of the window is named");

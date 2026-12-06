@@ -34,6 +34,8 @@ itself an admitted read-only shape (or the small always-safe-write allowlist:
 read-only diagnostic pipelines (a read command into `head` or `tail`, or `rg`/`grep` into
 `rg`/`grep`); every grammar refusal prints the complete current list with its
 bounds, so read that list instead of guessing.
+For example, bounded read-only `&&` chains (e.g. `git status --short && git log -1`)
+are admitted, while mixed read+write `&&` chains are refused (run each command separately).
 
 The two workarounds that cost the most time before they were written down:
 
