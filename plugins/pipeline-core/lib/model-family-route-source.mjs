@@ -34,7 +34,10 @@ export function registeredModelFamilyTaskRoutes({ historicSource = registeredFun
   if (!mechanic || !critic || !advisory || !highRisk) return fail("MODEL-FAMILY-ROUTE-SOURCE-INVALID");
   mechanic.effort = "medium";
   critic.effort = "xhigh";
-  for (const route of [advisory, highRisk]) route.selector = { kind: "model-id", value: "gpt-6-astra" };
+  for (const route of [advisory, highRisk]) {
+    route.selector = { kind: "model-id", value: "gpt-6-astra" };
+    route.effort = "max";
+  }
 
   const unavailableTaskRoutes = taskRoutes.filter((route) => route.state === "unavailable")
     .map(({ taskRoute, runner, role, effort }) => ({ taskRoute, runner, role, effort }));

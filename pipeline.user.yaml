@@ -5,7 +5,7 @@ autonomy:
   branch_model: "feature-branch"
   push_policy: "gated"
   wip_limit: 3
-core_registry_sha256: "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617"
+core_registry_sha256: "201ac99295a961954c47dc13683b69d71fae419a9272e164401694ced650f52c"
 critic_export:
   mode: "allowlisted"
   rules:
@@ -99,8 +99,8 @@ routing:
         effort: "high"
         evidence: "dispatch-receipt"
         selector:
-          kind: "alias"
-          value: "inherit"
+          kind: "model-id"
+          value: "gemini-4-carbon-high"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -112,7 +112,7 @@ routing:
         state: "default"
         unavailable: "defer"
       codex:
-        effort: "max"
+        effort: "xhigh"
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
@@ -124,8 +124,8 @@ routing:
         effort: "high"
         evidence: "dispatch-receipt"
         selector:
-          kind: "alias"
-          value: "inherit"
+          kind: "model-id"
+          value: "gemini-4-neon-high"
         state: "unavailable"
         unavailable: "defer"
       claude:

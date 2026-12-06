@@ -457,8 +457,8 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
   }
   if (runner === "claude" || runner === "codex" || runner === "antigravity") {
     if (options.effort === undefined) {
-      // PO Decision 1A: Claude R1 full review keeps `high`, R2+ delta defaults to `medium`; Codex/Antigravity match `critic_normal` (`medium`).
-      out.effort = runner === "claude" ? (out.delta === true ? "medium" : "high") : "medium";
+      // PO Decision 1A (revised 2026-12-06): Claude and Antigravity R1 full review keep `high`, R2+ delta defaults to `medium`; Codex matches `critic_normal` (`medium`).
+      out.effort = runner === "codex" ? "medium" : (out.delta === true ? "medium" : "high");
     }
     if (runner === "codex") out.agentType ??= "critic";
     else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }

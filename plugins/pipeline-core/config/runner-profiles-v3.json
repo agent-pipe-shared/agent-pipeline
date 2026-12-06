@@ -362,8 +362,8 @@
       "antigravity": {
         "state": "unavailable",
         "selector": {
-          "kind": "alias",
-          "value": "inherit"
+          "kind": "model-id",
+          "value": "gemini-4-neon-high"
         },
         "effort": "high",
         "unavailable": "defer",
@@ -387,15 +387,15 @@
           "kind": "model-id",
           "value": "gpt-6-sol"
         },
-        "effort": "max",
+        "effort": "xhigh",
         "unavailable": "defer",
         "evidence": "dispatch-receipt"
       },
       "antigravity": {
         "state": "unavailable",
         "selector": {
-          "kind": "alias",
-          "value": "inherit"
+          "kind": "model-id",
+          "value": "gemini-4-carbon-high"
         },
         "effort": "high",
         "unavailable": "defer",

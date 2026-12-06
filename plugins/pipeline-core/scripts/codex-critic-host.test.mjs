@@ -719,7 +719,7 @@ const prepared = preparedRecord.value;
 check("T1 prepare and host execution bind the candidate-high-risk V3 route", () => {
   assert.deepEqual(criticGateCalls, [{ rootDir: repo, intent: "dispatch", runner: "codex" }]);
   assert.equal(preparedResult.model, "gpt-6-sol");
-  assert.equal(preparedResult.effort, "max");
+  assert.equal(preparedResult.effort, "xhigh");
   assert.equal(prepared.route.duty, "critic_high_risk");
   assert.equal(prepared.route.alias, prepared.route.model);
   assert.equal(prepared.route.candidateCommit, candidate.commit);
@@ -1530,7 +1530,7 @@ function validCriticVerdict() {
   };
 }
 
-const SELECTED_CRITIC_ROUTE = Object.freeze({ dutyId: "critic_high_risk", runner: "codex", model: "gpt-6-sol", effort: "max", sourceSha256: "a".repeat(64), candidateCommit: null });
+const SELECTED_CRITIC_ROUTE = Object.freeze({ dutyId: "critic_high_risk", runner: "codex", model: "gpt-6-sol", effort: "xhigh", sourceSha256: "a".repeat(64), candidateCommit: null });
 function selectedRouteFor(input) { return { ...SELECTED_CRITIC_ROUTE, candidateCommit: input.dispatch.candidateCommit }; }
 
 function realSelectedInput(paths = ["roles/critic.md"]) {

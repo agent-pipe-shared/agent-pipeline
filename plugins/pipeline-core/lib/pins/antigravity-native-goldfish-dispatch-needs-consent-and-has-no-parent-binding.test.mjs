@@ -228,8 +228,9 @@ test("G20-43: the registry routes implementor hydrogen-high, deep neon-high, mec
   assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-4-neon-high", "high"]);
   assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-4-hydrogen-low", "low"]);
   for (const duty of ["implement", "deep", "mechanic"]) assert.equal(route(duty).nativeTier, "flash", duty);
+  assert.deepEqual([cell("critic_normal").selector.value, cell("critic_normal").effort], ["gemini-4-neon-high", "high"]);
+  assert.deepEqual([cell("critic_high_risk").selector.value, cell("critic_high_risk").effort], ["gemini-4-carbon-high", "high"]);
   for (const duty of ["critic_normal", "critic_high_risk"]) {
-    assert.equal(cell(duty).selector.value, "inherit", duty);
     assert.equal(route(duty).nativeTier, "inherit", duty);
   }
 });

@@ -789,7 +789,7 @@ test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ wh
   } finally { cleanup(fx); }
 });
 
-test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to high, Claude R2+ delta (explicit or auto-delta) to medium, and Codex/Antigravity auto rounds to medium", async () => {
+test("C78-W4-2 / W4b-1 (PO Decision 1A revised): deriveAutoRoundInputs defaults Claude and Antigravity R1/confirmFullRound to high, R2+ delta (explicit or auto-delta) to medium, and Codex auto rounds to medium", async () => {
   const mod = await lib();
   const fx = fixture("claude");
   try {
@@ -816,10 +816,10 @@ test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to hig
       planSubmission: { featureId: "feat-1a", specPath: "specs/feat-1a/spec.md", planPath: "specs/feat-1a/prd.md" },
     }));
 
-    // R1 (no prior candidate-evidence lineage): Claude defaults to "high", Codex/Antigravity to "medium"
+    // R1 (no prior candidate-evidence lineage): Claude and Antigravity default to "high", Codex to "medium"
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high");
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "medium");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1 } }).effort, "high", "Antigravity R1 defaults to high");
 
     // Record R1 lineage -> R2 auto-activates delta on small diff
     writeFileSync(join(fx.root, "specs", "feat-1a", "lifecycle.json"), JSON.stringify({
@@ -838,12 +838,20 @@ test("C78-W4-2 (PO Decision 1A): deriveAutoRoundInputs defaults Claude R1 to hig
     assert.equal(claudeExplicitFull.delta, undefined);
     assert.equal(claudeExplicitFull.effort, "high", "Claude R2+ confirmFullRound keeps high");
 
+    const agyAutoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } });
+    assert.equal(agyAutoDelta.delta, true);
+    assert.equal(agyAutoDelta.effort, "medium", "Antigravity R2+ auto-delta defaults to medium");
+
+    const agyExplicitFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2, confirmFullRound: true } });
+    assert.equal(agyExplicitFull.delta, undefined);
+    assert.equal(agyExplicitFull.effort, "high", "Antigravity R2+ confirmFullRound keeps high");
+
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } }).effort, "medium");
 
     // Explicit effort is never overridden
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
-    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "high" } }).effort, "high");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2, effort: "high" } }).effort, "high");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
   } finally { cleanup(fx); }
 });

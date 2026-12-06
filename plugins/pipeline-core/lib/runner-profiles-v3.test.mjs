@@ -101,11 +101,11 @@ const cases = [
       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
       "advisory.antigravity": "gemini-4-carbon-high / high",
       "advisory.claude.consult": "opus / xhigh",
-      "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / xhigh",
-      // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
-      "critic-high-risk.antigravity": "inherit / high",
+      "critic-high-risk.codex": "gpt-6-sol / xhigh", "critic-high-risk.claude": "opus / xhigh",
+      // C78 W4b-1 (PO Decision 1A revised 2026-12-06): explicit Gemini 4 Neon/Carbon routes instead of inherit; Codex critic_high_risk effort xhigh.
+      "critic-high-risk.antigravity": "gemini-4-carbon-high / high",
       "critic-normal.codex": "gpt-6-sol / medium", "critic-normal.claude": "sonnet / high",
-      "critic-normal.antigravity": "inherit / high",
+      "critic-normal.antigravity": "gemini-4-neon-high / high",
       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
       // project keeps its own value; this pin is the seed a new project starts from.
       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
@@ -175,18 +175,24 @@ const cases = [
     agyEnabled.runners.default = "antigravity";
     assert.equal(validatePipelineUserV3(agyEnabled).ok, true);
   }],
-  ["normal Antigravity and Codex Critic use registered routes", () => {
+  ["normal and high-risk Antigravity and Codex Critic use registered routes", () => {
     const codexRoute = registry.duties.critic_normal.codex;
     assert.equal(codexRoute.selector.value, "gpt-6-sol");
     assert.equal(codexRoute.effort, "medium");
 
+    const codexHighRisk = registry.duties.critic_high_risk.codex;
+    assert.equal(codexHighRisk.selector.value, "gpt-6-sol");
+    assert.equal(codexHighRisk.effort, "xhigh");
+
     const agyRoute = registry.duties.critic_normal.antigravity;
-    // G20-43: the Antigravity Critic cells say inherit (the session's model); the effort is the session's too and is kept as it was.
-    assert.equal(agyRoute.selector.value, "inherit");
+    // C78 W4b-1 (PO Decision 1A revised 2026-12-06): explicit Gemini 4 Neon/Carbon routes instead of inherit.
+    assert.equal(agyRoute.selector.kind, "model-id");
+    assert.equal(agyRoute.selector.value, "gemini-4-neon-high");
     assert.equal(agyRoute.effort, "high");
 
     const agyHighRisk = registry.duties.critic_high_risk.antigravity;
-    assert.equal(agyHighRisk.selector.value, "inherit");
+    assert.equal(agyHighRisk.selector.kind, "model-id");
+    assert.equal(agyHighRisk.selector.value, "gemini-4-carbon-high");
     assert.equal(agyHighRisk.effort, "high");
   }],
   ["keep-awake accepts only its explicit boolean and legacy V3 absence remains compatible", () => {

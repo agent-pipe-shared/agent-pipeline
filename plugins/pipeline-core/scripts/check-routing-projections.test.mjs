@@ -211,15 +211,20 @@ try {
 }
 
 check("RP37 Antigravity runner provider is google", expectedProviderForRunner("antigravity") === "google");
-// QG-04 restated (C34, PO tile 2026-11-21): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low.
-check("RP38 current V3 Antigravity duties keep a Carbon design route and distinct Hydrogen high/low routes",
+// QG-04 restated (C34, PO tile 2026-11-21; C78 W4b-1, PO Decision 1A revised 2026-12-06): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low, critic_normal Neon high, critic_high_risk Carbon high, Codex critic_high_risk xhigh.
+check("RP38 current V3 Antigravity duties keep a Carbon design route, distinct Hydrogen high/low routes, and explicit Neon/Carbon critic routes",
   v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-4-carbon-high"
   && v3Registry.duties.implement.antigravity.selector.value === "gemini-4-hydrogen-high"
   && v3Registry.duties.implement.antigravity.effort === "high"
-  // G20-43 (PO 2026-11-07): mechanic is the low variant; the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
   && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-4-hydrogen-low"
   && v3Registry.duties.mechanic.antigravity.effort === "low"
-  && v3Registry.duties.critic_normal.antigravity.selector.value === "inherit"
+  && v3Registry.duties.critic_normal.antigravity.selector.kind === "model-id"
+  && v3Registry.duties.critic_normal.antigravity.selector.value === "gemini-4-neon-high"
+  && v3Registry.duties.critic_normal.antigravity.effort === "high"
+  && v3Registry.duties.critic_high_risk.antigravity.selector.kind === "model-id"
+  && v3Registry.duties.critic_high_risk.antigravity.selector.value === "gemini-4-carbon-high"
+  && v3Registry.duties.critic_high_risk.antigravity.effort === "high"
+  && v3Registry.duties.critic_high_risk.codex.effort === "xhigh"
 );
 check("RP39 Antigravity aliases resolve accurately",
   // QG-04 restated (C34, PO tile 2026-11-21): implement is Hydrogen high, so its alias is hydrogen-high (flash-high stays a plain alias).
