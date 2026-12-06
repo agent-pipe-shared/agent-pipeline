@@ -572,7 +572,7 @@ export function apply(options, deps = {}) {
   }
   // C28: the dispatch's own commit exists and only the record after it was lost: no commit is made, the record is written for exactly that commit.
   if (planned.mode === "record-only") return landRecord(planned, planned.commit, { schema: PLAN_SCHEMA, status: "recorded", code: "GHCR-RECORDED", dispatchId: planned.dispatchId, commit: planned.commit,
-    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps);
+    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps, options.noRedReason);
   const messageFile = join(planned.root, planned.messagePath);
   mkdirSync(join(planned.root, "scratch", "commit-msg"), { recursive: true });
   writeFileSync(messageFile, buildMessage({ dispatchId: planned.dispatchId, stopFailure: planned.stopFailure }), "utf8");
@@ -588,7 +588,7 @@ export function apply(options, deps = {}) {
   }
   const commit = git(planned.root, ["rev-parse", "HEAD"]).out.trim();
   return landRecord(planned, commit, { schema: PLAN_SCHEMA, status: "committed", code: "GHCR-COMMITTED", dispatchId: planned.dispatchId, commit,
-    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] }, deps);
+    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] }, deps, options.noRedReason);
 }
 
 /** The hint of a dispatch whose recovery is done is cleared (C28); records of other dispatches stay. */
@@ -598,8 +598,8 @@ function clearHints(planned) {
 
 /** C67-TN1B (toil T37): the dispatch's own commit exists, so its reservation is settled by commit; the member it left armed is retired for THAT dispatch only
  * (best effort, reported as `memberRetire`; the commit and the record stand whatever it answers). */
-function landRecord(planned, commit, committedResult, deps = {}) {
-  const landed = landRecordOnly(planned, commit, committedResult);
+function landRecord(planned, commit, committedResult, deps = {}, noRedReason = null) {
+  const landed = landRecordOnly(planned, commit, committedResult, noRedReason);
   return { ...landed, ...memberRelease(planned, commit, deps, "landed") };
 }
 
@@ -615,7 +615,7 @@ function memberRelease(planned, commit, deps, what) {
   return { memberRetire, ...(memberRetire?.status === "retired" ? {} : { memberRetireNext: next }) };
 }
 
-function landRecordOnly(planned, commit, committedResult) {
+function landRecordOnly(planned, commit, committedResult, noRedReason = null) {
   if (!planned.record) { clearHints(planned); return committedResult; }
 
   // Record route: the commit exists now, so the typed record is written for exactly that commit by the one writer that
@@ -629,7 +629,8 @@ function landRecordOnly(planned, commit, committedResult) {
       if (bare !== null) { handbackPath = `scratch/handback-${planned.dispatchId}.json`; writeFileSync(join(planned.root, handbackPath), bare, "utf8"); }
     }
     writeFileSync(join(planned.root, requestPath), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1",
-      briefingPath: planned.briefing, handbackPath, commits: [commit] }, null, 2)}\n`, "utf8");
+      briefingPath: planned.briefing, handbackPath, commits: [commit],
+      noRedReason: typeof noRedReason === "string" ? noRedReason : "recovery-landing-red-absent" }, null, 2)}\n`, "utf8");
     const receipt = runAttestedRequest({ repoRoot: planned.root, attestedRequestPath: requestPath });
     clearHints(planned);
     return { ...committedResult, record: { kind: "orchestrator-attested", hostObserved: false, target: receipt.target, sha256: receipt.sha256 },

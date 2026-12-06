@@ -957,3 +957,26 @@ test("C75 AM: a cause without a sibling names its class and gives no wait step; 
   const malformed = fixture({ stopOver: driftOver({ cause: "made-up", paths: ["/abs"], attempts: 3 }) });
   try { const { json } = run(malformed.root, "plan"); assert.equal(json.causeLine, undefined); assert.equal(json.stopFailure.drift, undefined); } finally { cleanup(malformed.root); }
 });
+
+test("C78 W4-3 (PO Decision 3A): recover record route attests RED evidence when present and falls back to recovery-landing-red-absent when absent", () => {
+  for (const withRed of [true, false]) {
+    const { root, head } = fixture({ pending: false, stop: false });
+    try {
+      mkdirSync(join(root, "evidence"), { recursive: true });
+      mkdirSync(join(root, "scratch"), { recursive: true });
+      if (withRed) writeFileSync(join(root, "evidence", `${DISPATCH}-red-evidence.txt`), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
+      const block = { dispatchId: DISPATCH, runner: "claude", agentType: "goldfish-implementor", model: "sonnet", effort: "medium", rulesetSha: "r".repeat(64), candidateCommit: head,
+        allowedPaths: ["allowed/x.txt"], criticDecision: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
+      writeFileSync(join(root, "scratch", "briefing.md"), `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n`);
+      writeFileSync(join(root, "scratch", "handback.txt"), "Delivered cleanly.\n");
+      const flags = ["--briefing", "scratch/briefing.md", "--handback", "scratch/handback.txt"];
+      const planned = run(root, "plan", ...flags).json;
+      assert.equal(planned.status, "ready", JSON.stringify(planned));
+      const applied = run(root, "apply", ...flags, "--expect-sha256", planned.planSha256).json;
+      assert.equal(applied.status, "committed", JSON.stringify(applied));
+      const note = JSON.parse(readFileSync(join(root, "evidence", `dispatch-record-${DISPATCH}.json`), "utf8")).log[0].note;
+      if (withRed) { assert.match(note, /testFirstEvidence: attested/u); assert.doesNotMatch(note, /recovery-landing-red-absent/u); }
+      else assert.match(note, /testFirstEvidence: absent; no-RED reason: recovery-landing-red-absent\./u);
+    } finally { cleanup(root); }
+  }
+});

@@ -320,11 +320,11 @@ function landByRecover(root, d) {
 }
 
 /** The typed attested record over commits that the keep-authorship route landed (that route writes none itself): the same request the recovery route writes. */
-function attestLanded(root, d, commits) {
+function attestLanded(root, d, commits, noRedReason = null) {
   const request = `scratch/attested-${d.dispatchId}.json`;
   try {
     mkdirSync(join(root, "scratch"), { recursive: true });
-    writeFileSync(join(root, request), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: d.facts.briefing, handbackPath: d.facts.handback, commits }, null, 2)}\n`, "utf8");
+    writeFileSync(join(root, request), `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: d.facts.briefing, handbackPath: d.facts.handback, commits, noRedReason: typeof noRedReason === "string" ? noRedReason : "recovery-landing-red-absent" }, null, 2)}\n`, "utf8");
     runAttestedRequest({ repoRoot: root, attestedRequestPath: request });
     return null;
   } catch (error) { return `${error?.code ?? "error"}: ${String(error?.message ?? error).split("\n")[0].slice(0, 160)}`; }

@@ -783,3 +783,41 @@ test("C73 S7: a derived member names no hand-back path, so a leftover hand-back 
     assert.equal(readFileSync(join(root, "scratch/handback-CP.txt"), "utf8"), "a leftover of an earlier attempt\n", "the file is never overwritten");
   } finally { cleanup(root); }
 });
+
+test("C78 W4-3 (PO Decision 3A): land-wave attests RED evidence when present and falls back to recovery-landing-red-absent when absent", () => {
+  const { root, base } = fixture(["RED-PRESENT", "RED-ABSENT", "KEEP-RED", "KEEP-NORED"]);
+  try {
+    for (const id of ["RED-PRESENT", "RED-ABSENT"]) {
+      briefing(root, base, id);
+      outcome(root, id, "checkpoint-recorded", "NGHF-CHECKPOINT");
+      write(root, `allowed/${id}.txt`, `result of ${id}\n`);
+    }
+    for (const id of ["KEEP-RED", "KEEP-NORED"]) briefing(root, base, id, { runner: "antigravity" });
+    write(root, "evidence/RED-PRESENT-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
+    write(root, "evidence/KEEP-RED-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected\n--- stderr ---\n");
+    const current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(root, "checkout", "-q", "-b", "subagent-keep-red", base);
+    landCommit(root, "KEEP-RED");
+    git(root, "checkout", "-q", "-b", "subagent-keep-nored", base);
+    landCommit(root, "KEEP-NORED");
+    git(root, "checkout", "-q", current);
+    manifest(root, [
+      "RED-PRESENT",
+      "RED-ABSENT",
+      { dispatchId: "KEEP-RED", briefing: "scratch/briefing-KEEP-RED.md", handback: "scratch/handback-KEEP-RED.txt", branch: "subagent-keep-red" },
+      { dispatchId: "KEEP-NORED", briefing: "scratch/briefing-KEEP-NORED.md", handback: "scratch/handback-KEEP-NORED.txt", branch: "subagent-keep-nored" },
+    ]);
+    const r = applyWave(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.json.status, "landed");
+    for (const id of ["RED-PRESENT", "KEEP-RED"]) {
+      const note = record(root, id).log[0].note;
+      assert.match(note, /testFirstEvidence: attested/u, id);
+      assert.doesNotMatch(note, /recovery-landing-red-absent/u, id);
+    }
+    for (const id of ["RED-ABSENT", "KEEP-NORED"]) {
+      const note = record(root, id).log[0].note;
+      assert.match(note, /testFirstEvidence: absent; no-RED reason: recovery-landing-red-absent\./u, id);
+    }
+  } finally { cleanup(root); }
+});
