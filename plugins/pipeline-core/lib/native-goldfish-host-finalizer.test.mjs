@@ -1822,6 +1822,8 @@ const cases = [
     assert.equal(attested.result.testFirstEvidence, "attested");
     assert.equal(attested.result.testFirstWarning, undefined);
   } },
+  testFirstCase("NGHF90", "AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND / Cannot find module is attested, not red-harness-error", { testFirst: TF_BLOCK,
+    plant: "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/repo/src/new.mjs'\n", expected: "attested" }),
 ];
 
 const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

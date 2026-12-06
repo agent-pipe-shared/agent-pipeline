@@ -3339,3 +3339,21 @@ test("C73 G1 item 9: a child role's unresolved continuity source stays one compa
     assert.ok(JSON.stringify(scoped).length < 700, `${role}: compact`);
   }
 });
+
+test("AGY18-P0-3: --role critic skips Elephant-only probes and scratch/worktree housekeeping while keeping bootstrapFacts and roleScope", () => {
+  const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+  const { line } = runPreflightProcess({}, ["--role", "critic"], { cwd: repoRoot });
+  assert.equal(line.schema, "pipeline.start-preflight.v1");
+  assert.equal(line.roleScope?.role, "critic");
+  assert.equal(line.bootstrapFacts?.schema, "pipeline.bootstrap-facts.v1");
+  for (const omitted of [
+    "bootstrapHousekeeping",
+    "environmentReadiness",
+    "agyStartHint",
+    "nodeSandbox",
+    "hostSkillCatalog",
+    "observationGovernance",
+  ]) {
+    assert.equal(Object.hasOwn(line, omitted), false, `critic preflight must omit ${omitted}`);
+  }
+});

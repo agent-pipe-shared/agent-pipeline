@@ -197,7 +197,19 @@ export function listAntigravityBrain({ brainRoot, projectRoots }) {
   }
   physical.sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1));
   const examined = physical.slice(0, BRAIN_EXAMINED_CAP);
-  const needles = [...new Set(projectRoots.filter((root) => typeof root === "string" && root !== "").flatMap((root) => [root, JSON.stringify(root).slice(1, -1)]))];
+  const expandRootVariants = (root) => {
+    const variants = [root];
+    if (/^[A-Za-z]:[\\/]/u.test(root)) {
+      const rest = root.slice(2);
+      const drives = [root[0].toUpperCase(), root[0].toLowerCase()];
+      const slashes = [rest.replace(/\//gu, "\\"), rest.replace(/\\/gu, "/")];
+      for (const drive of drives) {
+        for (const tail of slashes) variants.push(`${drive}:${tail}`);
+      }
+    }
+    return variants.flatMap((variant) => [variant, JSON.stringify(variant).slice(1, -1)]);
+  };
+  const needles = [...new Set(projectRoots.filter((root) => typeof root === "string" && root !== "").flatMap(expandRootVariants))];
   const mine = new Map();
   for (const entry of examined) {
     let text;

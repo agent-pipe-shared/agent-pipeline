@@ -1101,6 +1101,22 @@ check("GF16-8b classifies harness/import errors as red-harness-error and refuses
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+check("AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND and Cannot find module classify as attested RED evidence", () => {
+  const root = cliFixture({ withRed: false });
+  try {
+    writeFileSync(join(root, "evidence/NVA-ATT-1-red-evidence.txt"),
+      "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\n--- stderr ---\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/repo/src/new.mjs' imported from /repo/src/new.test.mjs\n");
+    const esm = writerModule.classifyRedEvidenceFile(root, "evidence/NVA-ATT-1-red-evidence.txt");
+    assert.equal(esm.status, "attested");
+    assert.equal(esm.ok, true);
+    writeFileSync(join(root, "evidence/NVA-ATT-2-red-evidence.txt"),
+      "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\n--- stderr ---\nError: Cannot find module './not-yet-created'\n");
+    const cjs = writerModule.classifyRedEvidenceFile(root, "evidence/NVA-ATT-2-red-evidence.txt");
+    assert.equal(cjs.status, "attested");
+    assert.equal(cjs.ok, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 check("MAC18-7: attestedInputPath refuses absolute paths and appends a repo-relative repair hint for /scratch/, /evidence/, or /specs/", () => {
   for (const [abs, rel] of [
     ["/abs/repo/scratch/briefing.md", "scratch/briefing.md"],
@@ -1128,8 +1144,8 @@ check("MAC18-7: attestedInputPath refuses absolute paths and appends a repo-rela
   }
 });
 
-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint); the corpus is otherwise unchanged.
-assert.equal(cases.length, 57,"the complete dispatch-record writer corpus must be registered before execution begins");
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint), 57 -> 58 (AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND); the corpus is otherwise unchanged.
+assert.equal(cases.length, 58,"the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

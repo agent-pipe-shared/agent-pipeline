@@ -60,7 +60,7 @@ export function writeCriticDispositionAddendumObject({ repoRoot, addendum }, dep
 const ATTESTED_REQUEST_SCHEMA = "pipeline.dispatch-attested-request.v1";
 const BRIEFING_MARKER = /^<!-- pipeline-native-goldfish-host-commit:[^\n]*\n([\s\S]*?)\n-->/mu;
 const ATTESTED_PATH_PREFIXES = ["scratch/", "evidence/", "specs/"];
-const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
+const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
 const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
 const RED_EVIDENCE_READ_BYTES = 1 << 20;
 const FEATURE_SAFE = /^[A-Za-z0-9._-]+$/u;

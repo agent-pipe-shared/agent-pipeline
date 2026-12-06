@@ -181,9 +181,15 @@ export function scanAcceptedCriterionRows(source) {
     const TWO_COLUMN_NUMBER = /^(?:#|nr\.?|id)$/iu;
     const TWO_COLUMN_CRITERION = /^(?:kriterium|kriterien|abnahmekriterium|anforderung|criterion|requirement)$/iu;
     const cells = (text, width = 3) => {
-      // Escaped pipes require a separate Markdown representation; never miscount their columns.
-      if (text.includes('\\|')) return null;
-      const separators = [...text.matchAll(/\|/gu)].map(match => match.index);
+      // Unescaped pipe separators only: a `|` preceded by an odd number of `\` is escaped content (`\|`).
+      const separators = [];
+      let backslashes = 0;
+      for (let index = 0; index < text.length; index++) {
+        const ch = text[index];
+        if (ch === '\\') { backslashes++; continue; }
+        if (ch === '|' && backslashes % 2 === 0) separators.push(index);
+        backslashes = 0;
+      }
       if (separators.length < 2) return null;
       const outerLeft = text.slice(0,separators[0]).trim() === '', outerRight = text.slice(separators.at(-1)+1).trim() === '';
       const limits = [outerLeft ? separators[0]+1 : 0];

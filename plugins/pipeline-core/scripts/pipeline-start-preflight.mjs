@@ -536,7 +536,8 @@ export function main(options = {}) {
   // Housekeeping never decides the exit code and a fault in it only shrinks the key.
   const bootstrapHousekeeping = {};
   // Exactly as before, an ungoverned project (governance-activation scope) ran no housekeeping at all.
-  if (result.statusScope !== "pipeline-governance-activation") {
+  // AGY18-P0-3: parallel Critic dispatches skip mutating scratch/worktree housekeeping that contends on Windows locks.
+  if (result.statusScope !== "pipeline-governance-activation" && role !== "critic") {
     try { bootstrapHousekeeping.scratchLifecycle = runBootstrapScratchLifecycle(); } catch { /* housekeeping never decides a bootstrap's exit code */ }
     try { bootstrapHousekeeping.worktreeSweep = runBootstrapWorktreeSweep(); } catch { /* same */ }
   }
@@ -725,23 +726,26 @@ function observeOperatorLabel() {
 
 /** Process entry only (not exported): observe the readiness report, then hand it to the synchronous `main`. */
 async function runEntry(write, argv = process.argv.slice(2)) {
-  const environmentReadiness = await observeEnvironmentReadiness();
-  const agyStartHint = await observeAgyStartHintField();
   const role = parseRoleArgument(argv);
+  const isCritic = role === "critic";
+  const environmentReadiness = isCritic ? undefined : await observeEnvironmentReadiness();
+  const agyStartHint = isCritic ? undefined : await observeAgyStartHintField();
   const modelRoleBootstrap = await observeModelRoleBootstrapReadback(role);
   return main({
     write,
-    environmentReadiness,
-    agyStartHint,
-    nodeSandbox: observeNodeSandboxProbe(),
-    // D210: the host skill-catalog readback (the only writer of the sealed private record); absent outside an active governed repository.
-    hostSkillCatalog: observeHostSkillCatalogReadback(),
-    // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.
-    observationGovernance: observeObservationGovernance(),
-    // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
-    criticRoute: observeCriticRouteForEntry(role),
-    // C70 T (X2, G9): the browser capability, probed at most once per host key; absent outside a governed Elephant or role-less run.
-    browserCapability: observeBrowserCapabilityForEntry(role),
+    ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
+    ...(agyStartHint === undefined ? {} : { agyStartHint }),
+    ...(isCritic ? {} : {
+      nodeSandbox: observeNodeSandboxProbe(),
+      // D210: the host skill-catalog readback (the only writer of the sealed private record); absent outside an active governed repository.
+      hostSkillCatalog: observeHostSkillCatalogReadback(),
+      // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.
+      observationGovernance: observeObservationGovernance(),
+      // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
+      criticRoute: observeCriticRouteForEntry(role),
+      // C70 T (X2, G9): the browser capability, probed at most once per host key; absent outside a governed Elephant or role-less run.
+      browserCapability: observeBrowserCapabilityForEntry(role),
+    }),
     // MP-04 is the Elephant's bootstrap duty (policies/model-policy.md): an absent or `elephant` role only.
     // EL-36: the `--by` name the PO recorded once for this machine; absent means the agent asks.
     ...(role === undefined || role === "elephant" ? { subagentModelEnv: observeSubagentModelEnv(), operatorLabel: observeOperatorLabel() } : {}),

@@ -576,7 +576,7 @@ const gitleaksNote = (report) => (report?.findings?.length > 0
 // `absent` = no block. It proves file existence only: neither the order of events nor the content is observed.
 // C68 D5 (A21/X15): the same file says why the RED run failed. A harness failure (`require` in an ES module, a syntax error, a module that cannot be loaded) proves no missing
 // behaviour. `red-harness-error` is the status when at least one RED file shows one and no RED file shows an assertion failure about behaviour. Still a record, never a gate.
-const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
+const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
 const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
 const RED_EVIDENCE_READ_BYTES = 1 << 20;
 function redCause(path) {

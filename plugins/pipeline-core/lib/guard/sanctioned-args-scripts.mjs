@@ -484,8 +484,11 @@ export function sanctionedPipelineStateArgs(args, root) {
   // file (it refuses when that file exists), the same class as materialize-architecture just above.
   // C73 R2: plus the one typed rewrite of the writer's own answered block, `--rewrite-answers --answers-file scratch/<file>` (the answers come from a physical scratch file, never inline text).
   if (args[0] === "materialize-push-threat-model") {
-    return args.length === 1 || (args.length === 4 && args[1] === "--rewrite-answers" && args[2] === "--answers-file"
-      && typeof args[3] === "string" && args[3].startsWith("scratch/") && isPhysicalScratchTarget(args[3], { rootDir: root }) && existsSync(resolve(root, args[3])));
+    const validScratchFile = (value) => typeof value === "string" && value.startsWith("scratch/")
+      && isPhysicalScratchTarget(value, { rootDir: root }) && existsSync(resolve(root, value));
+    return args.length === 1
+      || (args.length === 3 && args[1] === "--answers-file" && validScratchFile(args[2]))
+      || (args.length === 4 && args[1] === "--rewrite-answers" && args[2] === "--answers-file" && validScratchFile(args[3]));
   }
   const validBy = (value) => typeof value === "string"
     && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;

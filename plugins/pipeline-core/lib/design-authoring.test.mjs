@@ -141,6 +141,16 @@ test("staging authoring distinguishes generated placeholders from reviewed sourc
   assert.equal(stagingDesignNeedsAuthoring("# Product brief\nReviewed goals.\n", "## Acceptance criteria\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN submitted, the system SHALL retain sources. | tests/submission.test.mjs |\n"), false);
 });
 
+test("AGY18-P1-5: acceptance table cells containing escaped pipes (\\|) parse cleanly with exact byte offsets", () => {
+  const spec = "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | WHEN input has A \\| B or C \\\\\\| D, the system SHALL keep both. | tests/pipe.test.mjs |\n";
+  assert.deepEqual(inspectSpecCriterionRows(spec), { ok: true, located: ["AC-1"] });
+  const rows = scanAcceptedCriterionRows(spec).filter((row) => row.normative);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "AC-1");
+  assert.equal(rows[0].text, "WHEN input has A \\| B or C \\\\\\| D, the system SHALL keep both.");
+  assert.equal(Buffer.from(spec, "utf8").subarray(rows[0].startByte, rows[0].endByte).toString("utf8"), rows[0].text);
+});
+
 // C32 F10 (Claude and Codex greenfield 2026-11-19): both searched the plugin source for the marker that keeps the bind blocked. The labels are derived from the bytes and agree with the signal.
 test("the staging markers name what is still draft, per document, and agree with the needs-authoring signal", () => {
   const draftPrd = renderArchitectureDesignSkeleton();
@@ -157,7 +167,8 @@ test("the staging markers name what is still draft, per document, and agree with
   }
 });
 
-if (completionCases.length !== 6) throw new Error("case completion count drift: expected 6, got " + completionCases.length);
+// QG-04: 6 -> 7 (AGY18-P1-5 escaped pipes in acceptance table cells).
+if (completionCases.length !== 7) throw new Error("case completion count drift: expected 7, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

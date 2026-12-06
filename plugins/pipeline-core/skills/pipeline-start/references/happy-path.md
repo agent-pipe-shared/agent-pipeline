@@ -113,6 +113,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
 
 ## 3. Critic
 
+- **Verify and security scans before or alongside Critic Round 1:** run `verify` and `security-scan` before or in parallel with Critic Round 1 so SAST and triage findings are resolved in the same Round 1 correction pass instead of a separate Close detour.
+- **Full test suite before Critic Delta Round 2:** run the full test suite inside Round 1 correction workers before preparing Critic Delta Round 2 so regressions are caught before delta re-review.
+
 **One command:** `prepare-dispatch.mjs critic --root <root> --spec <spec> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]... [--label <name> -- <command> <args>]` runs steps 0 and 1 and writes the admit request. With `--label` it stops once with `commit-required`: commit exactly its `commitPaths` in one evidence-only commit and run the identical command again. Its `next` names the placeholders only you can fill and the admit command. A refusal keeps the failed step's own code and repair. The steps below are the fallback; `prepare-dispatch.mjs --help` lists every flag.
 
 0. Collect the evidence the Critic reads, once per check, while the candidate is fixed: `critic-diagnostic-evidence.mjs --root <root> --spec <spec> --log specs/<feature>/evidence/<name>.log --out specs/<feature>/evidence/<name>.json [--candidate <ref>] -- <command> <args>`,

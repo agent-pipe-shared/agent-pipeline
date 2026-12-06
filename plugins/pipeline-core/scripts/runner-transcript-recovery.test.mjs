@@ -854,3 +854,30 @@ test("GF16-7: antigravityBrainRoot prefers antigravity-cli over antigravity and 
     });
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test("AGY18-P0-2: listAntigravityBrain matches Windows drive-letter case, forward/backslash, and JSON-escaped variants", async () => {
+  const { listAntigravityBrain } = await import("../lib/agy-native-goldfish.mjs");
+  const base = mkdtempSync(join(tmpdir(), "agy18-p0-2-winbrain-"));
+  try {
+    const ids = [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+      "33333333-3333-4333-8333-333333333333",
+      "44444444-4444-4444-8444-444444444444",
+    ];
+    const lines = [
+      JSON.stringify({ cwd: "d:\\Work\\repo" }),
+      JSON.stringify({ cwd: "D:/Work/repo" }),
+      JSON.stringify({ cwd: "d:/Work/repo" }),
+      JSON.stringify({ cwd: "C:\\Other\\repo" }),
+    ];
+    for (let i = 0; i < ids.length; i += 1) {
+      const logs = join(base, ids[i], ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), `${lines[i]}\n`);
+    }
+    const res = listAntigravityBrain({ brainRoot: base, projectRoots: ["D:\\Work\\repo"] });
+    assert.equal(res.status, "available");
+    assert.deepEqual(res.conversations.map((c) => c.conversationId).sort(), ids.slice(0, 3).sort());
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

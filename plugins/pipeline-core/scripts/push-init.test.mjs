@@ -747,6 +747,20 @@ test("C73 R2 (2): the shell guard admits materialize-push-threat-model --rewrite
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("AGY18-P1-6: the shell guard admits materialize-push-threat-model --answers-file scratch/<file>", async () => {
+  const { sanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy18-p1-6-threat-")));
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, "scratch", "answers.json"), "{}");
+    const verb = "materialize-push-threat-model";
+    assert.equal(sanctionedPipelineStateArgs([verb, "--answers-file", "scratch/answers.json"], root), true);
+    assert.equal(sanctionedPipelineStateArgs([verb, "--answers-file", "project/answers.json"], root), false);
+    assert.equal(sanctionedPipelineStateArgs([verb, "--answers-file", "scratch/missing.json"], root), false);
+    assert.equal(sanctionedPipelineStateArgs([verb, "--answers-file"], root), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
 // inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
 // wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.
