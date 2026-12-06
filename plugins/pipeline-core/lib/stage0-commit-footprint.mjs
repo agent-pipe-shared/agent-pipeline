@@ -17,9 +17,40 @@
  * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
  */
 import { spawnSync } from "node:child_process";
-import { posix } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { GITLEAKS_IGNORE_PATH, isEvidenceIgnorePath, isGitleaksIgnoreAppend, isTriageReceiptAppend, SECURITY_TRIAGE_RECEIPTS_PATH } from "./critic-evidence-carry.mjs";
 import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "./project-authority.mjs";
+
+/** True when activeFeature is an approved `mini` feature in implementation phase (exempt from Stage-0 line/file cap). */
+export function isApprovedMiniImplementationState(state) {
+  if (state === null || typeof state !== "object" || Array.isArray(state)) return false;
+  if (state.planApproved !== true) return false;
+  const feature = state.activeFeature;
+  if (feature === null || typeof feature !== "object" || Array.isArray(feature)) return false;
+  if (typeof feature.id !== "string" || feature.id === "" || feature.phase !== "implementation") return false;
+  const submission = state.planSubmission;
+  if (submission === null || typeof submission !== "object" || Array.isArray(submission)) return false;
+  if (submission.profile !== "mini") return false;
+  if (typeof submission.featureId === "string" && submission.featureId !== "" && submission.featureId !== feature.id) return false;
+  return true;
+}
+
+/** Read project state safely and check whether approved `mini` implementation exempts Stage-0 line/file cap. */
+export function isApprovedMiniImplementationDir(projectDir) {
+  if (typeof projectDir !== "string" || projectDir === "") return false;
+  try {
+    const authority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+    const stateRel = authority.status === "ready"
+      ? authority.state
+      : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
+    const parsed = JSON.parse(readFileSync(join(projectDir, stateRel), "utf8"));
+    return isApprovedMiniImplementationState(parsed);
+  } catch {
+    return false;
+  }
+}
 
 export const STAGE0_MAX_FILES = 3;
 export const STAGE0_MAX_LINES = 60;
@@ -186,7 +217,8 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
   // product path keeps the whole commit bounded, the writer file counted with it. The list is closed code, never a message, an environment variable or a file.
   const writerOutputOnly = entries.length > 0 && entries.every((entry) => isStage0CommitExemptPath(entry.path, { allowPlainScratch: true }) || isStage0WriterOutputPath(entry.path));
   const footprint = writerOutputOnly ? { files: 0, lines: 0, touched: [] } : stage0Footprint(entries);
-  if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
+  const miniExempt = isApprovedMiniImplementationDir(projectDir);
+  if (!miniExempt && (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES)) {
     findings.push({
       code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
       detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for files a Pipeline writer just wrote (materialize-architecture, approval and design evidence) use the design-phase trailer \`Dispatch: design (elephant)\` in commits of at most 10 paths, the route the writer's own output prints (lib/writer-commit-capability.mjs); for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,

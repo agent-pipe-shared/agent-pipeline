@@ -362,23 +362,9 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
             expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
           };
         }
-        if (mini.status === "proof-missing" || mini.status === "proof-invalid") {
-          const signMini = boundedCopySafeCommand({
-            executable: process.execPath,
-            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, mini.requestPath)],
-            forceCopyCommand: true,
-          });
-          return {
-            kind: "command",
-            ...signMini,
-            invocation: "user-copy-only",
-            executionBoundary: "human-terminal",
-            mutation: true,
-            requiresConfirmation: true,
-            signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
-            ...awaitSignatureFields({ root: resolve(dir), proofPath: mini.proofPath, signCommand: signMini }),
-          };
-        }
+        // C80 PO decision: under `mini` (without bootstrapAcknowledgementRequired), chat confirmation via `approve-plan --by <name>`
+        // supersedes requiring an Ed25519 start signature even in signature mode; still write missing request file on pre-request presentations
+        // so optional --mini-plan-approval-request remains usable, then fall through to PO chat confirmation below.
         if (mini.status === "request-missing" || mini.status === "request-invalid") {
           const presenter = state.planPresentation?.presentedBy ?? resolveRecordedActorName(dir, deps);
           if (typeof presenter === "string" && presenter.trim().length > 0) {
@@ -387,13 +373,13 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
               ...boundedCopySafeCommand({ executable: process.execPath, argv: [scriptPath, "present-plan", "--by", presenter] }),
               mutation: true,
               requiresConfirmation: false,
-              guidance: "Re-run present-plan to write the signable mini-plan approval request file in scratch/, then inspect again.",
+              guidance: "Run present-plan to record the mini-plan presentation, then inspect again for PO chat approval.",
               expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
             };
           }
         }
       }
-      if (humanMode.scope === "global") {
+      if (humanMode.scope === "global" && state.bootstrapAcknowledgementRequired === true) {
         return {
           kind: "collect-input",
           mutation: false,

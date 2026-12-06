@@ -707,15 +707,17 @@ export function handleStateVerb_12(sCtx) {
           });
         } catch { defaultBootstrapAcknowledgement = { status: "unavailable" }; }
       }
-      const usesSharedPolicy = !advisorRequired && (
+      let by = approvalFlags.by;
+      const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
+      const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
+      const miniChatStartAllowed = !advisorRequired && base.bootstrapAcknowledgementRequired !== true
+        && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
+      const usesSharedPolicy = !advisorRequired && !miniChatStartAllowed && (
         (approvalMode?.scope === "global"
           && (approvalMode.mode === "signature" || base.bootstrapAcknowledgementRequired === true))
         || (approvalMode?.scope === "default" && approvalMode.mode === "signature"
           && (defaultBootstrapAcknowledgement?.status === "verified" || base.bootstrapAcknowledgementRequired === true))
       );
-      let by = approvalFlags.by;
-      const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
-      const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
       if (advisorRequired && receiptFlag !== undefined) {
         console.error("Error: the final complete package is the Epic/Feature PO decision; do not supply a bootstrap acknowledgement receipt.");
         return 2;
@@ -797,6 +799,7 @@ export function handleStateVerb_12(sCtx) {
       // an exact key set.  Keep that strong historical schema intact and carry
       // the weaker global-chat basis in an adjacent, explicit record instead.
       const globalChat = committedGlobalChatHumanApproval(dir, deps);
+      const recordMiniChatAttribution = !advisorRequired && !by.startsWith("verified:") && (globalChat || miniChatStartAllowed);
       let approvedAt;
       let acceptedCapture = null;
       let adrPlan = null, adrPublished = null; // C72 W2-P B29: the chosen ADR drafts the signed design binds are published inside this one transaction
@@ -851,7 +854,7 @@ export function handleStateVerb_12(sCtx) {
                 ...transition.state,
                 ...(sealedContinuity === null ? {} : { continuity: sealedContinuity }),
                 updatedAt: approvedAt,
-                ...(globalChat
+                ...(recordMiniChatAttribution
                   ? { planApprovalAttribution: chatAttributionRecord({ kind: "plan", by }) }
                   : {}),
               },

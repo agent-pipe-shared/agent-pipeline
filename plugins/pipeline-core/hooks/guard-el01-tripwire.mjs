@@ -169,7 +169,7 @@ import {
   NEUTRAL_STATE,
   resolveProjectAuthorityPaths,
 } from "../lib/project-authority.mjs";
-import { DISPATCH_RECORD_BASENAME, EXEMPT_PREFIXES, STAGE0_MAX_FILES, STAGE0_MAX_LINES, isStage0ExemptPath } from "../lib/stage0-commit-footprint.mjs";
+import { DISPATCH_RECORD_BASENAME, EXEMPT_PREFIXES, STAGE0_MAX_FILES, STAGE0_MAX_LINES, isApprovedMiniImplementationState, isStage0ExemptPath } from "../lib/stage0-commit-footprint.mjs";
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
@@ -594,6 +594,8 @@ export function evaluatePreToolUse(input, ctx = {}) {
   if (!unevaluable && riskClass !== "high") {
     // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
     if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) return done(0);
+    // C80 PO decision: approved `mini` profile in implementation exempts direct Elephant edits from the Stage-0 file/line cap.
+    if (nestedGitRoot === null && isApprovedMiniImplementationState(state)) return done(0);
     const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
     if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
       return done(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)

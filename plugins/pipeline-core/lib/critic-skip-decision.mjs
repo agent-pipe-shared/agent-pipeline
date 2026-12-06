@@ -174,3 +174,22 @@ export function evaluateCriticSkipCoverageFromRecords({ records }) {
   const criticArtifactCount = applicable.filter((record) => criticDisposition(record) === "evidenced").length;
   return evaluateCriticSkipCoverage({ dispatchedWorkCount: applicable.length, criticArtifactCount, skipRecordCount, requiredRecordCount });
 }
+
+/**
+ * C80 PO decision: under `mini`, skip independent Critic ONLY when architecture, guardrails,
+ * security, and critical zones are all untouched. Any critical surface keeps Critic mandatory.
+ */
+export function evaluateMiniLowRiskCriticSkip({ profile, changedPaths, criticalZonesTouched = false } = {}) {
+  const classification = classifyCriticChangedPaths(changedPaths);
+  if (profile !== "mini") {
+    return { skip: false, allowed: false, criticStatus: "required", reason: "profile-not-mini", classification };
+  }
+  if (criticalZonesTouched) {
+    return { skip: false, allowed: false, criticStatus: "required", reason: "critical-zones-touched", classification };
+  }
+  if (classification.architecture || classification.guardrails || classification.security) {
+    const triggers = ["architecture", "guardrails", "security"].filter((key) => classification[key]);
+    return { skip: false, allowed: false, criticStatus: "required", reason: "critical-surface-touched", triggers, classification };
+  }
+  return { skip: true, allowed: true, criticStatus: "skipped-mini-low-risk", reason: "mini-low-risk", classification };
+}

@@ -2321,8 +2321,10 @@ function awaitingApprovalFixture() {
     "approve-plan", "--bootstrap-acknowledgement-receipt",
     "scratch/bootstrap-plan-acknowledgement-receipt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
   ]);
-  const downgraded = capturedStderr(() => run(["approve-plan", "--by", "po-test"], signatureDeps));
-  assert.equal(downgraded.result, 2);
+  // C80 PO decision: under `mini` (without bootstrapAcknowledgementRequired: true), PO chat confirmation via
+  // `approve-plan --by <name>` is admitted even in signature mode (supersedes C59 start signature; 1 signature at Close+Push).
+  const miniChatApproved = capturedStdout(() => run(["approve-plan", "--by", "po-test"], signatureDeps));
+  assert.equal(miniChatApproved.result, 0, "C80: mini allows chat start via --by even in signature mode");
 }
 
 // Absence of the shared key means the fail-closed default signature policy;
@@ -2339,8 +2341,9 @@ function awaitingApprovalFixture() {
   const inspected = capturedStdout(() => run(["inspect"], defaultSignatureDeps));
   const action = JSON.parse(inspected.lines.join("\n")).nextAction;
   assert.deepEqual(action.argv.slice(1), ["approve-plan", "--bootstrap-acknowledgement-receipt", receiptPath]);
-  const downgraded = capturedStderr(() => run(["approve-plan", "--by", "po-test"], defaultSignatureDeps));
-  assert.equal(downgraded.result, 2, "default signature must not regress to --by attribution");
+  // C80 PO decision: under `mini` (without bootstrapAcknowledgementRequired: true), chat start via --by is admitted even under default signature.
+  const miniDefaultApproved = capturedStdout(() => run(["approve-plan", "--by", "po-test"], defaultSignatureDeps));
+  assert.equal(miniDefaultApproved.result, 0, "C80: mini allows chat start via --by under default signature");
   void root;
 }
 
@@ -4636,15 +4639,16 @@ console.log("C30J-J1 phase list and plan route complete.");
     const described = describeMiniPlanApprovalRequest(requestObj, requestObj.intentSha256);
     assert.equal(described?.resolved, true, "po-human-approval must describe and validate the mini-plan request");
 
-    // 3. inspect before proof returns human-terminal user-copy-only sign-intent action.
-    const needSign = JSON.parse(capturedStdout(() => run(["inspect"], sigDeps)).lines.join("\n")).nextAction;
-    assert.equal(needSign.kind, "command");
-    assert.equal(needSign.invocation, "user-copy-only");
-    assert.equal(needSign.executionBoundary, "human-terminal");
-    assert.ok(needSign.argv.includes("sign-intent"));
+    // 3. C80 PO decision: under `mini` (without bootstrapAcknowledgementRequired: true), inspect before proof returns PO chat confirmation
+    //    (collect-input approve-plan --by) instead of demanding an Ed25519 start signature (supersedes C59 start signature;
+    //    feature signature & bootstrapAcknowledgementRequired: true remain strictly enforced, and 1 signature stays at Close+Push).
+    const needApproval = JSON.parse(capturedStdout(() => run(["inspect"], sigDeps)).lines.join("\n")).nextAction;
+    assert.equal(needApproval.kind, "collect-input");
+    assert.equal(needApproval.applyAction?.kind, "command");
+    assert.equal(needApproval.applyAction?.argv[1], "approve-plan");
+    assert.ok(needApproval.applyAction?.argv.includes("--by"));
 
-    // 4. approve-plan without proof or with --by is refused.
-    assert.equal(capturedStderr(() => run(["approve-plan", "--by", "PO"], sigDeps)).result, 2);
+    // 4. approve-plan --mini-plan-approval-request without proof is still refused (chat start via --by is verified in slim-mini-profile.test.mjs).
     assert.equal(capturedStderr(() => run(["approve-plan", "--mini-plan-approval-request", requestRel], sigDeps)).result, 2);
 
     // 5. Write valid Ed25519 proof -> inspect returns runnable approve-plan --mini-plan-approval-request, guard admits it, and approve-plan succeeds.

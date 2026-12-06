@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateRigorHistory } from "./rigor-lifecycle.mjs";
 import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
+import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
+import { featureRangeChangedPaths } from "./close-acceptance-record.mjs";
 
 const RANK = Object.freeze({ mini: 0, feature: 1, epic: 2 });
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -15,7 +17,7 @@ const safePath = path => typeof path === "string" && path.startsWith("specs/")
   && !/[\\:\x00-\x1f]/u.test(path);
 
 /** `readSource` must read the exact candidate tree at publication; null means absent. */
-export function resolvePublicationReviewRequirement(state, { rootDir, readSource } = {}) {
+export function resolvePublicationReviewRequirement(state, { rootDir, readSource, changedPaths, criticalZonesTouched } = {}) {
   if (!state || typeof state !== "object" || Array.isArray(state)) return { required: true, code: "REVIEW-STATE-UNAVAILABLE" };
   const featureId = state.activeFeature?.id ?? (Array.isArray(state.closedFeatures) ? state.closedFeatures.at(-1)?.id : null);
   if (typeof featureId !== "string" || !ID.test(featureId)) return { required: true, code: "REVIEW-FEATURE-UNAVAILABLE" };
@@ -58,9 +60,51 @@ export function resolvePublicationReviewRequirement(state, { rootDir, readSource
   });
   if (!lifecycle.ok || lifecycle.approvalCurrent !== true || lifecycle.submissionCurrent !== true
     || state.planApproved !== true) return { required: true, code: "REVIEW-APPROVAL-UNAVAILABLE" };
+  if (changedPaths !== undefined || criticalZonesTouched !== undefined) {
+    const miniSkip = evaluateMiniLowRiskCriticSkip({
+      profile: submitted,
+      changedPaths: changedPaths ?? [],
+      criticalZonesTouched: Boolean(criticalZonesTouched),
+    });
+    if (!miniSkip.skip) return { required: true, code: "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED" };
+  }
   return { required: false, code: "REVIEW-LOW-RIGOR" };
 }
 
 export function requiresPublicationReview(state, options) {
   return resolvePublicationReviewRequirement(state, options).required;
+}
+
+/**
+ * Assess whether an active `mini` feature may close without a Critic packet.
+ * Reads feature-range changed paths and calibration riskZones/criticalZones.
+ */
+export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, runGit = null, criticalZonesTouched = false } = {}) {
+  const profile = state?.planSubmission?.profile ?? null;
+  if (profile !== "mini") {
+    return {
+      mini: false,
+      changedPaths: [],
+      criticalZonesTouched: Boolean(criticalZonesTouched),
+      skipDecision: { skip: false, allowed: false, criticStatus: "required", reason: "profile-not-mini" },
+      reviewRequirement: resolvePublicationReviewRequirement(state, { rootDir }),
+    };
+  }
+  const id = featureId ?? state?.activeFeature?.id ?? null;
+  const changedPaths = id ? (featureRangeChangedPaths({ rootDir, featureId: id, runGit }) ?? []) : [];
+  let zoneTouched = Boolean(criticalZonesTouched) || state?.continuity?.criticalZonesTouched === true;
+  if (!zoneTouched && typeof rootDir === "string" && rootDir !== "") {
+    try {
+      const cal = JSON.parse(readFileSync(join(rootDir, "project", "pipeline.json"), "utf8"));
+      const zones = Array.isArray(cal?.riskZones) ? cal.riskZones : (Array.isArray(cal?.criticalZones) ? cal.criticalZones : []);
+      zoneTouched = zones.some((zone) => {
+        const prefix = typeof zone === "string" ? zone : (zone?.path ?? zone?.prefix ?? "");
+        const critical = typeof zone === "string" || zone?.critical !== false;
+        return critical && typeof prefix === "string" && prefix !== "" && changedPaths.some((p) => p === prefix || p.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`));
+      });
+    } catch { /* no calibration riskZones */ }
+  }
+  const skipDecision = evaluateMiniLowRiskCriticSkip({ profile, changedPaths, criticalZonesTouched: zoneTouched });
+  const reviewRequirement = resolvePublicationReviewRequirement(state, { rootDir, changedPaths, criticalZonesTouched: zoneTouched });
+  return { mini: true, changedPaths, criticalZonesTouched: zoneTouched, skipDecision, reviewRequirement };
 }

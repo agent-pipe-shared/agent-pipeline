@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
 import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
 import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
 import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, autoCommitCloseOutputs, autoReconcileManifestConflict, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, readmeSkeletonCloseGate, recordAcceptanceOpenItems, runVerifyWithStaleCleanup, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, autoCommitCloseOutputs, autoReconcileManifestConflict, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, readmeSkeletonCloseGate, recordAcceptanceOpenItems, registerAndAdvanceOneShotPackage, resolveMiniLowRiskFinishInputs, resolveOneShotMissingPacket, runVerifyWithStaleCleanup, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeOneShotSbomAndAudit, writeRepoJson } from "./finish-feature-support.mjs";
 
 import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
 import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
@@ -43,16 +43,17 @@ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stage
 import { observeBrowserCapability } from "../lib/browser-capability-readback.mjs"; import { resolveActiveRunner } from "../lib/pipeline-start-preflight-plugin-core.mjs";
 const browserOpenOptions =(root, featureId, by, deps) => { try { const basis = closeBrowserBasis({ featureId, readSpec: (id) => (deps.readSpecFn ?? ((r, f) => readFileSync(join(r, "specs", f, "spec.md"), "utf8")))(root, id), listFeatures: () => (deps.listSpecFeaturesFn ?? ((r) => readdirSync(join(r, "specs"))))(root), changedPaths: () => (deps.changedPathsFn ?? ((r, f) => featureRangeChangedPaths({ rootDir: r, featureId: f })))(root, featureId) }); if (basis === null) return {}; return { browserProduct: true, browserEvidenceUnproven: basis === "documentation", browserCapabilityState: (deps.browserCapability ?? (({ rootDir }) => observeBrowserCapability({ rootDir, runner: resolveActiveRunner({ env: process.env, rootDir, read: readFileSync }) })))({ rootDir: root })?.state, owner: by }; } catch { return {}; } }; // C75 Y: a user-documentation change of a project with an earlier browser Spec opens the same item (closeBrowserBasis); C75 O1 R-16: browser product = a Spec requiring browser-e2e evidence or naming the reserved browser-smoke check (the hand-off's own test); state = the cached readback, no browser is launched at a close; any fault yields no option (an open item never blocks)
 
-export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest = null, criticVerifyLifecycle = null, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
   const root = (deps.realpathSyncFn ?? realpathSync)(resolve(rootDir));
   if (typeof by !== "string" || by.trim() === "") fail("FINISH-BY", "Feature close requires a non-empty --by.");
   if (!IMPACT.has(architectureImpact)) fail("FINISH-IMPACT", `Feature close requires a known architecture impact; allowed --architecture-impact values: ${[...IMPACT].join(", ")}.`);
-  if (typeof auditRequest !== "string" || auditRequest.length === 0 || auditRequest.startsWith("/") || auditRequest.includes("\\") || auditRequest.split("/").some(part => part === "" || part === "." || part === "..")) fail("FINISH-AUDIT-REQUEST", "Feature close requires one safe repository-relative audit request.");
-  if (!/^[a-f0-9]{64}$/u.test(criticVerifyLifecycle ?? "")) fail("FINISH-CRITIC-VERIFY", "Feature close requires the exact private Critic/Verify lifecycle receipt ID.");
+  if (auditRequest !== null && (typeof auditRequest !== "string" || auditRequest.length === 0 || auditRequest.startsWith("/") || auditRequest.includes("\\") || auditRequest.split("/").some(part => part === "" || part === "." || part === ".."))) fail("FINISH-AUDIT-REQUEST", "Feature close requires one safe repository-relative audit request.");
+  if (criticVerifyLifecycle !== null && !/^[a-f0-9]{64}$/u.test(criticVerifyLifecycle)) fail("FINISH-CRITIC-VERIFY", "Feature close requires the exact private Critic/Verify lifecycle receipt ID.");
   if (continuityCloseRequest !== null && (typeof continuityCloseRequest !== "string" || continuityCloseRequest.length === 0 || continuityCloseRequest.startsWith("/") || continuityCloseRequest.includes("\\") || continuityCloseRequest.split("/").some(part => part === "" || part === "." || part === ".."))) fail("FINISH-CONTINUITY", "Continuity close request must be safe and repository-relative.");
   if (lifecycleId !== null && resumeLifecycleId !== null) fail("FINISH-LIFECYCLE", "A new lifecycle ID and a resume ID cannot both be supplied.");
   const state = readFeatureState(root, deps);
   const featureId = state.activeFeature?.id;
+  const { miniLowRiskSkip } = resolveMiniLowRiskFinishInputs({ root, state, featureId, auditRequest, criticVerifyLifecycle, deps });
   if (featureId !== undefined && !FEATURE.test(featureId)) fail("FINISH-FEATURE", "A valid active feature is required.");
   if (featureId === undefined && resumeLifecycleId === null) fail("FINISH-FEATURE", "A valid active feature is required.");
   const id = resumeLifecycleId ?? lifecycleId ?? `${featureId}-${(deps.randomBytesFn ?? randomBytes)(12).toString("hex")}`;
@@ -65,7 +66,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
   // arms the commit of exactly the bytes it wrote, so the close's own outputs are committed without a human override. A fault
   // in arming never changes a stage's outcome: it is recorded in `stages` and the hook then keeps its old refusal.
   const writerCommitStages = [];
-  const rerun = humanCommandLine({ argv: [fileURLToPath(import.meta.url), "--root", root, "--by", by.trim(), "--architecture-impact", String(architectureImpact), "--audit-request", String(auditRequest), "--critic-verify-lifecycle", String(criticVerifyLifecycle), ...(continuityCloseRequest === null ? [] : ["--continuity-close-request", continuityCloseRequest]), "--resume-lifecycle-id", id] });
+  const rerun = humanCommandLine({ argv: [fileURLToPath(import.meta.url), "--root", root, "--by", by.trim(), "--architecture-impact", String(architectureImpact), ...(auditRequest === null ? [] : ["--audit-request", String(auditRequest)]), ...(criticVerifyLifecycle === null ? [] : ["--critic-verify-lifecycle", String(criticVerifyLifecycle)]), ...(continuityCloseRequest === null ? [] : ["--continuity-close-request", continuityCloseRequest]), "--resume-lifecycle-id", id] });
   const armStage = (stage, run, succeeded = () => true) => {
     const before = captureWorktree(root);
     const out = run();
@@ -113,7 +114,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
     }
   }
   const apply = (plan, values, code, subcommand) => applyBound(runner, plan, values, code, subcommand);
-  const preparedValues = { ...base, phase: "feature-close-prepared", "architecture-impact": architectureImpact, "audit-request": auditRequest, "critic-verify-lifecycle": criticVerifyLifecycle, "continuity-close-request": continuityCloseRequest };
+  const preparedValues = { ...base, phase: "feature-close-prepared", "architecture-impact": architectureImpact, ...(auditRequest === null ? {} : { "audit-request": auditRequest }), ...(criticVerifyLifecycle === null ? {} : { "critic-verify-lifecycle": criticVerifyLifecycle }), "continuity-close-request": continuityCloseRequest };
   let phase = null;
   let prior = null;
   try {
@@ -153,7 +154,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
   const expectedCloseArgv = [STATE_WRITER, "close-feature", "--by", by.trim(),
     "--architecture-impact", architectureImpact, "--coordinator-lifecycle", id,
     "--coordinator-sha256", preparedApplied.stateSha256,
-    "--critic-verify-lifecycle", criticVerifyLifecycle,
+    ...(criticVerifyLifecycle === null ? [] : ["--critic-verify-lifecycle", criticVerifyLifecycle]),
     ...(continuityCloseRequest === null ? [] : ["--continuity-close-request", continuityCloseRequest])];
   if (!/^[a-f0-9]{64}$/u.test(preparedApplied.stateSha256 ?? "")
     || next?.executable !== process.execPath
@@ -167,7 +168,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
   }
   const closed = armStage("close-feature", () => runner(next.executable, next.argv), (out) => out?.status === 0);
   if (closed?.status !== 0) fail("FINISH-CLOSE", String(closed?.stderr ?? closed?.stdout ?? "State close failed.").trim() || "State close failed.");
-  return Object.freeze({ schema: "pipeline.finish-feature.v1", status: "closed", lifecycleId: id, featureId, coordinator: preparedApplied, closeOutput: String(closed.stdout ?? "").trim(), writerCommit: writerCommit() });
+  return Object.freeze({ schema: "pipeline.finish-feature.v1", status: "closed", lifecycleId: id, featureId, ...(miniLowRiskSkip ? { criticStatus: "skipped-mini-low-risk" } : {}), coordinator: preparedApplied, closeOutput: String(closed.stdout ?? "").trim(), writerCommit: writerCommit() });
   } catch (error) {
     error.lifecycleId = id;
     throw error;
@@ -256,8 +257,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
   const auditRequestPath = featureId === undefined ? null : `${evidenceDir}/audit-request.json`;
   const closeRequestPath = featureId === undefined ? null : `${evidenceDir}/close-request.json`;
   const verifyPath = featureId === undefined ? null : `${evidenceDir}/verify-candidate.json`;
+  let miniLowRiskSkip = false;
   if (featureId !== undefined) {
-    let criticVerifyLifecycle;
+    let criticVerifyLifecycle = null;
     // C21C (Codex greenfield): the commits a close needs on its way (the proof, its own evidence) move HEAD past the candidate of a package that is
     // already `completed`; a resumed close skipped the evidence stages and then refused with FCA-PACKAGE, with no way out. It now qualifies the new HEAD again.
     const packageManifest = `specs/${featureId}/lifecycle.json`;
@@ -343,8 +345,14 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         let found = [];
         try { const dir = common(); found = (deps.listCriticPackets ?? ((c) => readdirSync(join(c, "agent-pipeline", "critic-packets"))))(dir).filter((name) => HEX32.test(name)).sort(); } catch { found = []; }
         if (found.length === 1) packet = found[0];
-        else return stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", found.length === 0 ? "No consumed Critic packet exists for this repository, so the candidate Verify cannot be bound to a Critic review." : `Several Critic packets exist (${found.join(", ")}); the close will not guess which one reviewed this candidate.`,
-          `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
+        else if (found.length === 0) {
+          const resolved = resolveOneShotMissingPacket({ root, state, featureId, runner, rerunBase, again, deps, stopResult });
+          if (resolved.stop !== null) return resolved.stop;
+          miniLowRiskSkip = resolved.miniLowRiskSkip;
+        } else {
+          return stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", `Several Critic packets exist (${found.join(", ")}); the close will not guess which one reviewed this candidate.`,
+            `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
+        }
       }
       packetForRerun = packet;
       const early = earlyCloseStop({ root, planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: rawGit(["rev-parse", "HEAD^{tree}"]), rerun: rerun(again) }); // C72 W3-CL2 (B23): a missing required capability and a pending triage are named before anything is written
@@ -389,7 +397,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       }
       // C24 (Claude greenfield): a round that did not pass used to surface only inside Verify, after the Result bootstrap, with no way out named, and a run took a PO's word in chat for an acceptance.
       let standing = null;
-      try { standing = command(runner, process.execPath, [COORDINATOR, "critic-standing", "--root", root, "--packet", packet], "ONESHOT-CRITIC-STANDING"); } catch { standing = null; /* the close keeps its own check */ }
+      if (!miniLowRiskSkip) { try { standing = command(runner, process.execPath, [COORDINATOR, "critic-standing", "--root", root, "--packet", packet], "ONESHOT-CRITIC-STANDING"); } catch { standing = null; } }
       // C34-G1 (Codex greenfield): the acceptance lives in the private approval store (pipeline-state.mjs approve-residual-acceptance), verified like Verify reads it, never a state field.
       if (standing?.status === "failed" && !(deps.residualAcceptedFn ?? residualAcceptanceVerifiedForPacket)({ gitCommonDir: common(), projectDir: root, criticPacketId: packet })) {
         const storedResidual = loadResidualAcceptanceDepsForPacket({ gitCommonDir: common(), projectDir: root, criticPacketId: packet }) !== null;
@@ -484,10 +492,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       // C21C: the missing PO acknowledgement of a caller-authored Critic used to surface only inside the close, after Verify and the package move. Its signature needs
       // a clean tree, so the close's evidence had to be committed and the bound candidate went stale. Named here, it stops before anything was written.
       let acknowledgementGap = null;
-      try {
-        const independence = command(runner, process.execPath, [COORDINATOR, "critic-independence", "--root", root, "--packet", packet], "ONESHOT-CRITIC-INDEPENDENCE");
-        if (independence?.status === "acknowledgement-required") acknowledgementGap = String(independence.message ?? "");
-      } catch { acknowledgementGap = null; /* the close keeps its own check */ }
+      if (!miniLowRiskSkip) { try { const independence = command(runner, process.execPath, [COORDINATOR, "critic-independence", "--root", root, "--packet", packet], "ONESHOT-CRITIC-INDEPENDENCE"); if (independence?.status === "acknowledgement-required") acknowledgementGap = String(independence.message ?? ""); } catch { acknowledgementGap = null; } }
       if (acknowledgementGap !== null) {
         // C21E: the signing command behind this acknowledgement refuses a dirty tree, and the PO should not find that out by entering a passphrase. C30G-D2: the same ordered route as every other stop that needs a clean tree.
         const route = cleanTreeRoute({ refuses: "the signing command", sign: "the PO signs the acknowledgement as the reason says", then: `rerun the identical command: ${rerun(again)}` });
@@ -510,7 +515,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       }
       // C21E: the close writes the Critic addenda itself, and their commit moves HEAD. Doing that here, before Verify, keeps the candidate of the Verify below current.
       let addenda = null;
-      try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; /* the close keeps its own check */ }
+      if (!miniLowRiskSkip) { try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; } }
       if (addenda?.status === "written") {
         stages.push("critic-addenda");
         if (!autoCommitCloseOutputs({ runner, root, paths: addenda.commitPaths, message: addenda.subject, forceAdd: true, stages })) {
@@ -547,7 +552,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
       const browserOpen = browserOpenOptions(root, featureId, by, deps); const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])], browserOpen);
       // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
-      const criticDisposition = (deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null;
+      const criticDisposition = miniLowRiskSkip ? null : ((deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null);
       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
       // the record and before the rollback below deletes uncommitted own outputs, are carried inside `accepted` and written again with the record, so a rerun without --acceptance-proof still finds its acceptance.
       const headTree = signatureMode ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
@@ -694,7 +699,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       const verifyStatement = verifyStatementOf(verifyReuse);
       const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail, ...(refreshedChecks.dropped.length === 0 ? {} : { staleOpenChecksDropped: refreshedChecks.dropped }) };
       stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
-      const verifyArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
+      const verifyArgv = miniLowRiskSkip ? [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--out", verifyPath, "--reuse-product"] : [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
       const verify = runVerifyWithStaleCleanup({ runner, root, featureId, verifyArgv, isReused: verifyReuse.reused, stages, verifyReport, failedWithTransientFn: failedWithTransientWindowsOpen });
       putBackOutputs(root, heldOutputs); putBackOutputs(root, ownHeld); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
       if (verify?.status !== 0) {
@@ -705,26 +710,10 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, route);
         return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so
       }
-      stages.push("register-verify-evidence");
-      let register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
-      if (register?.status !== 0 && autoReconcileManifestConflict({ runner, root, registerOut: register, manifestPath: packageManifest })) { stages.push("feature-package-auto-reconciled"); register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]); }
-      if (register?.status !== 0) return stopResult("register-verify-evidence", "ONESHOT-REGISTER-FAILED", failedText(register), `register the evidence by hand to see the typed refusal: node ${REGISTER_PACKAGE} --root ${root} --add-verify-evidence ${verifyPath}`);
       const manifest = packageManifest;
-      // C21C: a rerun finds the package where the last one left it. Unmoved it goes on from there; moved past its candidate it goes back through `verifying`, which rebinds it.
-      const { state: packageState, moved: packageMoved } = packageAt();
-      const packageMoves = packageState === "completed" ? (packageMoved ? ["verifying", "completed"] : [])
-        : packageState === "verifying" ? (packageMoved ? ["implementing", "verifying", "completed"] : ["completed"])
-          : ["verifying", "completed"];
-      for (const nextState of packageMoves) {
-        stages.push(`feature-package-${nextState}`);
-        try {
-          const plan = command(runner, process.execPath, [STATE_WRITER, "feature-package-plan", "--root", root, "--manifest", manifest, "--next-state", nextState], "ONESHOT-PACKAGE-PLAN");
-          command(runner, process.execPath, [STATE_WRITER, "feature-package-apply", "--root", root, "--manifest", manifest, "--next-state", nextState, "--plan-sha256", plan.planSha256], "ONESHOT-PACKAGE-APPLY");
-        } catch (error) { return stopResult(`feature-package-${nextState}`, error.refusalCode ?? error.code, error.message, `nothing was committed; ${repairFor(error, again)}`); }
-      }
-      const lifecycleFile = verifyReuse.reused ? verifyReuse.lifecycleFile : lifecycleFileOf();
-      if (lifecycleFile === null) return stopResult("critic-verify-lifecycle", "ONESHOT-LIFECYCLE-MISSING", "The candidate Verify did not leave a Critic/Verify lifecycle receipt for this packet.", `rerun the Verify bound to the packet: node ${VERIFY_PRODUCER} --root ${root} --mode candidate --critic-packet-id ${packet} --critic-evidence-feature-id ${featureId} --out ${verifyPath}`);
-      criticVerifyLifecycle = lifecycleFile.slice(0, -5);
+      const pkgMove = registerAndAdvanceOneShotPackage({ runner, root, manifest, verifyPath, miniLowRiskSkip, packageAt, stages, again, stopResult, repairFor });
+      if (pkgMove.stop !== null) return pkgMove.stop;
+      if (!miniLowRiskSkip) { const lifecycleFile = verifyReuse.reused ? verifyReuse.lifecycleFile : lifecycleFileOf(); if (lifecycleFile === null) return stopResult("critic-verify-lifecycle", "ONESHOT-LIFECYCLE-MISSING", "The candidate Verify did not leave a Critic/Verify lifecycle receipt for this packet.", `rerun the Verify bound to the packet: node ${VERIFY_PRODUCER} --root ${root} --mode candidate --critic-packet-id ${packet} --critic-evidence-feature-id ${featureId} --out ${verifyPath}`); criticVerifyLifecycle = lifecycleFile.slice(0, -5); }
       let coreVersion = "0.0.0";
       try { coreVersion = String(JSON.parse(readFileSync(PLUGIN_MANIFEST, "utf8")).version).split(/[+-]/u)[0]; } catch { /* the request is refused by the coordinator with its typed code */ }
       // C30G-E1 (PO decision 2026-11-17): the question is asked here, after the candidate Verify passed and its evidence and the package moves are written, so the human sees the Verify result before accepting and a red or dirty
@@ -768,17 +757,13 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       writeAcceptanceRecord({ root, featureId, record, ...(deps.nowFn === undefined ? {} : { now: deps.nowFn }) }); decideTriageByAcceptance({ root, featureId, accepted }); // C75 AB: the accepted acceptance decides the dismissals its open checks carry (decision file under evidence/)
       // C33-ACC-S3: a signed acceptance travels with its request and its proof in the feature's evidence folder (the close commit sweeps specs/<feature>); a rerun reads them again where the record is read.
       if (signed !== undefined) { writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, signed.request); writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, signed.proof); }
-      const criticReports = collectCriticReports({ root, evidenceDir, packet, exportCriticRoundFn: deps.exportCriticRoundFn ?? exportCriticRoundFromJournal });
+      const criticReports = miniLowRiskSkip ? [] : collectCriticReports({ root, evidenceDir, packet, exportCriticRoundFn: deps.exportCriticRoundFn ?? exportCriticRoundFromJournal });
       const releasedRoundsPath = writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson });
       const dispatchProjectionPath = writeDispatchProjection({ root, evidenceDir, featureId, readInputs: deps.closeDispatchInputsFn });
       if (dispatchProjectionPath !== null) stages.push("dispatch-projection");
-      stages.push("sbom");
-      for (const file of sbom.files) { mkdirSync(dirname(resolve(root, file.path)), { recursive: true }); writeFileSync(resolve(root, file.path), file.text); }
-      const sbomRecordPath = sbom.recordPath;
       const gateChangesRecordPath = writeGateChangesRecord({ root, evidenceDir, listGateChanges: () => command(runner, process.execPath, [COORDINATOR, "gate-changes", "--root", root], "ONESHOT-GATE-CHANGES") });
       if (gateChangesRecordPath !== null) stages.push("gate-changes");
-      stages.push("audit-request");
-      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root) } }); // C71 A (W5): always named like the SBOM record: a Verify that left none is then a typed gap in the bundle, never a silent absence
+      writeOneShotSbomAndAudit({ root, evidenceDir, manifest, coreVersion, sbom, criticVerifyLifecycle, criticReports, releasedRoundsPath, dispatchProjectionPath, gateChangesRecordPath, auditRequestPath, miniLowRiskSkip, stages }); // C71 A (W5): always named like the SBOM record: a Verify that left none is then a typed gap in the bundle, never a silent absence
       if (state.continuity !== null && typeof state.continuity === "object") {
         let current = state;
         if (state.continuity.queueHead?.nextAction !== "close") {
@@ -820,7 +805,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     stages.push("close");
     let closed;
     try {
-      closed = finishFeature({ rootDir: root, by: actor, architectureImpact, auditRequest: auditRequestPath, criticVerifyLifecycle, continuityCloseRequest: state.continuity ? closeRequestPath : null, ...(resumeLifecycleId === null ? {} : { resumeLifecycleId }) }, { ...deps, runCommand: runner, realpathSyncFn: (value) => value });
+      closed = finishFeature({ rootDir: root, by: actor, architectureImpact, auditRequest: miniLowRiskSkip ? null : auditRequestPath, criticVerifyLifecycle, continuityCloseRequest: state.continuity ? closeRequestPath : null, ...(resumeLifecycleId === null ? {} : { resumeLifecycleId }) }, { ...deps, runCommand: runner, realpathSyncFn: (value) => value });
     } catch (error) {
       id = error.lifecycleId ?? id;
       return stopResult("close", error.refusalCode ?? error.code, error.message, repairFor(error, id), { resumeLifecycleId: id ?? null, next: rerun(id) });
@@ -864,8 +849,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     }
     // C22 (CGR-22): the minors of the Critic round this close is bound to are what the close leaves open (a later round supersedes an earlier one: the lineage marks carried findings fixed on a pass).
     // They go into the calibrated handover before its digest, so they travel in the one close commit. Never blocks: a packet that cannot be read adds nothing, and the line still reports what is listed.
+    const isMiniLowRiskSkipped = miniLowRiskSkip || (state.planSubmission?.profile === "mini" && !observed.value?.coordinator?.featureCloseAudit);
     let openMinors = null; let resolvedMinors = 0;
-    if (existsSync(resolve(root, handoverPath))) {
+    if (existsSync(resolve(root, handoverPath)) && !isMiniLowRiskSkipped) {
       try {
         const bound = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
         // C72 W3-CL2 (C70): the minors of EVERY Critic round of the feature, not only the bound one; each also becomes one backlog item (C66-CM F28), written before the close commit is read (the pathspec below carries them).
@@ -917,7 +903,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       // C29e T4 (PO tile 2026-11-14, Claude run 3 L5): "green" for an empty capability plan reads like every control passed; the record also
       // says what the green result covers, from the same v2 verdict whose digest it binds.
       let coverageDocument = null; try { coverageDocument = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.v2.verdict.json"), "utf8")); } catch { coverageDocument = null; }
-      writePrivateJsonAtomic(evidencePath, { schema: "pipeline.close-final-verification.v1", candidateOid: head, candidateTree: tree, verifyStatus: "green", verifySha256: sha256Hex(readFileSync(resolve(root, "evidence/verify-candidate.json"))), securityStatus: "green", securitySha256: sha256Hex(readFileSync(resolve(root, "evidence/security-latest.v2.verdict.json"))), securityCoverage: closeSecurityCoverage(closeSecurityScope(coverageDocument)) });
+      writePrivateJsonAtomic(evidencePath, { schema: "pipeline.close-final-verification.v1", candidateOid: head, candidateTree: tree, verifyStatus: "green", verifySha256: sha256Hex(readFileSync(resolve(root, "evidence/verify-candidate.json"))), securityStatus: "green", securitySha256: sha256Hex(readFileSync(resolve(root, "evidence/security-latest.v2.verdict.json"))), securityCoverage: closeSecurityCoverage(closeSecurityScope(coverageDocument)), ...(miniLowRiskSkip || (state.planSubmission?.profile === "mini" && !observed.value?.coordinator?.featureCloseAudit) ? { criticStatus: "skipped-mini-low-risk" } : {}) });
       // PO tile 2026-11-10: the exact bytes those digests name, kept next to the record: a later scan may overwrite the working-tree files, and the evidence follow-up carries these.
       for (const { source, copy } of Object.values(FOLLOWUP_EVIDENCE)) writeFileSync(join(directory, copy), readFileSync(resolve(root, source)), { mode: 0o600 });
       return transition("final-verify-green", { evidence: evidencePath });
@@ -960,7 +946,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); const undecided = undecidedTriageOpenItem(root); if (undecided !== null) securityTriageOpen = [...securityTriageOpen, undecided]; } catch { securityTriageOpen = []; } // C75 AB: a dismissal no acceptance decided is an open item, never accepted
-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(bundleOpenItems === null ? {} : { bundleOpenItems: bundleOpenItems.items }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+    const closedCriticStatus = (miniLowRiskSkip || (state.planSubmission?.profile === "mini" && !observed.value?.coordinator?.featureCloseAudit)) ? "skipped-mini-low-risk" : null;
+    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, ...(closedCriticStatus === null ? {} : { criticStatus: closedCriticStatus }), stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(bundleOpenItems === null ? {} : { bundleOpenItems: bundleOpenItems.items }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
       ...(followUp === null ? {} : { followUp }),
       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),

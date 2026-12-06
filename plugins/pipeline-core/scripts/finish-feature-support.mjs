@@ -28,6 +28,7 @@ import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.
 import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
 import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
 import { runSummaryOfAudit } from "../lib/usage-ledger-core.mjs";
+import { assessMiniCloseCriticEligibility } from "../lib/publication-review-requirement.mjs";
 import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -345,6 +346,73 @@ export function detectUncoveredDispatchChecks(root, deps = {}) {
  */
 export function discardConsumedUntrackedResumeHint(root, deps = {}) {
   return discardConsumedResumeHintFromLib(root, deps); // C70: one definition in lib/pipeline-owned-files.mjs serves every clean-tree check
+}
+
+/** C80: resolve whether finishFeature can proceed without auditRequest/criticVerifyLifecycle under low-risk `mini`. */
+export function resolveMiniLowRiskFinishInputs({ root, state, featureId, auditRequest, criticVerifyLifecycle, deps }) {
+  const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state, featureId, criticalZonesTouched: deps.criticalZonesTouched });
+  const miniLowRiskSkip = auditRequest === null && criticVerifyLifecycle === null
+    && miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required;
+  if (!miniLowRiskSkip) {
+    if (auditRequest === null) fail("FINISH-AUDIT-REQUEST", "Feature close requires one safe repository-relative audit request.");
+    if (criticVerifyLifecycle === null) fail("FINISH-CRITIC-VERIFY", "Feature close requires the exact private Critic/Verify lifecycle receipt ID.");
+  }
+  return { miniLowRiskSkip };
+}
+
+/** C80: resolve packet-missing in one-shot close (admit low-risk `mini` without Critic; refuse if critical surfaces touched). */
+export function resolveOneShotMissingPacket({ root, state, featureId, runner, rerunBase, again, deps, stopResult }) {
+  const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state, featureId, runGit: (args) => runner("git", args), criticalZonesTouched: deps.criticalZonesTouched });
+  if (miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required) {
+    return { miniLowRiskSkip: true, stop: null };
+  }
+  const reason = miniEligibility.mini
+    ? `This mini feature touched a critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}), so an independent Critic review is mandatory.`
+    : "No consumed Critic packet exists for this repository, so the candidate Verify cannot be bound to a Critic review.";
+  return {
+    miniLowRiskSkip: false,
+    stop: stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", reason,
+      `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`),
+  };
+}
+
+/** C80: register Verify evidence and advance feature package manifest when present (optional for mini low-risk). */
+export function registerAndAdvanceOneShotPackage({ runner, root, manifest, verifyPath, miniLowRiskSkip, packageAt, stages, again, stopResult, repairFor }) {
+  if (miniLowRiskSkip && !existsSync(resolve(root, manifest))) return { stop: null };
+  stages.push("register-verify-evidence");
+  let register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
+  if (register?.status !== 0 && autoReconcileManifestConflict({ runner, root, registerOut: register, manifestPath: manifest })) {
+    stages.push("feature-package-auto-reconciled");
+    register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
+  }
+  if (register?.status !== 0) {
+    const text = String(register?.stderr ?? "").trim() || String(register?.stdout ?? "").trim() || "no output";
+    return { stop: stopResult("register-verify-evidence", "ONESHOT-REGISTER-FAILED", text, `register the evidence by hand to see the typed refusal: node ${REGISTER_PACKAGE} --root ${root} --add-verify-evidence ${verifyPath}`) };
+  }
+  const { state: packageState, moved: packageMoved } = packageAt();
+  const packageMoves = packageState === "completed" ? (packageMoved ? ["verifying", "completed"] : [])
+    : packageState === "verifying" ? (packageMoved ? ["implementing", "verifying", "completed"] : ["completed"])
+      : ["verifying", "completed"];
+  for (const nextState of packageMoves) {
+    stages.push(`feature-package-${nextState}`);
+    try {
+      const plan = command(runner, process.execPath, [STATE_WRITER, "feature-package-plan", "--root", root, "--manifest", manifest, "--next-state", nextState], "ONESHOT-PACKAGE-PLAN");
+      command(runner, process.execPath, [STATE_WRITER, "feature-package-apply", "--root", root, "--manifest", manifest, "--next-state", nextState, "--plan-sha256", plan.planSha256], "ONESHOT-PACKAGE-APPLY");
+    } catch (error) {
+      return { stop: stopResult(`feature-package-${nextState}`, error.refusalCode ?? error.code, error.message, `nothing was committed; ${repairFor(error, again)}`) };
+    }
+  }
+  return { stop: null };
+}
+
+/** C80: write SBOM files and (when Critic is not skipped) audit-request.json for one-shot close. */
+export function writeOneShotSbomAndAudit({ root, evidenceDir, manifest, coreVersion, sbom, criticVerifyLifecycle, criticReports, releasedRoundsPath, dispatchProjectionPath, gateChangesRecordPath, auditRequestPath, miniLowRiskSkip, stages }) {
+  stages.push("sbom");
+  for (const file of sbom.files) { mkdirSync(dirname(resolve(root, file.path)), { recursive: true }); writeFileSync(resolve(root, file.path), file.text); }
+  if (!miniLowRiskSkip) {
+    stages.push("audit-request");
+    writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath: sbom.recordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root) } });
+  }
 }
 
 /**

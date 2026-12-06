@@ -19,6 +19,7 @@ import { verifyCriticDispositionAddendumForRecord } from "./review-admission-rea
 import { criticDecisionPathFinding, criticDisposition } from "./critic-skip-decision.mjs";
 import { parseIntegrationTrailerBlock } from "./commit-message-policy.mjs";
 import { verifyQualityPackageIntegrationPostCommit } from "./signed-quality-package.mjs";
+import { isApprovedMiniImplementationDir } from "./stage0-commit-footprint.mjs";
 import { DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, LEGACY_DISPATCH_RECORD_SCHEMA, SAFE_TASK_ID, coveringPath, declaredCommits, declaredOrchestratorPaths, declaredPaths, isSafeTaskId, isTerminalOutcome, missingBriefingFields, isCommitAuthorshipOutcome, isNoDeliveryOutcome, validateDispatchRecord, validatePreviousDispatchRecord, validateLegacyDispatchRecord } from "./dispatch-record.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -334,7 +335,10 @@ export function verifyCommit(sha, deps) {
     } catch (error) {
       return result(sha, VERDICT.unverifiable, "commit-paths-unreadable", `changed paths unreadable: ${error.message}`, { taskId: dispatch.id });
     }
-    if (elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
+    const miniExempt = dispatch.id === ELEPHANT_STAGE0_ID
+      && typeof deps.repoRoot === "string" && deps.repoRoot !== ""
+      && isApprovedMiniImplementationDir(deps.repoRoot);
+    if (!miniExempt && elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
       return result(
         sha,
         VERDICT.unverifiable,
@@ -347,7 +351,7 @@ export function verifyCommit(sha, deps) {
       sha,
       VERDICT.pass,
       "elephant-direct-declared",
-      `declared Elephant-direct (\`${dispatch.raw}\`) in the sanctioned form, ${elephantPaths.length} path(s), within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}; no dispatch record expected. "Disclosed" and "judgment-light" stay unchecked`,
+      `declared Elephant-direct (\`${dispatch.raw}\`) in the sanctioned form, ${elephantPaths.length} path(s), ${miniExempt ? "exempt under approved mini profile (no path cap)" : `within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}`}; no dispatch record expected. "Disclosed" and "judgment-light" stay unchecked`,
       { taskId: dispatch.id, pathCount: elephantPaths.length },
     );
   }

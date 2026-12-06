@@ -137,8 +137,10 @@ digest the plan-repair step reports.
 Before the first `kickoff plan`, obtain both a single-line project goal and an
 explicit PO profile: `epic`, `feature`, or `mini`. Ask for them together when
 the project is pristine; if the user supplied only a goal, ask for the profile
-before continuing. Explain the choices briefly (`epic` = cross-package
-initiative, `feature` = bounded deliverable, `mini` = small, contained change).
+before continuing. Give the PO the concrete differences upfront (from `lib/profile-comparison.mjs` `formatProfileComparison({ language })`, matching `de` or `en`):
+- `mini`: direct Elephant implementation with no line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; PO chat start without a start signature (1 Ed25519 signature at Close+Push); Verify & security-scan mandatory.
+- `feature`: Goldfish dispatch from first implementation edit; PRD/Spec + Advisor/Readiness review; independent Critic mandatory; start + Close+Push signatures in signature mode; Verify & security-scan mandatory.
+- `epic`: cross-package initiative; Goldfish dispatch from first edit; full PRD/Spec + Advisor/Readiness + architecture design; independent Critic mandatory; start + Close+Push signatures in signature mode; Verify & security-scan mandatory.
 Recommendation: `feature` unless the work is visibly cross-package or
 trivially small.
 Never infer, silently select, or retrospectively claim a profile from the

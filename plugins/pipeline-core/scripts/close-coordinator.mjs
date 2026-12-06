@@ -7,7 +7,7 @@ import { planFeatureCloseAudit } from "../lib/feature-close-audit-preflight.mjs"
 import { closeRunFacts, executeFeatureCloseAudit } from "../lib/feature-close-audit-executor.mjs";
 import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { auditApprovalGaps, collectAuditProofs } from "../lib/audit-proof-collection.mjs";
-import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
+import { assessMiniCloseCriticEligibility, requiresPublicationReview, resolvePublicationReviewRequirement } from "../lib/publication-review-requirement.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
@@ -246,6 +246,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   let audit = null;
   let courseAuthorship = null;
   let criticCarryNotice = null;
+  let criticStatus = null;
   if (values.phase === "checkpointed") {
     const feature = activeFeature(snapshot.state);
     if (feature.id !== stored.coordinator.featureId) fail("CLOSE-FEATURE", "checkpoint feature drifted");
@@ -297,8 +298,16 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
     // received independent review. Resolve the State and package contracts.
     // The audit route below reads the consumed Critic packet and exact Verify
     // lifecycle; a self-authored design receipt cannot stand in for either.
-    if (requiresPublicationReview(snapshot.state, { rootDir: root }) && values.auditRequest === undefined) {
-      fail("CLOSE-QUALIFICATION-REQUIRED", "rigor >= 1 feature close requires the candidate-bound Critic/Verify audit route: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan this transition again with --audit-request <path> --critic-verify-lifecycle <id> (the request file has schema pipeline.feature-close-audit-request.v1 and names the same lifecycle id)");
+    if (values.auditRequest === undefined) {
+      const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state: snapshot.state, featureId: observed.feature.id });
+      const reviewReq = miniEligibility.mini ? miniEligibility.reviewRequirement : resolvePublicationReviewRequirement(snapshot.state, { rootDir: root });
+      if (reviewReq.required) {
+        const detail = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
+          ? `mini feature close touched critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}); independent Critic and audit route are strictly mandatory`
+          : "rigor >= 1 feature close requires the candidate-bound Critic/Verify audit route";
+        fail("CLOSE-QUALIFICATION-REQUIRED", `${detail}: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan this transition again with --audit-request <path> --critic-verify-lifecycle <id> (the request file has schema pipeline.feature-close-audit-request.v1 and names the same lifecycle id)`);
+      }
+      if (miniEligibility.skipDecision?.skip) criticStatus = miniEligibility.skipDecision.criticStatus;
     }
     if (values.auditRequest !== undefined) {
       const request = auditRequest(root, values.auditRequest);
@@ -445,7 +454,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
     const verified = evidence(root, common, values.lifecycle, values.evidence, "pipeline.close-final-verification.v1", [
       "schema", "candidateOid", "candidateTree", "verifyStatus", "verifySha256",
       "securityStatus", "securitySha256",
-    ], { privateOnly: true, optionalKeys: ["securityCoverage"] }); // C29e T4: coverage label, absent on records of earlier closes
+    ], { privateOnly: true, optionalKeys: ["securityCoverage", "criticStatus"] }); // C29e T4: coverage label, absent on records of earlier closes
     if (verified.value.candidateOid !== stored.coordinator.candidateOid
       || verified.value.candidateTree !== stored.coordinator.candidateTree
       || verified.value.verifyStatus !== "green" || !SHA256.test(verified.value.verifySha256 ?? "")
@@ -572,6 +581,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   // `unrecorded` slices the gate does not refuse, so the close states them instead of passing them silently.
   return { ...payload, planSha256: digest, ...(courseAuthorship ? { courseAuthorship } : {}),
     ...(criticCarryNotice ? { criticCarryAdvisory: criticCarryNotice } : {}),
+    ...(criticStatus ? { criticStatus } : {}),
     nextAction: action("apply-transition", { ...values, root }, digest) };
 }
 
@@ -646,6 +656,7 @@ async function applyTransition(values, suppliedDigest) {
   if (next.phase === "feature-close-prepared") {
     result.nextAction = featureCloseAction(values, next);
     result.auditIndex = closeAuditIndex(root, common, next);
+    if (plan.criticStatus) result.criticStatus = plan.criticStatus;
   }
   return result;
 }

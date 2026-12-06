@@ -145,3 +145,10 @@ node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <proje
 Apply verifies the goal and the plan digest again before writing. A matching
 completed replay writes nothing; a changed goal, digest, calibration or target
 fails closed.
+
+## Profile comparison (`mini` vs `feature` vs `epic`)
+
+When collecting the PO's explicit profile choice (`mini`, `feature`, or `epic`), render `formatProfileComparison({ language })` (`plugins/pipeline-core/lib/profile-comparison.mjs`):
+- `mini`: direct Elephant implementation without line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; PO chat start without a start signature (1 signature at Close+Push); Verify & security-scan mandatory.
+- `feature`: Goldfish worker dispatch from first edit, PRD/Spec review, mandatory Critic, start + Close+Push signatures, mandatory Verify & security-scan.
+- `epic`: cross-package Goldfish dispatch, full PRD/Spec + architecture design, mandatory Critic, start + Close+Push signatures, mandatory Verify & security-scan.
