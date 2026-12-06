@@ -1699,8 +1699,8 @@ test("C75-C --run (antigravity): the brain of the per-user home is listed for th
     assert.deepEqual(data.total.tokens, { input: 20, output: 4, cacheWrite: null, cacheRead: 2 });
     assert.deepEqual(roles.main.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
     assert.deepEqual(roles.critic.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
-    assert.equal(data.completeness, "partial");
-    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
+    assert.equal(data.completeness, "complete");
+    assert.deepEqual(data.incompleteReasons, []);
     for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
@@ -2107,6 +2107,27 @@ test("CLD17-7: usage-ledger surfaces idleMs (>10m gaps) in waitClasses and Wait 
     assert.equal(timeline.totals.grossMs, timeline.totals.netMs + timeline.totals.humanWaitMs + timeline.waitClasses.idleMs);
     const rendered = run(["--timeline", file], { env: agEnv(fx) }).stdout;
     assert.match(rendered, /Wait classes:[^\n]*\| idle \(>10m\) 1200\.0 s/u);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("MAC18-10 --run (antigravity): a single-session run without recorded child subagents still keeps antigravity-child-sessions-not-recorded", () => {
+  const fx = runFixture();
+  try {
+    const brain = join(fx.env.HOME, ".gemini", "antigravity", "brain");
+    const mainId = "44444444-4444-4444-8444-444444444444";
+    const rows = [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: runStamp("10:00:00"), content: "start" },
+      agyStep(1, runStamp("10:00:02"), "PLANNER_RESPONSE", { input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium" }),
+      agyStep(2, runStamp("10:00:03"), "GENERIC", { content: `in ${fx.project}` }),
+    ];
+    runWrite(join(brain, mainId, ".system_generated", "logs", "transcript.jsonl"), rows);
+    const result = run(["--run", "--root", fx.project, "--runner", "antigravity", "--json"], { env: { ...fx.env, USERPROFILE: fx.env.HOME, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.completeness, "partial");
+    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }

@@ -685,22 +685,48 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
     if (partial && reviewed.length === 0) return fail("CSM-CHILD-MISSING", "no usable child verdict was given for any entry", "a partial round needs at least one entry reviewed by a usable return; dispatch the Critics, or start a fresh Critic for the entries whose return is unusable");
     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
+    const reviewedById = new Map(reviewed.map((entry) => [entry.id, entry]));
     const seen = new Map();
+    const keptFindings = [];
+    const crossScopeDeduplicated = [];
     for (const entry of reviewed) {
       const verdict = byEntry.get(entry.id);
       const formProblem = childFormProblem(entry, verdict);
       if (formProblem !== null) return formProblem;
       if (attributeVerdict(split, verdict) !== entry.id) return fail("CSM-CHILD-UNATTRIBUTED", `the child verdict given for entry ${entry.id} does not start its trajectory_evidence with ${entry.scopeMarker}`, `dispatch the entry's Critic with the instruction to begin trajectory_evidence with "${entry.scopeMarker} " and run that entry again`);
-      const scopeProblem = childScopeProblem(split, entry, verdict);
-      if (scopeProblem !== null) return scopeProblem;
+      const nonSeamsOthers = isSeamsEntry(entry) ? [] : split.entries.filter((other) => other.id !== entry.id && !isSeamsEntry(other));
       for (const finding of verdict.findings) {
+        // MAC18-8 (PO Option 1A): when a non-seams entry cites only path(s) of other reviewed entry/entries in the same split, deduplicate it if every cited path is already reported by its reviewed owning entry.
+        if (!isSeamsEntry(entry) && !entry.paths.some((path) => cites(finding.evidence, path))) {
+          const citedOthers = nonSeamsOthers.flatMap((other) => other.paths.filter((path) => cites(finding.evidence, path)).map((path) => ({ owner: other, path })));
+          if (citedOthers.length > 0) {
+            const coveredByOwners = citedOthers.every(({ owner, path }) => {
+              if (!reviewedById.has(owner.id)) return false;
+              const ownerVerdict = byEntry.get(owner.id);
+              return childFormProblem(owner, ownerVerdict) === null
+                && attributeVerdict(split, ownerVerdict) === owner.id
+                && ownerVerdict.findings.some((ownerFinding) => cites(ownerFinding.evidence, path));
+            });
+            if (coveredByOwners) {
+              crossScopeDeduplicated.push({
+                entryId: entry.id,
+                ownerEntryIds: unique(citedOthers.map(({ owner }) => owner.id)),
+                paths: unique(citedOthers.map(({ path }) => path)),
+                finding,
+              });
+              continue;
+            }
+            return childScopeProblem(split, entry, { ...verdict, findings: [finding] });
+          }
+        }
         const id = splitFindingId(finding);
         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
         seen.set(id, entry.id);
+        keptFindings.push(finding);
       }
     }
     const ordered = reviewed.map((entry) => byEntry.get(entry.id));
-    const findings = ordered.flatMap((verdict) => verdict.findings).map((finding, index) => ({ finding, index }))
+    const findings = keptFindings.map((finding, index) => ({ finding, index }))
       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
     const open = unreviewedEntries.length > 0;
     // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
@@ -709,12 +735,14 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
     const retried = reviewed.map((entry) => ({ entry, attempt: declaredAttempt(byEntry.get(entry.id)) })).filter(({ attempt }) => attempt > 1)
       .map(({ entry, attempt }) => `entry ${entry.id} (the declared attempt ${attempt} replaces its earlier attempt, which stays in the packet as evidence)`);
     return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), ...(superseded.length === 0 ? {} : { superseded }),
+      ...(crossScopeDeduplicated.length === 0 ? {} : { crossScopeDeduplicated }),
       ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
       findings,
       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
       trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
       trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : []),
-        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`])].join("\n"),
+        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`]),
+        ...(crossScopeDeduplicated.length === 0 ? [] : [`cross-scope deduplicated findings: ${crossScopeDeduplicated.map((item) => `entry ${item.entryId} (${item.paths.join(", ")} already reported by ${item.ownerEntryIds.join(", ")})`).join("; ")}`])].join("\n"),
       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
       pass: !open && ordered.every((verdict) => verdict.pass),
     } };

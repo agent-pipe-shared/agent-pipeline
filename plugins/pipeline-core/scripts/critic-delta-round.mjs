@@ -334,7 +334,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
   if (shapeProblems.length > 0) {
     const all = [...shapeProblems, ...missingJudgment.map((field) => ({ field, problem: "must be true or false (the Coordinator's judgment, never filled by this driver)" }))];
-    return malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`));
+    return {
+      ...malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`)),
+      example: DELTA_INPUT_SHAPE,
+      next: [`repair ${input} using the expected shape (complete minimal example: ${DELTA_INPUT_SHAPE}) and run this command again; nothing was committed by this driver`],
+    };
   }
   if (missingJudgment.length > 0) {
     // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.

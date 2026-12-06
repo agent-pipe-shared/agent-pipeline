@@ -884,6 +884,9 @@ export function buildRunSummary(runner, list, entries, options = {}) {
   const read = entries.filter((entry) => entry.unavailable === undefined);
   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
   const childUnits = units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"));
+  if (runner === "antigravity" && reasons.has("antigravity-child-sessions-not-recorded") && childUnits.some((u) => u.own === true)) {
+    reasons.delete("antigravity-child-sessions-not-recorded");
+  }
   const childTokenSessions = childUnits.filter((u) => u.tokens !== null).length;
   const expectChildren = list?.expectedChildRoles === true || (Array.isArray(list?.expectedChildRoles) && list.expectedChildRoles.length > 0)
     || (Number.isSafeInteger(list?.observedDispatches) && list.observedDispatches > 0) || (Array.isArray(list?.dispatches) && list.dispatches.length > 0)

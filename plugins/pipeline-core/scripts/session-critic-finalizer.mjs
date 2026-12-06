@@ -38,7 +38,7 @@ export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriti
 function validateCliRequest(value) {
   // G20-69: a `<FILL ...>` placeholder the preflight printed and the caller left in the file is named, not reported as a shape mismatch.
   const openPlaceholders = admitRequestPlaceholderPaths(value);
-  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id" : ""}`);
+  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id (or critic-round prepare --auto)" : "; or critic-round prepare --auto"}`);
   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");

@@ -4328,3 +4328,25 @@ test("C72 W4-K4 B21: a CGB-CONFLICT refusal of critic-round prepare prints the e
   assert.equal(other.status, "stopped");
   assert.equal(other.stop.repair.includes("--release"), false, "another admit refusal does not offer the release");
 });
+
+test("MAC18-6: SCF-REQUEST-PLACEHOLDER hints at --auto on critic-round prepare alongside --task-id", () => {
+  const fx = fixture();
+  try {
+    const printed = preflightCriticDispatchWithAdmitRequest(options(fx).preflightInput, { env: {} });
+    assert.equal(printed.status, "packet-ready");
+    const request = structuredClone(printed.admitRequest);
+    request.taskId = "<FILL taskId: the preflight's --task-id>";
+    request.projectId = "pipeline";
+    request.sessionId = "session-mac18-6";
+    request.route = options(fx).route;
+    request.verdictPath = "evidence/critic-verdict.json";
+    request.event = null;
+    request.review.genericBatchRef = batchFor(fx);
+    const unfilled = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "mac18-6-unfilled.json", request)]);
+    assert.equal(unfilled.exitCode, 2);
+    assert.equal(unfilled.output.code, "SCF-REQUEST-PLACEHOLDER");
+    assert.match(unfilled.output.detail, /--task-id/u);
+    assert.match(unfilled.output.detail, /--auto/u);
+    assert.match(unfilled.output.detail, /critic-round prepare/u);
+  } finally { cleanup(fx); }
+});

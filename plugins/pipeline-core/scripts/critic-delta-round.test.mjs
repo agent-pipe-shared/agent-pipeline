@@ -678,3 +678,19 @@ test("C73-G4b (4) journey: an AGY-shaped delta round prepared in one call reache
   assert.match(result.launch, /^node <plugin-root>\/scripts\/prepare-dispatch\.mjs critic-round prepare /u);
   assert.deepEqual(result.next, [result.launch]);
 });
+
+test("MAC18-6: CDR-INPUT-MALFORMED includes concrete minimal example JSON (DELTA_INPUT_SHAPE) in stop payload and next guidance", async () => {
+  const bad = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, unexpectedKey: 1 })}\n`;
+  const { deps } = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": bad },
+    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "refused");
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.code, "CDR-INPUT-MALFORMED");
+  assert.equal(typeof result.example, "string");
+  const example = JSON.parse(result.example);
+  for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous", "pathInvariantMap"]) assert.ok(Object.hasOwn(example, key), key);
+  assert.ok(result.next.join("\n").includes(result.example), "the concrete minimal example is part of the next guidance");
+});

@@ -848,3 +848,72 @@ test("C78-W4-2 (PO Decision 2A): pure Markdown docs/maps/contracts weigh 0.5x in
   } finally { rmSync(packRoot, { recursive: true, force: true }); }
 });
 
+// MAC18-8 (PO Option 1A): cross-scope finding deduplication in mergeSplitVerdicts when every cited path is already reported by its reviewed owning entry.
+test("MAC18-8: mergeSplitVerdicts deduplicates a cross-scope finding when every cited path is already reported by its reviewed owning entry, and keeps CSM-CHILD-OUT-OF-SCOPE when uncovered", () => {
+  const split = {
+    ...cd1Split(),
+    changedFileCount: 3,
+    entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("c", ["src/c.mjs"])],
+  };
+  const findingOnB = { gap: "missing guard on b", risk: "bypass", severity: "major", evidence: "src/b.mjs:12", spec_ref: "AC-1" };
+  const ownerFindingOnB = { gap: "b lacks guard", risk: "bypass", severity: "major", evidence: "src/b.mjs:12", spec_ref: "AC-1" };
+  const ownerFindingOnC = { gap: "c issue", risk: "leak", severity: "minor", evidence: "src/c.mjs:4", spec_ref: "AC-2" };
+
+  // Standalone splitChildUnusable() stays strictly unchanged (still CSM-CHILD-OUT-OF-SCOPE).
+  const crossVerdictA = cd1Verdict("a", { pass: false, findings: [findingOnB] });
+  assert.equal(splitLib.splitChildUnusable(split, "a", crossVerdictA), "CSM-CHILD-OUT-OF-SCOPE");
+
+  // Covered-owner deduplication: b's own verdict already cites src/b.mjs (even with identical spec_ref/evidence).
+  const merged = splitLib.mergeSplitVerdicts(split, [
+    { entryId: "a", verdict: crossVerdictA },
+    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
+    { entryId: "c", verdict: cd1Verdict("c") },
+  ]);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.equal(merged.verdict.pass, false);
+  assert.deepEqual(merged.verdict.findings, [ownerFindingOnB], "cross-scope finding is omitted from merged findings");
+  assert.ok(Array.isArray(merged.crossScopeDeduplicated) && merged.crossScopeDeduplicated.length === 1, JSON.stringify(merged));
+  assert.equal(merged.crossScopeDeduplicated[0].entryId, "a");
+  assert.deepEqual(merged.crossScopeDeduplicated[0].ownerEntryIds, ["b"]);
+  assert.deepEqual(merged.crossScopeDeduplicated[0].paths, ["src/b.mjs"]);
+  assert.match(merged.verdict.trajectory_evidence, /cross-scope deduplicated/iu);
+
+  // Clean merge without cross-scope deduplication omits crossScopeDeduplicated.
+  const clean = splitLib.mergeSplitVerdicts(split, [
+    { entryId: "a", verdict: cd1Verdict("a") },
+    { entryId: "b", verdict: cd1Verdict("b") },
+    { entryId: "c", verdict: cd1Verdict("c") },
+  ]);
+  assert.equal(clean.ok, true);
+  assert.equal(Object.hasOwn(clean, "crossScopeDeduplicated"), false);
+
+  // Uncovered-owner refusal: when owning entry b did NOT report src/b.mjs, CSM-CHILD-OUT-OF-SCOPE stands.
+  const uncovered = splitLib.mergeSplitVerdicts(split, [
+    { entryId: "a", verdict: crossVerdictA },
+    { entryId: "b", verdict: cd1Verdict("b") },
+    { entryId: "c", verdict: cd1Verdict("c") },
+  ]);
+  assert.equal(uncovered.ok, false);
+  assert.equal(uncovered.code, "CSM-CHILD-OUT-OF-SCOPE");
+
+  // Multi-path citation: requires EVERY cited path to be covered by its reviewed owning entry.
+  const multiPathA = cd1Verdict("a", { pass: false, findings: [{ gap: "both", risk: "r", severity: "major", evidence: "src/b.mjs:12 and src/c.mjs:4", spec_ref: "AC-1" }] });
+  const halfCovered = splitLib.mergeSplitVerdicts(split, [
+    { entryId: "a", verdict: multiPathA },
+    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
+    { entryId: "c", verdict: cd1Verdict("c") },
+  ]);
+  assert.equal(halfCovered.ok, false);
+  assert.equal(halfCovered.code, "CSM-CHILD-OUT-OF-SCOPE");
+
+  const bothCovered = splitLib.mergeSplitVerdicts(split, [
+    { entryId: "a", verdict: multiPathA },
+    { entryId: "b", verdict: cd1Verdict("b", { pass: false, findings: [ownerFindingOnB] }) },
+    { entryId: "c", verdict: cd1Verdict("c", { findings: [ownerFindingOnC] }) },
+  ]);
+  assert.equal(bothCovered.ok, true, JSON.stringify(bothCovered));
+  assert.equal(bothCovered.verdict.findings.length, 2);
+  assert.equal(bothCovered.crossScopeDeduplicated.length, 1);
+  assert.deepEqual(bothCovered.crossScopeDeduplicated[0].ownerEntryIds, ["b", "c"]);
+});
+
