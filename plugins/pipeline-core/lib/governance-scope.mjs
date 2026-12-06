@@ -13,7 +13,7 @@ import {parseYaml} from './yaml-lite.mjs';
 import {validatePipelineUserV3} from './runner-profiles-v3.mjs';
 import {codexCustomAgentSeed,planRuntimeProjectionV3} from './runtime-projection-v3.mjs';
 import {loadSchema} from './manifest.mjs';
-import {LEGACY_CALIBRATION} from './project-authority-read.mjs';
+import {CALIBRATION_PATHS,LEGACY_CALIBRATION} from './project-authority-read.mjs';
 import {validateAgainstSchema} from './schema-lite.mjs';
 import {assessWindowsPrivatePath,hardenWindowsPrivateDirectory} from './windows-private-state.mjs';
 import {captureIdentities,lookup as receiptLookup,record as receiptRecord} from './verdict-receipt.mjs';
@@ -170,8 +170,8 @@ function firstValidManifest(ctx,budget){
 }
 function legacyPair(ctx,budget,manifest=firstValidManifest(ctx,budget)){
   if(!manifest)return null;
-  let calPath='project/pipeline.json',calibration=readOptional(join(ctx.root,calPath),budget);
-  if(!calibration){calPath='.claude/pipeline.json';calibration=readOptional(join(ctx.root,calPath),budget);}
+  let calPath=null,calibration=null;
+  for(const path of CALIBRATION_PATHS){const file=readOptional(join(ctx.root,path),budget);if(file){calPath=path;calibration=file;break;}}
   if(!calibration)return null;
   let c;try{c=JSON.parse(calibration.text);}catch{return null;}
   const valid=c&&typeof c==='object'&&!Array.isArray(c)&&typeof c.project==='string'&&c.project.trim().length>0
@@ -191,7 +191,7 @@ function legacyObservation(ctx,budget){
     const manifest=firstValidManifest(ctx,budget);
     const pair=legacyPair(ctx,budget,manifest);
     if(pair)return {...pair,state:'unverifiable-active'};
-    if(manifest)return {state:'unverifiable-active',kind:'legacy-v3-intent',refs:[{path:'pipeline.user.yaml',sha256:source.sha256},{path:manifest.path,sha256:manifest.sha256}]};
+    if(manifest&&intent?.schema==='pipeline.user.v3'&&typeof intent.core_registry_sha256==='string'&&/^[0-9a-f]{64}$/u.test(intent.core_registry_sha256))return {state:'unverifiable-active',kind:'legacy-v3-intent',refs:[{path:'pipeline.user.yaml',sha256:source.sha256},{path:manifest.path,sha256:manifest.sha256}]};
     return {state:'inactive',kind:'untrusted-config',refs:[]};
   }
   const refs=[{path:'pipeline.user.yaml',sha256:source.sha256}];

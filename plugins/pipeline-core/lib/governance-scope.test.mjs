@@ -372,8 +372,17 @@ test('C78b-P0-1c: foreign repo with only fabricated or skewed pipeline.user.yaml
  const obsFab=g.controller.observe({rootDir:g.root});assert.equal(obsFab.state,'inactive');assert.equal(obsFab.requiresEnforcement,false);
 });
 
+// C80-W1-1 (AC-264): valid pipeline.yaml without pipeline.json paired with non-V3 (pipeline.user.v1) or stub pipeline.user.yaml (without 64-hex core_registry_sha256) stays inactive, while real skewed V3 stays unverifiable-active.
+test('C80-W1-1: valid pipeline.yaml without pipeline.json and pipeline.user.v1 or minimal stub pipeline.user.yaml stays inactive',t=>{
+ for(const yaml of ['schema: pipeline.user.v1\n','schema: pipeline.user.v3\n','schema: pipeline.user.v3\ncore_registry_sha256: not-64-hex\n','schema: fabricated\n']){
+  const f=fixture(t);put(f.root,'.claude/pipeline.yaml',freshManifestBytes());put(f.root,'pipeline.user.yaml',yaml);
+  const obs=f.controller.observe({rootDir:f.root});
+  assert.equal(obs.state,'inactive',yaml);assert.equal(obs.requiresEnforcement,false,yaml);assert.equal(obs.provenance.kind,'untrusted-config',yaml);
+ }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 33) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 34) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -225,7 +225,8 @@ test("C29-R7: resume-hint consume stays refused for any other argv shape", () =>
     `consume --root ${root} --session-id $(id)`,                     // an unsafe session id
     `consume --root ${root} --session-id s1 --extra`,                // an extra argument
     `consume --session-id s1 --root ${root}`,                        // wrong order
-    `discard --root ${root}`,                                        // the discard verb stays outside
+    // QG-04 restatement (C79 W1-2): `discard --root <root>` was admitted in command-catalogue.mjs (pinned by c73-guard-follow-ups.test.mjs); unrecognised verbs stay outside.
+    `reset --root ${root}`,                                          // an unrecognised verb stays outside
   ]) assert.equal(admitted(`node ${resumeHint} ${tail}`), false, tail);
 });
 test("C29-R7: pipeline-state.mjs status is refused with the name of the read-only inspect verb and no signature", () => {
