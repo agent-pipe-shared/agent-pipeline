@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: SUL-1.0
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,7 +18,8 @@ import { verifyDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 const TEMPLATE = readFileSync(fileURLToPath(new URL("../templates/prompts/critic-review.md", import.meta.url)), "utf8");
 
 const SCRIPT = fileURLToPath(new URL("./prepare-dispatch.mjs", import.meta.url));
-const ROOT = join(tmpdir(), "prepare-dispatch-root");
+const ROOT = mkdtempSync(join(tmpdir(), "prepare-dispatch-root-"));
+after(() => rmSync(ROOT, { recursive: true, force: true }));
 const CANDIDATE = "a".repeat(40);
 const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: "" });
 const no = (value, status = 2) => ({ status, stdout: JSON.stringify(value), stderr: "" });
