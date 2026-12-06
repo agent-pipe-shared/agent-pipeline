@@ -153,9 +153,9 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
   } catch { return null; }
 }
 
-// PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside docs/specs/evidence/scratch/harness/tests and no browser-verifier report exists.
+// PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside docs/specs/evidence/scratch/tests and no browser-verifier report exists.
 const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte)$/iu;
-const WEB_UI_EXCLUDED = /^(?:docs|specs|evidence|scratch|harness|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
+const WEB_UI_EXCLUDED = /^(?:docs|specs|evidence|scratch|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
 const BROWSER_VERIFIER_REPORT = /browser[-_ ]?(?:verif|check|report)/iu;
 function hasBrowserVerifierReport(dir) {
   try {
