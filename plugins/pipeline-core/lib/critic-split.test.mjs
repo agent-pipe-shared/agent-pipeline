@@ -239,8 +239,47 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-I
 
     assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 25_000 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
     assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }).ok, true);
+    assert.equal(evaluateCodexWaitTimeout({}).ok, true);
+    const omittedExplicit = evaluateCodexWaitTimeout({}, { requireExplicit: true });
+    assert.equal(omittedExplicit.ok, false);
+    assert.equal(omittedExplicit.code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
+    assert.match(omittedExplicit.reason, /240000/u);
+    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: null }, { activeWorkers: 1 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
+    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }, { requireExplicit: true }).ok, true);
   } finally {
     rmSync(commonDir, { recursive: true, force: true });
+  }
+});
+
+test("GF17-4a: countActiveCodexWorkers detects live Codex Goldfish and Critic workers and ignores terminal/consumed ones", async () => {
+  const { countActiveCodexWorkers } = await import("./parallel-wave-gate.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "active-codex-workers-"));
+  const commonDir = join(repo, ".git");
+  try {
+    const nativeDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+    const packetsDir = join(commonDir, "agent-pipeline", "critic-packets", "b".repeat(32));
+    mkdirSync(nativeDir, { recursive: true });
+    mkdirSync(packetsDir, { recursive: true });
+    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 0);
+
+    const pendingSha = "c".repeat(64);
+    writeFileSync(join(nativeDir, `agent-codex-${"1".repeat(32)}.json`), JSON.stringify({
+      schema: "pipeline.native-goldfish-host-agent-binding.v1",
+      pendingSha256: pendingSha,
+      binding: { dispatchId: "slice-1" },
+    }));
+    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 1);
+
+    writeFileSync(join(packetsDir, "session-admission.json"), JSON.stringify({ status: "admitted" }));
+    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 2);
+
+    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha}.json`), JSON.stringify({ terminal: true }));
+    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 1);
+
+    writeFileSync(join(packetsDir, "consumed.json"), JSON.stringify({ status: "consumed" }));
+    assert.equal(countActiveCodexWorkers({ projectRoot: repo, commonDir }), 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
   }
 });
 

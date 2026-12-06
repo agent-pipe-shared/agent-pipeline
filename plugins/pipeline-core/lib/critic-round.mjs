@@ -331,6 +331,11 @@ export function admitOutcome(outcome, round = null) {
 const FULL_HEX_40 = /^[0-9a-f]{40}$/u;
 const SAFE_FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 const EVIDENCE_SCHEMAS = new Set(["pipeline.verify-evidence.v0", "pipeline.critic-diagnostic-evidence.v1"]);
+const SECURITY_EVIDENCE_SCHEMAS = new Set(["pipeline.security-evidence.v0", "pipeline.security-evidence.v1", "pipeline.security-evidence.v2", "pipeline.security-verdict.v2", "pipeline.security-triage-receipts.v1", "pipeline.security-triage-decisions.v1"]);
+const AUTO_EVIDENCE_CAP = 8;
+const SECURITY_EVIDENCE_FILE_RE = /^security-(?:scan|triage).*\.json$/u;
+const EVIDENCE_ROOT_FILES = ["verify-latest.json", "full-test-suite.json"];
+const evidenceDocCommit = (doc) => doc?.candidate?.commit ?? doc?.input?.commit ?? doc?.candidateCommit ?? doc?.commit ?? null;
 const safeReadJson = (fs, filePath) => { try { return JSON.parse(String(fs.readFileSync(filePath, "utf8"))); } catch { return null; } };
 
 function ownedPathMatches(filePath, pattern) {
@@ -356,19 +361,27 @@ function resolvePrdPath(root, featureId, state, fs) {
 function collectCandidateEvidencePaths(root, featureId, candidateCommit, fs) {
   if (!FULL_HEX_40.test(String(candidateCommit ?? ""))) return [];
   const matches = [];
-  const checkFile = (relPath) => {
+  const checkFile = (relPath, allowNamedSecurity = false) => {
     const full = resolve(root, relPath);
     if (!fs.existsSync(full)) return;
     const doc = safeReadJson(fs, full);
-    if (doc !== null && EVIDENCE_SCHEMAS.has(doc.schema) && (doc?.candidate?.commit ?? doc?.commit) === candidateCommit) matches.push(relPath);
+    if (doc === null || typeof doc !== "object") return;
+    const schema = typeof doc.schema === "string" ? doc.schema : "";
+    const admitted = EVIDENCE_SCHEMAS.has(schema) || SECURITY_EVIDENCE_SCHEMAS.has(schema) || (allowNamedSecurity && schema !== "");
+    if (admitted && evidenceDocCommit(doc) === candidateCommit) matches.push(relPath);
   };
   if (featureId && fs.existsSync(join(root, "specs", featureId, "evidence"))) {
     try {
-      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`);
+      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`, SECURITY_EVIDENCE_FILE_RE.test(n));
     } catch { /* ignore */ }
   }
-  checkFile("evidence/verify-latest.json");
-  return [...new Set(matches)];
+  for (const name of EVIDENCE_ROOT_FILES) checkFile(`evidence/${name}`);
+  if (fs.existsSync(join(root, "evidence"))) {
+    try {
+      for (const n of fs.readdirSync(join(root, "evidence")).filter((e) => SECURITY_EVIDENCE_FILE_RE.test(e)).sort()) checkFile(`evidence/${n}`, true);
+    } catch { /* ignore */ }
+  }
+  return [...new Set(matches)].sort().slice(0, AUTO_EVIDENCE_CAP);
 }
 
 /** GF16-12: Automatically derives missing critic-round prepare inputs from the active feature package. */

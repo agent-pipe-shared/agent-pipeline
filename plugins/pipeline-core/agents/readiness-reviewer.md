@@ -134,6 +134,11 @@ For a criterion that deletes, replaces, imports or migrates stored data, also as
 whether its journeys name recoverability and unintended valid input (an empty,
 partial or older input that passes validation); a missing one is a question, not a block.
 
+Input-path parity: whenever the same data type enters through multiple paths
+(e.g. fresh file import AND embedded backup/restore or legacy migration), verify
+that validation (MIME, schema, size, signature) applies identically across every
+entry path; raise missing parity on a security boundary as a blocking finding.
+
 Request coverage: in the full round, ask whether every clause of the original request
 (the intake or kickoff goal the package names) is covered by at
 least one acceptance criterion of the Spec; name each clause no criterion covers (for

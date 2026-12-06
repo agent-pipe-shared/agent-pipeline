@@ -43,7 +43,7 @@ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
-import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+import { countActiveCodexWorkers, evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
 import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
@@ -576,9 +576,10 @@ if (!supportedTools.has(toolName)) {
   deny(`Unsupported or missing Codex tool_name ${JSON.stringify(toolName)}; pipeline guards fail closed.`);
 }
 if (toolName === "wait_agent") {
-  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {});
-  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
   const commonDir = resolveGitCommonDir(projectRoot);
+  const activeLiveWorkers = countActiveCodexWorkers({ projectRoot, commonDir });
+  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {}, { requireExplicit: activeLiveWorkers > 0, activeWorkers: activeLiveWorkers });
+  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
   const waveVerdict = evaluateParallelWaveGate({ commonDir });
   if (!waveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${waveVerdict.reason}`);
   const goldfishWaveVerdict = evaluateGoldfishWaveGate({ projectRoot, commonDir });

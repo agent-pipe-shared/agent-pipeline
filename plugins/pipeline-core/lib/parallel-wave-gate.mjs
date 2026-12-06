@@ -146,9 +146,20 @@ export function evaluateForegroundSplitShard({ commonDir, prompts = [], runInBac
  * Enforce Codex `wait_agent` minimum polling timeout (`CODEX-WAIT-TIMEOUT-TOO-SHORT`) so workers are not
  * interrupted by 20-30s micro-polls.
  */
-export function evaluateCodexWaitTimeout(toolInput = {}) {
+export function evaluateCodexWaitTimeout(toolInput = {}, options = {}) {
   const raw = toolInput?.timeout_ms;
-  if (raw === undefined || raw === null) return { ok: true };
+  const requireExplicit = options?.requireExplicit === true
+    || (Number.isSafeInteger(options?.activeWorkers) && options.activeWorkers > 0);
+  if (raw === undefined || raw === null) {
+    if (!requireExplicit) return { ok: true };
+    const countLabel = Number.isSafeInteger(options?.activeWorkers) && options.activeWorkers > 0
+      ? `${options.activeWorkers} bound worker(s)` : "bound worker(s)";
+    return {
+      ok: false,
+      code: "CODEX-WAIT-TIMEOUT-TOO-SHORT",
+      reason: `CODEX-WAIT-TIMEOUT-TOO-SHORT: wait_agent omitted timeout_ms while ${countLabel} are running (Codex defaults to 30s and causes repeated micro-polling turns). Repair: pass timeout_ms: ${CODEX_RECOMMENDED_WAIT_TIMEOUT_MS} (>= ${CODEX_MIN_WAIT_TIMEOUT_MS}).`,
+    };
+  }
   const ms = Number(raw);
   if (!Number.isFinite(ms) || ms < CODEX_MIN_WAIT_TIMEOUT_MS) {
     return {
@@ -158,6 +169,50 @@ export function evaluateCodexWaitTimeout(toolInput = {}) {
     };
   }
   return { ok: true };
+}
+
+/** Count currently live bound Codex Goldfish and Critic workers under `commonDir` / `projectRoot`. */
+export function countActiveCodexWorkers({ projectRoot = "", commonDir } = {}) {
+  if (typeof commonDir !== "string" || commonDir === "") return 0;
+  let count = 0;
+  const hostDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+  try {
+    if (existsSync(hostDir) && lstatSync(hostDir).isDirectory()) {
+      for (const name of readdirSync(hostDir)) {
+        if (!/^agent-codex-[a-f0-9]{16,64}\.json$/u.test(name)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(join(hostDir, name), "utf8"));
+          if (parsed?.verification?.status === "terminal" || parsed?.terminal === true) continue;
+          if (typeof parsed?.pendingSha256 === "string" && existsSync(join(hostDir, `authority-terminal-${parsed.pendingSha256}.json`))) continue;
+          const dispatchId = parsed?.binding?.dispatchId ?? parsed?.dispatchId ?? null;
+          if (typeof projectRoot === "string" && projectRoot !== "" && typeof dispatchId === "string" && dispatchId !== ""
+            && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) continue;
+          count += 1;
+        } catch { /* ignore unreadable transient descriptor */ }
+      }
+    }
+  } catch { /* ignore */ }
+  const packetsRoot = join(commonDir, "agent-pipeline", "critic-packets");
+  try {
+    if (existsSync(packetsRoot) && lstatSync(packetsRoot).isDirectory()) {
+      for (const entry of readdirSync(packetsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !PACKET_ID.test(entry.name)) continue;
+        const dir = join(packetsRoot, entry.name);
+        if (existsSync(join(dir, "consumed.json")) || existsSync(join(dir, "released.json"))
+          || existsSync(join(dir, "result.json")) || existsSync(join(dir, "source-return.json"))) continue;
+        if (!existsSync(join(dir, "session-admission.json")) && !existsSync(join(dir, "wave-launched.json"))) continue;
+        try {
+          const pktPath = join(dir, "packet.json");
+          if (existsSync(pktPath)) {
+            const runner = JSON.parse(readFileSync(pktPath, "utf8"))?.route?.runner;
+            if (typeof runner === "string" && runner !== "codex") continue;
+          }
+        } catch { /* ignore */ }
+        count += 1;
+      }
+    }
+  } catch { /* ignore */ }
+  return count;
 }
 
 function readActiveImplementationPlan(projectRoot) {
@@ -195,6 +250,7 @@ function readLiveCodexGoldfishSliceIds(projectRoot, commonDir) {
     try {
       const parsed = JSON.parse(readFileSync(join(hostDir, name), "utf8"));
       if (parsed?.verification?.status === "terminal" || parsed?.terminal === true) continue;
+      if (typeof parsed?.pendingSha256 === "string" && existsSync(join(hostDir, `authority-terminal-${parsed.pendingSha256}.json`))) continue;
       const dispatchId = parsed?.binding?.dispatchId ?? parsed?.dispatchId ?? null;
       if (typeof dispatchId === "string" && dispatchId !== "" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) {
         continue;

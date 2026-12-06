@@ -273,15 +273,18 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id, fileNoticeStore(root));
   const redEvidence = canonicalRedEvidencePath(parsedPackage.id);
   const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(redEvidence === null ? {} : { redEvidencePath: redEvidence }), ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+  const readMode = runner === "codex" ? "shell-readonly" : "native-read-tools";
+  const roleTransportFor = (agentType) => ({ runner, agentType, readMode });
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
+    return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(prepared.value.spawn_agent?.agent_type ?? "worker"), recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
-    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+    return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(parsedPackage.agentType ?? "goldfish-implementor"), next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
   }
-  return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
+  const claudeAgentType = built.value.dispatchCall?.subagent_type ?? (typeof parsedPackage.agentType === "string" ? `pipeline-core:${parsedPackage.agentType}` : "pipeline-core:goldfish-implementor");
+  return outcome(verb, "ready", { ...common, roleTransport: roleTransportFor(claudeAgentType), next: built.value.dispatchCall ?? null });
 }
 
 /**
@@ -418,8 +421,21 @@ export function prepareCriticDispatch(input, deps = {}) {
     }
     evidencePaths.push(out);
   }
+  const supplementaryEvidence = [];
+  const preflightEvidence = [];
+  if (input.auto === true && label === null) {
+    for (const relPath of evidencePaths) {
+      let preflightAdmitted = true;
+      try {
+        const doc = JSON.parse(String((deps.readFile ?? readFileSync)(resolve(root, relPath), "utf8")));
+        preflightAdmitted = doc?.schema === "pipeline.critic-diagnostic-evidence.v1"
+          || (doc?.schema === "pipeline.verify-evidence.v0" && (doc?.selection?.mode ?? doc?.mode) === "critic");
+      } catch { preflightAdmitted = true; }
+      (preflightAdmitted ? preflightEvidence : supplementaryEvidence).push(relPath);
+    }
+  } else preflightEvidence.push(...evidencePaths);
   const preflight = step("critic-dispatch-preflight.mjs", ["--root", root, "--base", base, "--candidate", candidate, "--spec", spec,
-    ...guardrails.flatMap((path) => ["--guardrail", path]), ...evidencePaths.flatMap((path) => ["--evidence", path]),
+    ...guardrails.flatMap((path) => ["--guardrail", path]), ...preflightEvidence.flatMap((path) => ["--evidence", path]),
     ...(registrationCommit === null ? [] : ["--registration-commit", registrationCommit]), ...(successorOf === null ? [] : ["--successor-of", successorOf]), ...(taskId === null ? [] : ["--task-id", taskId]),
     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
@@ -430,7 +446,7 @@ export function prepareCriticDispatch(input, deps = {}) {
   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
   if (value.admitRequest === undefined) return outcome(verb, "ready", { preflight: value, next: { nextStep: value.nextStep ?? "the preflight returned packet-ready without an admit request; follow its result" } });
   // The briefing is built before anything is written, so a refusal here leaves no half-prepared state behind.
-  const briefing = buildCriticBriefingFiles({ root, value, run, step, deps });
+  const briefing = buildCriticBriefingFiles({ root, value, run, step, deps, supplementaryEvidence });
   if (briefing.stop !== undefined) return stopped(verb, "briefing", briefing.stop, "PREP-BRIEFING-FAILED");
   // C70-K: `critic-round prepare` hands the packet id its folder's round recorded (a re-run must not mint another); the fresh id is replaced wherever the printed result carries it.
   const reusedPacketId = deps.reusePacketId?.(briefing.folder) ?? null;
@@ -632,7 +648,7 @@ export function prepareCriticPointer({ root, briefing }, deps = {}) {
 const TEMPLATE_PATH = join(HERE, "..", "templates", "prompts", "critic-review.md");
 
 /** Correction input bindings file (derived once, never overwritten), the enumerated commits and the filled briefing text(s). */
-function buildCriticBriefingFiles({ root, value, run, step, deps }) {
+function buildCriticBriefingFiles({ root, value, run, step, deps, supplementaryEvidence = [] }) {
   const read = deps.readFile ?? readFileSync;
   const exists = deps.exists ?? existsSync;
   const base = value.base?.commit ?? value.dispatch?.reviewerInput?.baseCommit;
@@ -692,7 +708,7 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   let rendered;
   try {
-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
   } catch (error) {
     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
   }
@@ -771,6 +787,11 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
     briefing: built.briefingPath,
     deltaDiff: built.deltaDiffPath,
     briefingSha256: built.briefingSha256,
+    roleTransport: {
+      runner,
+      agentType: runner === "antigravity" ? "readiness-reviewer" : runner === "codex" ? "explorer" : "pipeline-core:readiness-reviewer",
+      readMode: runner === "codex" ? "shell-readonly" : "native-read-tools",
+    },
     next: runner === "antigravity"
       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
       : runner === "codex"

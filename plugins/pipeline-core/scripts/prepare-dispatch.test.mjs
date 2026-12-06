@@ -1752,3 +1752,110 @@ test("C77b: prepare-dispatch design-review on Codex emits explorer spawn_agent w
   const claudeText = readFileSync(join(repo, claude.briefing), "utf8");
   assert.doesNotMatch(claudeText, /CODEX READ-ONLY ACCESS:/u);
 });
+
+test("GF17-6: prepare-dispatch goldfish and design-review emit compact roleTransport summary per runner", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-role-transport-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+
+  const drCodex = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
+    { env: { CODEX_THREAD_ID: "codex-thread-1" } },
+  );
+  assert.deepEqual(drCodex.roleTransport, { runner: "codex", agentType: "explorer", readMode: "shell-readonly" });
+
+  const drClaude = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.deepEqual(drClaude.roleTransport, { runner: "claude", agentType: "pipeline-core:readiness-reviewer", readMode: "native-read-tools" });
+
+  const drAgy = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
+    { env: { AI_AGENT: "antigravity" } },
+  );
+  assert.deepEqual(drAgy.roleTransport, { runner: "antigravity", agentType: "readiness-reviewer", readMode: "native-read-tools" });
+
+  const gfCodex = prepareGoldfishDispatch(input, {
+    ...withRunner("codex"),
+    runCommand: stub({
+      "dispatch-briefing.mjs probe": ok(READY),
+      "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
+      "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }),
+    }).runCommand,
+  });
+  assert.deepEqual(gfCodex.roleTransport, { runner: "codex", agentType: "worker", readMode: "shell-readonly" });
+
+  const gfClaude = prepareGoldfishDispatch(input, {
+    ...withRunner("claude"),
+    runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) }).runCommand,
+  });
+  assert.deepEqual(gfClaude.roleTransport, { runner: "claude", agentType: "pipeline-core:goldfish-deep", readMode: "native-read-tools" });
+
+  const gfAgy = prepareGoldfishDispatch(input, {
+    readFile: () => JSON.stringify({ runner: "antigravity", agentType: "goldfish-implementor" }),
+    runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: null }) }).runCommand,
+  });
+  assert.deepEqual(gfAgy.roleTransport, { runner: "antigravity", agentType: "goldfish-implementor", readMode: "native-read-tools" });
+});
+
+test("GF17-5: prepareCriticDispatch with auto: true keeps security evidence out of preflight --evidence while attaching it to the rendered Critic briefing", () => {
+  const preflightInput = {
+    status: "packet-ready",
+    base: { commit: "1".repeat(40), tree: "2".repeat(40) },
+    candidate: { commit: CANDIDATE, tree: "3".repeat(40) },
+    admitRequest: { packetId: "d".repeat(32), taskId: "feat-sec-r1", trigger: "T1", reviewerInput: {} },
+    dispatch: {
+      reviewerInput: {
+        baseCommit: "1".repeat(40),
+        candidateCommit: CANDIDATE,
+        rulesetSha: "4".repeat(40),
+        specPath: "specs/feat-sec/spec.md",
+        governanceConstraintPaths: [],
+        guardrailPaths: [],
+        evidencePaths: ["specs/feat-sec/evidence/verify-crit.json"],
+      },
+    },
+  };
+  const steps = stub({
+    "critic-dispatch-preflight.mjs": ok(preflightInput),
+    "git rev-list": () => ({ status: 0, stdout: `${CANDIDATE}\n`, stderr: "" }),
+  });
+  const written = new Map();
+  const files = {
+    "specs/feat-sec/evidence/verify-crit.json": JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic", candidate: { commit: CANDIDATE } }),
+    "evidence/security-scan-latest.json": JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: CANDIDATE }),
+  };
+  const result = prepareCriticDispatch(
+    {
+      root: ROOT,
+      spec: "specs/feat-sec/spec.md",
+      base: "1".repeat(40),
+      candidate: CANDIDATE,
+      auto: true,
+      evidence: ["specs/feat-sec/evidence/verify-crit.json", "evidence/security-scan-latest.json"],
+    },
+    {
+      env: { CLAUDECODE: "1" },
+      runCommand: steps.runCommand,
+      exists: () => false,
+      mkdir: () => {},
+      readFile: (path) => {
+        const key = Object.keys(files).find((k) => String(path).endsWith(k));
+        if (!key) throw new Error(`unexpected read: ${path}`);
+        return files[key];
+      },
+      readTemplate: () => TEMPLATE,
+      writeFile: (path, body) => written.set(String(path), body),
+    },
+  );
+  assert.equal(result.status, "ready", JSON.stringify(result));
+  const preflightCall = steps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs");
+  assert.ok(preflightCall.argv.includes("specs/feat-sec/evidence/verify-crit.json"));
+  assert.ok(!preflightCall.argv.includes("evidence/security-scan-latest.json"), "security evidence must not be sent to preflight --evidence");
+  const briefingKey = [...written.keys()].find((k) => k.endsWith("critic.briefing.md"));
+  assert.ok(briefingKey !== undefined);
+  assert.match(written.get(briefingKey), /evidence\/security-scan-latest\.json/u);
+});

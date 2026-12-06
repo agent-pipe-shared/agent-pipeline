@@ -297,6 +297,13 @@ manualCheck("GDW05b C73 S4a prepare prints the exact spawn call as one copyable 
   assert.ok(call.includes("scratch/briefing-prep.md"), "names the briefing file");
   assert.equal(prepared.json.spawn_agent.message, text, "the existing fields are unchanged");
   assert.equal(prepared.json.spawn_agent.model, undefined, "the existing spawn_agent object is not widened");
+  assert.deepEqual(prepared.json.routeReadiness, {
+    role: "worker",
+    isolation: "worktree-or-disjoint-scope",
+    allowedPathsCount: 2,
+    routeFilePresent: true,
+    lossRecovery: "If the child loses its dispatch route or hits stage-0, stop that attempt immediately and re-run prepare + spawn_agent fresh from the same bound briefing; never hand-edit in the coordinator.",
+  });
   // C75 M1 (T-C9 follow-up): the host-commit wait is also printed as a command action, so the recorded onboarding consent covers it at the output edge, with its escalation
   // justification; the plain string stays. Without a recorded yes nothing is claimed as covered.
   const wait = prepared.json.hostCommitWaitAction;

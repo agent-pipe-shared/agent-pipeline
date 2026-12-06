@@ -49,7 +49,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 56; // C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+const totalChecks = 57; // GF17-4a added omitted-timeout_ms refusal while live workers run; C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -2206,6 +2206,41 @@ check("C72-G2 C6: a Codex parse error and a read refusal print no adapter-level 
       // single route or "no route" line (pinned in guard-lifecycle-ready.test.mjs), is not this adapter's to remove.
       assert.doesNotMatch(output.permissionDecisionReason, /Guard recovery route|Human override rejected|override admission is not operation success/u, `${command}\n${output.permissionDecisionReason}`);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("GF17-4a: wait_agent omitting timeout_ms is refused with CODEX-WAIT-TIMEOUT-TOO-SHORT while bound Goldfish or Critic workers are live, and admitted when idle", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const idleAllowed = run({ tool_name: "wait_agent", tool_input: {} }, root);
+    assert.equal(idleAllowed.status, 0, idleAllowed.stderr);
+    assert.equal(idleAllowed.stdout.trim(), "", "idle wait_agent without timeout_ms stays admitted");
+
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const pendingSha = "e".repeat(64);
+    writeFileSync(join(nativeDir, `agent-codex-${"9".repeat(32)}.json`), JSON.stringify({
+      schema: "pipeline.native-goldfish-host-agent-binding.v1",
+      pendingSha256: pendingSha,
+      binding: { dispatchId: "gf17-4a-live" },
+    }), { mode: 0o600 });
+
+    const deniedGoldfish = decision(run({ tool_name: "wait_agent", tool_input: {} }, root));
+    assert.equal(deniedGoldfish.permissionDecision, "deny");
+    assert.match(deniedGoldfish.permissionDecisionReason, /CODEX-WAIT-TIMEOUT-TOO-SHORT/u);
+    assert.match(deniedGoldfish.permissionDecisionReason, /240000/u);
+
+    const explicitAllowed = run({ tool_name: "wait_agent", tool_input: { timeout_ms: 240_000 } }, root);
+    assert.equal(explicitAllowed.status, 0, explicitAllowed.stderr);
+    assert.equal(explicitAllowed.stdout.trim(), "");
+
+    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha}.json`), '{"terminal":true}\n', { mode: 0o600 });
+    const packetDir = join(root, ".git", "agent-pipeline", "critic-packets", "f".repeat(32));
+    mkdirSync(packetDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(packetDir, "session-admission.json"), JSON.stringify({ status: "admitted" }), { mode: 0o600 });
+    const deniedCritic = decision(run({ tool_name: "wait_agent", tool_input: {} }, root));
+    assert.equal(deniedCritic.permissionDecision, "deny");
+    assert.match(deniedCritic.permissionDecisionReason, /CODEX-WAIT-TIMEOUT-TOO-SHORT/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

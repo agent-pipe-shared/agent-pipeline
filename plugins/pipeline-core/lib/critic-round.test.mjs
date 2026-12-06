@@ -614,3 +614,67 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and 
     assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
   } finally { cleanup(fx); }
 });
+
+test("GF17-5 deriveAutoRoundInputs discovers candidate-bound verify, full-test-suite, and security evidence capped at 8 sorted deduplicated entries, and critic/readiness-reviewer define Input-path parity", async () => {
+  const mod = await lib();
+  const fx = fixture("codex");
+  try {
+    mkdirSync(join(fx.root, ".claude"), { recursive: true });
+    mkdirSync(join(fx.root, "specs", "feat-sec", "evidence"), { recursive: true });
+    mkdirSync(join(fx.root, "evidence"), { recursive: true });
+    writeFileSync(join(fx.root, "specs", "feat-sec", "spec.md"), "# Spec\n");
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "base").status, 0);
+    writeFileSync(join(fx.root, "specs", "feat-sec", "spec.md"), "# Spec v2\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "candidate").status, 0);
+    const candidate = git("rev-parse", "HEAD").stdout.trim();
+    const stale = "0".repeat(40);
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-sec" },
+      planSubmission: { featureId: "feat-sec", specPath: "specs/feat-sec/spec.md" },
+    }));
+
+    // Plant >8 candidate-bound evidence files + 1 stale file that must be ignored
+    const specEv = [
+      "verify-crit.json",
+      "full-test-suite.json",
+      "security-scan-r1.json",
+      "security-triage-r1.json",
+      "verify-extra-1.json",
+      "verify-extra-2.json",
+    ];
+    for (const name of specEv) {
+      const schema = name.startsWith("security-scan") ? "pipeline.security-evidence.v2"
+        : name.startsWith("security-triage") ? "pipeline.security-triage-decisions.v1"
+        : name === "full-test-suite.json" ? "pipeline.critic-diagnostic-evidence.v1"
+        : "pipeline.verify-evidence.v0";
+      const doc = schema === "pipeline.security-evidence.v2"
+        ? { schema, input: { commit: candidate } }
+        : { schema, candidate: { commit: candidate } };
+      writeFileSync(join(fx.root, "specs", "feat-sec", "evidence", name), JSON.stringify(doc));
+    }
+    writeFileSync(join(fx.root, "specs", "feat-sec", "evidence", "security-scan-stale.json"), JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: stale }));
+    writeFileSync(join(fx.root, "evidence", "verify-latest.json"), JSON.stringify({ schema: "pipeline.verify-evidence.v0", commit: candidate }));
+    writeFileSync(join(fx.root, "evidence", "full-test-suite.json"), JSON.stringify({ schema: "pipeline.critic-diagnostic-evidence.v1", candidate: { commit: candidate } }));
+    writeFileSync(join(fx.root, "evidence", "security-scan-latest.json"), JSON.stringify({ schema: "pipeline.security-evidence.v1", commit: candidate }));
+    writeFileSync(join(fx.root, "evidence", "security-triage-latest.json"), JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", candidateCommit: candidate }));
+
+    const derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "codex", options: { root: fx.root, auto: true } });
+    assert.ok(Array.isArray(derived.evidence), "derived.evidence must be an array");
+    assert.equal(derived.evidence.length, 8, `capped at 8 files, got ${derived.evidence.length}: ${JSON.stringify(derived.evidence)}`);
+    assert.equal(new Set(derived.evidence).size, derived.evidence.length, "deduplicated");
+    assert.deepEqual(derived.evidence, [...derived.evidence].sort(), "sorted deterministic order");
+    assert.ok(!derived.evidence.some((p) => p.includes("stale")), "stale commit excluded");
+    assert.ok(derived.evidence.includes("evidence/full-test-suite.json"), "includes evidence/full-test-suite.json");
+    assert.ok(derived.evidence.includes("evidence/security-scan-latest.json"), "includes evidence/security-scan-latest.json");
+    assert.ok(derived.evidence.includes("evidence/security-triage-latest.json"), "includes evidence/security-triage-latest.json");
+    assert.ok(derived.evidence.includes("evidence/verify-latest.json"), "includes evidence/verify-latest.json");
+
+    const criticAgent = readFileSync(new URL("../agents/critic.md", import.meta.url), "utf8");
+    const reviewerAgent = readFileSync(new URL("../agents/readiness-reviewer.md", import.meta.url), "utf8");
+    assert.match(criticAgent, /Input-path parity/u);
+    assert.match(reviewerAgent, /Input-path parity/u);
+  } finally { cleanup(fx); }
+});

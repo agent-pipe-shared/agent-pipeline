@@ -1797,6 +1797,31 @@ const cases = [
       assert.equal(epermRes.code, "CODEX-PREPARE-SANDBOX-EPERM", JSON.stringify(epermRes));
     }, "codex", 2);
   } },
+  { id: "NGHF89", name: "GF17-10: absent or red-harness-error testFirst on succeeded outcome emits non-blocking testFirstWarning; attested does not", run: () => {
+    const runCase = (testFirst, plant) => fixture(({ root, binding, dependencies, facts }) => {
+      if (plant !== null) writeFileSync(join(root, "evidence/red-run.txt"), plant);
+      const text = finalText(binding, testFirst === undefined ? {} : { testFirst });
+      const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
+        tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+        tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text }] } };
+      const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
+      return { result, record: facts.publishedRecord };
+    });
+    const absent = runCase(undefined, null);
+    assert.equal(absent.result.status, "authored-commit-recorded");
+    assert.equal(absent.result.testFirstWarning, "RED test-first evidence was absent or failed in the test harness; review before Critic");
+    assert.deepEqual(Object.keys(absent.record).filter((k) => /testFirst/u.test(k)), []);
+
+    const harnessErr = runCase(TF_BLOCK, "ReferenceError: require is not defined in ES module scope\n");
+    assert.equal(harnessErr.result.status, "authored-commit-recorded");
+    assert.equal(harnessErr.result.testFirstEvidence, "red-harness-error");
+    assert.equal(harnessErr.result.testFirstWarning, "RED test-first evidence was absent or failed in the test harness; review before Critic");
+
+    const attested = runCase(TF_BLOCK, "not ok 1\nAssertionError: expected 1\n");
+    assert.equal(attested.result.status, "authored-commit-recorded");
+    assert.equal(attested.result.testFirstEvidence, "attested");
+    assert.equal(attested.result.testFirstWarning, undefined);
+  } },
 ];
 
 const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

@@ -205,7 +205,7 @@ const ordinalOf = (preflight) => {
  * - projectName: the project name for the confirmation line
  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
  */
-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
+export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
   // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
@@ -224,8 +224,8 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
     // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
     const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
+      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
@@ -266,7 +266,7 @@ function budgetCapForPaths({ root, facts, entry, paths }) {
   return criticToolBudget(paths.length, { diffLines, isSeams });
 }
 
-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
+function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
@@ -294,7 +294,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
         ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
         : "none (no stripped dispatch record is among the evidence paths)",
     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
-    EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
+    EVIDENCE_PATHS: list([...facts.evidence, ...(Array.isArray(supplementaryEvidence) ? supplementaryEvidence : []), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
     RULESET_SHA: shortId(facts.rulesetSha),
     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
@@ -399,13 +399,13 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
   return { text: final, body: verifyCriticBriefing(final).body, slots };
 }
 
-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null, viewId = null }) {
+function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], sharedDirs = null, viewId = null }) {
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
   const budgetCap = budgetCapForPaths({ root, facts, entry, paths });
   // C68 D4 (F6): the stripped dispatch projections travel as evidence rows too (the body names them in DISPATCH_LIST_PATH); the envelope dropped them before.
-  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
+  const extraEvidence = [...(Array.isArray(supplementaryEvidence) ? supplementaryEvidence : []), ...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
   const placeholders = [];
   const lines = [];
   for (const line of criticTemplateEnvelope(templateText)) {

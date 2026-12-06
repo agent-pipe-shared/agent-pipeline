@@ -212,9 +212,19 @@ export function prepareCodexNativeDispatch({ root, briefing, claim = false, env 
   // C75 M1 (T-C9 follow-up): the same wait as a command action, so the recorded onboarding consent (step dispatch-prepare) covers it at the output edge below and prints its
   // escalation justification; the plain string above stays for every reader of it. Without a recorded yes the answer is returned unchanged.
   const waitAction = waitCommand === null ? null : { kind: "command", executable: "node", argv: [WAIT_SCRIPT, "--root", physicalRoot, "--dispatch", dispatchId, "--after", waitAfter], mutation: false, requiresConfirmation: true };
+  const spawnAgent = { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" };
+  const allowedPathsCount = parsed.ok && Array.isArray(parsed.binding?.allowedPaths) ? parsed.binding.allowedPaths.length : 0;
+  const routeReadiness = {
+    role: spawnAgent.agent_type,
+    isolation: "worktree-or-disjoint-scope",
+    allowedPathsCount,
+    routeFilePresent: true,
+    lossRecovery: "If the child loses its dispatch route or hits stage-0, stop that attempt immediately and re-run prepare + spawn_agent fresh from the same bound briefing; never hand-edit in the coordinator.",
+  };
   const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(claim === true ? { claimMode: "coupled" } : {}), ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+    routeReadiness,
     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
-    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+    spawn_agent: spawnAgent,
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
     ...(warnings.length > 0 ? { warnings } : {}),
     next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).${waitCommand === null ? "" : " When the child has stopped, run hostCommitWaitCommand (it waits for the host commit and prints its result)."}`,

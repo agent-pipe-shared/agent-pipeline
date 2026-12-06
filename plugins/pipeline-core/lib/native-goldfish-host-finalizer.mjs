@@ -607,6 +607,8 @@ const testFirstNote = (status, causes = [], briefed = false) => (status === "abs
     : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`)
   // C68 D9 (T20): the durable marker, beside the evidence status. The Critic rubric (critic-protocol.md) reads it; nothing here refuses.
   + ` testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
+const testFirstWarningOf = (status) => (status === "absent" || status === "red-harness-error"
+  ? { testFirstWarning: "RED test-first evidence was absent or failed in the test harness; review before Critic" } : {});
 
 function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
   const binding = state.binding;
@@ -825,7 +827,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       const delivery = publishNativeAuthorityTerminal({ physical, commonDir, pending, state, stored: null, published, terminalAssociation: null, record: drafted.record, noOp: true, lockWait: postCommitLockWait() });
       const deliveryResult = state.delivery ? { ...delivery, pendingSha256: pending.sha256, ...(typeof state.delivery.sliceId === "string" ? { sliceId: state.delivery.sliceId } : {}) } : null;
       const followUps = followUpNotes(observation.final);
-      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
+      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), ...testFirstWarningOf(testFirstEvidence), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
     }
     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
       expectedPendingSha256: observedAttempt.pendingSha256 });
@@ -876,7 +878,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     }
     // C71 B2 (W6): the files of running siblings this host commit left alone (their own host commit takes them), each with its owner.
     const followUps = followUpNotes(observation.final);
-    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+    return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), ...testFirstWarningOf(testFirstEvidence), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
   } catch(error) {
