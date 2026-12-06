@@ -4628,10 +4628,13 @@ console.log("C30J-J1 phase list and plan route complete.");
     assert.equal(beforeRequest.kind, "command", JSON.stringify(beforeRequest));
     assert.equal(beforeRequest.argv[1], "present-plan");
 
-    // 2. present-plan writes scratch/mini-plan-approval-request-<sha>.json and prints sign-intent guidance.
+    // 2. present-plan writes scratch/mini-plan-approval-request-<sha>.json and prints chat-start Next guidance (M3-A, never asking for a start Ed25519 signature).
     const presented = capturedStdout(() => run(["present-plan", "--by", "Presenter"], sigDeps));
     assert.equal(presented.result, 0, presented.lines.join("\n"));
-    const requestMatch = presented.lines.join("\n").match(/scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json/u);
+    const presentedOut = presented.lines.join("\n");
+    assert.doesNotMatch(presentedOut, /PO signs the mini plan/u);
+    assert.match(presentedOut, /Next: run 'approve-plan --by <name>' once the PO has confirmed 'approved' in chat \(mini profile uses chat start; 1 Ed25519 signature stays at Close\+Push\)\./u);
+    const requestMatch = presentedOut.match(/scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json/u);
     assert.ok(requestMatch, `present-plan must emit mini-plan request path: ${presented.lines.join("\n")}`);
     const requestRel = requestMatch[0];
     const requestObj = JSON.parse(readFileSync(join(root, requestRel), "utf8"));

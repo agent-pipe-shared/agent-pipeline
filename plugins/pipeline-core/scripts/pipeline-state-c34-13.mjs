@@ -930,13 +930,7 @@ export function handleStateVerb_8(sCtx) {
             return 2;
           }
           console.log(`Exact PO request: ${miniPersisted.path}.`);
-          console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
-          const miniSignText = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
-            label: "PO signs the mini plan",
-            executable: process.execPath,
-            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
-          }).text;
-          console.log(signAndWaitBlock({ root: resolve(dir), proofPath: miniPersisted.proofPath, signCommandText: miniSignText }));
+          console.log("Next: run 'approve-plan --by <name>' once the PO has confirmed 'approved' in chat (mini profile uses chat start; 1 Ed25519 signature stays at Close+Push).");
           console.log("The request is pending only; it does not approve the plan or unlock implementation.");
         } else {
           console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');

@@ -327,3 +327,78 @@ test("B20: set-phase implementation prints the warning and still succeeds", () =
   assert.equal(out.status, 0, out.text);
   assert.match(out.text, /package-lock\.json is ignored by \.gitignore:\d+/u);
 });
+
+test("C80-W4: present-plan refuses with DDB-BOUND-ADR-NOT-IN-SOURCES when bound ADR drafts are omitted from receipt companions, and passes + materializes when auto-attached", async () => {
+  const { createDesignReviewReceipt } = await import("../design-review-receipt.mjs");
+  const { main: runBindAdr } = await import("../../scripts/bind-adr-proposals.mjs");
+  const { main: runCreateReceipt } = await import("../../scripts/design-review-receipt.mjs");
+  const f = fxt.makeFixture("signature", { stage: "draft", withDecisionBindings: false, bindProposals: () => {} });
+  // Create a valid draft ADR, bind it with bind-adr-proposals.mjs, then create a receipt that omits the bound companions.
+  const draftMd = "# Draft choice\n\n## Decision\nUse bound storage.\n";
+  const draftPath = "docs/adr/draft-bound-choice.md";
+  const sidecarPath = "docs/adr/draft-bound-choice.json";
+  fxt.write(f, draftPath, draftMd);
+  fxt.writeJson(f, sidecarPath, {
+    schema: "pipeline.architecture-decision.v1",
+    id: "draft-bound-choice",
+    title: "Bound choice",
+    status: "proposed",
+    digest: fxt.hash(Buffer.from(draftMd, "utf8")),
+    scope: "project",
+    date: "2026-10-10",
+  });
+  fxt.writeJson(f, "specs/e2e/po-selection.json", {
+    attributedTo: "PO chat selection 2026-10-10",
+    selections: [{ topic: "storage", text: "Use bound storage.", adr: "bound-choice" }],
+  });
+  assert.equal(runBindAdr(["--root", f.dir, "--feature", "e2e", "--carrier", "specs/e2e/design.md", "--selection", "specs/e2e/po-selection.json", "--draft", "bound-choice"]), 0);
+  // Remove fixture traceability.md so only the bound ADR companions are in scope, then create a receipt with no companions.
+  fxt.git(f, "rm", "-q", "--", "specs/e2e/traceability.md");
+  const source = (p) => ({ path: p, sha256: fxt.hash(fxt.bytes(f, p)) });
+  const incompleteReceipt = createDesignReviewReceipt({
+    featureId: "e2e",
+    previous: null,
+    sources: { prd: source(fxt.PLAN), spec: source(fxt.SPEC), companions: [] },
+    reviewer: { runner: "claude", model: "claude-opus-4" },
+    reviewerObservation: { assurance: "host-observed-child-transcript", modelsUsed: ["claude-opus-4"], resultSha256: source("specs/e2e/review/design-review-1.md").sha256 },
+    report: source("specs/e2e/review/design-review-1.md"),
+    openFindingIds: [],
+    reviewedAt: fxt.AT,
+  });
+  assert.equal(incompleteReceipt.ok, true, incompleteReceipt.code);
+  fxt.write(f, f.reviewReceiptPath, Buffer.from(incompleteReceipt.bytes));
+  fxt.git(f, "add", "--", "specs/e2e/", "docs/adr/");
+  fxt.git(f, "commit", "-q", "-m", "test(c80): commit bound ADR and incomplete receipt\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  fxt.must(f, ["continuity-init", "--expected-revision", "absent", "--request-file", "continuity-init-request.json", "--lock-token", "p16-fixture-token"]);
+  fxt.must(f, ["submit-plan", "--by", "synthetic-author", "--profile", "feature"]);
+
+  const refused = fxt.invoke(f, ["present-plan", "--by", "synthetic-presenter", "--review-receipt", f.reviewReceiptPath]);
+  assert.notEqual(refused.status, 0, refused.text);
+  assert.match(refused.text, /DDB-BOUND-ADR-NOT-IN-SOURCES/u);
+  assert.match(refused.text, /docs\/adr\/draft-bound-choice\.md/u);
+  assert.match(refused.text, /design-review-receipt\.mjs create/u);
+
+  // Now create a receipt omitting --companion so auto-attach binds the prospective companions (with antigravity env so unobserved is allowed in present-plan).
+  const autoReceipt = "specs/e2e/review/design-review-auto.receipt.json";
+  const created = runCreateReceipt(
+    ["create", "--repo", f.dir, "--feature", "e2e", "--report", "specs/e2e/review/design-review-1.md", "--prd", fxt.PLAN, "--spec", fxt.SPEC, "--out", autoReceipt],
+    { ANTIGRAVITY_AGENT: "1" },
+    { now: () => new Date(fxt.AT), writeFn: () => {} },
+  );
+  assert.equal(created, 0);
+  fxt.git(f, "add", "--", autoReceipt);
+  fxt.git(f, "commit", "-q", "-m", "test(c80): commit auto-attached receipt\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  fxt.must(f, ["present-plan", "--by", "synthetic-presenter", "--review-receipt", autoReceipt]);
+  const reqPath = fxt.state(f).planPresentation.designApprovalRequestPath;
+  const req = fxt.json(f, reqPath);
+  fxt.writeJson(f, reqPath.replace("request-", "proof-"), {
+    schema: "pipeline.po-approval-proof.v1",
+    intentSha256: req.approvalIntent.sha256,
+    keyReference: f.keyReference,
+    publicKey: f.publicKey,
+    signatureBase64: f.signDigest(req.approvalIntent.sha256),
+  });
+  fxt.must(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", reqPath]);
+  assert(existsSync(join(f.dir, "docs/adr/0001-bound-choice.md")), "bound ADR materialized to accepted record");
+  assert(existsSync(join(f.dir, "docs/adr/0001-bound-choice.json")), "bound ADR sidecar materialized");
+});

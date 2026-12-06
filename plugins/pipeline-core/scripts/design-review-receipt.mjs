@@ -124,21 +124,40 @@ function isRepoEntry(repoReal, path, kind) {
 function discoverDesignCompanions(repoReal, request) {
   const match = /^specs\/([^/]+)\//u.exec(request.specPath ?? "");
   if (!match) return [];
-  const designDir = `specs/${match[1]}/design`;
-  const manifest = `${designDir}/prospective-architecture.json`;
-  if (!isRepoEntry(repoReal, manifest, "file")) return [];
-  const found = [manifest];
-  const designDoc = `${designDir}/design.md`;
-  if (isRepoEntry(repoReal, designDoc, "file")) found.push(designDoc);
-  const draftsDir = `${designDir}/architecture-drafts`;
-  if (isRepoEntry(repoReal, draftsDir, "dir")) {
-    let entries = [];
-    try { entries = readdirSync(join(repoReal, ...draftsDir.split("/"))); } catch { entries = []; }
-    for (const name of entries) {
-      if (!name.endsWith(".md")) continue;
-      const rel = `${draftsDir}/${name}`;
-      if (isRepoEntry(repoReal, rel, "file")) found.push(rel);
+  const featureDir = `specs/${match[1]}`;
+  const found = [];
+  for (const dir of [`${featureDir}/design`, featureDir]) {
+    const manifest = `${dir}/prospective-architecture.json`;
+    if (!isRepoEntry(repoReal, manifest, "file")) continue;
+    found.push(manifest);
+    const designDoc = `${dir}/design.md`;
+    if (isRepoEntry(repoReal, designDoc, "file")) found.push(designDoc);
+    const draftsDir = `${dir}/architecture-drafts`;
+    if (isRepoEntry(repoReal, draftsDir, "dir")) {
+      let entries = [];
+      try { entries = readdirSync(join(repoReal, ...draftsDir.split("/"))); } catch { entries = []; }
+      for (const name of entries) {
+        if (!name.endsWith(".md")) continue;
+        const rel = `${draftsDir}/${name}`;
+        if (isRepoEntry(repoReal, rel, "file")) found.push(rel);
+      }
     }
+    try {
+      const parsed = JSON.parse(readFileSync(join(repoReal, ...manifest.split("/")), "utf8"));
+      if (parsed?.schema === "pipeline.architecture-prospective-materialization.v1" && Array.isArray(parsed.decisions)) {
+        for (const row of parsed.decisions) {
+          for (const candidate of [row?.proposedMarkdown?.path, row?.proposedSidecar?.path, row?.chatSelection?.path, row?.predecessor?.markdown?.path]) {
+            if (isRepoEntry(repoReal, candidate, "file")) found.push(candidate);
+          }
+          if (isRepoEntry(repoReal, row?.chatSelection?.path, "file")) {
+            try {
+              const choice = JSON.parse(readFileSync(join(repoReal, ...row.chatSelection.path.split("/")), "utf8"));
+              if (isRepoEntry(repoReal, choice?.origin?.path, "file")) found.push(choice.origin.path);
+            } catch { /* ignore malformed chatSelection */ }
+          }
+        }
+      }
+    } catch { /* ignore malformed prospective manifest */ }
   }
   const excluded = new Set([request.prdPath, request.specPath, request.reportPath, request.previousPath].filter(Boolean));
   return [...new Set(found.filter((path) => !excluded.has(path)))]

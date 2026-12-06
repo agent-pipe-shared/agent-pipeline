@@ -1860,3 +1860,61 @@ test("GF17-5: prepareCriticDispatch with auto: true keeps security evidence out 
   assert.ok(briefingKey !== undefined);
   assert.match(written.get(briefingKey), /evidence\/security-scan-latest\.json/u);
 });
+
+test("C80-W4: prepare-dispatch design-review refuses unbound ADR drafts (ADR-DRAFT-UNBOUND) and auto-attaches bound companions after binding", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-dr-adr-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  mkdirSync(join(repo, "docs/adr"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+  const draftMd = "# Draft choice\n\n## Decision\nUse local cache.\n";
+  const draftSha = createHash("sha256").update(draftMd, "utf8").digest("hex");
+  writeFileSync(join(repo, "docs/adr/draft-local-cache.md"), draftMd);
+  writeFileSync(join(repo, "docs/adr/draft-local-cache.json"), `${JSON.stringify({
+    schema: "pipeline.architecture-decision.v1",
+    id: "draft-local-cache",
+    title: "Use local cache",
+    status: "proposed",
+    digest: draftSha,
+    scope: "project",
+    date: "2026-10-10",
+  })}\n`);
+
+  const stopped = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+  assert.equal(stopped.stop.code, "ADR-DRAFT-UNBOUND");
+  assert.match(stopped.stop.repair, /bind-adr-proposals\.mjs/u);
+  assert.match(stopped.stop.repair, /create-adr\.mjs.*--discard/u);
+
+  // Now bind the draft via manifest and check auto-attachment in Round 1 briefing.
+  const designDoc = "specs/feat-x/design.md";
+  const selection = "specs/feat-x/prospective-chat-selection-local-cache.json";
+  const poSelection = "specs/feat-x/po-selection.json";
+  writeFileSync(join(repo, designDoc), "# Design\n");
+  writeFileSync(join(repo, poSelection), "{\"attributedTo\":\"PO\",\"selections\":[{\"topic\":\"t\",\"text\":\"cache\"}]}\n");
+  writeFileSync(join(repo, selection), `${JSON.stringify({ origin: { path: poSelection, sha256: "0".repeat(64) } })}\n`);
+  writeFileSync(join(repo, "specs/feat-x/prospective-architecture.json"), `${JSON.stringify({
+    schema: "pipeline.architecture-prospective-materialization.v1",
+    decisions: [{
+      id: "0001-local-cache",
+      proposedMarkdown: { path: "docs/adr/draft-local-cache.md", sha256: draftSha },
+      proposedSidecar: { path: "docs/adr/draft-local-cache.json", sha256: "b".repeat(64) },
+      chatSelection: { path: selection, sha256: "c".repeat(64) },
+    }],
+  })}\n`);
+
+  const ready = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(ready.status, "ready", JSON.stringify(ready));
+  const briefingText = readFileSync(join(repo, ready.briefing), "utf8");
+  assert.match(briefingText, /COMPANIONS: .*specs\/feat-x\/prospective-architecture\.json/u);
+  assert.match(briefingText, /docs\/adr\/draft-local-cache\.md/u);
+  assert.match(briefingText, /specs\/feat-x\/design\.md/u);
+  assert.match(briefingText, /specs\/feat-x\/prospective-chat-selection-local-cache\.json/u);
+});

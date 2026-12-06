@@ -8,8 +8,10 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspectAdrDraftBindings } from "./architecture-effective-decisions.mjs";
 import { DESIGN_REVIEW_POLICY_ROUNDS, parseDesignReviewReceipt } from "./design-review-receipt.mjs";
 
 export const DESIGN_REVIEW_BRIEFING_MARKER = "pipeline-design-review-briefing:v1";
@@ -210,5 +212,99 @@ export function buildDesignReviewBriefing({
     deltaDiffPath,
     briefingSha256: sha256(briefingText),
     text: briefingText,
+  };
+}
+
+const MAX_BOUND_COMPANIONS = 64;
+const isInsideRoot = (rootReal, candidate) => candidate === rootReal || candidate.startsWith(rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`);
+
+function isBoundRepoEntry(rootReal, relPath, kind) {
+  if (typeof relPath !== "string" || !SAFE_REL_PATH.test(relPath)) return false;
+  const segments = relPath.split("/");
+  if (segments.some((s) => s === "" || s === "." || s === "..")) return false;
+  const absolute = join(rootReal, ...segments);
+  try {
+    const stat = lstatSync(absolute);
+    if (stat.isSymbolicLink() || !(kind === "dir" ? stat.isDirectory() : stat.isFile())) return false;
+    return isInsideRoot(rootReal, realpathSync(absolute));
+  } catch {
+    return false;
+  }
+}
+
+export function discoverBoundDesignCompanions(root, prdPath, specPath) {
+  let rootReal;
+  try { rootReal = realpathSync(resolve(root)); } catch { return []; }
+  const match = /^specs\/([^/]+)\//u.exec(specPath ?? "");
+  if (!match) return [];
+  const featureDir = `specs/${match[1]}`;
+  const found = [];
+  for (const dir of [`${featureDir}/design`, featureDir]) {
+    const manifest = `${dir}/prospective-architecture.json`;
+    if (!isBoundRepoEntry(rootReal, manifest, "file")) continue;
+    found.push(manifest);
+    const designDoc = `${dir}/design.md`;
+    if (isBoundRepoEntry(rootReal, designDoc, "file")) found.push(designDoc);
+    const draftsDir = `${dir}/architecture-drafts`;
+    if (isBoundRepoEntry(rootReal, draftsDir, "dir")) {
+      let entries = [];
+      try { entries = readdirSync(join(rootReal, ...draftsDir.split("/"))); } catch { entries = []; }
+      for (const name of entries) {
+        if (!name.endsWith(".md")) continue;
+        const rel = `${draftsDir}/${name}`;
+        if (isBoundRepoEntry(rootReal, rel, "file")) found.push(rel);
+      }
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(join(rootReal, ...manifest.split("/")), "utf8"));
+      if (parsed?.schema === "pipeline.architecture-prospective-materialization.v1" && Array.isArray(parsed.decisions)) {
+        for (const row of parsed.decisions) {
+          for (const candidate of [row?.proposedMarkdown?.path, row?.proposedSidecar?.path, row?.chatSelection?.path, row?.predecessor?.markdown?.path]) {
+            if (isBoundRepoEntry(rootReal, candidate, "file")) found.push(candidate);
+          }
+          if (isBoundRepoEntry(rootReal, row?.chatSelection?.path, "file")) {
+            try {
+              const choice = JSON.parse(readFileSync(join(rootReal, ...row.chatSelection.path.split("/")), "utf8"));
+              if (isBoundRepoEntry(rootReal, choice?.origin?.path, "file")) found.push(choice.origin.path);
+            } catch { /* ignore malformed chatSelection */ }
+          }
+        }
+      }
+    } catch { /* ignore malformed prospective manifest */ }
+  }
+  const excluded = new Set([prdPath, specPath].filter(Boolean));
+  return [...new Set(found.filter((path) => !excluded.has(path)))]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, MAX_BOUND_COMPANIONS);
+}
+
+export function checkUnboundAdrDraftsBeforeReview({ root, prdPath, specPath, featureId } = {}) {
+  if (typeof root !== "string" || root === "") return { ok: true, unbound: [] };
+  const rootAbs = resolve(root);
+  const dirs = new Set();
+  for (const p of [prdPath, specPath]) {
+    if (typeof p === "string" && p.includes("/")) dirs.add(dirname(p.replace(/\\/gu, "/")));
+  }
+  if (FEATURE_ID.test(String(featureId ?? ""))) dirs.add(`specs/${featureId}`);
+  const drafts = inspectAdrDraftBindings({ rootDir: rootAbs, featureDirs: [...dirs] });
+  const unbound = drafts.filter((entry) => entry.state === "unbound");
+  if (unbound.length === 0) return { ok: true, unbound: [] };
+  const featureFolder = existsSync(join(rootAbs, `specs/${featureId}/design/design.md`))
+    ? `specs/${featureId}/design`
+    : existsSync(join(rootAbs, `specs/${featureId}/design.md`))
+      ? `specs/${featureId}`
+      : (typeof specPath === "string" && specPath.includes("/") ? dirname(specPath.replace(/\\/gu, "/")) : (FEATURE_ID.test(String(featureId ?? "")) ? `specs/${featureId}` : "specs"));
+  const bindScript = fileURLToPath(new URL("../scripts/bind-adr-proposals.mjs", import.meta.url));
+  const createAdrScript = fileURLToPath(new URL("../scripts/create-adr.mjs", import.meta.url));
+  const bindCmd = `node ${bindScript} --root ${rootAbs} --feature ${featureId} --carrier ${featureFolder}/design.md --selection ${featureFolder}/po-selection.json ${unbound.map((entry) => `--draft ${entry.slug}`).join(" ")}`;
+  const discardCmds = unbound.map((entry) => `node ${createAdrScript} --root ${rootAbs} --slug ${entry.slug} --discard --reason "<why it is not wanted>"`).join(" ; ");
+  return {
+    ok: false,
+    unbound,
+    stop: {
+      code: "ADR-DRAFT-UNBOUND",
+      reason: `${unbound.length === 1 ? "an unbound ADR proposal exists" : `${unbound.length} unbound ADR proposals exist`} (${unbound.map((entry) => entry.path).join(", ")}): bind or discard every draft before dispatching the readiness reviewer so Round 1 reviews the bound companions and PO design approval does not pass with drafts left unmaterialized`,
+      repair: `Bind ${unbound.length === 1 ? "it" : "them"}: ${bindCmd} (write ${featureFolder}/design.md with a title line first if absent, and save the PO's words in ${featureFolder}/po-selection.json), commit, and run design-review again. Or discard an unwanted draft: ${discardCmds}`,
+    },
   };
 }

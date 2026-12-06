@@ -24,8 +24,13 @@ route or export consent does not by itself trigger consultation. There is no
 mandatory initial Advisor course or exception rationale when no consultation
 was needed; capability evidence is not an Advisor answer.
 
-1. Complete the material input, PRD, Spec and bound companions in draft. Finish
-   relevant document corrections before binding the final source hashes.
+1. Complete the material input, PRD, Spec and bound companions in draft. Any ADR
+   drafts (`create-adr.mjs` + `--refresh`) MUST be bound with
+   `bind-adr-proposals.mjs` BEFORE dispatching the design review
+   (`prepare-dispatch.mjs design-review` refuses unbound drafts with
+   `ADR-DRAFT-UNBOUND`, and `design-review-receipt.mjs create` auto-attaches
+   bound companions when `--companion` is omitted). Finish relevant document
+   corrections before binding the final source hashes.
    Run deterministic checks for paths, hashes, references and configured
    verification. A project check script runs in draft from `tools/checks/`
    (`node tools/checks/<name>.mjs [args]`) when it is committed and unchanged
@@ -251,8 +256,11 @@ was needed; capability evidence is not an Advisor answer.
    path in `adrReferences`) for every significant, hard-to-reverse choice in
    the design (technology stack, persistence/offline strategy, security/auth
    boundary, cross-module contract, or module cut), link each ADR path in the
-   affected module's `adrReferences`, and refresh digests once with
-   `create-adr.mjs --root <root> --refresh`. Do not leave `docs/adr/` empty
+   affected module's `adrReferences`, refresh digests once with
+   `create-adr.mjs --root <root> --refresh`, and bind every proposal with
+   `node <plugin-root>/scripts/bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> --selection <po-selection.json> --draft <slug>`
+   before dispatching the design review. PRD `adrReferences` must cite
+   `docs/adr/000N-<slug>.md`, never `docs/adr/draft-*.md`. Do not leave `docs/adr/` empty
    when an epic or greenfield design establishes foundational architecture
    choices; draft ADRs travel inside the same bundled design approval with no
    extra PO signature.

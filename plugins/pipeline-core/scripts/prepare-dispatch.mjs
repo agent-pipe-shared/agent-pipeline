@@ -23,7 +23,7 @@ import { ANTIGRAVITY_NATIVE_MODELS } from "../lib/dispatch-model-enforcement.mjs
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+import { buildDesignReviewBriefing, checkUnboundAdrDraftsBeforeReview, discoverBoundDesignCompanions } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
@@ -765,13 +765,17 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
   const { root, featureId, prdPath, specPath } = input;
   const missing = requiredFlagFindings("design-review", { "--feature": featureId, "--prd": prdPath, "--spec": specPath });
   if (missing.length > 0) return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("design-review") }, "PREP-ARGUMENT");
+  const unboundCheck = checkUnboundAdrDraftsBeforeReview({ root, prdPath, specPath, featureId });
+  if (!unboundCheck.ok) return stopped("design-review", "adr-bindings", unboundCheck.stop, "ADR-DRAFT-UNBOUND");
+  const explicitCompanions = Array.isArray(input.companions) ? input.companions : [];
+  const autoAttachedCompanions = explicitCompanions.length === 0 ? discoverBoundDesignCompanions(root, prdPath, specPath) : [];
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   const built = buildDesignReviewBriefing({
     root,
     featureId,
     prdPath,
     specPath,
-    companionPaths: input.companions ?? [],
+    companionPaths: explicitCompanions.length > 0 ? explicitCompanions : autoAttachedCompanions,
     previousPath: input.previousPath ?? null,
     previousCommit: input.previousCommit ?? null,
     rulesetSha: input.rulesetSha ?? defaultDesignReviewRulesetSha(deps.readFile ?? readFileSync),

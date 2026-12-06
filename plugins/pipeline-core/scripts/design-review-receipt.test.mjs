@@ -1043,3 +1043,37 @@ test("AGY17-2: does not auto-attach when prospective-architecture.json is absent
   assert.equal(Object.hasOwn(atRef.json, "autoAttachedCompanions"), false);
   assert.deepEqual(parseDesignReviewReceipt(readFileSync(join(repo, "specs/feat-x/review/at-ref.receipt.json"))).receipt.sources.companions, []);
 }));
+
+test("C80-W4: auto-attaches specs/<feature>/prospective-architecture.json, design.md, prospective-chat-selection-*.json, and docs/adr/draft-*.{md,json} alongside AGY17-2", withRepo((repo) => {
+  mkdirSync(join(repo, "docs/adr"), { recursive: true });
+  const manifest = "specs/feat-x/prospective-architecture.json";
+  const designDoc = "specs/feat-x/design.md";
+  const selection = "specs/feat-x/prospective-chat-selection-choice.json";
+  const poSelection = "specs/feat-x/po-selection.json";
+  const draftMd = "docs/adr/draft-choice.md";
+  const draftJson = "docs/adr/draft-choice.json";
+  const predMd = "docs/adr/0001-old.md";
+  writeFileSync(join(repo, designDoc), "# Design carrier\n");
+  writeFileSync(join(repo, poSelection), "{\"attributedTo\":\"PO\",\"selections\":[{\"topic\":\"t\",\"text\":\"chosen\"}]}\n");
+  writeFileSync(join(repo, selection), `${JSON.stringify({ origin: { path: poSelection, sha256: "0".repeat(64) } })}\n`);
+  writeFileSync(join(repo, draftMd), "# Draft choice\n");
+  writeFileSync(join(repo, draftJson), "{\"id\":\"draft-choice\"}\n");
+  writeFileSync(join(repo, predMd), "# ADR-0001: Old\n");
+  writeFileSync(join(repo, manifest), `${JSON.stringify({
+    schema: "pipeline.architecture-prospective-materialization.v1",
+    decisions: [{
+      id: "0002-choice",
+      proposedMarkdown: { path: draftMd, sha256: "a".repeat(64) },
+      proposedSidecar: { path: draftJson, sha256: "b".repeat(64) },
+      chatSelection: { path: selection, sha256: "c".repeat(64) },
+      predecessor: { markdown: { path: predMd, sha256: "d".repeat(64) } },
+    }],
+  })}\n`);
+  const run = runMain(baseArgv(repo));
+  assert.equal(run.code, 0, run.stderr);
+  const expected = [predMd, draftJson, draftMd, designDoc, poSelection, manifest, selection].sort();
+  assert.deepEqual(run.json.autoAttachedCompanions, expected);
+  const parsed = parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1)));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.receipt.sources.companions, expected.map((path) => ({ path, sha256: sha(readFileSync(join(repo, path))) })));
+}));

@@ -20,7 +20,7 @@ import { MAINTENANCE_ACK_LABEL, buildMaintenanceAcknowledgementSubjectAtHead, de
 import { resolveOnboardingIntakeScope } from "../lib/codex-onboarding-runtime.mjs";
 import { validateRetirementArchive, validateRetirementJournal, retirementValueSha256 } from "../lib/enrollment-retirement-coordinator.mjs";
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
-import { inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
+import { inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
 import { inspectArchitectureDesign, inspectArchitectureDesignDraft } from "../lib/architecture-design.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson, validCurrentPlanApproval, validPlanSubmission } from "../lib/plan-spec-state-v2.mjs";
 import { featurePackageArtifactPath } from "../lib/feature-package-topology.mjs";
@@ -502,7 +502,24 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
     { id: "decision-bindings", run: () => {
       if (sources() === null) return null;
       decisionDraft = inspectDesignDecisionBindingsDraft({ rootDir: dir, sources: sources() });
-      if (decisionDraft.ok) return null;
+      if (decisionDraft.ok) {
+        if (decisionDraft.required === false) {
+          const featureDirs = [...new Set([submitted.planPath, submitted.specPath]
+            .filter((value) => typeof value === "string" && value !== "")
+            .map((value) => dirname(value.replace(/\\/gu, "/"))))];
+          const bound = (deps.adrDraftBindings ?? inspectAdrDraftBindings)({ rootDir: dir, featureDirs })
+            .filter((entry) => entry.state === "bound");
+          if (bound.length > 0) {
+            return {
+              code: "DDB-BOUND-ADR-NOT-IN-SOURCES",
+              path: bound[0].path,
+              message: `bound ADR draft(s) exist on disk (${bound.map((entry) => entry.path).join(", ")}) but are not in the design review receipt's bound sources`,
+              repair: "Include the bound design.md, prospective-architecture.json, prospective-chat-selection-*.json, and docs/adr/draft-* companions in design-review-receipt.mjs create (or omit --companion to auto-attach), commit, and re-run present-plan.",
+            };
+          }
+        }
+        return null;
+      }
       return { code: decisionDraft.code, path: decisionDraft.path ?? null, repair: entryGateRepair(decisionDraft.code) ?? "repair the signed design decision subjects." };
     } },
     { id: "signature-verifiability", run: () => {
