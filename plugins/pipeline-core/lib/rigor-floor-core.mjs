@@ -136,6 +136,30 @@ export function isContractPath(filePath) {
   return CONTRACT_PATTERNS.some((pattern) => pattern.test(norm));
 }
 
+const GENERATED_RIGOR_PATH = /^(?:(?:dist|build|evidence|audit-bundles|coverage)\/|(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$)/u;
+const GOVERNANCE_RIGOR_PATH = /^(?:docs\/state\.md$|(?:project|specs|\.claude|backlog|architecture)\/)/u;
+
+/** GF17-8: Classify a repository-relative path as "generated", "governance", or "product". */
+export function classifyRigorPath(filePath) {
+  const norm = normalizePath(filePath);
+  if (GENERATED_RIGOR_PATH.test(norm)) return "generated";
+  if (GOVERNANCE_RIGOR_PATH.test(norm)) return "governance";
+  return "product";
+}
+
+/** GF17-8: Count paths by rigor path class ({ product, generated, governance, total }). */
+export function countRigorPathClasses(paths) {
+  const counts = { product: 0, generated: 0, governance: 0, total: 0 };
+  if (!Array.isArray(paths)) return counts;
+  for (const entry of paths) {
+    const norm = normalizePath(entry);
+    if (!norm) continue;
+    counts[classifyRigorPath(norm)] += 1;
+    counts.total += 1;
+  }
+  return counts;
+}
+
 /**
  * Canonical JSON serialization with recursively sorted object keys.
  */
@@ -390,9 +414,11 @@ export function deriveMinimumRigor(inputs, policy = null) {
 
   // 4. Evaluate plannedPaths vs actualPaths (Surface Expansion Asymmetry)
   const pp = normalized.plannedPaths;
+  const plannedBreakdown = pp.status === "available" && Array.isArray(pp.value) ? countRigorPathClasses(pp.value) : null;
+  const actualBreakdown = ap.status === "available" && Array.isArray(ap.value) ? countRigorPathClasses(ap.value) : null;
   if (pp.status === "available" && Array.isArray(pp.value) && ap.status === "available" && Array.isArray(ap.value)) {
-    if (pp.value.length > maxChangedFiles) {
-      escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned file count " + pp.value.length + " exceeds mini threshold " + maxChangedFiles);
+    if (plannedBreakdown.product > maxChangedFiles) {
+      escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned product file count " + plannedBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
     }
     const plannedSet = new Set(pp.value);
     // Antigravity greenfield 2026-11-08: the design course's own records (ADR drafts, the feature folder) counted as implementation that left the plan.
@@ -412,16 +438,16 @@ export function deriveMinimumRigor(inputs, policy = null) {
   if (ds.status === "unavailable" || ds.status === "unknown") {
     escalate("feature", "UNAVAILABLE_OR_UNKNOWN_INPUT:diffStats", "Diff stats status is " + ds.status);
   } else if (ds.status === "available" && ds.value) {
-    const files = ds.value.files || 0;
+    const files = actualBreakdown !== null ? actualBreakdown.product : (ds.value.files || 0);
     const lines = ds.value.lines || 0;
     if (files > maxChangedFiles || lines > maxChangedLines) {
       escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Diff stats exceeded mini threshold (files: " + files + " > " + maxChangedFiles + " or lines: " + lines + " > " + maxChangedLines + ")");
     }
   }
 
-  // Also check actualPaths count against maxChangedFiles
-  if (ap.status === "available" && Array.isArray(ap.value) && ap.value.length > maxChangedFiles) {
-    escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual file count " + ap.value.length + " exceeds mini threshold " + maxChangedFiles);
+  // Also check actualPaths product count against maxChangedFiles
+  if (actualBreakdown !== null && actualBreakdown.product > maxChangedFiles) {
+    escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual product file count " + actualBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
   }
 
   // Determine minProfile
@@ -458,6 +484,10 @@ export function deriveMinimumRigor(inputs, policy = null) {
     }
   }
 
+  const pathBreakdown = actualBreakdown !== null && (actualBreakdown.total > 0 || plannedBreakdown === null || plannedBreakdown.total === 0)
+    ? actualBreakdown
+    : (plannedBreakdown ?? { product: 0, generated: 0, governance: 0, total: 0 });
+
   const result = {
     schema: SCHEMA_RIGOR_DERIVATION,
     minProfile,
@@ -465,7 +495,8 @@ export function deriveMinimumRigor(inputs, policy = null) {
     escalationTriggers,
     derivationRevision,
     inputDigest,
-    explanation
+    explanation,
+    pathBreakdown
   };
 
   if (disagreementLog) {

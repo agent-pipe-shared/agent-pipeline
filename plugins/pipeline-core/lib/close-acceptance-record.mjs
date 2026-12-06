@@ -427,13 +427,60 @@ function basisLineOf(basis, authority) {
   }
   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
 }
-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null }) {
+export function acceptanceClosureClassification({ openChecks = [], acceptedOpenChecks = [], resolvedBacklogItems = [] } = {}) {
+  const normalizedAccepted = normalizeAcceptedOpenChecks(acceptedOpenChecks);
+  const resolvedIds = new Set();
+  for (const item of (Array.isArray(resolvedBacklogItems) ? resolvedBacklogItems : [])) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed !== "") resolvedIds.add(trimmed);
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const status = item.status === undefined || item.status === null ? "done" : String(item.status).trim().toLowerCase();
+      if (!["done", "closed", "resolved"].includes(status)) continue;
+      for (const candidateId of [item.checkId, item.openCheckId, item.id]) {
+        if (typeof candidateId === "string" && candidateId.trim() !== "") resolvedIds.add(candidateId.trim());
+      }
+    }
+  }
+  const openManualChecks = [];
+  const resolvedManualChecks = [];
+  const coveredDescriptions = new Set();
+  for (const entry of normalizedAccepted) {
+    coveredDescriptions.add(entry.description);
+    coveredDescriptions.add(entry.id);
+    if (resolvedIds.has(entry.id)) resolvedManualChecks.push({ ...entry, status: "resolved" });
+    else openManualChecks.push(entry);
+  }
+  for (const raw of (Array.isArray(openChecks) ? openChecks : [])) {
+    const check = typeof raw === "string" ? raw.trim() : "";
+    if (check === "" || check === STANDING_OPEN_CHECK || coveredDescriptions.has(check)) continue;
+    if (resolvedIds.has(check)) resolvedManualChecks.push({ id: check, description: check, informationalOnly: true, releaseBlocking: false, status: "resolved" });
+    else openManualChecks.push({ id: check, description: check, owner: "", targetDate: "", informationalOnly: true, releaseBlocking: false });
+  }
+  return {
+    technicalClose: "complete",
+    functionalAcceptance: openManualChecks.length > 0 ? "pending-manual-checks" : "complete",
+    openManualChecks,
+    resolvedManualChecks,
+  };
+}
+
+export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null, resolvedBacklogItems = null }) {
   const basisLine = basisLineOf(basis, authority);
   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
+  const closureLines = acceptedOpenChecks !== null || resolvedBacklogItems !== null
+    ? (() => {
+        const closure = acceptanceClosureClassification({ openChecks, acceptedOpenChecks: acceptedOpenChecks ?? [], resolvedBacklogItems: resolvedBacklogItems ?? [] });
+        return [`- Closure status: technical-close=${closure.technicalClose}; functional-acceptance=${closure.functionalAcceptance}`];
+      })()
+    : [];
   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
     `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
     ...renderStructuredAcceptanceLines({ verifiedScope, acceptedOpenChecks }),
+    ...closureLines,
     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
 }
@@ -563,4 +610,35 @@ export function closedHandoverLines(root, featureId, entry = null) {
     record === null ? "**Product acceptance:** not recorded in this feature's acceptance record; the human has not answered the acceptance question through the close."
       : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (${record.basis === "signature" ? `a signed acceptance by the PO's key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof}; the close verified the proof when it wrote the record, it is not verified again here` : "an attribution record of the human's answer, not a signature"}); open checks: ${record.openChecks.join("; ")}.`,
     "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."];
+}
+
+/** Renders a handover acceptance summary distinguishing technical close from functional acceptance (open vs resolved manual checks). */
+export function renderHandoverAcceptanceSummary({ featureId = null, candidate = null, openChecks = [], acceptedOpenChecks = [], resolvedBacklogItems = [], record = null } = {}) {
+  const effectiveOpenChecks = Array.isArray(record?.openChecks) ? record.openChecks : openChecks;
+  const effectiveAccepted = Array.isArray(record?.acceptedOpenChecks) ? record.acceptedOpenChecks : acceptedOpenChecks;
+  const effectiveCandidate = candidate ?? record?.candidate ?? null;
+  const classification = acceptanceClosureClassification({
+    openChecks: effectiveOpenChecks,
+    acceptedOpenChecks: effectiveAccepted,
+    resolvedBacklogItems,
+  });
+  const out = [];
+  if (typeof featureId === "string" && featureId !== "") {
+    out.push(`### Acceptance summary (${featureId}${effectiveCandidate ? ` @ \`${effectiveCandidate}\`` : ""})`);
+  }
+  out.push(`- Closure status: technical-close=${classification.technicalClose}; functional-acceptance=${classification.functionalAcceptance}`);
+  if (classification.openManualChecks.length > 0) {
+    out.push("- Open manual checks (informational-only):");
+    for (const check of classification.openManualChecks) {
+      const meta = [check.owner ? `owner: \`${check.owner}\`` : "", check.targetDate ? `targetDate: \`${check.targetDate}\`` : ""].filter(Boolean).join(", ");
+      out.push(`  - \`${check.id}\`${meta ? ` (${meta})` : ""}: ${check.description}`);
+    }
+  }
+  if (classification.resolvedManualChecks.length > 0) {
+    out.push("- Resolved manual checks (via backlog):");
+    for (const check of classification.resolvedManualChecks) {
+      out.push(`  - \`${check.id}\`: resolved — ${check.description}`);
+    }
+  }
+  return out.join("\n");
 }

@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { deriveMinimumRigor, inferInputsFromRepo, loadPolicy } from "../lib/rigor-floor-core.mjs";
-export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
+export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, classifyRigorPath, countRigorPathClasses, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
 
 /**
  * CGR-16: the readout of a derivation. An escalation caused by an input nobody could observe is a precaution, not a finding about

@@ -14,7 +14,7 @@ import test from "node:test";
 
 import { applyInitialOnboardingAnswers, driveOnboardingInit } from "./onboarding-init.mjs";
 import { applyOnboardingIntakeConsent } from "../lib/onboarding-continuity.mjs";
-import { unresolvedAuthorIdentityKeys } from "../lib/project-onboarding-v3-author-identity.mjs";
+import { authorIdentityPreflight, unresolvedAuthorIdentityKeys } from "../lib/project-onboarding-v3-author-identity.mjs";
 
 const fresh = (label) => mkdtempSync(join(tmpdir(), `onboarding-init-intake-author-${label}-`));
 const dispose = (path) => rmSync(path, { recursive: true, force: true });
@@ -240,4 +240,66 @@ __actorTest("main refuses an invalid --pipeline-actor label before any write", (
     __actorAssert.match(out, /INITIAL-ANSWERS-ACTOR-INVALID/u);
     __actorAssert.deepEqual(__actorReaddir(root), []);
   } finally { __actorRm(root, { recursive: true, force: true }); }
+});
+
+test("C78 W2-3 GF17-9: authorIdentityPreflight detects local/global effective git config, rejects placeholders/invalid emails, and suppresses unnecessary prompts", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { writeFileSync } = await import("node:fs");
+
+  // 1. Unit checks via spawnSync stub
+  const makeFs = (table) => ({
+    existsSync: () => false,
+    spawnSync: (cmd, args) => {
+      if (cmd !== "git" || args[0] !== "config") return { status: 1, stdout: "", stderr: "" };
+      const scope = args.includes("--local") ? "local" : args.includes("--global") ? "global" : "effective";
+      const key = args.at(-1);
+      const val = table[`${scope}:${key}`];
+      return val === undefined ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${val}\n`, stderr: "" };
+    },
+  });
+
+  const localOk = authorIdentityPreflight("/nonexistent", makeFs({ "local:user.name": "Local Dev", "local:user.email": "local@example.invalid" }));
+  assert.deepEqual({ status: localOk.status, source: localOk.source }, { status: "configured", source: "local" });
+  assert.deepEqual(unresolvedAuthorIdentityKeys("/nonexistent", false, makeFs({ "local:user.name": "Local Dev", "local:user.email": "local@example.invalid" })), []);
+
+  const globalOk = authorIdentityPreflight("/nonexistent", makeFs({ "global:user.name": "Global Dev", "global:user.email": "global@example.invalid" }));
+  assert.deepEqual({ status: globalOk.status, source: globalOk.source }, { status: "configured", source: "global" });
+  assert.deepEqual(unresolvedAuthorIdentityKeys("/nonexistent", false, makeFs({ "global:user.name": "Global Dev", "global:user.email": "global@example.invalid" })), []);
+
+  // Placeholders & invalid email must still prompt
+  for (const [name, email] of [
+    ["Your Name", "you@example.com"],
+    ["", "valid@example.invalid"],
+    ["Valid Name", "not-an-email"],
+    ["<name>", "valid@example.invalid"],
+    ["Valid Name", "placeholder@example.com"],
+  ]) {
+    const badFs = makeFs({ "global:user.name": name, "global:user.email": email });
+    const res = authorIdentityPreflight("/nonexistent", badFs);
+    assert.notEqual(res.status, "configured", `${name} / ${email} must not count as configured`);
+    assert.ok(unresolvedAuthorIdentityKeys("/nonexistent", false, badFs).length > 0, `${name} / ${email} must keep prompting`);
+  }
+
+  // 2. End-to-end driveOnboardingInit with isolated global gitconfig
+  const root = fresh("gf17-9-root");
+  const home = fresh("gf17-9-home");
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const globalCfg = join(home, "global.gitconfig");
+    writeFileSync(globalCfg, "[user]\n\tname = Global Preflight\n\temail = preflight@example.invalid\n", "utf8");
+    const env = { ...environment(home), GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: "1" };
+    const result = driveOnboardingInit({ rootDir: root, runner: "claude", env });
+    assert.deepEqual(result.authorIdentity, { status: "configured", source: "global" });
+    assert.equal(askedNames(result).includes("gitAuthorName"), false);
+    assert.equal(askedNames(result).includes("gitAuthorEmail"), false);
+
+    // Local overrides global source
+    execFileSync("git", ["config", "--local", "user.name", "Local Preflight"], { cwd: root });
+    execFileSync("git", ["config", "--local", "user.email", "local-preflight@example.invalid"], { cwd: root });
+    const localResult = driveOnboardingInit({ rootDir: root, runner: "claude", env });
+    assert.deepEqual(localResult.authorIdentity, { status: "configured", source: "local" });
+  } finally {
+    dispose(root);
+    dispose(home);
+  }
 });

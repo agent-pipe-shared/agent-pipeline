@@ -14,7 +14,7 @@ import {
   canonicalJson,
   validateBacklogReconciliationReceipt,
 } from "../lib/backlog-delivery-reconciliation.mjs";
-import { applyBacklogDelivery, checkPoWithdrawalProvenance, materializeBacklogDelivery, previewBacklogDelivery, recoverBacklogDelivery } from "./reconcile-backlog-delivery.mjs";
+import { applyBacklogDelivery, checkPoWithdrawalProvenance, materializeBacklogDelivery, previewBacklogDelivery, recoverBacklogDelivery, syncHandoverResolvedOpenChecks } from "./reconcile-backlog-delivery.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const semanticDigest = (schema, value) => sha256(`${schema}\0${canonicalJson(value)}`);
@@ -332,5 +332,72 @@ test("a PO-withdrawn binding cannot be admitted from a changed source or unreach
     assert.match(checkPoWithdrawalProvenance(root, binding, { git() { throw new Error("unreachable"); } })[0], /^AUTHORITY: PO withdrawal source is not reachable/u);
     binding.bindings[0].poWithdrawal = { ...source, sourceSha256: "a".repeat(64) };
     assert.match(checkPoWithdrawalProvenance(root, binding)[0], /^AUTHORITY: PO withdrawal reference is not the accepted historical decision/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C78 W2-3 GF17-3: syncHandoverResolvedOpenChecks updates docs/state.md when linked backlog items transition to done and is idempotent", () => {
+  const root = mkdtempSync(join(tmpdir(), "reconcile-handover-sync-"));
+  try {
+    // 1. Missing docs/state.md -> skipped cleanly
+    const missing = syncHandoverResolvedOpenChecks(root, [{ id: "CHK-ANDROID", status: "done", description: "Android flight-mode check" }]);
+    assert.equal(missing.status, "skipped");
+    assert.equal(missing.updated, false);
+
+    // 2. docs/state.md with open manual check and pending-manual-checks status -> updated
+    mkdirSync(join(root, "docs"), { recursive: true });
+    const statePath = join(root, "docs", "state.md");
+    const initial = [
+      "# Project state",
+      "",
+      "## Current state",
+      "",
+      "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks",
+      "- `CHK-ANDROID` (owner: `qa-lead`, targetDate: `2026-12-15`, informationalOnly: true, releaseBlocking: false): Manual flight-mode check on Android device",
+      "",
+    ].join("\n");
+    writeFileSync(statePath, initial, "utf8");
+
+    // Non-done items do not resolve the check
+    const notDone = syncHandoverResolvedOpenChecks(root, [{ id: "CHK-ANDROID", status: "in_progress" }]);
+    assert.equal(notDone.updated, false);
+    assert.equal(readFileSync(statePath, "utf8"), initial);
+
+    // Done item resolves CHK-ANDROID and flips functional-acceptance to complete
+    const updated = syncHandoverResolvedOpenChecks(root, [
+      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done", description: "Manual flight-mode check on Android device", resolvedAt: "2026-12-05" },
+    ]);
+    assert.equal(updated.status, "updated");
+    assert.equal(updated.updated, true);
+    assert.deepEqual(updated.resolvedIds, ["CHK-ANDROID"]);
+    const after = readFileSync(statePath, "utf8");
+    assert.match(after, /functional-acceptance=complete/u);
+    assert.doesNotMatch(after, /functional-acceptance=pending-manual-checks/u);
+    assert.match(after, /CHK-ANDROID.*resolved/iu);
+
+    // 3. Idempotent on second call
+    const repeat = syncHandoverResolvedOpenChecks(root, [
+      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done", description: "Manual flight-mode check on Android device", resolvedAt: "2026-12-05" },
+    ]);
+    assert.equal(repeat.status, "current");
+    assert.equal(repeat.updated, false);
+    assert.equal(readFileSync(statePath, "utf8"), after);
+
+    // 4. Partial resolution keeps functional-acceptance=pending-manual-checks when another check remains open
+    const partialInitial = [
+      "# Project state",
+      "",
+      "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks",
+      "- `CHK-ANDROID` (owner: `qa-lead`, targetDate: `2026-12-15`, informationalOnly: true, releaseBlocking: false): Manual flight-mode check",
+      "- `CHK-SAFARI` (owner: `po`, targetDate: `2026-12-20`, informationalOnly: true, releaseBlocking: false): Safari viewport check",
+      "",
+    ].join("\r\n");
+    writeFileSync(statePath, partialInitial, "utf8");
+    const partialRes = syncHandoverResolvedOpenChecks(root, [{ checkId: "CHK-ANDROID", status: "done" }]);
+    assert.equal(partialRes.updated, true);
+    const partialAfter = readFileSync(statePath, "utf8");
+    assert.ok(partialAfter.includes("\r\n"), "preserves CRLF line endings");
+    assert.match(partialAfter, /functional-acceptance=pending-manual-checks/u);
+    assert.match(partialAfter, /CHK-ANDROID.*resolved/iu);
+    assert.doesNotMatch(partialAfter, /CHK-SAFARI.*resolved/iu);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

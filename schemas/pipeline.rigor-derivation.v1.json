@@ -76,6 +76,34 @@
           "type": "string"
         }
       }
+    },
+    "pathBreakdown": {
+      "type": "object",
+      "required": [
+        "product",
+        "generated",
+        "governance",
+        "total"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "product": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "governance": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     }
   }
 }

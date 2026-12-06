@@ -604,3 +604,109 @@ describe("CGR-16: unknown inputs are named apart from real triggers, and answera
     for (const bad of ["", "0", "01", "1.5", "x", -1, null]) assert.equal(collect(bad).status, "unknown", String(bad));
   });
 });
+
+// C78 W2-3 GF17-8: separate product, generated, and governance file counts for mini threshold evaluation.
+describe("C78 W2-3 GF17-8: classifyRigorPath, countRigorPathClasses, and mini product-vs-governance split", () => {
+  test("classifyRigorPath and countRigorPathClasses categorize generated, governance, and product paths", () => {
+    assert.equal(typeof rigorModule.classifyRigorPath, "function");
+    assert.equal(typeof rigorModule.countRigorPathClasses, "function");
+
+    for (const p of ["dist/app.js", "build/out.mjs", "evidence/run.json", "audit-bundles/b.json", "coverage/lcov.info", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"]) {
+      assert.equal(rigorModule.classifyRigorPath(p), "generated", p);
+    }
+    for (const p of ["docs/state.md", "project/pipeline-state.json", "specs/feat/spec.md", ".claude/settings.local.json", "backlog/items/a.md", "architecture/map/index.md"]) {
+      assert.equal(rigorModule.classifyRigorPath(p), "governance", p);
+    }
+    for (const p of ["src/app.mjs", "lib/util.mjs", "docs/guide.md", "README.md"]) {
+      assert.equal(rigorModule.classifyRigorPath(p), "product", p);
+    }
+
+    assert.deepEqual(rigorModule.countRigorPathClasses([
+      "src/app.mjs",
+      "lib/util.mjs",
+      "dist/app.js",
+      "coverage/lcov.info",
+      "package-lock.json",
+      "docs/state.md",
+      "specs/feat/spec.md",
+      "backlog/items/item.md",
+    ]), { product: 2, generated: 3, governance: 3, total: 8 });
+  });
+
+  test("mini file-count threshold evaluates against product count when paths are supplied, preserving line, protected, contract, and numeric fallbacks", () => {
+    const mixedPaths = [
+      "src/a.mjs",
+      "src/b.mjs",
+      "dist/a.js",
+      "evidence/r.json",
+      "coverage/c.json",
+      "docs/state.md",
+      "specs/f/spec.md",
+      "backlog/items/b.md",
+    ];
+    // 2 product files + 6 generated/governance = 8 total (> 5), but product count is 2 (<= 5) -> mini stays mini!
+    const miniResult = deriveMinimumRigor({
+      plannedPaths: mixedPaths,
+      actualPaths: mixedPaths,
+      protectedTouches: false,
+      contractDeltas: false,
+      reversibility: "high",
+      diffStats: { files: mixedPaths.length, lines: 40 },
+      selectedProfile: "mini",
+      ...BINDINGS,
+    }, policy);
+    assert.equal(miniResult.minProfile, "mini");
+    assert.deepEqual(miniResult.escalationTriggers, []);
+    assert.deepEqual(miniResult.pathBreakdown, { product: 2, generated: 3, governance: 3, total: 8 });
+    assert.equal(validateAgainstSchema(miniResult, schema).valid, true);
+
+    // 6 product files -> still escalates to feature
+    const sixProduct = ["src/1.mjs", "src/2.mjs", "src/3.mjs", "src/4.mjs", "src/5.mjs", "src/6.mjs"];
+    const tooManyProduct = deriveMinimumRigor({
+      plannedPaths: sixProduct,
+      actualPaths: sixProduct,
+      protectedTouches: false,
+      contractDeltas: false,
+      reversibility: "high",
+      diffStats: { files: 6, lines: 40 },
+      selectedProfile: "mini",
+      ...BINDINGS,
+    }, policy);
+    assert.equal(tooManyProduct.minProfile, "feature");
+    assert.ok(tooManyProduct.escalationTriggers.includes("PLANNED_SURFACE_EXCEEDS_THRESHOLD"));
+    assert.ok(tooManyProduct.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
+
+    // Lines > maxChangedLines still escalates even when product count <= 5
+    const tooManyLines = deriveMinimumRigor({
+      plannedPaths: mixedPaths,
+      actualPaths: mixedPaths,
+      protectedTouches: false,
+      contractDeltas: false,
+      reversibility: "high",
+      diffStats: { files: mixedPaths.length, lines: 200 },
+      selectedProfile: "mini",
+      ...BINDINGS,
+    }, policy);
+    assert.equal(tooManyLines.minProfile, "feature");
+    assert.ok(tooManyLines.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
+
+    // Protected path inside governance/still triggers epic
+    const protectedHit = deriveMinimumRigor({
+      plannedPaths: ["src/a.mjs", ".claude/settings.json"],
+      actualPaths: ["src/a.mjs", ".claude/settings.json"],
+      protectedTouches: false,
+      contractDeltas: false,
+      reversibility: "high",
+      diffStats: { files: 2, lines: 10 },
+      selectedProfile: "mini",
+      ...BINDINGS,
+    }, policy);
+    assert.equal(protectedHit.minProfile, "epic");
+    assert.ok(protectedHit.escalationTriggers.includes("TOUCHES_PROTECTED_BASELINE"));
+
+    // Pure numeric diffStats.files without path arrays remains unchanged
+    const numericOnly = deriveMinimumRigor({ diffStats: { files: 6, lines: 10 }, ...BINDINGS }, policy);
+    assert.equal(numericOnly.minProfile, "feature");
+    assert.ok(numericOnly.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
+  });
+});

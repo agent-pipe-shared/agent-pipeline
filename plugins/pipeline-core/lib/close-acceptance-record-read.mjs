@@ -24,6 +24,7 @@ export const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
 export const VERIFIED_SCOPE_HEADING = "## Verified scope";
 export const ACCEPTED_OPEN_CHECKS_HEADING = "## Accepted open checks (informational)";
 export const OPEN_CHECKS_NOTE = "- Note: accepted open checks are informational-only and never a release-blocking condition.";
+export const CLOSURE_STATUS_LINE = /^- Closure status: technical-close=complete; functional-acceptance=(complete|pending-manual-checks)\s*$/u;
 const VERIFIED_SCOPE_LINE = /^- `([^`]+)`: (.*)$/u;
 const ACCEPTED_OPEN_CHECK_LINE = /^- `([^`]+)` \(owner: `([^`]*)`, targetDate: `([^`]*)`, informationalOnly: true, releaseBlocking: false\): (.*)$/u;
 
@@ -105,6 +106,8 @@ export function parseAcceptanceRecord(text) {
   const verifiedScope = rawScope === null ? null : rawScope.map((line) => VERIFIED_SCOPE_LINE.exec(line)).filter(Boolean).map((m) => ({ id: m[1], description: m[2] }));
   const acceptedOpenChecks = rawAccepted === null ? null : rawAccepted.map((line) => ACCEPTED_OPEN_CHECK_LINE.exec(line)).filter(Boolean)
     .map((m) => ({ id: m[1], description: m[4], owner: m[2], targetDate: m[3], informationalOnly: true, releaseBlocking: false }));
+  const closureMatch = block.map((line) => CLOSURE_STATUS_LINE.exec(line)).find((match) => match !== null) ?? null;
+  const closureStatus = closureMatch === null ? null : { technicalClose: "complete", functionalAcceptance: closureMatch[1] };
   return {
     candidate: found[1],
     answer: literal,
@@ -114,6 +117,7 @@ export function parseAcceptanceRecord(text) {
     ...(disposition === null ? {} : { criticDisposition: disposition }),
     ...(verifiedScope === null ? {} : { verifiedScope }),
     ...(acceptedOpenChecks === null ? {} : { acceptedOpenChecks }),
+    ...(closureStatus === null ? {} : { closureStatus }),
   };
 }
 
@@ -140,6 +144,7 @@ export function isCloseWrittenAcceptanceSection(text) {
     ...(record.criticDisposition === undefined ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(record.criticDisposition))}`]), "- Open checks:",
     ...record.openChecks.map((check) => `  - ${check}`),
     ...renderStructuredAcceptanceLines({ verifiedScope: record.verifiedScope, acceptedOpenChecks: record.acceptedOpenChecks }),
+    ...(record.closureStatus === undefined ? [] : [`- Closure status: technical-close=${record.closureStatus.technicalClose}; functional-acceptance=${record.closureStatus.functionalAcceptance}`]),
     record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
   const actual = all.slice(from, to + 1);
   return actual.length === expected.length && expected.every((line, index) => line === actual[index]);

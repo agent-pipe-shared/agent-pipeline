@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
-import { withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
+import { authorIdentityPreflight, withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
 import { probeOnboardingWritability, writabilityStop } from "../lib/onboarding-writability-probe.mjs";
 import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
 import { heldIdentityChoice, normalizePipelineActorAssignment, writePipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
@@ -469,12 +469,14 @@ export function driveOnboardingInit(options = {}) {
   }
   const tools = FIRST_ROUND_OUTCOMES.includes(core.outcome) || core.outcome === "ready" ? readOpenRequiredTools(root, platform, openRequiredTools) : [];
   const result = withActivationResume(withWindowsRightsAsk(withRequiredToolsStop(withRequiredToolAsks(core, tools), tools), root, platform, privateStateCause), root, options.runner ?? null, readResume);
+  const identityPreflight = authorIdentityPreflight(root, { spawnSync: gitConfigReader(options.env).spawnSync });
+  const withIdentity = identityPreflight.status === "configured" ? { ...result, authorIdentity: { status: "configured", source: identityPreflight.source } } : result;
   for (const repositoryCapability of ["local", "host-managed"]) {
     let choice = null;
     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }
-    if (choice !== null) return { ...result, heldIdentityChoice: choice };
+    if (choice !== null) return { ...withIdentity, heldIdentityChoice: choice };
   }
-  return result;
+  return withIdentity;
 }
 
 function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STEP_CAP, run = spawnSync, env = null, runBudgetMs = DEFAULT_RUN_BUDGET_MS, now = () => performance.now(), onStep = () => {}, probeRoute = probeExecutionRoute } = {}) {

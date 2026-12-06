@@ -22,6 +22,84 @@ function validAuthorValue(value) {
   return typeof value === "string" && value.trim().length > 0 && value.length <= AUTHOR_IDENTITY_FIELD_MAX_BYTES && !/[\r\n\0]/u.test(value);
 }
 
+const PLACEHOLDER_AUTHOR_VALUES = new Set([
+  "your name", "your full name", "full name", "name",
+  "your email", "email", "you@example.com", "your.email@example.com",
+  "your@email.com", "user@example.com", "name@example.com", "email@example.com",
+  "placeholder@example.com", "example@example.com", "someone@example.com",
+  "placeholder", "tbd", "todo", "changeme", "none", "null", "undefined", "unknown", "author",
+]);
+
+function isPlaceholderAuthorValue(value) {
+  if (!validAuthorValue(value)) return true;
+  const trimmed = value.trim();
+  if (/^<[^>]+>$/u.test(trimmed)) return true;
+  return PLACEHOLDER_AUTHOR_VALUES.has(trimmed.toLowerCase());
+}
+
+function isValidConfiguredAuthor(key, value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!validAuthorValue(trimmed) || isPlaceholderAuthorValue(trimmed)) return false;
+  if (key === "user.email") return trimmed === "configured" || /^[^\s@]+@[^\s@]+$/u.test(trimmed);
+  return true;
+}
+
+/**
+ * GF17-9: One-pass preflight checking effective `git config` (`--local`, then `--global`, then effective `--get`),
+ * excluding empty, placeholder, and invalid email values.
+ */
+export function authorIdentityPreflight(root, fs = {}) {
+  const spawn = fs.spawnSync;
+  if (typeof spawn !== "function") return { status: "unavailable", source: null, name: null, email: null, missingKeys: [] };
+  const probeKey = (key) => {
+    const readScope = (args) => {
+      try {
+        const probe = spawn("git", args, { cwd: root, encoding: "utf8" });
+        const raw = isSuccessfulSpawn(probe) ? String(probe.stdout ?? "").trim() : "";
+        return { ok: isSuccessfulSpawn(probe), raw, error: false };
+      } catch {
+        return { ok: false, raw: "", error: true };
+      }
+    };
+    const local = readScope(["config", "--get", "--local", key]);
+    if (local.error) return { unprobeable: true };
+    if (local.ok && local.raw.length > 0) {
+      return isValidConfiguredAuthor(key, local.raw)
+        ? { valid: true, value: local.raw, source: "local" }
+        : { valid: false, value: null, source: null };
+    }
+    const global = readScope(["config", "--get", "--global", key]);
+    if (global.error) return { unprobeable: true };
+    if (global.ok && global.raw.length > 0) {
+      return isValidConfiguredAuthor(key, global.raw)
+        ? { valid: true, value: global.raw, source: "global" }
+        : { valid: false, value: null, source: null };
+    }
+    const effective = readScope(["config", "--get", key]);
+    if (effective.error) return { unprobeable: true };
+    if (effective.ok && effective.raw.length > 0) {
+      return isValidConfiguredAuthor(key, effective.raw)
+        ? { valid: true, value: effective.raw, source: "global" }
+        : { valid: false, value: null, source: null };
+    }
+    return { valid: false, value: null, source: null };
+  };
+  const nameRes = probeKey("user.name");
+  const emailRes = probeKey("user.email");
+  if (nameRes.unprobeable || emailRes.unprobeable) {
+    return { status: "unavailable", source: null, name: null, email: null, missingKeys: [] };
+  }
+  if (nameRes.valid && emailRes.valid) {
+    const source = nameRes.source === "local" && emailRes.source === "local" ? "local" : "global";
+    return { status: "configured", source, name: nameRes.value, email: emailRes.value, missingKeys: [] };
+  }
+  const missingKeys = [];
+  if (!nameRes.valid) missingKeys.push("user.name");
+  if (!emailRes.valid) missingKeys.push("user.email");
+  return { status: "missing", source: null, name: nameRes.value, email: emailRes.value, missingKeys };
+}
+
 /**
  * The Git author a read intake checkpoint holds, as `{ name, email }`, or null when the record is
  * absent, not present, or does not hold BOTH a valid name and a valid email. Never invents a value.
@@ -45,57 +123,17 @@ function intakeRecordHoldsGitAuthor(root, fs) {
 /**
  * Ask — never invent — the repository's commit author when it is unresolved.
  *
- * BOTH 2026-08-09 greenfield runs lost a PO turn to `Author identity unknown` at
- * their first commit: onboarding initialized the repository and never looked at
- * whether anything could commit into it. The agent then hit it several steps
- * later, mid-implementation, where only the human could answer. A warn-only
- * diagnostic (2026-08-09) fixed the discovery timing but not the interruption:
- * it sat as one passive entry in the generic `diagnostics` array, next to dozens
- * of unrelated diagnostic kinds, easy to miss and never blocking or asking
- * anything (backlog: 2026-08-10-git-identity-warn-only-diagnostic-does-not-meet-
- * po-expectation.md). This asks instead, at the exact same point, using the same
- * `collect-input` shape `collectGoalAction()` already uses for the kickoff goal.
- *
- * This deliberately still does NOT set `user.name`/`user.email` itself. An
- * author identity is a claim about who a human is; a seed inventing one would
- * put a fabricated name in permanent history, which is worse than the stop it
- * prevents — that safety property carries over unchanged; only the delivery
- * mechanism (ask, not warn) changed.
- *
- * 2026-08-17 refinement (backlog: 2026-08-17-git-identity-must-be-set-
- * immediately-before-first-commit-not-at-setup-time.md): a live Codex
- * happy-path restart test showed the calling agent asking early as intended,
- * then also running `git config` immediately, before onboarding readiness --
- * the guidance below now explicitly defers the `git config` write until
- * immediately before the repository's first commit; the ask itself is
- * unchanged.
- *
- * Non-fatal by construction: an unreadable Git, a host-managed mount this seed
- * does not own, or any probe failure resolves to "nothing missing" rather than
- * a false alarm.
+ * GF17-9: accepts valid configured `user.name` and `user.email` via effective `git config`
+ * (local or global, excluding empty/placeholder/invalid values) so onboarding does not prompt
+ * unnecessarily when Git author identity is already configured.
  */
 export function unresolvedAuthorIdentityKeys(root, hostManaged, fs) {
   if (hostManaged) return [];
-  // A complete root-bound answer is durable consent to hold these values,
-  // not evidence that Git config has already been written. Use this same
-  // reader for the initial side-channel ask AND the later intake ask.
   const receipt = initialAnswersReceipt(root, fs);
   if (validAuthorValue(receipt?.gitAuthorName) && validAuthorValue(receipt?.gitAuthorEmail)) return [];
-  const configured = (key) => {
-    try {
-      // Only repository-local identity satisfies this check.  A global or
-      // system value is surfaced separately as a proposed candidate with
-      // provenance; it is never treated as repository consent.
-      const probe = fs.spawnSync("git", ["config", "--get", "--local", key], { cwd: root, encoding: "utf8" });
-      return isSuccessfulSpawn(probe) && String(probe.stdout ?? "").trim().length > 0;
-    } catch {
-      return true; // Unprobeable is not "missing" -- never ask on evidence we do not have.
-    }
-  };
-  const missing = ["user.name", "user.email"].filter((key) => !configured(key));
-  // D98 (ALF-K2-GITAUTHOR): a complete author the typed intake record already holds is an answered
-  // question, not a pending ask; scripts/onboarding-init.mjs takes the receipt's author from the record.
-  // A one-sided, absent or unreadable record holds nothing, so the caller keeps asking for both.
+  const preflight = authorIdentityPreflight(root, fs);
+  if (preflight.status === "unavailable" || preflight.status === "configured") return [];
+  const missing = preflight.missingKeys;
   if (missing.length > 0 && intakeRecordHoldsGitAuthor(root, fs)) return [];
   return missing;
 }

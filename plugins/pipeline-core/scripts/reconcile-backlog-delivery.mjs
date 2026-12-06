@@ -607,3 +607,107 @@ if (isDirectInvocation(import.meta.url)) {
     }
   }
 }
+
+const RESOLVED_CHECKS_BEGIN = "<!-- pipeline:resolved-open-checks:begin -->";
+const RESOLVED_CHECKS_END = "<!-- pipeline:resolved-open-checks:end -->";
+const OPEN_CHECK_STRUCTURED_RE = /^- `([^`]+)` \(owner: `[^`]*`, targetDate: `[^`]*`, informationalOnly: true, releaseBlocking: false\): /u;
+const ALREADY_RESOLVED_RE = /\[resolved\b|\(resolved\b|:\s*resolved\b/iu;
+
+function normalizeResolvedHandoverItems(resolvedItems) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(resolvedItems) ? resolvedItems : [])) {
+    if (typeof raw === "string") {
+      const checkId = raw.trim();
+      if (checkId !== "" && !seen.has(checkId)) {
+        seen.add(checkId);
+        out.push({ checkId, backlogId: checkId, description: "", resolvedAt: "" });
+      }
+      continue;
+    }
+    if (!plain(raw)) continue;
+    const status = raw.status === undefined || raw.status === null ? "done" : String(raw.status).trim().toLowerCase();
+    if (!["done", "closed", "resolved"].includes(status)) continue;
+    const checkId = [raw.checkId, raw.openCheckId, raw.id].find((v) => typeof v === "string" && v.trim() !== "")?.trim() ?? "";
+    if (checkId === "" || seen.has(checkId)) continue;
+    seen.add(checkId);
+    out.push({
+      checkId,
+      backlogId: typeof raw.id === "string" ? raw.id.trim() : checkId,
+      description: typeof raw.description === "string" ? raw.description.trim() : "",
+      resolvedAt: typeof raw.resolvedAt === "string" ? raw.resolvedAt.trim() : "",
+    });
+  }
+  return out;
+}
+
+/**
+ * GF17-3: Update or append resolved status in `docs/state.md` when backlog items linked to accepted open checks transition to `done`.
+ * Preserves line endings and is idempotent.
+ */
+export function syncHandoverResolvedOpenChecks(root = DEFAULT_ROOT, resolvedItems = [], deps = {}) {
+  const fs = { existsSync, lstatSync, readFileSync, mkdirSync, renameSync, writeFileSync, ...deps.fs };
+  const resolved = normalizeResolvedHandoverItems(resolvedItems);
+  const resolvedIds = resolved.map((entry) => entry.checkId);
+  if (resolved.length === 0) return { status: "skipped", updated: false, resolvedIds: [] };
+  const target = safePath(root, "docs/state.md");
+  if (!target || !fs.existsSync(target)) return { status: "skipped", updated: false, resolvedIds };
+  let stat;
+  try { stat = fs.lstatSync(target); } catch { return { status: "skipped", updated: false, resolvedIds }; }
+  if (!stat.isFile() || stat.isSymbolicLink()) return { status: "skipped", updated: false, resolvedIds };
+
+  const raw = fs.readFileSync(target, "utf8");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lines = raw.split(/\r?\n/u);
+  const byId = new Map(resolved.map((entry) => [entry.checkId, entry]));
+  const updatedInPlace = new Set();
+
+  let nextLines = lines.map((line) => {
+    const structured = OPEN_CHECK_STRUCTURED_RE.exec(line);
+    if (structured && byId.has(structured[1])) {
+      updatedInPlace.add(structured[1]);
+      if (ALREADY_RESOLVED_RE.test(line)) return line;
+      const entry = byId.get(structured[1]);
+      return `${line} [resolved via backlog: done${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""}]`;
+    }
+    for (const [checkId, entry] of byId.entries()) {
+      if (line.includes(`\`${checkId}\``)) {
+        updatedInPlace.add(checkId);
+        if (ALREADY_RESOLVED_RE.test(line)) return line;
+        return `${line} [resolved via backlog: done${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""}]`;
+      }
+    }
+    return line;
+  });
+
+  const stillOpen = nextLines.some((line) => OPEN_CHECK_STRUCTURED_RE.test(line) && !ALREADY_RESOLVED_RE.test(line));
+  if (!stillOpen) {
+    nextLines = nextLines.map((line) => line === "- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks"
+      ? "- Closure status: technical-close=complete; functional-acceptance=complete"
+      : line);
+  }
+
+  const missingInState = resolved.filter((entry) => !updatedInPlace.has(entry.checkId));
+  if (missingInState.length > 0) {
+    const blockLines = [
+      RESOLVED_CHECKS_BEGIN,
+      "## Resolved open checks",
+      "",
+      ...missingInState.map((entry) => `- \`${entry.checkId}\`: resolved via backlog (\`done\`${entry.resolvedAt ? `, ${entry.resolvedAt}` : ""})${entry.description ? ` — ${entry.description}` : ""}`),
+      RESOLVED_CHECKS_END,
+    ];
+    const begin = nextLines.findIndex((line) => line.trim() === RESOLVED_CHECKS_BEGIN);
+    const end = begin >= 0 ? nextLines.findIndex((line, index) => index > begin && line.trim() === RESOLVED_CHECKS_END) : -1;
+    if (begin >= 0 && end >= 0) {
+      nextLines = [...nextLines.slice(0, begin), ...blockLines, ...nextLines.slice(end + 1)];
+    } else {
+      while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") nextLines.pop();
+      nextLines = [...nextLines, "", ...blockLines, ""];
+    }
+  }
+
+  const nextText = nextLines.join(eol);
+  if (nextText === raw) return { status: "current", updated: false, resolvedIds };
+  atomicWrite(target, Buffer.from(nextText, "utf8"), fs);
+  return { status: "updated", updated: true, resolvedIds, path: "docs/state.md" };
+}

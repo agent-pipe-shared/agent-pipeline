@@ -13,7 +13,8 @@
  * Pure apart from the read-only `git config --get` calls of `proposedGitAuthor`; nothing is written.
  */
 import { spawnSync } from "node:child_process";
-import { proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+import { authorIdentityPreflight, proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+export { authorIdentityPreflight };
 
 const ACTOR_INPUT = Object.freeze({ name: "pipelineActorLabel", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 320, singleLine: true, rejectNul: true });
 const PROPOSED_FIELDS = new Set(["gitAuthorName", "gitAuthorEmail", "pipelineActorLabel"]);

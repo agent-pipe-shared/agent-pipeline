@@ -188,3 +188,93 @@ test("C77-W2 GF16-21: structured acceptance record separates verifiedScope from 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// C78 W2-3 GF17-3: explicit technical close vs functional acceptance classification & handover summary rendering.
+test("C78 W2-3 GF17-3: acceptanceClosureClassification distinguishes technicalClose from pending-manual-checks vs complete and renders closure status cleanly", async () => {
+  const mod = await import("./close-acceptance-record.mjs");
+  const readMod = await import("./close-acceptance-record-read.mjs");
+  assert.equal(typeof mod.acceptanceClosureClassification, "function");
+  assert.equal(typeof mod.renderHandoverAcceptanceSummary, "function");
+
+  const openChecksInput = [
+    { id: "CHK-ANDROID", description: "Manual flight-mode check on Android device", owner: "qa-lead", targetDate: "2026-12-15" },
+    { id: "CHK-SAFARI", description: "Safari tablet viewport verification", owner: "po", targetDate: "2026-12-20" },
+  ];
+
+  // 1. Both open -> pending-manual-checks
+  const pending = mod.acceptanceClosureClassification({
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+    resolvedBacklogItems: [],
+  });
+  assert.equal(pending.technicalClose, "complete");
+  assert.equal(pending.functionalAcceptance, "pending-manual-checks");
+  assert.equal(pending.openManualChecks.length, 2);
+  assert.equal(pending.resolvedManualChecks.length, 0);
+
+  // 2. Partial resolution (one done, one still open) -> still pending-manual-checks
+  const partial = mod.acceptanceClosureClassification({
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+    resolvedBacklogItems: [
+      { id: "CHK-ANDROID", status: "done" },
+      { id: "CHK-SAFARI", status: "open" },
+    ],
+  });
+  assert.equal(partial.technicalClose, "complete");
+  assert.equal(partial.functionalAcceptance, "pending-manual-checks");
+  assert.deepEqual(partial.openManualChecks.map((c) => c.id), ["CHK-SAFARI"]);
+  assert.deepEqual(partial.resolvedManualChecks.map((c) => c.id), ["CHK-ANDROID"]);
+
+  // 3. All resolved -> complete
+  const resolved = mod.acceptanceClosureClassification({
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+    resolvedBacklogItems: [
+      { id: "backlog.chk-android", checkId: "CHK-ANDROID", status: "done" },
+      "CHK-SAFARI",
+    ],
+  });
+  assert.equal(resolved.technicalClose, "complete");
+  assert.equal(resolved.functionalAcceptance, "complete");
+  assert.equal(resolved.openManualChecks.length, 0);
+  assert.equal(resolved.resolvedManualChecks.length, 2);
+
+  // 4. Only standing check and no acceptedOpenChecks -> complete
+  const noManual = mod.acceptanceClosureClassification({ openChecks: [STANDING_OPEN_CHECK] });
+  assert.equal(noManual.technicalClose, "complete");
+  assert.equal(noManual.functionalAcceptance, "complete");
+
+  // 5. renderAcceptanceSection emits Closure status line when acceptedOpenChecks or resolvedBacklogItems is supplied, and stays close-written
+  const candidate = "a".repeat(40);
+  const renderedPending = mod.renderAcceptanceSection({
+    candidate,
+    answer: "yes, I accept",
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+  });
+  assert.match(renderedPending, /^- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks$/mu);
+  assert.equal(readMod.isCloseWrittenAcceptanceSection(renderedPending), true);
+
+  const renderedComplete = mod.renderAcceptanceSection({
+    candidate,
+    answer: "yes, I accept",
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+    resolvedBacklogItems: ["CHK-ANDROID", "CHK-SAFARI"],
+  });
+  assert.match(renderedComplete, /^- Closure status: technical-close=complete; functional-acceptance=complete$/mu);
+  assert.equal(readMod.isCloseWrittenAcceptanceSection(renderedComplete), true);
+
+  // 6. renderHandoverAcceptanceSummary renders closure status and open/resolved manual checks
+  const summaryPending = mod.renderHandoverAcceptanceSummary({
+    featureId: "feature-abc",
+    candidate,
+    openChecks: [STANDING_OPEN_CHECK],
+    acceptedOpenChecks: openChecksInput,
+    resolvedBacklogItems: [{ id: "CHK-ANDROID", status: "done" }],
+  });
+  assert.match(summaryPending, /- Closure status: technical-close=complete; functional-acceptance=pending-manual-checks/u);
+  assert.match(summaryPending, /CHK-SAFARI/u);
+  assert.match(summaryPending, /CHK-ANDROID/u);
+});
