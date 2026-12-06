@@ -5509,6 +5509,18 @@
       "file": "plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs",
       "invariantPinned": "approve-push names which proof flag does not match the printed scratch-mirror path instead of the false cause inside-repository, carries flag names only and admits nothing refused before (C73 G10a, AC-264)",
       "nonOverlapNote": "Unique cases: the cause of a proof-path refusal; pipeline-state tests pin the approval itself"
+    },
+    {
+      "name": "runner-uninstall-tests",
+      "file": "plugins/pipeline-core/lib/runner-uninstall.test.mjs",
+      "invariantPinned": "Runner uninstall plans and removes runner-owned projections cleanly, preserves user content, and fails closed on conflicts or invalid targets (C80, AC-264)",
+      "nonOverlapNote": "Unique cases: runner-level uninstall helper and workflow; project-uninstall suites pin full project-level uninstall"
+    },
+    {
+      "name": "slim-mini-profile-tests",
+      "file": "plugins/pipeline-core/lib/slim-mini-profile.test.mjs",
+      "invariantPinned": "Slim mini profile routing, readiness, and workflow gates follow the closed V3 contract without widening epic or feature gates (C80, AC-264)",
+      "nonOverlapNote": "Unique cases: slim mini profile behavior; runner-profiles-v3 suites pin schema validation of all profiles"
     }
   ]
 }

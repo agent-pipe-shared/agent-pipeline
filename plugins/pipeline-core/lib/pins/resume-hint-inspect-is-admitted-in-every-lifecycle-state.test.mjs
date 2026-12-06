@@ -42,7 +42,8 @@ test("only exactly `inspect --root <root>` is admitted; every other shape keeps 
   for (const verb of ["consume", "query"]) assert.equal(isSanctionedLifecycleCommand(`node ${resumeHint} ${verb} --root ${root}`, root), true, `${verb} without a session`);
   const refused = {
     "capture": `node ${resumeHint} capture --root ${root} --card-file scratch/card.json`,
-    "discard": `node ${resumeHint} discard --root ${root}`,
+    // C79 W1-2 admitted `discard --root <root>` at command-catalogue.mjs:398; QG-04 restatement keeps the un-admitted-verb refusal strict using `reset`.
+    "reset": `node ${resumeHint} reset --root ${root}`,
     "consume with a stray word": `node ${resumeHint} consume --root ${root} stray`,
     "query with an extra flag": `node ${resumeHint} query --root ${root} --session-id s1 --feature-id f`,
     "extra flag": `node ${resumeHint} inspect --root ${root} --feature-id f`,

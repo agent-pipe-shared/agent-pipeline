@@ -328,12 +328,12 @@ check("C03 native Antigravity usage binds correctly using v3 definitions", () =>
 
     const agyUsage = boundUsage(root, {
       runner: "antigravity", nativeEvent: ANTIGRAVITY_EVENT, requested: intent.routing.duties.critic_high_risk.antigravity,
-      duty: "critic_high_risk", effectiveModelId: "gemini-3.1-pro-high", effectiveEffort: "high", evidenceSource: "host",
+      duty: "critic_high_risk", effectiveModelId: "gemini-4-carbon-high", effectiveEffort: "high", evidenceSource: "host",
     });
 
     const agyTurnUsage = ingestAntigravityUsage({ version: "antigravity-exec-json.v1", nativeEventBytes: ANTIGRAVITY_EVENT, sourceContext: agyUsage.sourceContext, routeContext: agyUsage.routeContext, repoRoot: root });
     assert.deepEqual(agyTurnUsage.raw, JSON.parse(ANTIGRAVITY_EVENT).usage);
-    assert.deepEqual(agyTurnUsage.route.effective, { status: "observed", modelId: "gemini-3.1-pro-high" });
+    assert.deepEqual(agyTurnUsage.route.effective, { status: "observed", modelId: "gemini-4-carbon-high" });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

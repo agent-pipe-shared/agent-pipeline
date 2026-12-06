@@ -105,7 +105,9 @@ test("the agent prepares: the human gets one command (sign-intent); the proof im
     assert.equal(v.authorizeBySignatureCommand.executionBoundary, "local-process");
     assert.equal(v.authorizeBySignatureCommand.argv[v.authorizeBySignatureCommand.argv.indexOf("--proof") + 1], join(proofDirectory, `proof-${v.intentSha256}.json`));
     assert.doesNotMatch(`${out.stdout}\n${out.stderr}`, /<external-proof\.json>/u, "no placeholder anywhere in the hand-off");
-    assert.doesNotMatch(out.stdout, /Step:|POSIX:|PowerShell:/u, "stdout stays machine-readable");
+    // QG-04 restatement (C77): prepare-for-signature JSON intentionally includes `poNow` and `signAndWaitPair` fields carrying POSIX:/PowerShell: text; verify stdout is one valid JSON object with no raw non-JSON prose outside it.
+    assert.equal(typeof v === "object" && v !== null && !Array.isArray(v), true, "stdout stays machine-readable JSON object");
+    assert.equal(out.stdout.trim().startsWith("{") && out.stdout.trim().endsWith("}"), true, "stdout stays machine-readable with no raw non-JSON prose outside the JSON payload");
     assert.doesNotMatch(out.stderr, /authorize-by-signature/u, "the operator channel names no second command");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
