@@ -344,8 +344,36 @@ test('C76 CI-G9: the write-readback refusal carries the observed state, the diag
  assert.match(plain,/observed=inactive/u);assert.match(plain,/GS-RECORD/u);assert.doesNotMatch(plain,/windows/iu);
 });
 
+// C78b P0-1 (AC-264): plugin version skew (core_registry_sha256 mismatch -> frozen_mapping) or standing-approved / split-tier calibration must never disarm a governed repo to inactive.
+test('C78b-P0-1a: standing-approved split-tier calibration (project/pipeline.json + .claude/pipeline.yaml) with skewed pipeline.user.yaml stays unverifiable-active with enforcement',t=>{
+ const f=fixture(t);const cal=JSON.parse(freshCalibrationBytes({rootDir:f.root}));cal.autonomy='standing-approved';
+ put(f.root,'.claude/pipeline.yaml',freshManifestBytes());put(f.root,'project/pipeline.json',JSON.stringify(cal,null,2)+'\n');
+ const paired=f.controller.observe({rootDir:f.root});assert.equal(paired.state,'active');assert.equal(paired.requiresEnforcement,true);assert.equal(paired.provenance.kind,'legacy-paired-authority');
+ const reg=loadRunnerProfilesV3Registry();const skewed={schema:'pipeline.user.v3',core_registry_sha256:'0'.repeat(64),language:{human_facing:'de',agent_facing:'en'},agent_runtime:'other',runners:{enabled:['claude','codex'],default:'codex'},routing:{profiles:reg.profiles,duties:reg.duties},usage:{common_projection:'pipeline.runner-usage.v1',raw_persistence:'none'},autonomy:{push_policy:'standing-approved',branch_model:'feature-branch',wip_limit:1},gates:{dev_plan:'blocking',push:'blocking',security:'warn',claude_md_max_lines:300},critic_export:reg.criticExportPolicy};
+ put(f.root,'pipeline.user.yaml',fixtureYaml(skewed));
+ const obs=f.controller.observe({rootDir:f.root});assert.equal(obs.state,'unverifiable-active');assert.equal(obs.requiresEnforcement,true);assert.equal(obs.hintAllowed,false);
+});
+
+test('C78b-P0-1b: V3 repo with valid project/pipeline.yaml (no pipeline.json) and skewed pipeline.user.yaml fails closed to unverifiable-active',t=>{
+ const f=fixture(t);const reg=loadRunnerProfilesV3Registry();
+ const skewed={schema:'pipeline.user.v3',core_registry_sha256:'0'.repeat(64),language:{human_facing:'de',agent_facing:'en'},agent_runtime:'other',runners:{enabled:['claude','codex'],default:'codex'},routing:{profiles:reg.profiles,duties:reg.duties},usage:{common_projection:'pipeline.runner-usage.v1',raw_persistence:'none'},autonomy:{push_policy:'gated',branch_model:'feature-branch',wip_limit:1},gates:{dev_plan:'blocking',push:'blocking',security:'warn',claude_md_max_lines:300},critic_export:reg.criticExportPolicy};
+ put(f.root,'project/pipeline.yaml',freshManifestBytes());put(f.root,'pipeline.user.yaml',fixtureYaml(skewed));
+ const obsNeutral=f.controller.observe({rootDir:f.root});assert.equal(obsNeutral.state,'unverifiable-active');assert.equal(obsNeutral.requiresEnforcement,true);assert.equal(obsNeutral.provenance.kind,'legacy-v3-intent');
+ const g=fixture(t);put(g.root,'.claude/pipeline.yaml',freshManifestBytes());put(g.root,'pipeline.user.yaml',fixtureYaml(skewed));
+ const obsLegacy=g.controller.observe({rootDir:g.root});assert.equal(obsLegacy.state,'unverifiable-active');assert.equal(obsLegacy.requiresEnforcement,true);assert.equal(obsLegacy.provenance.kind,'legacy-v3-intent');
+});
+
+test('C78b-P0-1c: foreign repo with only fabricated or skewed pipeline.user.yaml (no valid pipeline.yaml or pipeline.json) stays inactive',t=>{
+ const f=fixture(t);const reg=loadRunnerProfilesV3Registry();
+ const skewed={schema:'pipeline.user.v3',core_registry_sha256:'0'.repeat(64),language:{human_facing:'de',agent_facing:'en'},agent_runtime:'other',runners:{enabled:['claude','codex'],default:'codex'},routing:{profiles:reg.profiles,duties:reg.duties},usage:{common_projection:'pipeline.runner-usage.v1',raw_persistence:'none'},autonomy:{push_policy:'gated',branch_model:'feature-branch',wip_limit:1},gates:{dev_plan:'blocking',push:'blocking',security:'warn',claude_md_max_lines:300},critic_export:reg.criticExportPolicy};
+ put(f.root,'pipeline.user.yaml',fixtureYaml(skewed));
+ const obsSkew=f.controller.observe({rootDir:f.root});assert.equal(obsSkew.state,'inactive');assert.equal(obsSkew.requiresEnforcement,false);
+ const g=fixture(t);put(g.root,'pipeline.user.yaml','schema: fabricated\n');
+ const obsFab=g.controller.observe({rootDir:g.root});assert.equal(obsFab.state,'inactive');assert.equal(obsFab.requiresEnforcement,false);
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 30) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 33) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

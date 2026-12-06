@@ -17,7 +17,9 @@
  * Run: node --test plugins/pipeline-core/scripts/push-init.test.mjs
  */
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { criticalActionSha256, criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
+import { createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -112,13 +114,14 @@ test("driveCheckpointPushInit: accepts only the configured exact feature source/
       pushDestinationPolicy: { schema: "pipeline.push-destination-policy.v1", checkpointNamespace: "refs/heads/feat/" },
     },
   });
-  const ready = driveCheckpointPushInit({ rootDir: "/fixture", by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", run, load });
+  const waiverFor = () => ({ waived: true, code: null });
+  const ready = driveCheckpointPushInit({ rootDir: "/fixture", by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", run, load, waiverFor });
   assert.equal(ready.outcome, "checkpoint-ready", JSON.stringify(ready));
   assert.equal(ready.gitPushLine, "git -C /fixture push origin refs/heads/feat/checkpoint:refs/heads/feat/checkpoint");
-  const quotedRoot = driveCheckpointPushInit({ rootDir: "/fixture with space", by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", run, load });
+  const quotedRoot = driveCheckpointPushInit({ rootDir: "/fixture with space", by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", run, load, waiverFor });
   assert.equal(quotedRoot.outcome, "checkpoint-ready", JSON.stringify(quotedRoot));
   assert.equal(quotedRoot.gitPushLine, "git -C '/fixture with space' push origin refs/heads/feat/checkpoint:refs/heads/feat/checkpoint");
-  const protectedDestination = driveCheckpointPushInit({ rootDir: "/fixture", by: "tester", remote: "origin", destination: "refs/heads/main", run, load });
+  const protectedDestination = driveCheckpointPushInit({ rootDir: "/fixture", by: "tester", remote: "origin", destination: "refs/heads/main", run, load, waiverFor });
   assert.equal(protectedDestination.outcome, "precondition-unmet");
   assert.equal(protectedDestination.checks.find((check) => check.id === "checkpoint-destination").ok, false);
 });
@@ -2137,5 +2140,185 @@ test("C77-GF16-10B: push-init CLI compacts stdout > 4 KB to scratch/push-init-de
     assert.equal(Object.hasOwn(fullOut, "detailsPath"), false);
     assert.equal(fullOut.steps.length, 40);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C78b-P0-2a: driveCheckpointPushInit enforces signature mode (returns signature-required without top-level gitPushLine, preserves standing-approved)", () => {
+  const root = freshFixtureRoot();
+  try {
+    const run = (_command, argv) => {
+      if (argv.includes("symbolic-ref")) return { status: 0, stdout: "refs/heads/feat/checkpoint\n" };
+      if (argv.includes("status")) return { status: 0, stdout: "" };
+      if (argv.includes("rev-parse") && argv.at(-1) === "HEAD^{commit}") return { status: 0, stdout: `${HEAD}\n` };
+      if (argv.includes("rev-parse") && argv.at(-1) === "HEAD^{tree}") return { status: 0, stdout: `${"e".repeat(40)}\n` };
+      if (argv.at(-1) === "HEAD") return { status: 0, stdout: "remote backup before refactor\n" };
+      throw new Error(`unexpected argv: ${JSON.stringify(argv)}`);
+    };
+    const load = (approval = "required") => () => ({
+      status: "ok",
+      manifest: {
+        gates: { push: { mode: "blocking", type: "human", approval } },
+        pushDestinationPolicy: { schema: "pipeline.push-destination-policy.v1", checkpointNamespace: "refs/heads/feat/" },
+      },
+    });
+    const waiverFor = () => ({ waived: false, code: null });
+    const fakePrepare = (ready = true) => (_argv, _deps, options) => {
+      assert.equal(options.profile, "feature-checkpoint");
+      assert.equal(options.foldPendingApprovalWrite, false);
+      if (!ready) {
+        return { ok: true, report: { schema: "pipeline.push-prepare-report.v1", ready: false, checks: [{ id: "push-threat-model", ok: false, message: "missing" }] }, lines: null };
+      }
+      return {
+        ok: true,
+        report: {
+          schema: "pipeline.push-prepare-report.v1",
+          ready: true,
+          profile: "feature-checkpoint",
+          subjectSha256: "f".repeat(64),
+          signaturePurpose: { lines: ["Purpose: checkpoint push"] },
+        },
+        lines: {
+          authorize: ["node /plugin/scripts/po-human-approval.mjs authorize-critical --request scratch/req.json"],
+          approvePush: ["node /plugin/scripts/pipeline-state.mjs approve-push --by tester --remote origin --destination refs/heads/feat/checkpoint"],
+          gitPush: `git -C ${root} push origin refs/heads/feat/checkpoint:refs/heads/feat/checkpoint`,
+        },
+      };
+    };
+
+    const unsigned = driveCheckpointPushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint",
+      run, load: load("required"), waiverFor, prepareDeps: { readState: () => ({ status: "absent" }) }, pushPrepareReport: fakePrepare(true),
+    });
+    assert.equal(unsigned.outcome, "signature-required", JSON.stringify(unsigned));
+    assert.equal(unsigned.status, "awaiting-signature");
+    assert.equal(unsigned.lane, "feature-checkpoint");
+    assert.equal(unsigned.subjectSha256, "f".repeat(64));
+    assert.equal(unsigned.signatureCommand.executedByDriver, false);
+    assert.ok(unsigned.signatureCommand.lines.some((line) => /authorize-critical/u.test(line)));
+    assert.equal(unsigned.followOn.executedByDriver, false);
+    assert.ok(unsigned.followOn.gitPushLine.includes("git -C"));
+    assert.equal(Object.hasOwn(unsigned, "gitPushLine"), false, "unsigned signature-mode checkpoint must never emit top-level gitPushLine");
+
+    const unmet = driveCheckpointPushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint",
+      run, load: load("required"), waiverFor, prepareDeps: { readState: () => ({ status: "absent" }) }, pushPrepareReport: fakePrepare(false),
+    });
+    assert.equal(unmet.outcome, "precondition-unmet");
+    assert.equal(unmet.checks.some((c) => c.id === "push-threat-model" && c.ok === false), true);
+    assert.equal(Object.hasOwn(unmet, "gitPushLine"), false);
+
+    const standing = driveCheckpointPushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint",
+      run, load: load("standing-approved"), waiverFor,
+    });
+    assert.equal(standing.outcome, "checkpoint-ready");
+    assert.equal(typeof standing.gitPushLine, "string");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C78b-P0-2b: real repo checkpoint signature flow tolerates single dirty state record only after valid Ed25519 signature", () => {
+  const root = freshFixtureRoot();
+  const poDir = freshFixtureRoot();
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "push-init-ckpt-home-")));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+    const put = (rel, text) => { const p = join(root, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); };
+    const sha256 = (t) => createHash("sha256").update(t).digest("hex");
+    const canon = (v) => Array.isArray(v) ? `[${v.map(canon).join(",")}]` : v !== null && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}` : JSON.stringify(v);
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const keySha = sha256(publicPem);
+
+    git("init", "-q", "-b", "main");
+    put("README.md", "base\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "init");
+    git("checkout", "-q", "-b", "feat/checkpoint");
+    put(".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: required\npushDestinationPolicy:\n  schema: pipeline.push-destination-policy.v1\n  checkpointNamespace: refs/heads/feat/\n");
+    put("project/critical-human-proof.json", JSON.stringify({
+      schema: "pipeline.critical-human-proof-policy.v1",
+      requiredKinds: ["push"],
+      trustAnchor: { keyReference: "po-key-1", publicKeySha256: keySha },
+    }, null, 2));
+    put("project/push-threat-model.md", "# threat model\n");
+    const planSha = "c".repeat(64);
+    const specSha = "d".repeat(64);
+    const baseState = {
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "feat-ckpt", planPath: "specs/feat-ckpt/plan.md", specPath: "specs/feat-ckpt/spec.md" },
+      planApproval: { poGateAuthority: { planSha256: planSha, specSha256: specSha } },
+    };
+    put(".claude/pipeline-state.json", `${JSON.stringify(baseState, null, 2)}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "checkpoint candidate\n\nCheckpoint-Intent: remote backup before refactor");
+    const head = git("rev-parse", "HEAD").stdout.trim();
+    const tree = git("rev-parse", "HEAD^{tree}").stdout.trim();
+
+    mkdirSync(join(poDir, ".agent-pipeline"), { recursive: true });
+    writeFileSync(join(poDir, "trust-policy.json"), JSON.stringify({ keyReference: "po-key-1", publicKeySha256: keySha, humanName: "PO" }));
+    const prepareDeps = {
+      parseHumanArgs: () => ({ directory: poDir }),
+      homedirFn: () => home,
+      pipelineStateRun: () => {
+        console.log(JSON.stringify({ schema: "pipeline.push-subject-preview.v1", subjectSha256: "7fefc0ada3b7726f39460bf7e001ed4b71ad66c173f0132d00fcbd0648f5601a" }));
+        return 0;
+      },
+    };
+
+    const unsigned = drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", checkpoint: true, prepareDeps });
+    assert.equal(unsigned.outcome, "signature-required", JSON.stringify(unsigned));
+    assert.equal(unsigned.status, "awaiting-signature");
+    assert.equal(unsigned.lane, "feature-checkpoint");
+    assert.equal(unsigned.signatureCommand.executedByDriver, false);
+    assert.ok(unsigned.signatureCommand.lines.some((line) => /authorize-critical/u.test(line)));
+    assert.equal(Object.hasOwn(unsigned, "gitPushLine"), false);
+
+    const candidate = { commit: head, tree };
+    const threatModel = { path: "project/push-threat-model.md", sha256: sha256("# threat model\n") };
+    const action = {
+      kind: "push",
+      subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate, subject: { sourceCommit: head, remote: "origin", destination: "refs/heads/feat/checkpoint", threatModel } }),
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const intent = createPoApprovalIntent({
+      kind: "critical-action", featureId: "feat-ckpt", planSha256: planSha, specSha256: specSha, candidate,
+      policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved",
+    });
+    const proof = {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: intent.sha256,
+      keyReference: "po-key-1",
+      publicKey: publicPem,
+      signatureBase64: sign(null, Buffer.from(intent.sha256, "utf8"), privateKey).toString("base64"),
+    };
+    const proofSha256 = sha256(canon(proof));
+    put(".claude/pipeline-state.json", `${JSON.stringify({
+      ...baseState,
+      pushApproval: {
+        lastApproved: {
+          approvedBy: "PO", approvedAt: "2026-10-01T00:00:00.000Z", forCommit: head,
+          criticalProof: { proofSha256, intentSha256: intent.sha256, action, proof },
+          remote: "origin", destination: "refs/heads/feat/checkpoint", threatModel,
+        },
+      },
+      criticalProofConsumption: [{ proofSha256, kind: "push", consumedAt: "2026-10-01T00:00:00.000Z" }],
+    }, null, 2)}\n`);
+
+    const signed = driveCheckpointPushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", now: () => "2026-10-02T00:00:00.000Z" });
+    assert.equal(signed.outcome, "checkpoint-ready", JSON.stringify(signed));
+    assert.equal(signed.lane, "feature-checkpoint");
+    assert.equal(signed.humanApproval, "signature");
+    assert.equal(signed.approvalBound, true);
+    assert.equal(signed.gitPushLine, `git -C ${root} push origin refs/heads/feat/checkpoint:refs/heads/feat/checkpoint`);
+
+    put("extra-dirty.txt", "dirty\n");
+    const dirty = driveCheckpointPushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/checkpoint", now: () => "2026-10-02T00:00:00.000Z" });
+    assert.equal(dirty.outcome, "precondition-unmet");
+    assert.equal(dirty.checks.find((c) => c.id === "working-tree-clean").ok, false);
+    assert.equal(Object.hasOwn(dirty, "gitPushLine"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(poDir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 

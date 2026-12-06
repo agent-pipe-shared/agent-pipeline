@@ -161,18 +161,23 @@ function configRecord(text,key){
   const rest=text.slice(0,a)+text.slice(b+end.length);if(rest.includes(`activation-${key}`))fail('GS-CONFIG-DUPLICATE');
   return {record,block};
 }
-function legacyPair(ctx,budget){
-  for(const tier of ['project','.claude']){
-    const manifest=readOptional(join(ctx.root,tier,'pipeline.yaml'),budget),calibration=readOptional(join(ctx.root,tier,'pipeline.json'),budget);
-    if(!manifest||!calibration)continue;
-    let m,c;try{m=parseYaml(manifest.text);c=JSON.parse(calibration.text);}catch{continue;}
-    const valid=validateAgainstSchema(m,loadSchema()).errors.length===0
-      &&c&&typeof c==='object'&&!Array.isArray(c)&&typeof c.project==='string'&&c.project.trim().length>0
-      &&(c.verify===null||typeof c.verify==='string')&&['gated','full'].includes(c.autonomy)
-      &&(typeof c.handover==='string'||(c.handover&&typeof c.handover.path==='string'));
-    if(valid)return {state:'active',kind:'legacy-paired-authority',refs:[{path:tier+'/pipeline.yaml',sha256:manifest.sha256},{path:tier+'/pipeline.json',sha256:calibration.sha256}]};
-  }
-  return null;
+function firstValidManifest(ctx,budget){
+  let path='project/pipeline.yaml',file=readOptional(join(ctx.root,path),budget);
+  if(!file){path='.claude/pipeline.yaml';file=readOptional(join(ctx.root,path),budget);}
+  if(!file)return null;
+  let parsed;try{parsed=parseYaml(file.text);}catch{return null;}
+  return validateAgainstSchema(parsed,loadSchema()).errors.length===0?{path,sha256:file.sha256}:null;
+}
+function legacyPair(ctx,budget,manifest=firstValidManifest(ctx,budget)){
+  if(!manifest)return null;
+  let calPath='project/pipeline.json',calibration=readOptional(join(ctx.root,calPath),budget);
+  if(!calibration){calPath='.claude/pipeline.json';calibration=readOptional(join(ctx.root,calPath),budget);}
+  if(!calibration)return null;
+  let c;try{c=JSON.parse(calibration.text);}catch{return null;}
+  const valid=c&&typeof c==='object'&&!Array.isArray(c)&&typeof c.project==='string'&&c.project.trim().length>0
+    &&(c.verify===null||typeof c.verify==='string')&&['gated','full','standing-approved'].includes(c.autonomy)
+    &&(typeof c.handover==='string'||(c.handover&&typeof c.handover.path==='string'));
+  return valid?{state:'active',kind:'legacy-paired-authority',refs:[{path:manifest.path,sha256:manifest.sha256},{path:calPath,sha256:calibration.sha256}]}:null;
 }
 function legacyObservation(ctx,budget){
   const marker=readOptional(join(ctx.root,'.agent-pipeline','onboarding-consent.json'),budget,65536);
@@ -182,7 +187,13 @@ function legacyObservation(ctx,budget){
   const source=readOptional(join(ctx.root,'pipeline.user.yaml'),budget);
   if(!source)return legacyPair(ctx,budget)??{state:'inactive',kind:'none',refs:[]};
   let intent;try{intent=parseYaml(source.text);}catch{}
-  if(!intent||!validatePipelineUserV3(intent).ok){const pair=legacyPair(ctx,budget);return pair?{...pair,state:'unverifiable-active'}:{state:'inactive',kind:'untrusted-config',refs:[]};}
+  if(!intent||!validatePipelineUserV3(intent).ok){
+    const manifest=firstValidManifest(ctx,budget);
+    const pair=legacyPair(ctx,budget,manifest);
+    if(pair)return {...pair,state:'unverifiable-active'};
+    if(manifest)return {state:'unverifiable-active',kind:'legacy-v3-intent',refs:[{path:'pipeline.user.yaml',sha256:source.sha256},{path:manifest.path,sha256:manifest.sha256}]};
+    return {state:'inactive',kind:'untrusted-config',refs:[]};
+  }
   const refs=[{path:'pipeline.user.yaml',sha256:source.sha256}];
   let manifest,manifestPath='project/pipeline.yaml';
   try{manifest=readOptional(join(ctx.root,manifestPath),budget);if(!manifest){manifestPath='.claude/pipeline.yaml';manifest=readOptional(join(ctx.root,manifestPath),budget);}}catch{fail('GS-LEGACY-ACTIVE-PROJECTION');}

@@ -162,6 +162,8 @@ publicContracts:
   - plugins/pipeline-core/lib/grammar-denials-core.mjs
   - plugins/pipeline-core/lib/guard-command-grammar-core.mjs
   - plugins/pipeline-core/lib/protected-test-paths.mjs
+  - plugins/pipeline-core/lib/checkpoint-push-approval.mjs
+  - plugins/pipeline-core/lib/critical-human-proof-policy.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
@@ -286,6 +288,7 @@ Entry points declared by C75:
 - `close-acceptance-record.mjs`, `open-minors.mjs`: the acceptance record with its PO triage decisions and the open-minor backlog items, read by the close and the push prepare (C75 AB).
 - `grammar-denials-core.mjs`: the admitted grammar text and its compact card, read by the guard, the briefing builders and the start preflight (C75 AF).
 - `guard-command-grammar-core.mjs`, `protected-test-paths.mjs`: the PowerShell cmdlet classifier and the shell write-target extraction the guard lanes share, including the State path lane (C75 AA).
+- `checkpoint-push-approval.mjs`, `critical-human-proof-policy.mjs`: the shared feature-checkpoint approval mode/verification and critical human-proof waiver contract read by `guard-push.mjs`, `push-prepare.mjs` and `push-init.mjs` (C78b).
 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)

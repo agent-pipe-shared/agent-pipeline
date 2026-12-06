@@ -115,6 +115,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
 import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs";
+import { checkpointApprovalMode, checkCheckpointPushApproval, classifyCheckpointPorcelain } from "../lib/checkpoint-push-approval.mjs";
+import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
 import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
@@ -130,7 +132,7 @@ import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.
 import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
 import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
 import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir } from "./push-prepare.mjs";
-import { buildLateVerifyRecoveryAction } from "./pipeline-state.mjs";
+import { buildLateVerifyRecoveryAction, readState } from "./pipeline-state.mjs";
 import { assessPushHookBackstop as realAssessPushHookBackstop } from "./check-clone-provisioning.mjs";
 import { criticCoverageAdvisory, listUncoveredCriticRecords } from "./dispatch-record-write.mjs";
 
@@ -227,10 +229,25 @@ function gitText(root, args, run) {
  * only the intentional lower-rigor contract and emits the one exact refspec the
  * guard will independently classify and audit at push time.
  */
-export function driveCheckpointPushInit({ rootDir, by, remote, destination, run = spawnSync, load = loadManifest } = {}) {
+export function driveCheckpointPushInit({
+  rootDir,
+  by,
+  remote,
+  destination,
+  run = spawnSync,
+  load = loadManifest,
+  prepareDeps = {},
+  pushPrepareReport = realPushPrepareReport,
+  waiverFor = criticalProofWaiverFor,
+  now = () => new Date().toISOString(),
+} = {}) {
   const root = resolve(rootDir);
   const manifestResult = load(root);
   const pushGate = manifestResult?.status === "ok" ? gateConfig(manifestResult.manifest, "push") : null;
+  let checkpointWaiver = null;
+  try { checkpointWaiver = waiverFor(root, "push"); } catch { checkpointWaiver = null; }
+  const approvalMode = checkpointApprovalMode({ pushGate, waiver: checkpointWaiver });
+  const signatureMode = approvalMode === "signature";
   const sourceRef = gitText(root, ["symbolic-ref", "-q", "HEAD"], run);
   const classification = classifyPushDestination({
     manifestStatus: manifestResult?.status,
@@ -248,9 +265,19 @@ export function driveCheckpointPushInit({ rootDir, by, remote, destination, run 
         : "the push gate is active.",
   });
   checks.push({ id: "checkpoint-destination", ok: classification.lane === "feature-checkpoint", message: classification.reason ?? "configured feature checkpoint destination." });
-  const status = gitText(root, ["status", "--porcelain"], run);
-  const ownedRemedy = status ? pipelineOwnedRemedy(status, root) : null;
-  checks.push({ id: "working-tree-clean", ok: status === "", message: status === "" ? "working tree is clean." : "working tree is not clean or cannot be read.", ...(ownedRemedy ? { remedy: ownedRemedy } : {}) });
+  const statusResult = run("git", ["-C", root, "status", "--porcelain"], { encoding: "utf8", timeout: 5000 });
+  const rawStatus = statusResult?.status === 0 && typeof statusResult.stdout === "string" ? statusResult.stdout : null;
+  let stateRelPath = null;
+  if (signatureMode) {
+    try { stateRelPath = resolveAuthorityArtifactPath("state", { rootDir: root }).relPath; } catch { stateRelPath = null; }
+  }
+  const porcelain = rawStatus !== null
+    ? classifyCheckpointPorcelain(rawStatus, stateRelPath ? [stateRelPath] : [])
+    : { clean: false, approvalRecordOnly: false };
+  const workingTreeClean = porcelain.clean || (signatureMode && porcelain.approvalRecordOnly);
+  const trimmedStatus = rawStatus === null ? "" : rawStatus.trim();
+  const ownedRemedy = !workingTreeClean && trimmedStatus ? pipelineOwnedRemedy(trimmedStatus, root) : null;
+  checks.push({ id: "working-tree-clean", ok: workingTreeClean, message: workingTreeClean ? "working tree is clean." : "working tree is not clean or cannot be read.", ...(ownedRemedy ? { remedy: ownedRemedy } : {}) });
   const intent = gitText(root, ["show", "-s", "--format=%(trailers:key=Checkpoint-Intent,valueonly)", "HEAD"], run);
   const intents = intent === null ? [] : intent.split("\n").map((value) => value.trim()).filter(Boolean);
   checks.push({ id: "checkpoint-intent", ok: intents.length === 1 && validCheckpointIntent(intents[0]), message: intents.length === 1 && validCheckpointIntent(intents[0]) ? "committed Checkpoint-Intent is present." : "HEAD needs exactly one bounded Checkpoint-Intent commit trailer." });
@@ -261,14 +288,43 @@ export function driveCheckpointPushInit({ rootDir, by, remote, destination, run 
       argv: ["-C", root, "push", remote, `${sourceRef}:${destination}`],
     }).command
     : null;
+  if (!ready) {
+    return { schema: SCHEMA, root, outcome: "precondition-unmet", lane: "feature-checkpoint", by, checks };
+  }
+  if (!signatureMode) {
+    return { schema: SCHEMA, root, outcome: "checkpoint-ready", lane: "feature-checkpoint", by, checks, gitPushLine };
+  }
+  const commit = typeof prepareDeps.gitHead === "function" ? prepareDeps.gitHead(root) : gitText(root, ["rev-parse", "--verify", "HEAD^{commit}"], run);
+  const tree = typeof prepareDeps.gitTree === "function" ? prepareDeps.gitTree(root) : gitText(root, ["rev-parse", "--verify", "HEAD^{tree}"], run);
+  const stateRead = (typeof prepareDeps.readState === "function" ? prepareDeps.readState : readState)(root);
+  const state = stateRead?.status === "ok" ? stateRead.state : null;
+  const nowVal = typeof prepareDeps.now === "function" ? prepareDeps.now() : now();
+  const nowIso = typeof nowVal === "string" ? nowVal : nowVal?.toISOString?.();
+  const approval = commit && tree && state
+    ? checkCheckpointPushApproval({
+      projectDir: root, anchorDir: root, state, candidate: { commit, tree }, remote, destination, now: nowIso,
+      ...(prepareDeps.machinePlaneDeps ? { machinePlaneDeps: prepareDeps.machinePlaneDeps } : {}),
+    })
+    : { ok: false };
+  if (approval.ok === true) {
+    return { schema: SCHEMA, root, outcome: "checkpoint-ready", lane: "feature-checkpoint", humanApproval: "signature", approvalBound: true, by, checks, gitPushLine };
+  }
+  const prepare = pushPrepareReport(
+    ["--by", by, "--remote", remote, "--destination", destination, "--checkpoint"],
+    { dir: root, ...prepareDeps },
+    { profile: "feature-checkpoint", sourceRef, foldPendingApprovalWrite: false },
+  );
+  if (!prepare.ok) {
+    return { schema: SCHEMA, root, outcome: "error", lane: "feature-checkpoint", error: { faultCode: "usage-error", message: prepare.error } };
+  }
+  if (!prepare.report.ready) {
+    const failing = prepare.report.checks.filter((check) => !check.ok);
+    return { schema: SCHEMA, root, outcome: "precondition-unmet", lane: "feature-checkpoint", by, checks: [...checks.filter((c) => !failing.some((f) => f.id === c.id)), ...failing] };
+  }
   return {
-    schema: SCHEMA,
-    root,
-    outcome: ready ? "checkpoint-ready" : "precondition-unmet",
-    lane: "feature-checkpoint",
-    by,
-    checks,
-    ...(gitPushLine === null ? {} : { gitPushLine }),
+    schema: SCHEMA, root, outcome: "signature-required", lane: "feature-checkpoint",
+    by, remote, destination, checks,
+    ...buildSignatureRequiredFields(prepare),
   };
 }
 
@@ -616,7 +672,7 @@ function drivePushInitCore({
       return { schema: SCHEMA, root, outcome: "usage-error", message: `${name} is required and must be a non-empty string` };
     }
   }
-  if (checkpoint) return driveCheckpointPushInit({ rootDir: root, by, remote, destination, run });
+  if (checkpoint) return driveCheckpointPushInit({ rootDir: root, by, remote, destination, run, prepareDeps, pushPrepareReport });
 
   const steps = [];
   const failedChecks = [];
@@ -797,6 +853,12 @@ function drivePushInitCore({
   // po-human-approval.mjs.
   return {
     schema: SCHEMA, root, by, remote, destination, base, outcome: "signature-required", steps, ...noticeFields,
+    ...buildSignatureRequiredFields(prepare),
+  };
+}
+
+function buildSignatureRequiredFields(prepare) {
+  return {
     // C72 W2-E (B10): waiting for the PO's signature is this step's expected state, never a failure; the process exit stays 0.
     status: "awaiting-signature",
     subjectSha256: prepare.report.subjectSha256,
