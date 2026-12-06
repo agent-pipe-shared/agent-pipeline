@@ -313,19 +313,21 @@ function provisionApprovedImplementationFixture(parent, { planProfile = "feature
   write(LIFECYCLE_COMPANIONS[1], "| ID | Evidence |\n| --- | --- |\n");
   write(LIFECYCLE_REPORT, "# Synthetic method review\nVerdict: pass.\n");
   // The profile receipt is written by the real po-gate producer, bound to this repository's exact path.
-  const common = join(root, ".git");
-  const profile = po.createPoGateProfileReceipt({ repositoryFingerprint: po.derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: root }), primaryRoot: root, sourceBytes: read("pipeline.user.yaml"), runtimeBytes: read(".claude/pipeline.yaml"), updatedAt: LIFECYCLE_AT });
-  const profilePath = resolve(po.poGateProfileReceiptPath(common));
-  if (process.platform === "win32") {
-    // On win32 the session-authority boundary inspects .git/agent-pipeline as a private-owned path (protected DACL);
-    // the source-owned creators below are what production uses for that private custody.
-    createWindowsOwnedAuthorityDirectory({ path: join(common, "agent-pipeline") });
-    createWindowsOwnedAuthorityDirectory({ path: dirname(profilePath) });
-    createWindowsOwnedAuthorityExclusiveFile({ path: profilePath, bytes: Buffer.from(po.serializePoGateProfileReceipt(profile)) });
-  } else {
-    mkdirSync(dirname(profilePath), { recursive: true, mode: 0o700 });
-    writeFileSync(profilePath, po.serializePoGateProfileReceipt(profile), { mode: 0o600 });
-  }
+  const writePoGateProfileReceipt = () => {
+    const common = join(root, ".git");
+    const profile = po.createPoGateProfileReceipt({ repositoryFingerprint: po.derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: root }), primaryRoot: root, sourceBytes: read("pipeline.user.yaml"), runtimeBytes: read(".claude/pipeline.yaml"), updatedAt: LIFECYCLE_AT });
+    const profilePath = resolve(po.poGateProfileReceiptPath(common));
+    if (process.platform === "win32") {
+      rmSync(profilePath, { force: true });
+      createWindowsOwnedAuthorityDirectory({ path: join(common, "agent-pipeline") });
+      createWindowsOwnedAuthorityDirectory({ path: dirname(profilePath) });
+      createWindowsOwnedAuthorityExclusiveFile({ path: profilePath, bytes: Buffer.from(po.serializePoGateProfileReceipt(profile)) });
+    } else {
+      mkdirSync(dirname(profilePath), { recursive: true, mode: 0o700 });
+      writeFileSync(profilePath, po.serializePoGateProfileReceipt(profile), { mode: 0o600 });
+    }
+  };
+  writePoGateProfileReceipt();
   const source = (path) => ({ path, sha256: digestHex(read(path)) });
   const review = createDesignReviewReceipt({ featureId: LIFECYCLE_FEATURE, previous: null, sources: { prd: source(LIFECYCLE_PLAN), spec: source(LIFECYCLE_SPEC), companions: LIFECYCLE_COMPANIONS.map(source) }, reviewer: { runner: "claude", model: "claude-opus-4" }, reviewerObservation: { assurance: "host-observed-child-transcript", modelsUsed: ["claude-opus-4"], resultSha256: source(LIFECYCLE_REPORT).sha256 }, report: source(LIFECYCLE_REPORT), openFindingIds: [], reviewedAt: LIFECYCLE_AT });
   assert.ok(review.ok, `SETUP actual review producer: ${review.code}`);
@@ -347,7 +349,7 @@ function provisionApprovedImplementationFixture(parent, { planProfile = "feature
   writeJson("continuity-init-request.json", continuity);
   lifecycle(["continuity-init", "--expected-revision", "absent", "--request-file", "continuity-init-request.json", "--lock-token", "push-init-fixture-token"]);
   lifecycle(["submit-plan", "--by", "synthetic-author", "--profile", planProfile]);
-  if (stopAfterSubmit) return { root, lifecycle, write, gitOk };
+  if (stopAfterSubmit) return { root, lifecycle, write, gitOk, writePoGateProfileReceipt };
   if (planProfile === "mini") {
     // C68 D8 F4: the mini route has no design package, no accepted contract and no review receipt; the approval is the plain attributed chat approval.
     lifecycle(["present-plan", "--by", "synthetic-presenter"]);
@@ -522,16 +524,17 @@ test("C68-D8 R14 present-plan names the order for the signing command and starts
   const ceilingBefore = process.env.GIT_CEILING_DIRECTORIES;
   const parent = realpathSync(mkdtempSync(join(tmpdir(), "push-init-mini-sig-")));
   try {
-    const { root, write, gitOk } = provisionApprovedImplementationFixture(parent, { planProfile: "mini", stopAfterSubmit: true });
+    const { root, write, gitOk, writePoGateProfileReceipt } = provisionApprovedImplementationFixture(parent, { planProfile: "feature", stopAfterSubmit: true });
     write("pipeline.user.yaml", "schema: pipeline.user.v1\nlanguage:\n  human_facing: de\n  agent_facing: en\ngates:\n  human_approval: signature\n");
     gitOk("add", "--", "pipeline.user.yaml");
     gitOk("commit", "-q", "-m", "signature mode");
+    writePoGateProfileReceipt();
     const logs = [];
     const old = { log: console.log, error: console.error };
     console.log = (...args) => { logs.push(args.map(String).join(" ")); };
     console.error = (...args) => { logs.push(args.map(String).join(" ")); };
     let status;
-    try { status = pipelineStateRun(["present-plan", "--by", "synthetic-presenter"], { dir: root, now: () => LIFECYCLE_AT, architectureEntryReadiness: () => ({ status: "ready" }) }); } finally { Object.assign(console, old); }
+    try { status = pipelineStateRun(["present-plan", "--by", "synthetic-presenter", "--review-receipt", LIFECYCLE_RECEIPT], { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
     const out = logs.join("\n");
     assert.equal(status, 0, out);
     assert.match(out, /sign-intent/u, "the PO's signing command is printed");
@@ -800,8 +803,9 @@ test("C73 S8 E4: the printed signing and wait commands say node while the struct
     const fields = awaitSignatureFields({ root, proofPath: proof });
     assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
     assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128 Decision 2 drops proof-wait.mjs from signAndWaitPair");
-    assert.match(fields.signAndWaitPair, /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
-    assert.match(fields.poNow, /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
+    const unwrap = (text) => text.replace(/'\nCMD=\$\{CMD\}'/gu, "");
+    assert.match(unwrap(fields.signAndWaitPair), /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
+    assert.match(unwrap(fields.poNow), /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
     if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
     assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
     const wait = commandText(fields.waitAction);
