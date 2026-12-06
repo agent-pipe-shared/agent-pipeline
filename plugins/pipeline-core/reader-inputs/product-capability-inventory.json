@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "f83e5b98b5dfaa269d728ed60f4bf815deb9a17c",
-    "tree": "0201d6d354a97cdf27d01bee87740a14fc20de3c"
+    "commit": "82aee34f17e7ced0f6ca3acada84ab873b4fc7f8",
+    "tree": "64beb7ecf8250f27573f7bac8fe410982c8c63a0"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -1176,6 +1176,7 @@
         "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-export-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-hosts-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-tests",
+        "verify-phase:harness/scripts/verify.mjs:runner-uninstall-tests",
         "verify-phase:harness/scripts/verify.mjs:runner-usage-v1-tests",
         "verify-phase:harness/scripts/verify.mjs:runtime-projection-removal-tests",
         "verify-phase:harness/scripts/verify.mjs:runtime-projection-v2-tests",
@@ -1243,6 +1244,7 @@
         "verify-phase:harness/scripts/verify.mjs:signing-help-delegation-qualification-tests",
         "verify-phase:harness/scripts/verify.mjs:slice-queue-cli-tests",
         "verify-phase:harness/scripts/verify.mjs:slice-queue-tests",
+        "verify-phase:harness/scripts/verify.mjs:slim-mini-profile-tests",
         "verify-phase:harness/scripts/verify.mjs:source-checkout-gate-pin-tests",
         "verify-phase:harness/scripts/verify.mjs:source-observation-tests",
         "verify-phase:harness/scripts/verify.mjs:spec-addendum-registration-tests",
