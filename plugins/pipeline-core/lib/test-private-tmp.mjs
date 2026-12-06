@@ -53,7 +53,11 @@ function enclosingGitEntry(start) {
 
 function secureRoot(root, harden, assess) {
   if (process.platform === "win32") {
-    harden(root);
+    let hardened = harden(root);
+    if (hardened?.status === "unavailable") hardened = harden(root);
+    if (hardened?.status === "unavailable") {
+      throw fail("PRIVATE_TMP_ROOT_NOT_SECURE", `the Windows private temp root hardening is unavailable (status=unavailable, reason=${hardened.reason ?? "none"})`);
+    }
     const state = assess(root);
     if (state?.status !== "secure") {
       throw fail("PRIVATE_TMP_ROOT_NOT_SECURE", `the Windows private temp root is not secure (status=${state?.status ?? "unknown"}, reason=${state?.reason ?? "none"})`);

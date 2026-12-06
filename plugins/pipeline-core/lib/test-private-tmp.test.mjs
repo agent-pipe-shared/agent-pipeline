@@ -380,3 +380,41 @@ test("TEMP-SEAM-CONTROLLED: child-only win32 view refuses insecure roots before 
   assert.equal(report.exists && report.same, true, "a secure attempt succeeds and is memoized");
   assert.deepEqual(readdirSync(sandbox), [], "exit cleanup removes the successful root too");
 });
+
+test("C78: secureRoot retries harden once on unavailable and surfaces PRIVATE_TMP_ROOT_NOT_SECURE with unavailable reason if both fail", async () => {
+  const sandbox = await child("c78-harden-unavailable-");
+  const report = runModuleChild([
+    'import { readdirSync } from "node:fs";',
+    'import { tmpdir } from "node:os";',
+    'if (process.platform !== "win32") Object.defineProperty(process, "platform", { value: "win32" });',
+    'const { privateTempRoot } = await import(process.argv[1]);',
+    "let failCalls = 0, failAssessCalls = 0;",
+    "let failedOutcome = null;",
+    "try {",
+    "  privateTempRoot({",
+    '    harden: () => { failCalls += 1; return { status: "unavailable", reason: "powershell-etimedout" }; },',
+    '    assess: () => { failAssessCalls += 1; return { status: "secure" }; },',
+    "  });",
+    "  failedOutcome = { code: null, message: null };",
+    "} catch (error) {",
+    "  failedOutcome = { code: error?.code ?? null, message: String(error?.message) };",
+    "}",
+    "const entriesAfterFail = readdirSync(tmpdir());",
+    "let recoverCalls = 0, recoverAssessCalls = 0;",
+    "const recoveredRoot = privateTempRoot({",
+    '  harden: () => { recoverCalls += 1; return recoverCalls === 1 ? { status: "unavailable", reason: "cold-start-timeout" } : { status: "secure" }; },',
+    '  assess: () => { recoverAssessCalls += 1; return { status: "secure" }; },',
+    "});",
+    "console.log(JSON.stringify({ failCalls, failAssessCalls, failedOutcome, entriesAfterFail, recoverCalls, recoverAssessCalls, recoveredRoot }));",
+  ].join("\n"), sandbox);
+  assert.equal(report.failCalls, 2, `harden unavailable must be retried once (calls=${report.failCalls})`);
+  assert.equal(report.failAssessCalls, 0, "failed harden must not be masked by calling assess");
+  assert.equal(report.failedOutcome.code, "PRIVATE_TMP_ROOT_NOT_SECURE");
+  assert.match(report.failedOutcome.message, /status=unavailable/);
+  assert.match(report.failedOutcome.message, /powershell-etimedout/);
+  assert.deepEqual(report.entriesAfterFail, [], "rejected root must be discarded when hardening remains unavailable");
+  assert.equal(report.recoverCalls, 2, "transient unavailable harden is retried once and succeeds");
+  assert.equal(report.recoverAssessCalls, 1, "recovered harden proceeds to assess once");
+  assert.equal(isInside(sandbox, report.recoveredRoot), true);
+  assert.deepEqual(readdirSync(sandbox), [], "exit cleanup removes the recovered root");
+});

@@ -40,6 +40,7 @@ export const WINDOWS_POWERSHELL_PATHS = Object.freeze([
   "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
   "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
 ]);
+export const WINDOWS_POWERSHELL_TIMEOUT_MS = 20_000;
 
 function unavailable(reason) { return { status: "unavailable", reason }; }
 function insecure(reason) { return { status: "insecure", reason }; }
@@ -275,20 +276,31 @@ function recordNativeObservation(startedAt, succeeded) {
   if (!succeeded) nativeObservationCounters.failed += 1;
 }
 
-function invoke(path, script, { run = spawnSync, environment = process.env } = {}, operation = "observation") {
-  const executable = fixedPowerShell();
+function invoke(path, script, options = {}, operation = "observation") {
+  const { run = spawnSync, environment = process.env, lstat = lstatSync, retryOnTimeout = true } = options ?? {};
+  const executable = fixedPowerShell(lstat);
   if (executable === null) return unavailable("fixed Windows PowerShell is unavailable");
-  const startedAt = Date.now();
-  const result = run(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
+  const spawnOptions = {
     encoding: "utf8",
-    timeout: 7_000,
+    timeout: WINDOWS_POWERSHELL_TIMEOUT_MS,
     shell: false,
     windowsHide: true,
     env: { ...sanitizeChildEnvironment(environment), PIPELINE_PRIVATE_STATE_PATH: path },
-  });
+  };
+  let startedAt = Date.now();
+  let result = run(executable, args, spawnOptions);
   recordNativeObservation(startedAt, isSuccessfulSpawn(result));
-  if (!isSuccessfulSpawn(result)) recordNativeFailure(operation, nativeFailureCode(result));
-  if (!isSuccessfulSpawn(result)) return unavailable(childFailureReason(operation, result));
+  if (!isSuccessfulSpawn(result) && result?.error?.code === "ETIMEDOUT" && retryOnTimeout !== false) {
+    recordNativeFailure(operation, nativeFailureCode(result));
+    startedAt = Date.now();
+    result = run(executable, args, spawnOptions);
+    recordNativeObservation(startedAt, isSuccessfulSpawn(result));
+  }
+  if (!isSuccessfulSpawn(result)) {
+    recordNativeFailure(operation, nativeFailureCode(result));
+    return unavailable(childFailureReason(operation, result));
+  }
   return result;
 }
 
@@ -305,7 +317,7 @@ export function observeWindowsPrivatePath(path, options = {}) {
   // caller that judges a path RIGHT NOW (a guard's security decision): the memo key is the object identity, so it cannot see an in-process DACL
   // change of an object it already observed as private. A fresh observation also drops the stale entry so later memoized readers agree with it.
   const fresh = options.fresh === true;
-  const memoable = options.run === undefined && options.environment === undefined && !fresh;
+  const memoable = options.run === undefined && options.environment === undefined && options.lstat === undefined && !fresh;
   if (fresh) OBSERVATION_MEMO.delete(path);
   const identity = memoable ? lstatIdentity(path) : null;
   if (identity !== null) {
@@ -476,7 +488,7 @@ function observePrivateBatch(executable, batch) {
   ], {
     input: Buffer.from(JSON.stringify(batch), "utf8").toString("base64") + "\n",
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: WINDOWS_POWERSHELL_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
     shell: false,
     windowsHide: true,
@@ -581,13 +593,13 @@ export function assessWindowsPrivatePaths(paths, options = {}) {
   const results = [];
   for (let offset = 0; offset < paths.length; offset += batchSize) {
     const batch = paths.slice(offset, offset + batchSize);
-    const executable = fixedPowerShell();
+    const executable = fixedPowerShell(options.lstat);
     if (executable === null) {
       results.push(...batch.map(() => unavailable("fixed Windows PowerShell is unavailable")));
       continue;
     }
     const run = options.run ?? spawnSync;
-    const timeout = options.timeoutForBatch ? options.timeoutForBatch() : options.timeout ?? 7_000;
+    const timeout = options.timeoutForBatch ? options.timeoutForBatch() : options.timeout ?? WINDOWS_POWERSHELL_TIMEOUT_MS;
     if (timeout <= 0) {
       results.push(...batch.map(() => unavailable("native Windows DACL time budget expired")));
       continue;

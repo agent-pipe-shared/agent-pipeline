@@ -547,7 +547,116 @@ check("CI-77-1 batchRowShapeOk and parseObservation accept optional elevation bo
   }
 });
 
-if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
+// C78 W1-1: harden Windows PowerShell cold-start timeout (20s default + 1 bounded ETIMEDOUT retry in invoke()).
+const fakePowerShellLstat = () => ({ isFile: () => true, isSymbolicLink: () => false });
+const okPowerShellObservation = JSON.stringify(secure());
+check("C78 WINDOWS_POWERSHELL_TIMEOUT_MS is 20_000 and observeWindowsPrivatePath/assessWindowsPrivatePaths default to timeout 20_000", () => {
+  assert.equal(windowsPrivateState.WINDOWS_POWERSHELL_TIMEOUT_MS, 20_000);
+  const singleTimeouts = [];
+  const observed = observeWindowsPrivatePath("C:/fixture/c78-timeout-single", {
+    lstat: fakePowerShellLstat,
+    run: (_exe, _args, opts) => {
+      singleTimeouts.push(opts.timeout);
+      return { status: 0, signal: null, stdout: okPowerShellObservation, stderr: "" };
+    },
+  });
+  assert.equal(observed.status, null, JSON.stringify(observed));
+  assert.deepEqual(singleTimeouts, [20_000]);
+
+  const batchTimeouts = [];
+  const batchTarget = "C:/fixture/c78-timeout-batch";
+  const batch = assessWindowsPrivatePaths([batchTarget], {
+    lstat: fakePowerShellLstat,
+    run: (_exe, _args, opts) => {
+      batchTimeouts.push(opts.timeout);
+      return { status: 0, signal: null, stdout: JSON.stringify([{ path: batchTarget, ...secure() }]), stderr: "" };
+    },
+  });
+  assert.deepEqual(batch.map((row) => row.status), ["secure"]);
+  assert.deepEqual(batchTimeouts, [20_000]);
+
+  const overrideTimeouts = [];
+  assessWindowsPrivatePaths([batchTarget], {
+    lstat: fakePowerShellLstat,
+    timeout: 12_345,
+    run: (_exe, _args, opts) => {
+      overrideTimeouts.push(opts.timeout);
+      return { status: 0, signal: null, stdout: JSON.stringify([{ path: batchTarget, ...secure() }]), stderr: "" };
+    },
+  });
+  assert.deepEqual(overrideTimeouts, [12_345]);
+});
+
+check("C78 invoke() via observeWindowsPrivatePath retries once on ETIMEDOUT and succeeds if the second call passes", () => {
+  let calls = 0;
+  const timedOut = { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  const ok = { status: 0, signal: null, stdout: okPowerShellObservation, stderr: "" };
+  const observed = observeWindowsPrivatePath("C:/fixture/c78-retry-ok", {
+    lstat: fakePowerShellLstat,
+    run: () => {
+      calls += 1;
+      return calls === 1 ? timedOut : ok;
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(observed.status, null, JSON.stringify(observed));
+  assert.equal(observed.observation.owner, "DESKTOP\\agent");
+
+  let noRetryCalls = 0;
+  const noRetry = observeWindowsPrivatePath("C:/fixture/c78-no-retry", {
+    lstat: fakePowerShellLstat,
+    retryOnTimeout: false,
+    run: () => {
+      noRetryCalls += 1;
+      return timedOut;
+    },
+  });
+  assert.equal(noRetryCalls, 1);
+  assert.equal(noRetry.status, "unavailable");
+  assert.match(noRetry.reason, /ETIMEDOUT/);
+});
+
+check("C78 invoke() fails closed as unavailable after a second ETIMEDOUT or on any non-timeout error without retrying", () => {
+  let doubleTimeoutCalls = 0;
+  const timedOut = { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  const doubleTimeout = observeWindowsPrivatePath("C:/fixture/c78-retry-exhausted", {
+    lstat: fakePowerShellLstat,
+    run: () => {
+      doubleTimeoutCalls += 1;
+      return timedOut;
+    },
+  });
+  assert.equal(doubleTimeoutCalls, 2);
+  assert.equal(doubleTimeout.status, "unavailable");
+  assert.match(doubleTimeout.reason, /ETIMEDOUT/);
+
+  let eaccesCalls = 0;
+  const eacces = { status: null, signal: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell EACCES"), { code: "EACCES" }) };
+  const denied = observeWindowsPrivatePath("C:/fixture/c78-eacces", {
+    lstat: fakePowerShellLstat,
+    run: () => {
+      eaccesCalls += 1;
+      return eacces;
+    },
+  });
+  assert.equal(eaccesCalls, 1);
+  assert.equal(denied.status, "unavailable");
+  assert.match(denied.reason, /EACCES/);
+
+  let exitFailCalls = 0;
+  const exitFail = observeWindowsPrivatePath("C:/fixture/c78-exit-1", {
+    lstat: fakePowerShellLstat,
+    run: () => {
+      exitFailCalls += 1;
+      return { status: 1, signal: null, stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(exitFailCalls, 1);
+  assert.equal(exitFail.status, "unavailable");
+  assert.match(exitFail.reason, /exit 1/);
+});
+
+if (completionCases.length !== 43) throw new Error("case completion count drift: expected 43, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
