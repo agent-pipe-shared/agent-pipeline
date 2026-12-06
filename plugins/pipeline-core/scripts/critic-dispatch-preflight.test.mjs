@@ -876,7 +876,8 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
   // one-file range is below the bound so the printed line is compared byte for byte without it.
   // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` is one more additive field next to the admit fields; every other key still equals the library result.
   // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` are two more additive fields; every other key still equals the library result.
-  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, ...printedRest } = JSON.parse(printedRun.stdout);
+  // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additive fields too; every other key still equals the library result.
+  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, recommendedAgentType: _printedAgentType, agentTypeGuidance: _printedGuidance, ...printedRest } = JSON.parse(printedRun.stdout);
   const { criticToolBudget: budgetForFiles } = await import("../lib/critic-split.mjs");
   assert.deepEqual(_printedSizing.parts, [{ id: null, files: 1, toolBudget: budgetForFiles(1), workingCap: 85, aboveBound: false }], "the one-file range prints the sizing of its one part");
   assert.deepEqual(_printedPaths, ["specs/spec.md"]);
@@ -2582,7 +2583,8 @@ test("G20-69 the printed packet-ready result carries the complete admit request,
     const printed = g2069Printed(fx);
     // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` joins the admit fields; the other keys are still exactly the coverage result.
     // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` join the admit fields too.
-    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, ...rest } = printed;
+    // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` join the printed-only fields too.
+    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, recommendedAgentType: _agentType, agentTypeGuidance: _guidance, ...rest } = printed;
     assert.deepEqual(rest, covered, "the admit fields are the only difference");
     assert.deepEqual(Object.keys(admitRequest), G2069_KEYS);
     assert.equal(admitRequest.schema, "pipeline.session-critic-finalization-request.v3", "a review that is no feature package is a generic batch request");
@@ -2848,7 +2850,8 @@ test("G20-72 above SPLIT_MAX_CHANGED_FILES the printed result carries one split 
     assert.match(printed.nextStep, /critic-split-merge\.mjs --root <repo> --packet <packetId>/u);
     // C22 (CGF-03, QG-04 restated in place): `routeAssurance` is printed-only like the other admit fields and is set aside before the library comparison.
     // Restated 2026-11-10 (C28-CRITIC-TOIL, QG-04): the printed sizing of each part and the printed review paths are two more printed-only additions, set aside like the others.
-    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, ...rest } = printed;
+    // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additions, set aside like the others.
+    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, recommendedAgentType: _at, agentTypeGuidance: _ag, ...rest } = printed;
     assert.deepEqual(rest, preflightModule.preflightCriticDispatchWithCoverage(g2072Input(fx)), "the admit fields and the split are the only additions");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
@@ -3411,6 +3414,22 @@ test("C72 W1-D B5 the printed route.modelTier slot names the review tier by defa
     assert.match(normal, /sonnet/u, "the review tier is named");
     assert.doesNotMatch(normal, /opus/u, "never opus without a touched signed zone");
     assert.match(high, /opus/u, "a touched signed zone names the high-risk tier");
+  } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
+});
+
+test("CLD17-1 packet-ready emits explicit recommendedAgentType and agentTypeGuidance for normal vs high-risk Critic", () => {
+  const plain = c71fFixture(C71F_NO_ZONE_SPEC);
+  const zoned = c71fFixture(C71F_ZONE_SPEC);
+  try {
+    n33bRequiredRecord(plain.root, "CLD17-1-PLAIN", plain.candidate);
+    n33bRequiredRecord(zoned.root, "CLD17-1-ZONE", zoned.candidate);
+    const plainOut = g2069Printed(plain, { taskId: "CLD17-1-PLAIN" }, C71F_CLAUDE);
+    assert.equal(plainOut.recommendedAgentType, "critic");
+    assert.match(plainOut.agentTypeGuidance, /No signed critical zone touched: dispatch critic/u);
+    assert.match(plainOut.agentTypeGuidance, /DISPATCH-CRITIC-HIGH-RISK-NO-ZONE/u);
+    const zonedOut = g2069Printed(zoned, { taskId: "CLD17-1-ZONE" }, C71F_CLAUDE);
+    assert.equal(zonedOut.recommendedAgentType, "critic-high-risk");
+    assert.match(zonedOut.agentTypeGuidance, /Signed critical zone touched: dispatch critic-high-risk\./u);
   } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
 });
 

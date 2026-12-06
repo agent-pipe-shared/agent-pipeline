@@ -150,37 +150,38 @@ function readSubagentStopPending({ commonDir, input }) {
 
 // PF-61: read the LAST SubagentHandback tool_use from the child's own subagent transcript (physical, bounded, no symlinks).
 const SUBAGENT_HANDBACK_TOOL = "SubagentHandback";
-const SUBAGENT_HANDBACK_MAX_BYTES = 8 * 1024 * 1024;
+const SUBAGENT_HANDBACK_MAX_BYTES = 32 * 1024 * 1024;
 const SUBAGENT_HANDBACK_UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
 export function readSubagentHandbackMessage(input) {
-  const unsafe = { ok: false, code: SUBAGENT_HANDBACK_UNSAFE };
+  const unsafe = (detail) => ({ ok: false, code: SUBAGENT_HANDBACK_UNSAFE, detail });
   const none = { ok: false, code: "NGHR-CLAUDE-STOP-NO-HANDBACK" };
   const transcriptPath = input.transcript_path;
   const agentId = input.agent_id;
   if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath) || !transcriptPath.endsWith(".jsonl")
-    || typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return unsafe;
+    || typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return unsafe("invalid-path");
   const sessionDir = transcriptPath.slice(0, -".jsonl".length);
   const file = join(sessionDir, "subagents", `agent-${agentId}.jsonl`);
   let text;
   try {
-    if (lstatSync(file).isSymbolicLink()) return unsafe;
-    if (realpathSync(file) !== join(realpathSync(sessionDir), "subagents", `agent-${agentId}.jsonl`)) return unsafe;
+    if (lstatSync(file).isSymbolicLink()) return unsafe("symlink");
+    if (realpathSync(file) !== join(realpathSync(sessionDir), "subagents", `agent-${agentId}.jsonl`)) return unsafe("realpath-mismatch");
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe;
+      if (!stat.isFile()) return unsafe("io-error");
+      if (stat.size > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe("too-large");
       const bytes = readFileSync(fd);
-      if (bytes.length > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe;
+      if (bytes.length > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe("too-large");
       text = bytes.toString("utf8");
     } finally { closeSync(fd); }
-  } catch (error) { return error?.code === "ENOENT" ? { ok: false, code: "NGHR-CLAUDE-STOP-NO-TRANSCRIPT" } : unsafe; }
+  } catch (error) { return error?.code === "ENOENT" ? { ok: false, code: "NGHR-CLAUDE-STOP-NO-TRANSCRIPT" } : unsafe("io-error"); }
   // The latest handback of the whole child transcript counts, not only one in the last assistant record: a child often writes
   // further assistant records after its handback (PF-70 root cause, 2026-10-30), and that later prose is not the contract.
   let message = null;
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     let record;
-    try { record = JSON.parse(line); } catch { return unsafe; }
+    try { record = JSON.parse(line); } catch { return unsafe("json-parse-error"); }
     if (record?.type !== "assistant" && record?.message?.role !== "assistant") continue;
     const content = record?.message?.content;
     if (!Array.isArray(content)) continue;
@@ -207,7 +208,7 @@ function observeClaudeSubagentStop(input, pending, mark) {
     const handback = readSubagentHandbackMessage(input);
     if (handback.ok || handback.code !== "NGHR-CLAUDE-STOP-NO-TRANSCRIPT") { if (mark) mark.viaHandback = true; }
     if (handback.ok) final = bind(handback.message);
-    else if (handback.code === SUBAGENT_HANDBACK_UNSAFE) final = handback;
+    else if (handback.code === SUBAGENT_HANDBACK_UNSAFE) final = typeof handback.detail === "string" ? { ...handback, detail: { reason: handback.detail } } : handback;
   }
   return final.ok ? { ...final, runner: "claude", assurance: SUBAGENT_STOP_ASSURANCE } : final;
 }

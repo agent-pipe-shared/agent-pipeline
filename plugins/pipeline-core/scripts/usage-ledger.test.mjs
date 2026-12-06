@@ -1109,7 +1109,7 @@ const timelineJson = (file) => {
   const data = JSON.parse(result.stdout);
   // C75 AG (QG-04 restatement): the closed shape stays closed; the unlabelled `refusals` sum is replaced by the two labelled counts and the rule's tool-call count.
   assert.deepEqual(Object.keys(data.totals), ["grossMs", "humanWaitMs", "signatureWaitMs", "netMs", "guardRefusals", "scriptStops", "toolCalls", "humanTurns"], "totals keeps its closed shape; the new classes are added fields");
-  assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs"]);
+  assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs", "idleMs"]);
   return { ...data, totals: { ...data.totals, ...data.waitClasses } }; // one flat view of the figures asserted below
 };
 
@@ -2088,4 +2088,26 @@ test("GF17-1b: buildRunSummary reports partial completeness when child roles are
   const childNoTokens = core.buildRunSummary("codex", { total: 2 }, [mainEntry, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 4, steps: null, toolCalls: 1, guardRefusals: 0, scriptStops: 0, tokens: null, activeMs: 300, grossMs: 500 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
   assert.equal(childNoTokens.completeness, "partial");
   assert.ok(childNoTokens.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(childNoTokens.incompleteReasons));
+});
+
+test("CLD17-7: usage-ledger surfaces idleMs (>10m gaps) in waitClasses and Wait classes: output", () => {
+  const fx = runFixture();
+  try {
+    const file = agClaudeSession(fx, "cld17-7-idle", ({ user, assistant, call, result }) => [
+      user(0, "go"),
+      assistant(10, "m1", [call("t1")]),
+      result(1210, "t1", "ok", false),
+      assistant(1220, "m2", [{ type: "text", text: "done" }]),
+    ]);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.equal(timeline.totals.grossMs, 1220000);
+    assert.equal(timeline.totals.netMs, 20000);
+    assert.equal(timeline.totals.humanWaitMs, 0);
+    assert.equal(timeline.waitClasses.idleMs, 1200000);
+    assert.equal(timeline.totals.grossMs, timeline.totals.netMs + timeline.totals.humanWaitMs + timeline.waitClasses.idleMs);
+    const rendered = run(["--timeline", file], { env: agEnv(fx) }).stdout;
+    assert.match(rendered, /Wait classes:[^\n]*\| idle \(>10m\) 1200\.0 s/u);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
 });

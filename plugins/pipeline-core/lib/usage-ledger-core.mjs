@@ -693,6 +693,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
       unattendedMs: observed && childrenRecorded ? unattendedTotal : null,
       outsideTurnsMs: turnTiming !== null && turnTiming.preFirstTurnMs !== null && turnTiming.postLastTurnMs !== null ? turnTiming.preFirstTurnMs + turnTiming.postLastTurnMs : null,
       netRunMs: turnTiming !== null ? turnTiming.activeTurnMs : null,
+      idleMs: counting?.idleMs ?? null,
     },
   };
 }
@@ -734,7 +735,7 @@ export function renderTimeline(timeline) {
   const classes = timeline.waitClasses;
   if (classes) {
     const open = (timeline.humanTurns ?? []).reduce((sum, turn) => sum + (turn.openChildren ?? 0), 0);
-    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | question wait ${secs(timeline.questionWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}`);
+    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | question wait ${secs(timeline.questionWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}${classes.idleMs !== null && classes.idleMs !== undefined ? ` | idle (>10m) ${secs(classes.idleMs)}` : ""}`);
   }
   // C31-B9 (M0): after the existing lines, so those stay as they were.
   const tool = timeline.toolResults;

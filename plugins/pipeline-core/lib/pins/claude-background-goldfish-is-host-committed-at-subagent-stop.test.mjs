@@ -45,6 +45,7 @@ import { hardenWindowsPrivateDirectory } from "../windows-private-state.mjs";
 import { createWindowsOwnedAuthorityDirectory, createWindowsOwnedAuthorityExclusiveFile } from "../windows-owned-authority-backend.mjs";
 import { renderGoldfishBriefing } from "../dispatch-briefing-build.mjs";
 import { validateNativeGoldfishFinal } from "../native-goldfish-host-return.mjs";
+import { readSubagentHandbackMessage } from "../native-goldfish-host-finalizer.mjs";
 import { readSliceQueueSource, sliceQueueLocation } from "../slice-queue-location.mjs";
 
 const AT = "2026-10-10T10:00:00.000Z";
@@ -574,7 +575,7 @@ test("(xi) SubagentHandback: an unparsable, oversized or symlinked child transcr
   const UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
   const valid = handbackRecord(finalText(fx));
   assertRefusedAtStop(fx, id, withTranscript([valid, "{this is not json"], undefined), "an unparsable transcript line", UNSAFE);
-  assertRefusedAtStop(fx, id, withTranscript([proseRecord("x".repeat(9 * 1024 * 1024)), valid], undefined), "an oversized transcript", UNSAFE);
+  assertRefusedAtStop(fx, id, withTranscript([proseRecord("x".repeat(33 * 1024 * 1024)), valid], undefined), "an oversized transcript", UNSAFE);
   const target = join(fx.stopDir, "elsewhere.jsonl");
   assertRefusedAtStop(fx, id, { lastMessage: undefined, prepare: (dir, name) => {
     mkdirSync(dir, { recursive: true });
@@ -591,6 +592,41 @@ test("(xii) SubagentHandback: a transcript reached through a symlinked subagents
     if (!linked) { linked = true; const elsewhere = join(fx.stopDir, "elsewhere-subagents"); renameSync(dir, elsewhere); symlinkSync(elsewhere, dir); }
     writeTranscript(dir, name, [handbackRecord(finalText(fx))]);
   } }, "a symlinked subagents directory", "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE");
+});
+
+test("(xii-b) CLD17-2a SubagentHandback: ~9 MiB transcript succeeds under 32 MiB cap while >32 MiB and unsafe inputs fail with typed detail", { skip: process.platform === "win32" ? "needs symlink privileges" : false }, () => {
+  const UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
+  const fx = launchedBackground("handback-9mib", "toolu_cld17_2a_9mib");
+  fx.stopVariant = withTranscript([proseRecord("x".repeat(9 * 1024 * 1024)), handbackRecord(finalText(fx))], undefined);
+  assertCommittedOnceAtStop(fx, "toolu_cld17_2a_9mib");
+
+  const baseDir = join(fx.stopDir, "cld17-2a-unit");
+  const sessionPath = join(baseDir, "sess.jsonl");
+  const subagentsDir = join(baseDir, "sess", "subagents");
+  const agentId = "unit1";
+  const transcriptFile = join(subagentsDir, `agent-${agentId}.jsonl`);
+  mkdirSync(subagentsDir, { recursive: true });
+  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, [proseRecord("x".repeat(9 * 1024 * 1024)), handbackRecord("ok-9mib")]);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: true, message: "ok-9mib" });
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: "relative.jsonl", agent_id: agentId }), { ok: false, code: UNSAFE, detail: "invalid-path" });
+  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, ["{bad-json"]);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "json-parse-error" });
+  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, [proseRecord("x".repeat(33 * 1024 * 1024)), handbackRecord("too-big")]);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "too-large" });
+  const target = join(baseDir, "target.jsonl");
+  writeFileSync(target, `${JSON.stringify(handbackRecord("sym"))}\n`);
+  rmSync(transcriptFile, { force: true });
+  symlinkSync(target, transcriptFile);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "symlink" });
+  rmSync(transcriptFile, { force: true });
+  mkdirSync(transcriptFile);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "io-error" });
+  const altSubagents = join(baseDir, "alt-subagents");
+  mkdirSync(altSubagents, { recursive: true });
+  writeTranscript(altSubagents, `agent-${agentId}.jsonl`, [handbackRecord("mismatch")]);
+  rmSync(subagentsDir, { recursive: true, force: true });
+  symlinkSync(altSubagents, subagentsDir);
+  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "realpath-mismatch" });
 });
 
 // D31: the generated briefing's return contract names the typed checkpoint, so a budget stop keeps the reservation live.

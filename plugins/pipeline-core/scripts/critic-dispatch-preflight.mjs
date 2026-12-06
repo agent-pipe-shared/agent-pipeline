@@ -797,7 +797,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     ...(taskIdResolution === null ? {} : { taskIdResolution }), ...(promptLines === null ? {} : { criticDispatchPromptLines: promptLines }), ...(split === null ? {} : { split }),
     ...(!selection.highRisk ? {} : { criticHighRisk: { specPath: selection.signed.specPath, specSha256: selection.signed.specSha256, zones: selection.touched } }),
     criticSizing: { parts: sizingParts }, ...(reviewPaths === null ? {} : { criticReviewPaths: reviewPaths }),
-    routeAssurance };
+    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance };
 }
 
 /**
