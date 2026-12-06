@@ -1,0 +1,252 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 104543b19..c9547962a 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -150,37 +150,38 @@ function readSubagentStopPending({ commonDir, input }) {
+ 
+ // PF-61: read the LAST SubagentHandback tool_use from the child's own subagent transcript (physical, bounded, no symlinks).
+ const SUBAGENT_HANDBACK_TOOL = "SubagentHandback";
+-const SUBAGENT_HANDBACK_MAX_BYTES = 8 * 1024 * 1024;
++const SUBAGENT_HANDBACK_MAX_BYTES = 32 * 1024 * 1024;
+ const SUBAGENT_HANDBACK_UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
+ export function readSubagentHandbackMessage(input) {
+-  const unsafe = { ok: false, code: SUBAGENT_HANDBACK_UNSAFE };
++  const unsafe = (detail) => ({ ok: false, code: SUBAGENT_HANDBACK_UNSAFE, detail });
+   const none = { ok: false, code: "NGHR-CLAUDE-STOP-NO-HANDBACK" };
+   const transcriptPath = input.transcript_path;
+   const agentId = input.agent_id;
+   if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath) || !transcriptPath.endsWith(".jsonl")
+-    || typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return unsafe;
++    || typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return unsafe("invalid-path");
+   const sessionDir = transcriptPath.slice(0, -".jsonl".length);
+   const file = join(sessionDir, "subagents", `agent-${agentId}.jsonl`);
+   let text;
+   try {
+-    if (lstatSync(file).isSymbolicLink()) return unsafe;
+-    if (realpathSync(file) !== join(realpathSync(sessionDir), "subagents", `agent-${agentId}.jsonl`)) return unsafe;
++    if (lstatSync(file).isSymbolicLink()) return unsafe("symlink");
++    if (realpathSync(file) !== join(realpathSync(sessionDir), "subagents", `agent-${agentId}.jsonl`)) return unsafe("realpath-mismatch");
+     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+     try {
+       const stat = fstatSync(fd);
+-      if (!stat.isFile() || stat.size > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe;
++      if (!stat.isFile()) return unsafe("io-error");
++      if (stat.size > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe("too-large");
+       const bytes = readFileSync(fd);
+-      if (bytes.length > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe;
++      if (bytes.length > SUBAGENT_HANDBACK_MAX_BYTES) return unsafe("too-large");
+       text = bytes.toString("utf8");
+     } finally { closeSync(fd); }
+-  } catch (error) { return error?.code === "ENOENT" ? { ok: false, code: "NGHR-CLAUDE-STOP-NO-TRANSCRIPT" } : unsafe; }
++  } catch (error) { return error?.code === "ENOENT" ? { ok: false, code: "NGHR-CLAUDE-STOP-NO-TRANSCRIPT" } : unsafe("io-error"); }
+   // The latest handback of the whole child transcript counts, not only one in the last assistant record: a child often writes
+   // further assistant records after its handback (PF-70 root cause, 2026-10-30), and that later prose is not the contract.
+   let message = null;
+   for (const line of text.split("\n")) {
+     if (line.trim() === "") continue;
+     let record;
+-    try { record = JSON.parse(line); } catch { return unsafe; }
++    try { record = JSON.parse(line); } catch { return unsafe("json-parse-error"); }
+     if (record?.type !== "assistant" && record?.message?.role !== "assistant") continue;
+     const content = record?.message?.content;
+     if (!Array.isArray(content)) continue;
+@@ -207,7 +208,7 @@ function observeClaudeSubagentStop(input, pending, mark) {
+     const handback = readSubagentHandbackMessage(input);
+     if (handback.ok || handback.code !== "NGHR-CLAUDE-STOP-NO-TRANSCRIPT") { if (mark) mark.viaHandback = true; }
+     if (handback.ok) final = bind(handback.message);
+-    else if (handback.code === SUBAGENT_HANDBACK_UNSAFE) final = handback;
++    else if (handback.code === SUBAGENT_HANDBACK_UNSAFE) final = typeof handback.detail === "string" ? { ...handback, detail: { reason: handback.detail } } : handback;
+   }
+   return final.ok ? { ...final, runner: "claude", assurance: SUBAGENT_STOP_ASSURANCE } : final;
+ }
+diff --git a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+index baa94e056..d5df2e4df 100644
+--- a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+@@ -45,6 +45,7 @@ import { hardenWindowsPrivateDirectory } from "../windows-private-state.mjs";
+ import { createWindowsOwnedAuthorityDirectory, createWindowsOwnedAuthorityExclusiveFile } from "../windows-owned-authority-backend.mjs";
+ import { renderGoldfishBriefing } from "../dispatch-briefing-build.mjs";
+ import { validateNativeGoldfishFinal } from "../native-goldfish-host-return.mjs";
++import { readSubagentHandbackMessage } from "../native-goldfish-host-finalizer.mjs";
+ import { readSliceQueueSource, sliceQueueLocation } from "../slice-queue-location.mjs";
+ 
+ const AT = "2026-10-10T10:00:00.000Z";
+@@ -574,7 +575,7 @@ test("(xi) SubagentHandback: an unparsable, oversized or symlinked child transcr
+   const UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
+   const valid = handbackRecord(finalText(fx));
+   assertRefusedAtStop(fx, id, withTranscript([valid, "{this is not json"], undefined), "an unparsable transcript line", UNSAFE);
+-  assertRefusedAtStop(fx, id, withTranscript([proseRecord("x".repeat(9 * 1024 * 1024)), valid], undefined), "an oversized transcript", UNSAFE);
++  assertRefusedAtStop(fx, id, withTranscript([proseRecord("x".repeat(33 * 1024 * 1024)), valid], undefined), "an oversized transcript", UNSAFE);
+   const target = join(fx.stopDir, "elsewhere.jsonl");
+   assertRefusedAtStop(fx, id, { lastMessage: undefined, prepare: (dir, name) => {
+     mkdirSync(dir, { recursive: true });
+@@ -593,6 +594,41 @@ test("(xii) SubagentHandback: a transcript reached through a symlinked subagents
+   } }, "a symlinked subagents directory", "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE");
+ });
+ 
++test("(xii-b) CLD17-2a SubagentHandback: ~9 MiB transcript succeeds under 32 MiB cap while >32 MiB and unsafe inputs fail with typed detail", { skip: process.platform === "win32" ? "needs symlink privileges" : false }, () => {
++  const UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
++  const fx = launchedBackground("handback-9mib", "toolu_cld17_2a_9mib");
++  fx.stopVariant = withTranscript([proseRecord("x".repeat(9 * 1024 * 1024)), handbackRecord(finalText(fx))], undefined);
++  assertCommittedOnceAtStop(fx, "toolu_cld17_2a_9mib");
++
++  const baseDir = join(fx.stopDir, "cld17-2a-unit");
++  const sessionPath = join(baseDir, "sess.jsonl");
++  const subagentsDir = join(baseDir, "sess", "subagents");
++  const agentId = "unit1";
++  const transcriptFile = join(subagentsDir, `agent-${agentId}.jsonl`);
++  mkdirSync(subagentsDir, { recursive: true });
++  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, [proseRecord("x".repeat(9 * 1024 * 1024)), handbackRecord("ok-9mib")]);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: true, message: "ok-9mib" });
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: "relative.jsonl", agent_id: agentId }), { ok: false, code: UNSAFE, detail: "invalid-path" });
++  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, ["{bad-json"]);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "json-parse-error" });
++  writeTranscript(subagentsDir, `agent-${agentId}.jsonl`, [proseRecord("x".repeat(33 * 1024 * 1024)), handbackRecord("too-big")]);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "too-large" });
++  const target = join(baseDir, "target.jsonl");
++  writeFileSync(target, `${JSON.stringify(handbackRecord("sym"))}\n`);
++  rmSync(transcriptFile, { force: true });
++  symlinkSync(target, transcriptFile);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "symlink" });
++  rmSync(transcriptFile, { force: true });
++  mkdirSync(transcriptFile);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "io-error" });
++  const altSubagents = join(baseDir, "alt-subagents");
++  mkdirSync(altSubagents, { recursive: true });
++  writeTranscript(altSubagents, `agent-${agentId}.jsonl`, [handbackRecord("mismatch")]);
++  rmSync(subagentsDir, { recursive: true, force: true });
++  symlinkSync(altSubagents, subagentsDir);
++  assert.deepEqual(readSubagentHandbackMessage({ transcript_path: sessionPath, agent_id: agentId }), { ok: false, code: UNSAFE, detail: "realpath-mismatch" });
++});
++
+ // D31: the generated briefing's return contract names the typed checkpoint, so a budget stop keeps the reservation live.
+ function renderedReturnContract() {
+   const binding = { dispatchId: "D31-RETURN", candidateCommit: "a".repeat(40), allowedPaths: ["src/a.mjs", "src/b.mjs"] };
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index ca92d54cb..ae57b8291 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -693,6 +693,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+       unattendedMs: observed && childrenRecorded ? unattendedTotal : null,
+       outsideTurnsMs: turnTiming !== null && turnTiming.preFirstTurnMs !== null && turnTiming.postLastTurnMs !== null ? turnTiming.preFirstTurnMs + turnTiming.postLastTurnMs : null,
+       netRunMs: turnTiming !== null ? turnTiming.activeTurnMs : null,
++      idleMs: counting?.idleMs ?? null,
+     },
+   };
+ }
+@@ -734,7 +735,7 @@ export function renderTimeline(timeline) {
+   const classes = timeline.waitClasses;
+   if (classes) {
+     const open = (timeline.humanTurns ?? []).reduce((sum, turn) => sum + (turn.openChildren ?? 0), 0);
+-    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | question wait ${secs(timeline.questionWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}`);
++    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | question wait ${secs(timeline.questionWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}${classes.idleMs !== null && classes.idleMs !== undefined ? ` | idle (>10m) ${secs(classes.idleMs)}` : ""}`);
+   }
+   // C31-B9 (M0): after the existing lines, so those stay as they were.
+   const tool = timeline.toolResults;
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 4baede034..59941c768 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -797,7 +797,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
+     ...(taskIdResolution === null ? {} : { taskIdResolution }), ...(promptLines === null ? {} : { criticDispatchPromptLines: promptLines }), ...(split === null ? {} : { split }),
+     ...(!selection.highRisk ? {} : { criticHighRisk: { specPath: selection.signed.specPath, specSha256: selection.signed.specSha256, zones: selection.touched } }),
+     criticSizing: { parts: sizingParts }, ...(reviewPaths === null ? {} : { criticReviewPaths: reviewPaths }),
+-    routeAssurance };
++    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance };
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 1f437ce86..8aab5d74f 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -876,7 +876,8 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
+   // one-file range is below the bound so the printed line is compared byte for byte without it.
+   // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` is one more additive field next to the admit fields; every other key still equals the library result.
+   // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` are two more additive fields; every other key still equals the library result.
+-  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, ...printedRest } = JSON.parse(printedRun.stdout);
++  // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additive fields too; every other key still equals the library result.
++  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, recommendedAgentType: _printedAgentType, agentTypeGuidance: _printedGuidance, ...printedRest } = JSON.parse(printedRun.stdout);
+   const { criticToolBudget: budgetForFiles } = await import("../lib/critic-split.mjs");
+   assert.deepEqual(_printedSizing.parts, [{ id: null, files: 1, toolBudget: budgetForFiles(1), workingCap: 85, aboveBound: false }], "the one-file range prints the sizing of its one part");
+   assert.deepEqual(_printedPaths, ["specs/spec.md"]);
+@@ -2582,7 +2583,8 @@ test("G20-69 the printed packet-ready result carries the complete admit request,
+     const printed = g2069Printed(fx);
+     // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` joins the admit fields; the other keys are still exactly the coverage result.
+     // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` join the admit fields too.
+-    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, ...rest } = printed;
++    // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` join the printed-only fields too.
++    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, recommendedAgentType: _agentType, agentTypeGuidance: _guidance, ...rest } = printed;
+     assert.deepEqual(rest, covered, "the admit fields are the only difference");
+     assert.deepEqual(Object.keys(admitRequest), G2069_KEYS);
+     assert.equal(admitRequest.schema, "pipeline.session-critic-finalization-request.v3", "a review that is no feature package is a generic batch request");
+@@ -2848,7 +2850,8 @@ test("G20-72 above SPLIT_MAX_CHANGED_FILES the printed result carries one split
+     assert.match(printed.nextStep, /critic-split-merge\.mjs --root <repo> --packet <packetId>/u);
+     // C22 (CGF-03, QG-04 restated in place): `routeAssurance` is printed-only like the other admit fields and is set aside before the library comparison.
+     // Restated 2026-11-10 (C28-CRITIC-TOIL, QG-04): the printed sizing of each part and the printed review paths are two more printed-only additions, set aside like the others.
+-    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, ...rest } = printed;
++    // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additions, set aside like the others.
++    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, recommendedAgentType: _at, agentTypeGuidance: _ag, ...rest } = printed;
+     assert.deepEqual(rest, preflightModule.preflightCriticDispatchWithCoverage(g2072Input(fx)), "the admit fields and the split are the only additions");
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+@@ -3414,4 +3417,20 @@ test("C72 W1-D B5 the printed route.modelTier slot names the review tier by defa
+   } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
+ });
+ 
++test("CLD17-1 packet-ready emits explicit recommendedAgentType and agentTypeGuidance for normal vs high-risk Critic", () => {
++  const plain = c71fFixture(C71F_NO_ZONE_SPEC);
++  const zoned = c71fFixture(C71F_ZONE_SPEC);
++  try {
++    n33bRequiredRecord(plain.root, "CLD17-1-PLAIN", plain.candidate);
++    n33bRequiredRecord(zoned.root, "CLD17-1-ZONE", zoned.candidate);
++    const plainOut = g2069Printed(plain, { taskId: "CLD17-1-PLAIN" }, C71F_CLAUDE);
++    assert.equal(plainOut.recommendedAgentType, "critic");
++    assert.match(plainOut.agentTypeGuidance, /No signed critical zone touched: dispatch critic/u);
++    assert.match(plainOut.agentTypeGuidance, /DISPATCH-CRITIC-HIGH-RISK-NO-ZONE/u);
++    const zonedOut = g2069Printed(zoned, { taskId: "CLD17-1-ZONE" }, C71F_CLAUDE);
++    assert.equal(zonedOut.recommendedAgentType, "critic-high-risk");
++    assert.match(zonedOut.agentTypeGuidance, /Signed critical zone touched: dispatch critic-high-risk\./u);
++  } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 04bbbd59c..b504491ed 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1109,7 +1109,7 @@ const timelineJson = (file) => {
+   const data = JSON.parse(result.stdout);
+   // C75 AG (QG-04 restatement): the closed shape stays closed; the unlabelled `refusals` sum is replaced by the two labelled counts and the rule's tool-call count.
+   assert.deepEqual(Object.keys(data.totals), ["grossMs", "humanWaitMs", "signatureWaitMs", "netMs", "guardRefusals", "scriptStops", "toolCalls", "humanTurns"], "totals keeps its closed shape; the new classes are added fields");
+-  assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs"]);
++  assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs", "idleMs"]);
+   return { ...data, totals: { ...data.totals, ...data.waitClasses } }; // one flat view of the figures asserted below
+ };
+ 
+@@ -2089,3 +2089,25 @@ test("GF17-1b: buildRunSummary reports partial completeness when child roles are
+   assert.equal(childNoTokens.completeness, "partial");
+   assert.ok(childNoTokens.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(childNoTokens.incompleteReasons));
+ });
++
++test("CLD17-7: usage-ledger surfaces idleMs (>10m gaps) in waitClasses and Wait classes: output", () => {
++  const fx = runFixture();
++  try {
++    const file = agClaudeSession(fx, "cld17-7-idle", ({ user, assistant, call, result }) => [
++      user(0, "go"),
++      assistant(10, "m1", [call("t1")]),
++      result(1210, "t1", "ok", false),
++      assistant(1220, "m2", [{ type: "text", text: "done" }]),
++    ]);
++    const timeline = agTimeline(file, agEnv(fx));
++    assert.equal(timeline.totals.grossMs, 1220000);
++    assert.equal(timeline.totals.netMs, 20000);
++    assert.equal(timeline.totals.humanWaitMs, 0);
++    assert.equal(timeline.waitClasses.idleMs, 1200000);
++    assert.equal(timeline.totals.grossMs, timeline.totals.netMs + timeline.totals.humanWaitMs + timeline.waitClasses.idleMs);
++    const rendered = run(["--timeline", file], { env: agEnv(fx) }).stdout;
++    assert.match(rendered, /Wait classes:[^\n]*\| idle \(>10m\) 1200\.0 s/u);
++  } finally {
++    rmSync(fx.base, { recursive: true, force: true });
++  }
++});
