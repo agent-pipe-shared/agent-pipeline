@@ -79,7 +79,8 @@ test("RAM2 a rerun over the same inputs gives identical bytes, and the manifest 
 test("RAM3 the runner's ledger facts fill roles and phases; a figure the ledger lacks is null with a reason; a host path in the facts is dropped, never written", async () => {
   const { bundle } = await bundleFixture({ runFacts: { runner: "claude", ledger: LEDGER, phases: { Verify: { start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000 } } } });
   const manifest = manifestOf(bundle);
-  assert.equal(manifest.runner, "claude"); assert.equal(manifest.ledger.completeness, "partial"); assert.deepEqual(manifest.ledger.incompleteReasons, ["child-session-details-not-in-audit"]);
+  // GF17-1: unobserved child tokens, phase timings, and readiness model are merged into incompleteReasons alongside ledger reasons.
+  assert.equal(manifest.runner, "claude"); assert.equal(manifest.ledger.completeness, "partial"); assert.deepEqual(manifest.ledger.incompleteReasons, ["child-session-details-not-in-audit", "child-tokens-unobserved", "phase-timings-unobserved", "readiness-model-unobserved"]);
   assert.deepEqual(manifest.roles.find((role) => role.role === "elephant").tokens, { input: 10, cacheRead: 3, cacheWrite: 2, output: 5 });
   const critic = manifest.ledger.sessionTotals.find((entry) => entry.role === "critic"); assert.equal(critic.sessions, 2); assert.equal(critic.tokens, null); assert.equal(typeof critic.reason, "string");
   assert.deepEqual(manifest.phases.find((entry) => entry.phase === "Verify"), { phase: "Verify", start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000, reason: null });
@@ -405,4 +406,69 @@ test("GF16-38: unconfigured store emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED wit
   assert.match(unconfigured.export?.message ?? "", /AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED/u);
   const configuredUnrun = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true });
   assert.match(configuredUnrun.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
+});
+
+// GF17-1a / GF17-1b / GF17-7 (AC-264): runner-matching pluginVersion, honest ledger completeness, and machine-readable feature audit index.
+test("GF17-1a: run audit manifest selects pluginVersion from the manifest matching runFacts.runner", async () => {
+  const codex = await bundleFixture({ runFacts: { runner: "codex" } });
+  const codexManifest = manifestOf(codex.bundle);
+  assert.match(codexManifest.pluginVersion ?? "", /\+codex\./u);
+  assert.doesNotMatch(codexManifest.pluginVersion ?? "", /\+claude\./u);
+
+  const agy = await bundleFixture({ runFacts: { runner: "antigravity" } });
+  const agyManifest = manifestOf(agy.bundle);
+  assert.match(agyManifest.pluginVersion ?? "", /\+antigravity\./u);
+  assert.doesNotMatch(agyManifest.pluginVersion ?? "", /\+claude\./u);
+
+  const ram = await import("./run-audit-manifest.mjs");
+  const omitted = ram.buildRunAuditManifest({ featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE }, runFacts: { runner: "codex" } });
+  assert.equal(omitted.pluginVersion, null, "explicitly omitted pluginVersion stays null in buildRunAuditManifest");
+});
+
+test("GF17-1b: ramAssemble downgrades ledger.completeness to partial when child tokens, phase timings, or readiness model are unobserved", async () => {
+  const ram = await import("./run-audit-manifest.mjs");
+  const allPhases = Object.fromEntries(ram.RUN_AUDIT_PHASES.map((phase) => [phase, { start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:01:00Z", netAgentMs: 1000 }]));
+  const completeLedger = { runner: "codex", completeness: "complete", incompleteReasons: [], roles: [
+    { role: "main", sessions: 1, tokens: { input: 10, output: 5, cacheWrite: 0, cacheRead: 2 } },
+    { role: "goldfish", sessions: 0, tokens: null },
+    { role: "critic", sessions: 0, tokens: null },
+    { role: "readiness", sessions: 0, tokens: null },
+    { role: "unclassified", sessions: 0, tokens: null },
+  ] };
+  const built = ram.buildRunAuditManifest({
+    featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE },
+    dispatches: [{ taskId: "T-1", agentType: "goldfish-deep", model: "gpt-6-sol" }],
+    runFacts: { runner: "codex", ledger: completeLedger },
+  });
+  assert.equal(built.ledger.completeness, "partial");
+  assert.deepEqual(built.ledger.incompleteReasons, ["child-tokens-unobserved", "phase-timings-unobserved", "readiness-model-unobserved"]);
+
+  const withPhases = ram.buildRunAuditManifest({
+    featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE },
+    dispatches: [],
+    runFacts: { runner: "codex", ledger: completeLedger, phases: allPhases },
+  });
+  assert.equal(withPhases.ledger.completeness, "partial");
+  assert.deepEqual(withPhases.ledger.incompleteReasons, ["child-tokens-unobserved", "readiness-model-unobserved"]);
+});
+
+test("GF17-7: buildFeatureAuditIndex returns a compact deterministic feature audit index", async () => {
+  const bundleMod = await import("./audit-bundle.mjs");
+  assert.equal(typeof bundleMod.buildFeatureAuditIndex, "function");
+  const { bundle } = await bundleFixture({ runFacts: { runner: "codex", ledger: LEDGER } });
+  const manifest = manifestOf(bundle);
+  const index = bundleMod.buildFeatureAuditIndex(manifest);
+  assert.equal(index.schema, "pipeline.feature-audit-index.v1");
+  assert.equal(index.featureId, FEATURE);
+  assert.deepEqual(index.candidate, { commit: COMMIT, tree: TREE });
+  assert.equal(index.runner, "codex");
+  assert.equal(index.pluginVersion, manifest.pluginVersion);
+  assert.equal(index.manifestSha256, manifest.manifestSha256);
+  assert.equal(index.completeness, "partial");
+  assert.ok(index.incompleteReasons.includes("child-tokens-unobserved"));
+  assert.ok(Array.isArray(index.receiptsByKind.verify) && index.receiptsByKind.verify.length > 0);
+  assert.ok(index.rolesSummary.elephant && index.rolesSummary.goldfish);
+  assert.equal(index.publication, null);
+  assert.deepEqual(index, bundleMod.buildFeatureAuditIndex(manifest));
+  assert.equal(bundleMod.buildFeatureAuditIndex(null), null);
 });

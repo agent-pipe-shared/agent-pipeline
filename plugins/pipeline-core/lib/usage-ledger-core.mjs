@@ -859,7 +859,7 @@ export function runUnitsOfDigest(runner, digest, childCap) {
 }
 
 // list: the audit route's session list result; entries: [{ units, refusalsByCode, reasons } | { unavailable: <reason> }] one per read session.
-export function buildRunSummary(runner, list, entries) {
+export function buildRunSummary(runner, list, entries, options = {}) {
   const reasons = new Set();
   if (list.truncated === true) reasons.add("session-list-truncated");
   if (list.metadataComplete === false) reasons.add("candidate-bound-reached");
@@ -882,7 +882,14 @@ export function buildRunSummary(runner, list, entries) {
   // C75 AG: the rule is named only when every session read was counted by it.
   const read = entries.filter((entry) => entry.unavailable === undefined);
   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
-  const totalRollup = rollup(units), childRollup = rollup(units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"))), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
+  const childUnits = units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"));
+  const childTokenSessions = childUnits.filter((u) => u.tokens !== null).length;
+  const expectChildren = list?.expectedChildRoles === true || (Array.isArray(list?.expectedChildRoles) && list.expectedChildRoles.length > 0)
+    || (Number.isSafeInteger(list?.observedDispatches) && list.observedDispatches > 0) || (Array.isArray(list?.dispatches) && list.dispatches.length > 0)
+    || options?.expectedChildRoles === true || (Array.isArray(options?.expectedChildRoles) && options.expectedChildRoles.length > 0)
+    || (Number.isSafeInteger(options?.observedDispatches) && options.observedDispatches > 0);
+  if ((childUnits.length > 0 && childUnits.some((u) => u.tokens === null)) || (expectChildren && childTokenSessions === 0)) reasons.add("child-tokens-unobserved");
+  const totalRollup = rollup(units), childRollup = rollup(childUnits), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
   const tokenBreakdown = tb(totalRollup), parallelChildUsage = { sessions: childRollup.sessions, records: childRollup.records, steps: childRollup.steps, toolCalls: childRollup.toolCalls, ...tb(childRollup), activeMs: childRollup.activeMs, grossMs: childRollup.grossMs };
   return {
     schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,

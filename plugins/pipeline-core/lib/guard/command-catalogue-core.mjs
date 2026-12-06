@@ -679,10 +679,49 @@ export function sanctionedAuditBundleRunStoreArgs(args, root) {
     && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
 }
 
-/** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
+const SAFE_LEDGER_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,127}$/u;
+const SAFE_LEDGER_MODEL = /^[A-Za-z0-9._-]{1,80}$/u;
+function safeContainedLedgerPath(value, root) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f\\]/u.test(value)) return false;
+  const parts = value.split("/");
+  if (parts.some((part, index) => part === "." || part === ".." || (part === "" && index > 0))) return false;
+  if (C73_REL_PATH(value)) return true;
+  if (typeof root !== "string" || root === "" || (!value.startsWith("/") && !/^[A-Za-z]:\//u.test(value))) return false;
+  const normRoot = root.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  return normRoot.length > 0 && value.startsWith(`${normRoot}/`) && value.length > normRoot.length + 1;
+}
+
+/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-file> [--model <name>]`. */
 export function sanctionedUsageLedgerRunArgs(args, root) {
-  const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
-  return flags !== null && flags.switches.has("--run") && flags.values.get("--root") === root && (!flags.values.has("--runner") || VALID_RUNNERS.has(flags.values.get("--runner")));
+  const runFlags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
+  if (runFlags !== null && runFlags.switches.has("--run")) {
+    return runFlags.values.get("--root") === root && (!runFlags.values.has("--runner") || VALID_RUNNERS.has(runFlags.values.get("--runner")));
+  }
+  const timelineFlags = readFlagsStrict(args, 0, { valued: ["--timeline"], switches: ["--json"] });
+  if (timelineFlags !== null && timelineFlags.values.has("--timeline")) {
+    return safeContainedLedgerPath(timelineFlags.values.get("--timeline"), root);
+  }
+  let rowSeen = false, transcriptFlag = null, transcriptFile = null, modelSeen = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === "--row") {
+      if (rowSeen) return false;
+      rowSeen = true;
+      const next = args[index + 1];
+      if (typeof next === "string" && !next.startsWith("-")) {
+        if (!SAFE_LEDGER_LABEL.test(next) || next.includes("..")) return false;
+        index += 1;
+      }
+    } else if (token === "--codex-rollout" || token === "--antigravity-transcript") {
+      if (transcriptFlag !== null || !safeContainedLedgerPath(args[index + 1], root)) return false;
+      transcriptFlag = token; transcriptFile = args[index + 1]; index += 1;
+    } else if (token === "--model") {
+      const value = args[index + 1];
+      if (modelSeen || typeof value !== "string" || value.startsWith("-") || !SAFE_LEDGER_MODEL.test(value)) return false;
+      modelSeen = true; index += 1;
+    } else return false;
+  }
+  return rowSeen && transcriptFile !== null && (!modelSeen || transcriptFlag === "--antigravity-transcript");
 }
 
 /**

@@ -808,7 +808,18 @@ const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value :
 function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
 // The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
 function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" ? "critic" : name === "readiness-reviewer" ? "readiness" : "unclassified"; }
-function ramPluginVersion() { try { const version = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version; return typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version) ? version : null; } catch { return null; } }
+function ramPluginVersion(runner = null) {
+  const paths = runner === "codex" ? ["../.codex-plugin/plugin.json", "../.claude-plugin/plugin.json"]
+    : runner === "antigravity" ? ["../plugin.json", "../.claude-plugin/plugin.json"]
+    : ["../.claude-plugin/plugin.json"];
+  for (const rel of paths) {
+    try {
+      const version = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8")).version;
+      if (typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version)) return version;
+    } catch { /* fall back to claude manifest */ }
+  }
+  return null;
+}
 function ramPhase(name, supplied) {
   const entry = ramObject(supplied) ? supplied : {}; const time = (value) => (typeof value === "string" && RAM_TIME.test(value) ? value : null);
   const start = time(entry.start); const end = time(entry.end); const netAgentMs = ramCount(entry.netAgentMs);
@@ -826,10 +837,20 @@ function ramAssemble({ featureId, candidate, receipts, dispatches, criticRounds,
   for (const round of criticRounds) if (typeof round === "string" && RAM_ID.test(round)) roles.push({ role: "critic", id: round, model: null, tokens: null, unobserved: "critic-round-model-and-counters-not-in-bundle" });
   roles.sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const runner = typeof given.runner === "string" && RAM_RUNNER.test(given.runner) ? given.runner : null;
+  const phases = RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined));
+  const extraReasons = [
+    ...(roles.some((entry) => entry.role !== "elephant" && entry.unobserved !== null) ? ["child-tokens-unobserved"] : []),
+    ...(phases.some((entry) => entry.netAgentMs === null) ? ["phase-timings-unobserved"] : []),
+    ...(roles.some((entry) => entry.role === "readiness" && entry.model === null) ? ["readiness-model-unobserved"] : []),
+  ];
+  const mergedReasons = ledger === null ? [] : [...new Set([
+    ...(Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []),
+    ...extraReasons,
+  ])].sort();
   return {
     schema: RUN_AUDIT_MANIFEST_SCHEMA, featureId, candidate: { commit: candidate?.commit, tree: candidate?.tree }, runner, runnerReason: runner !== null ? null : refused ? "run-facts-refused" : given.runner === undefined || given.runner === null ? "runner-not-supplied" : "runner-refused",
-    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases: RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined)), roles,
-    ledger: ledger === null ? null : { completeness: ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: (Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []).sort(), sessionTotals: totals },
+    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases, roles,
+    ledger: ledger === null ? null : { completeness: mergedReasons.length === 0 && ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: mergedReasons, sessionTotals: totals },
     receipts: receipts.filter((entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256)).map(({ kind, path, sha256 }) => ({ kind, path, sha256 })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
   };
 }
@@ -898,7 +919,7 @@ export function receiptsOfBundlePlan(plan) {
 }
 // The bytes the bundle step writes. Total, so a fault here never leaves a half-built bundle behind (the directory is create-only): the bundle's copied dispatch projection gives the dispatch ids and declared models.
 function runAuditManifestForBuild({ plan, output, runFacts }) {
-  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(), runFacts };
+  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(runFacts?.runner ?? null), runFacts };
   try {
     const projection = plan.evidence?.items?.find((item) => item.item === "dispatch-projection" && item.status === "carried"); let dispatches = [];
     try { dispatches = parseStrictJson(readFileSync(join(output, projection.bundlePath))).dispatches.map((entry) => ({ taskId: entry.taskId, agentType: entry.record?.agentType, model: entry.record?.model })); } catch { dispatches = []; }
@@ -911,4 +932,28 @@ function runAuditManifestFindings(bundleRoot, bundleManifest) {
   const manifest = parseRunAuditManifest(bytes);
   if (manifest === null || manifest.featureId !== bundleManifest.bundleId || manifest.candidate.commit !== bundleManifest.candidate?.commit || manifest.candidate.tree !== bundleManifest.candidate?.tree) return ["AB-RUN-MANIFEST"];
   return manifest.receipts.filter((receipt) => { try { return digest(readFileSync(join(bundleRoot, receipt.path))) !== receipt.sha256; } catch { return true; } }).map((receipt) => `AB-RUN-MANIFEST-RECEIPT ${receipt.path}`);
+}
+/** GF17-7: compact, deterministic machine-readable feature audit index derived from a run-audit-manifest.v1 object. */
+export function buildFeatureAuditIndex(manifest) {
+  if (!ramObject(manifest) || manifest.schema !== RUN_AUDIT_MANIFEST_SCHEMA) return null;
+  const receiptsByKind = {};
+  for (const receipt of [...(manifest.receipts ?? [])].sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    if (ramObject(receipt) && typeof receipt.kind === "string") (receiptsByKind[receipt.kind] ??= []).push({ path: receipt.path, sha256: receipt.sha256 });
+  }
+  const rolesSummary = {};
+  for (const role of RAM_ROLES) {
+    const entries = (manifest.roles ?? []).filter((entry) => entry?.role === role);
+    if (entries.length === 0) continue;
+    const total = (manifest.ledger?.sessionTotals ?? []).find((entry) => entry?.role === role);
+    rolesSummary[role] = { entries: entries.length, sessions: total?.sessions ?? null, tokens: total?.tokens ?? entries.find((entry) => entry.tokens !== null)?.tokens ?? null, unobservedCount: entries.filter((entry) => entry.unobserved !== null).length };
+  }
+  return {
+    schema: "pipeline.feature-audit-index.v1", featureId: manifest.featureId ?? null,
+    candidate: manifest.candidate ? { commit: manifest.candidate.commit ?? null, tree: manifest.candidate.tree ?? null } : null,
+    runner: manifest.runner ?? null, pluginVersion: manifest.pluginVersion ?? null, manifestSha256: manifest.manifestSha256 ?? null,
+    completeness: manifest.ledger?.completeness ?? "partial",
+    incompleteReasons: Array.isArray(manifest.ledger?.incompleteReasons) ? [...manifest.ledger.incompleteReasons].sort() : ["ledger-not-supplied"],
+    receiptsByKind, rolesSummary,
+    publication: ramObject(manifest.publication) ? { commit: manifest.publication.commit, status: manifest.publication.status, recordedAt: manifest.publication.recordedAt } : null,
+  };
 }

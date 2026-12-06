@@ -2069,3 +2069,20 @@ test("GF16-24: timeline correlation fields and run summary separate cacheReadTok
     assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+// GF17-1b (AC-264): buildRunSummary must never claim "complete" on host-only totals when child roles are expected or dispatches exist with 0 child token sessions.
+test("GF17-1b: buildRunSummary reports partial completeness when child roles are expected or dispatches have 0 child token sessions", async () => {
+  const core = await import("../lib/usage-ledger-core.mjs");
+  const mainEntry = { units: [{ id: "main-1", own: true, role: "main", agentType: null, records: 10, steps: 2, toolCalls: 3, guardRefusals: 0, scriptStops: 0, tokens: { input: 200, output: 50, cacheWrite: 0, cacheRead: 1000 }, activeMs: 1000, grossMs: 2000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE };
+  const expectedOnly = core.buildRunSummary("codex", { total: 1, expectedChildRoles: true }, [mainEntry]);
+  assert.equal(expectedOnly.completeness, "partial");
+  assert.ok(expectedOnly.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(expectedOnly.incompleteReasons));
+
+  const dispatchesOnly = core.buildRunSummary("codex", { total: 1, observedDispatches: 2 }, [mainEntry]);
+  assert.equal(dispatchesOnly.completeness, "partial");
+  assert.ok(dispatchesOnly.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(dispatchesOnly.incompleteReasons));
+
+  const childNoTokens = core.buildRunSummary("codex", { total: 2 }, [mainEntry, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 4, steps: null, toolCalls: 1, guardRefusals: 0, scriptStops: 0, tokens: null, activeMs: 300, grossMs: 500 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
+  assert.equal(childNoTokens.completeness, "partial");
+  assert.ok(childNoTokens.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(childNoTokens.incompleteReasons));
+});

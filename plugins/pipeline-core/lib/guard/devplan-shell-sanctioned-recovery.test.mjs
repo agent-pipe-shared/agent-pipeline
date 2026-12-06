@@ -373,4 +373,41 @@ check('a wrapper or inline program that runs no script, a version question and a
   }
 });
 
+// GF17-4b (AC-264): read-only usage-ledger.mjs --timeline and --row --codex-rollout / --antigravity-transcript admissions.
+const usageLedgerScript = fileURLToPath(new URL('../../scripts/usage-ledger.mjs', import.meta.url));
+check('GF17-4b: read-only usage-ledger --timeline and --row transcript analysis forms are admitted when path-safe', () => {
+  const admitted = [
+    `node ${usageLedgerScript} --timeline scratch/t.jsonl`,
+    `node ${usageLedgerScript} --timeline scratch/t.jsonl --json`,
+    `node ${usageLedgerScript} --json --timeline ${join(root, 'scratch/t.jsonl')}`,
+    `node ${usageLedgerScript} --row --codex-rollout scratch/rollout.jsonl`,
+    `node ${usageLedgerScript} --row C78-W2 --codex-rollout scratch/rollout.jsonl`,
+    `node ${usageLedgerScript} --row "S1/B2" --antigravity-transcript scratch/brain.jsonl`,
+    `node ${usageLedgerScript} --row "C78 W2" --antigravity-transcript ${join(root, 'evidence/brain.jsonl')} --model gemini-4-neon-high`,
+    `node ${usageLedgerScript} --antigravity-transcript scratch/brain.jsonl --row`,
+  ];
+  for (const command of admitted) {
+    assert.equal(isSanctionedLifecycleCommand(command, root), true, command);
+    assert.equal(isSanctionedLifecycleCommand(command, root, { notReady: true }), true, `notReady: ${command}`);
+  }
+  const refusedCommands = [
+    `node ${usageLedgerScript} --timeline ../secret.jsonl`,
+    `node ${usageLedgerScript} --timeline scratch/../secret.jsonl`,
+    `node ${usageLedgerScript} --timeline /etc/passwd`,
+    `node ${usageLedgerScript} --timeline ${root}-other/t.jsonl`,
+    `node ${usageLedgerScript} --timeline scratch/t.jsonl --extra`,
+    `node ${usageLedgerScript} --timeline scratch/t.jsonl --row`,
+    `node ${usageLedgerScript} --row --codex-rollout ../rollout.jsonl`,
+    `node ${usageLedgerScript} --row --codex-rollout scratch/rollout.jsonl --model gemini-4-neon-high`,
+    `node ${usageLedgerScript} --row --codex-rollout scratch/a.jsonl --antigravity-transcript scratch/b.jsonl`,
+    `node ${usageLedgerScript} --row "bad;cmd" --codex-rollout scratch/a.jsonl`,
+    `node ${usageLedgerScript} --row "../bad" --codex-rollout scratch/a.jsonl`,
+    `node ${usageLedgerScript} --row --model gemini-4-neon-high`,
+    `node ${usageLedgerScript} --run --root ${root} --timeline scratch/t.jsonl`,
+  ];
+  for (const command of refusedCommands) {
+    assert.equal(isSanctionedLifecycleCommand(command, root), false, command);
+  }
+});
+
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });
