@@ -294,6 +294,7 @@ export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", "backlo
 
 export const CLAUDE_CONFIG_EXACT_ALLOWLIST = Object.freeze([".claude/settings.local.json"]);
 export const CLAUDE_CONFIG_PREFIX_ALLOWLIST = Object.freeze([".claude/plans/", ".claude/worktrees/"]);
+export const STAGED_COMMIT_CLAUDE_ALLOWLIST = new Set([".claude/settings.json", ".claude/pipeline-state.json", ".claude/pipeline.yaml", ".claude/pipeline.json"]);
 export const CLAUDE_CONFIG_UNALLOWLISTED_REASON =
   "GUARD-CLAUDE-CONFIG-UNALLOWLISTED: direct writes under .claude/ are restricted to .claude/settings.local.json, .claude/plans/, and .claude/worktrees/ (use sanctioned pipeline scripts for state/config files).";
 
@@ -590,7 +591,7 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
     if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
-      if (stagedCommit && normalizedPath === ".claude/settings.json") return { verdict: "allow" };
+      if (stagedCommit && STAGED_COMMIT_CLAUDE_ALLOWLIST.has(normalizedPath)) return { verdict: "allow" };
       return { verdict: gate.mode === "warn" ? "warn" : "block", reason: CLAUDE_CONFIG_UNALLOWLISTED_REASON };
     }
     if (isAllowedClaudeConfigPath(normalizedPath)) return { verdict: "allow" };
@@ -620,7 +621,7 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
   }
 
   if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
-    if (stagedCommit && normalizedPath === ".claude/settings.json") return { verdict: "allow" };
+    if (stagedCommit && STAGED_COMMIT_CLAUDE_ALLOWLIST.has(normalizedPath)) return { verdict: "allow" };
     return { verdict: gate.mode === "warn" ? "warn" : "block", reason: CLAUDE_CONFIG_UNALLOWLISTED_REASON };
   }
 

@@ -14,6 +14,7 @@ import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-g
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { fileURLToPath } from "node:url";
 import { relativeUnderRoot } from "../path-spelling.mjs";
+import { LEGACY_STATE, isBlankLegacyState } from "../project-authority-read.mjs";
 import { isReadOnlyDiagnosticCommand, matchFlagSpec, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, UNRESOLVED_WRITE_PLACEHOLDER, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
@@ -75,7 +76,11 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       : extracted)];
     const words = toolName === "Bash" ? simpleWords(command, root, { platform: dependencies.platform ?? process.platform }) : null;
     // C73 S1: restoring committed bytes and removing scratch files write no product code the repository does not already hold; both are admitted in every lifecycle state.
-    if (words !== null && (isRestoreToCommittedBytes(words, root) || isScratchRemoval(words, root))) return null;
+    const isBlankLegacyRm = words !== null && words[0] === "rm"
+      && (words.length === 2 || (words.length === 3 && words[1] === "-f"))
+      && resolve(root, words.at(-1)) === join(root, LEGACY_STATE)
+      && isBlankLegacyState(root);
+    if (words !== null && (isRestoreToCommittedBytes(words, root) || isScratchRemoval(words, root) || isBlankLegacyRm)) return null;
     const observedOnboarding = toolName === "Bash"
       ? observedOnboardingCommandMatch(command, root, dependencies)
       : null;

@@ -63,7 +63,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
   let courseBytes;
   try { courseBytes = readSliceQueueSource(sliceQueueLocation({ root, planDir: directory }), { maxBytes: SLICE_QUEUE_MAX_BYTES }).bytes; }
   catch (error) {
-    if (error?.code === "ENOENT") return;
+    if (error?.code === "ENOENT") return null;
     fail("CLOSE-DELIVERY-COURSE-INVALID", "the feature's delivery course is unreadable; the Critic evidence gate fails closed");
   }
   let ids, slices, legacyCourse = false;
@@ -128,7 +128,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
   if (authorship.orchestratorCommit.length > 0 && !audited) {
     fail("CLOSE-AUTHORSHIP-COMMIT-ONLY", `feature close preparation is blocked: ${authorship.orchestratorCommit.join(", ")} carry no dispatch record, only their \`Dispatch: <slice> (goldfish)\` commit (D27); repair: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan the transition again with --audit-request <path> --critic-verify-lifecycle <id>, which binds them to this exact candidate`);
   }
-  return authorship;
+  return { authorship, hasVerifiedCourseCriticEvidence: coverage.criticEvidenceRecordCount > 0 };
 }
 
 async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
@@ -222,7 +222,8 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
         if (entries.length !== 1 || entries[0].path !== path || entries[0].sha256 !== digest) fail("CLOSE-PACKAGE-AUTHORITY", `registered package ${kind} does not bind current State authority`);
       }
     }
-    courseAuthorship = assertCourseCriticEvidence(root, observed.feature, { audited: values.auditRequest !== undefined, deriveAddenda: deriveCriticAddenda });
+    const courseCheck = assertCourseCriticEvidence(root, observed.feature, { audited: values.auditRequest !== undefined, deriveAddenda: deriveCriticAddenda });
+    courseAuthorship = courseCheck?.authorship ?? null;
     // ADR-0095: every approved Spec addendum of an active package is covered by a registered Critic round, and no addendum file at the
     // candidate is unapproved or unregistered.
     const addendumGate = specAddendumCloseFindings({ root, candidateCommit: git(root, ["rev-parse", "HEAD"]) });
@@ -242,7 +243,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
     if (values.auditRequest === undefined) {
       const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state: snapshot.state, featureId: observed.feature.id });
       const reviewReq = miniEligibility.mini ? miniEligibility.reviewRequirement : resolvePublicationReviewRequirement(snapshot.state, { rootDir: root });
-      if (reviewReq.required) {
+      const courseSatisfiesMiniCritical = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
+        && courseCheck?.hasVerifiedCourseCriticEvidence === true;
+      if (reviewReq.required && !courseSatisfiesMiniCritical) {
         const detail = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
           ? `mini feature close touched critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}); independent Critic and audit route are strictly mandatory`
           : "rigor >= 1 feature close requires the candidate-bound Critic/Verify audit route";

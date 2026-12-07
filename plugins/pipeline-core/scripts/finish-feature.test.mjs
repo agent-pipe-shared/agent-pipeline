@@ -5086,5 +5086,24 @@ test("PO 1A (C81-W7-1A): web/UI feature requires browser-verifier report or expl
   } finally { rmSync(uiAccepted.root, { recursive: true, force: true }); }
 });
 
+test("C81B-W1-1 (AC-111): architecture/map/overview.html and backlog/*.html do not trigger browserVerifierUnobservedForFeature or ONESHOT-BROWSER-VERIFY-UNACCOUNTED", async () => {
+  const { browserVerifierUnobservedForFeature } = await import("../lib/finish-feature-close-messages.mjs");
+  const archHtml = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(archHtml, "architecture/map/overview.html", "<!doctype html><h1>Architecture Overview</h1>\n", "docs: materialize architecture overview");
+    assert.equal(browserVerifierUnobservedForFeature({ root: archHtml.root, featureId: "feature-abc", runner: archHtml.runner }), false);
+    const res = oneShotClose(archHtml.input, { runCommand: archHtml.runner });
+    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
+    assert.equal(res.stage, "acceptance");
+    assert.equal(res.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+  } finally { rmSync(archHtml.root, { recursive: true, force: true }); }
+
+  const backlogHtml = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(backlogHtml, "backlog/preview.html", "<!doctype html><h1>Backlog Preview</h1>\n", "docs: add backlog html");
+    assert.equal(browserVerifierUnobservedForFeature({ root: backlogHtml.root, featureId: "feature-abc", runner: backlogHtml.runner }), false);
+  } finally { rmSync(backlogHtml.root, { recursive: true, force: true }); }
+});
+
 
 

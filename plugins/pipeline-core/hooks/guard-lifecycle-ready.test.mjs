@@ -3627,12 +3627,13 @@ test("17 refreeze-plan takes the shape of prepare-for-signature, and resume-hint
     const capture = `node '${RESUME_HINT_SCRIPT_17}' capture --root '${path}' --card-file '${card}' --consume-card`;
     assertGuardVerdict17(path, capture, true);
     assertGuardVerdict17(path, `node '${RESUME_HINT_SCRIPT_17}' inspect --root '${path}'`, true);
+    assertGuardVerdict17(path, `node '${RESUME_HINT_SCRIPT_17}' discard --root '${path}'`, true);
     for (const command of [
       `node '${RESUME_HINT_SCRIPT_17}' capture --root '${path}' --card-file '${join(path, "scratch", "card.json")}' --consume-card`,
       `node '${RESUME_HINT_SCRIPT_17}' capture --root '${path}' --card-file '${card}'`,
       `${capture} --force`, `node '${RESUME_HINT_SCRIPT_17}' capture --root '${path}' --consume-card --card-file '${card}'`,
       `node '${RESUME_HINT_SCRIPT_17}' capture --root /tmp/other --card-file '${card}' --consume-card`,
-      `node '${RESUME_HINT_SCRIPT_17}' capture --help`, `node '${RESUME_HINT_SCRIPT_17}' discard --root '${path}'`,
+      `node '${RESUME_HINT_SCRIPT_17}' capture --help`, `node '${RESUME_HINT_SCRIPT_17}' discard --root /tmp/other`,
     ]) assertGuardVerdict17(path, command, false);
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
