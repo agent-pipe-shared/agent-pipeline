@@ -15,6 +15,7 @@ import { parallelReminderPreToolUseStdout, readParallelReminderEvery, tickParall
 import { bindDispatchBudget, consumePendingDispatchBudgetBinding, persistPendingDispatchBudgetBindings, readAgentMaxTurns, resolvePendingDispatchBudgetBinding } from "../lib/dispatch-budget-binding.mjs";
 import { dispatchBudgetContractForRole } from "../lib/dispatch-policy.mjs";
 import { criticExcludedRole } from "../lib/critic-correction-input-bindings.mjs";
+import { diagnoseCriticVerdict } from "../lib/critic-source-return.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority-read.mjs";
 import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepairText, criticResumeRefusalText, criticResumeText, grantCommandLine } from "../lib/dispatch-budget-notice.mjs";
 import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, appendGrant, decideDispatchBudgetCall, dispatchCheckpointDecision, dispatchGrantHeadroom, dispatchWorkingCap, isValidGrantAgentId, validateGrantRecord } from "../lib/dispatch-budget-core.mjs";
@@ -358,6 +359,17 @@ function advanceCounter({ path, counter, identity, maxTurns, baseCalls, rootDir,
       }
       const prepared = prepareOwnedCriticNotesDirectory({ path, counter, identity, input, rootDir, dependencies });
       if (!prepared.ok) return verdict(2, "DISPATCH-BUDGET-CRITIC-NOTES-UNAVAILABLE: " + prepared.code + ". Return the report as text; do not retry with Bash or adopt another directory.\n");
+      if (String(input?.tool_name ?? "") === "Write") {
+        const content = typeof input?.tool_input?.content === "string" ? input.tool_input.content : "";
+        const writePath = String(input?.tool_input?.file_path ?? input?.tool_input?.path ?? "");
+        const hasVerdictFence = /^[ \t]*`{3,}(?:json)?[ \t]*$/imu.test(content) && /"(?:findings|verdict|pass)"/u.test(content);
+        if (writePath.toLowerCase().endsWith(".json") || hasVerdictFence) {
+          const diag = diagnoseCriticVerdict(content);
+          if (!diag.ok && diag.code === "CSM-CHILD-INVALID") {
+            return verdict(2, `DISPATCH-BUDGET-CRITIC-VERDICT-INVALID: ${diag.errors.join("; ")}. Fix the verdict JSON fields before writing or returning.\n`);
+          }
+        }
+      }
     }
     // D75 B / PF-64 cause 2: the hook itself announces a verified recorded grant on the first three counted calls after it
     // (another hook's denial can drop one announcement, so it is not once-only).

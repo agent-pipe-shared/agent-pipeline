@@ -17,8 +17,7 @@ import { join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { captureCriticReturn, openPacketsOf } from "../lib/critic-round.mjs";
-import { extractCriticVerdict } from "../lib/critic-source-return.mjs";
-import { verdictPassContradiction } from "../lib/critic-split.mjs";
+import { diagnoseCriticVerdict } from "../lib/critic-source-return.mjs";
 import { criticVerdictStopText } from "../lib/dispatch-budget-notice.mjs";
 import { readSubagentHandbackMessage } from "../lib/native-goldfish-host-finalizer.mjs";
 
@@ -36,13 +35,12 @@ export function checkCriticVerdictAtStop({ commonDir, input, readHandbackFn = nu
     if (input?.hook_event_name !== "SubagentStop" || !CRITIC_TYPES.has(bareType(input.agent_type))) return allow("not-applicable");
     if (typeof commonDir !== "string" || commonDir === "") return allow("unavailable");
     let text = input.last_assistant_message;
-    let verdict = extractCriticVerdict(text);
-    if (verdict === null && typeof readHandbackFn === "function") {
+    let diag = diagnoseCriticVerdict(text);
+    if (!diag.ok && typeof readHandbackFn === "function") {
       const handback = readHandbackFn(input);
-      if (handback?.ok === true) { text = handback.message; verdict = extractCriticVerdict(text); }
+      if (handback?.ok === true) { text = handback.message; diag = diagnoseCriticVerdict(text); }
     }
-    const contradiction = verdict === null ? null : verdictPassContradiction(verdict);
-    if (verdict !== null && contradiction === null) return allow(`valid-${captureCriticReturn({ commonDir, runner: "claude", input, text, nowMs }).status}`);
+    if (diag.ok) return allow(`valid-${captureCriticReturn({ commonDir, runner: "claude", input, text, nowMs }).status}`);
     if (input.stop_hook_active === true) return allow("already-continued");
     const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
     if (!existsSync(controlRoot)) return allow("no-open-packet");
@@ -53,9 +51,9 @@ export function checkCriticVerdictAtStop({ commonDir, input, readHandbackFn = nu
     let fd;
     try { fd = openSync(join(target.packetDir, `verdict-stop-block-${digest(child)}.json`), "wx", 0o600); } catch (error) { if (error?.code === "EEXIST") return allow("already-reprompted"); throw error; }
     try { writeSync(fd, `${JSON.stringify({ atMs: nowMs })}\n`); } finally { closeSync(fd); }
-    // A message that carries a fenced JSON block that does not satisfy the schema, or a verdict that contradicts its own pass, is INVALID; anything else is MISSING.
-    const code = contradiction !== null || (typeof text === "string" && /^[ \t]*`{3,}(?:json)?[ \t]*$/imu.test(text) && /"findings"/u.test(text)) ? "CSM-CHILD-INVALID" : "CSM-CHILD-MISSING";
-    return { action: "block", status: "reprompted", packetId: target.packetId, reason: criticVerdictStopText({ code }) };
+    const code = diag.code;
+    const detail = code === "CSM-CHILD-INVALID" && diag.errors.length > 0 ? diag.errors.join("; ") : null;
+    return { action: "block", status: "reprompted", packetId: target.packetId, reason: criticVerdictStopText({ code, detail }) };
   } catch { return allow("unavailable"); }
 }
 

@@ -349,11 +349,15 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     const skeleton = skeletonEntries === null ? null : { paths: skeletonEntries.length, prefilled: skeletonEntries.filter(([, ids]) => ids.length > 0).length,
       needIds: answered ?? skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length,
       ...(skeletonAnswer?.newSincePreviousRound === undefined ? {} : { newSincePreviousRound: skeletonAnswer.newSincePreviousRound }) };
+    const repairCommand = `node <plugin-root>/scripts/critic-delta-round.mjs --root ${root} --spec ${spec} --log ${log} --out ${out} --input ${input}${candidate === null ? "" : ` --candidate ${candidate}`}${base === null ? "" : ` --base ${base}`}${feature === null ? "" : ` --feature ${feature}`}${confirm ? " --confirm-full-round" : ""}${autoCommit ? " --commit" : ""} -- ${command.join(" ")}`;
+    const needIdsGuidance = Array.isArray(skeleton?.needIds) && skeleton.needIds.length > 0
+      ? `give every changed behaviour path its invariant ids in pathInvariantMap (paths still needing ids: ${skeleton.needIds.join(", ")}), then run this command again: ${repairCommand}`
+      : `give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again: ${repairCommand}`;
     return stop("judgment", {
       ...(skeleton === null ? {} : { skeleton }),
-      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
+      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE, repairCommand,
       detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
-      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
+      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", needIdsGuidance],
     });
   }
 

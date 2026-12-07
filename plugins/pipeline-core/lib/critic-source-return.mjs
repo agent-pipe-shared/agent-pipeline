@@ -44,13 +44,18 @@ const FENCE_LINE = /^[ \t]*`{3,}([A-Za-z0-9_-]*)[ \t]*$/u;
  * single regular expression, let the closing line of an earlier ```js snippet in the report open a block that ran up to the verdict's own ```json line, so the verdict was never seen and
  * every re-issue of the same report failed alike. A fence line cannot occur inside a JSON verdict, because JSON has no raw newline inside a string, so the last two fence lines delimit it.
  */
-function lastJsonFenceBody(text) {
+function lastJsonFenceWithLang(text) {
   const lines = text.split(/\r?\n/u);
   const fences = lines.flatMap((line, index) => { const match = FENCE_LINE.exec(line); return match === null ? [] : [{ index, language: match[1] }]; });
   for (let close = fences.length - 1; close >= 1; close -= 2) {
-    if (fences[close].language === "" && (fences[close - 1].language === "" || fences[close - 1].language.toLowerCase() === "json")) return lines.slice(fences[close - 1].index + 1, fences[close].index).join("\n");
+    if (fences[close].language === "" && (fences[close - 1].language === "" || fences[close - 1].language.toLowerCase() === "json")) {
+      return { body: lines.slice(fences[close - 1].index + 1, fences[close].index).join("\n"), language: fences[close - 1].language };
+    }
   }
   return null;
+}
+function lastJsonFenceBody(text) {
+  return lastJsonFenceWithLang(text)?.body ?? null;
 }
 const VERDICT_HEADING = /^[ \t]*#{1,6}[ \t]*Verdict JSON[ \t]*:?[ \t]*$/gimu;
 /**
@@ -78,6 +83,22 @@ function headedVerdictBody(text) {
   }
   return null;
 }
+function unclosedVerdictCandidate(text) {
+  const lines = text.split(/\r?\n/u);
+  const fences = lines.flatMap((line, index) => { const match = FENCE_LINE.exec(line); return match === null ? [] : [{ index, language: match[1] }]; });
+  if (fences.length > 0) {
+    const last = fences[fences.length - 1];
+    const tail = lines.slice(last.index + 1).join("\n");
+    if (last.language.toLowerCase() === "json" || (last.language === "" && /"(?:findings|pass|verdict)"/u.test(tail))) return tail;
+  }
+  let start = -1;
+  for (const match of text.matchAll(VERDICT_HEADING)) start = match.index + match[0].length;
+  if (start >= 0) {
+    const open = text.indexOf("{", start);
+    if (open >= 0) return text.slice(open);
+  }
+  return null;
+}
 /**
  * The verdict a Critic returned: its whole message, else the content of the LAST JSON or plain fenced block, else (C33A) the one JSON object
  * under the last "## Verdict JSON" heading, as a schema-shaped object; otherwise null.
@@ -95,6 +116,53 @@ export function extractCriticVerdict(text) {
     if (value !== null && typeof value === "object" && !Array.isArray(value) && validateAgainstSchema(value, VERDICT_SCHEMA).valid) return value;
   }
   return null;
+}
+
+/**
+ * PO 4A: diagnose why a Critic verdict text succeeded or failed validation (schema field errors, pass contradiction, JSON parse error, or missing).
+ * Uses the same candidate extraction order as `extractCriticVerdict`.
+ */
+export function diagnoseCriticVerdict(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > 4 * 1024 * 1024) {
+    return { ok: false, code: "CSM-CHILD-MISSING", errors: [] };
+  }
+  const candidates = [{ raw: text.trim(), isJsonCandidate: false }];
+  const fence = lastJsonFenceWithLang(text);
+  if (fence !== null) {
+    candidates.push({ raw: fence.body, isJsonCandidate: fence.language.toLowerCase() === "json" || /"(?:findings|pass|verdict)"/u.test(fence.body) });
+  }
+  const headed = headedVerdictBody(text);
+  if (headed !== null) candidates.push({ raw: headed, isJsonCandidate: true });
+  let contradictionError = null;
+  let schemaErrors = null;
+  let parseError = null;
+  for (const { raw, isJsonCandidate } of candidates) {
+    let value;
+    try { value = JSON.parse(raw); } catch (err) {
+      if (isJsonCandidate && parseError === null) parseError = err.message;
+      continue;
+    }
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      const schemaResult = validateAgainstSchema(value, VERDICT_SCHEMA);
+      if (schemaResult.valid) {
+        const contradiction = verdictPassContradiction(value);
+        if (contradiction === null) return { ok: true, verdict: value };
+        if (contradictionError === null) contradictionError = String(contradiction);
+      } else if (schemaErrors === null) {
+        schemaErrors = schemaResult.errors.slice(0, 6);
+      }
+    }
+  }
+  if (contradictionError !== null) return { ok: false, code: "CSM-CHILD-INVALID", errors: [contradictionError] };
+  if (schemaErrors !== null) return { ok: false, code: "CSM-CHILD-INVALID", errors: schemaErrors };
+  if (parseError !== null) return { ok: false, code: "CSM-CHILD-INVALID", errors: [`JSON parse error: ${parseError}`] };
+  const unclosed = unclosedVerdictCandidate(text);
+  if (unclosed !== null) {
+    try { JSON.parse(unclosed); } catch (err) {
+      return { ok: false, code: "CSM-CHILD-INVALID", errors: [`JSON parse error: ${err.message}`] };
+    }
+  }
+  return { ok: false, code: "CSM-CHILD-MISSING", errors: [] };
 }
 
 /** Packets of this runner that are claimed, admitted, within the review window and carry no result: the only ones a Critic stop can answer. */

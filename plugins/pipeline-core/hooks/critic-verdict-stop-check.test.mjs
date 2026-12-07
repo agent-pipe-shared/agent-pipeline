@@ -61,12 +61,14 @@ test("C72-K1 a fenced block that fails the schema and a verdict that contradicts
   try {
     const invalid = checkCriticVerdictAtStop({ commonDir: fx.commonDir, input: stop(fenced({ findings: [], pass: true })) });
     assert.equal(invalid.action, "block");
-    assert.equal(invalid.reason, criticVerdictStopText({ code: "CSM-CHILD-INVALID" }));
+    assert.ok(invalid.reason.startsWith(criticVerdictStopText({ code: "CSM-CHILD-INVALID" })));
+    assert.match(invalid.reason, /Validation detail:.*deliberately_not_flagged/u);
     const fy = fixture();
     try {
       const contradictory = checkCriticVerdictAtStop({ commonDir: fy.commonDir, input: stop(fenced(verdict({ pass: true, trajectory_verdict: "inconsistent" }))) });
       assert.equal(contradictory.action, "block");
-      assert.equal(contradictory.reason, criticVerdictStopText({ code: "CSM-CHILD-INVALID" }));
+      assert.ok(contradictory.reason.startsWith(criticVerdictStopText({ code: "CSM-CHILD-INVALID" })));
+      assert.match(contradictory.reason, /Validation detail:.*trajectory_verdict/u);
     } finally { rmSync(fy.root, { recursive: true, force: true }); }
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
@@ -117,5 +119,59 @@ test("C72-K1 the hook process: prose on stdin prints the block decision, a valid
     const empty = run("");
     assert.equal(empty.status, 0);
     assert.equal(empty.stdout, "");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C81-4A diagnoseCriticVerdict classifies valid, contradictory, schema-invalid, malformed JSON, and missing verdicts", async () => {
+  const { diagnoseCriticVerdict } = await import("../lib/critic-source-return.mjs");
+  const valid = verdict();
+  assert.deepEqual(diagnoseCriticVerdict(JSON.stringify(valid)), { ok: true, verdict: valid });
+  assert.deepEqual(diagnoseCriticVerdict(fenced(valid)), { ok: true, verdict: valid });
+  assert.deepEqual(diagnoseCriticVerdict(`Report.\n\n## Verdict JSON\n${JSON.stringify(valid)}\n`), { ok: true, verdict: valid });
+
+  const contra = diagnoseCriticVerdict(fenced(verdict({ pass: true, trajectory_verdict: "inconsistent" })));
+  assert.equal(contra.ok, false);
+  assert.equal(contra.code, "CSM-CHILD-INVALID");
+  assert.ok(contra.errors.length === 1 && /trajectory_verdict/u.test(contra.errors[0]));
+
+  const schemaBad = diagnoseCriticVerdict(fenced({ findings: [], pass: true }));
+  assert.equal(schemaBad.ok, false);
+  assert.equal(schemaBad.code, "CSM-CHILD-INVALID");
+  assert.ok(schemaBad.errors.some((err) => err.includes("deliberately_not_flagged")));
+
+  const brokenFence = diagnoseCriticVerdict("Done.\n\n```json\n{\"findings\": [], \"pass\": \n```\n");
+  assert.equal(brokenFence.ok, false);
+  assert.equal(brokenFence.code, "CSM-CHILD-INVALID");
+  assert.ok(brokenFence.errors[0].startsWith("JSON parse error: "));
+
+  const brokenHeaded = diagnoseCriticVerdict("Done.\n\n## Verdict JSON\n{\"findings\": [], \"pass\": }\n");
+  assert.equal(brokenHeaded.ok, false);
+  assert.equal(brokenHeaded.code, "CSM-CHILD-INVALID");
+  assert.ok(brokenHeaded.errors[0].startsWith("JSON parse error: "));
+
+  const unclosedVerdictFence = diagnoseCriticVerdict("Done.\n\n```json\n{\"findings\": []\n");
+  assert.equal(unclosedVerdictFence.ok, false);
+  assert.equal(unclosedVerdictFence.code, "CSM-CHILD-INVALID");
+  assert.ok(unclosedVerdictFence.errors[0].startsWith("JSON parse error: "));
+
+  assert.deepEqual(diagnoseCriticVerdict("The review is complete without any JSON verdict."), { ok: false, code: "CSM-CHILD-MISSING", errors: [] });
+});
+
+test("C81-4A criticVerdictStopText keeps byte-identical base when detail is omitted/blank and appends Validation detail otherwise; stop check uses handback fallback on invalid", () => {
+  const base = criticVerdictStopText({ code: "CSM-CHILD-INVALID" });
+  assert.equal(criticVerdictStopText({ code: "CSM-CHILD-INVALID", detail: null }), base);
+  assert.equal(criticVerdictStopText({ code: "CSM-CHILD-INVALID", detail: "   " }), base);
+  assert.equal(criticVerdictStopText({ code: "CSM-CHILD-INVALID", detail: "  root: missing required property \"pass\"  " }), `${base} Validation detail: root: missing required property "pass"`);
+
+  const fx = fixture();
+  try {
+    const res = checkCriticVerdictAtStop({
+      commonDir: fx.commonDir,
+      input: stop(""),
+      readHandbackFn: () => ({ ok: true, message: fenced({ findings: [], pass: true }) }),
+    });
+    assert.equal(res.action, "block");
+    assert.ok(res.reason.startsWith(base));
+    assert.match(res.reason, /Validation detail:.*deliberately_not_flagged/u);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });

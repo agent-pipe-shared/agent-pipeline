@@ -694,3 +694,24 @@ test("MAC18-6: CDR-INPUT-MALFORMED includes concrete minimal example JSON (DELTA
   for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous", "pathInvariantMap"]) assert.ok(Object.hasOwn(example, key), key);
   assert.ok(result.next.join("\n").includes(result.example), "the concrete minimal example is part of the next guidance");
 });
+
+test("C81-4A: CDR-JUDGMENT-MISSING includes repairCommand and concrete skeleton.needIds paths in next", async () => {
+  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": ["inv-a"], "src/b.mjs": [], "src/d.mjs": [] } })}\n`;
+  const { deps } = seam({
+    files: { "specs/f/evidence/d.json": "{}" },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["src/a.mjs", "src/b.mjs", "src/d.mjs"] }); },
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.code, "CDR-JUDGMENT-MISSING");
+  assert.equal(typeof result.repairCommand, "string");
+  assert.match(result.repairCommand, /critic-delta-round\.mjs/u);
+  assert.match(result.repairCommand, /--root \/r/u);
+  assert.match(result.repairCommand, /--spec specs\/f\/spec\.md/u);
+  assert.match(result.repairCommand, /--input scratch\/delta-input\.json/u);
+  const nextText = result.next.join("\n");
+  assert.ok(nextText.includes("src/b.mjs") && nextText.includes("src/d.mjs"), "next names concrete needIds paths");
+  assert.ok(nextText.includes(result.repairCommand), "next includes the exact repairCommand");
+});

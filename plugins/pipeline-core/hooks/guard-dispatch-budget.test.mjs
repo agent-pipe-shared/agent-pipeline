@@ -2726,3 +2726,39 @@ test("C68-D13 BV5: the confinement is the browser-verifier's alone; a read stays
   assert.equal(results[0].exitCode, 0, `a browser-verifier read stays admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
   assert.doesNotMatch(results[1].stderr, /BROWSER-VERIFIER-WRITE-CONFINED/u, "a goldfish-deep write is not a browser-verifier write");
 });
+
+test("C81-4A: Critic Write with invalid or contradictory verdict JSON is blocked with DISPATCH-BUDGET-CRITIC-VERDICT-INVALID and field detail; valid verdict JSON or prose notes stay allowed", () => {
+  const writeContent = (content) => ckptCriticCall("Write", { file_path: CKPT_NOTES_PATH, content });
+  const invalidJson = "Interim notes.\n\n```json\n{\"findings\": [], \"pass\": true}\n```\n";
+  const contradictoryJson = `Interim notes.\n\n\`\`\`json\n${JSON.stringify({
+    findings: [],
+    deliberately_not_flagged: ["scope"],
+    trajectory_verdict: "inconsistent",
+    trajectory_evidence: "checked",
+    briefing_violations: [],
+    pass: true,
+  })}\n\`\`\`\n`;
+  const validJson = `Interim notes.\n\n\`\`\`json\n${JSON.stringify({
+    findings: [],
+    deliberately_not_flagged: ["scope"],
+    trajectory_verdict: "consistent",
+    trajectory_evidence: "checked",
+    briefing_violations: [],
+    pass: true,
+  })}\n\`\`\`\n`;
+  const proseNotes = "# Interim Critic Notes\n\nChecked all files in scope; no JSON verdict block here yet.\n";
+
+  const badSchema = ckptRealRun([writeContent(invalidJson)]).results[0];
+  assert.equal(badSchema.exitCode, 2, `invalid verdict JSON must be blocked -- got: ${ckptWhy(badSchema)}`);
+  assert.match(badSchema.stderr, /DISPATCH-BUDGET-CRITIC-VERDICT-INVALID:.*deliberately_not_flagged/u);
+
+  const badContra = ckptRealRun([writeContent(contradictoryJson)]).results[0];
+  assert.equal(badContra.exitCode, 2, `contradictory verdict JSON must be blocked -- got: ${ckptWhy(badContra)}`);
+  assert.match(badContra.stderr, /DISPATCH-BUDGET-CRITIC-VERDICT-INVALID:.*trajectory_verdict/u);
+
+  const goodVerdict = ckptRealRun([writeContent(validJson)]).results[0];
+  assert.equal(goodVerdict.exitCode, 0, `valid verdict JSON must be allowed -- got: ${ckptWhy(goodVerdict)}`);
+
+  const proseOnly = ckptRealRun([writeContent(proseNotes)]).results[0];
+  assert.equal(proseOnly.exitCode, 0, `plain prose notes must be allowed -- got: ${ckptWhy(proseOnly)}`);
+});
