@@ -16,9 +16,9 @@
  *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
  *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
  *     The receipt also names `serialDepth` (the longest dependsOn chain over the slices that are not done or cancelled) and one `criticalPath`.
- *   add ... [--max-serial-depth <n>] (C68 D17): refuses (exit 3, SQ-SERIAL-DEPTH) a new slice that raises the queue's serial depth above 3, naming
- *     the chain; bundling slices that write the same file into one slice is the first repair, `--max-serial-depth <n>` (1 to 16) the second, for a
- *     real provider-before-consumer order. Every other path (validate, load, depend, import, the guards) only WARNS with the same code.
+ *   add ... [--max-serial-depth <n>] (PO Option A): advisory only; emits a non-blocking SQ-SERIAL-DEPTH warning when the queue's serial depth
+ *     exceeds the threshold (default 3; --max-serial-depth <1..16> sets the threshold), never refuses and never requires PO confirmation.
+ *     Every verb (add, validate, depend, wave, import) only WARNS with SQ-SERIAL-DEPTH when depth exceeds the threshold.
  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
  *
@@ -58,7 +58,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
 import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
 import { retireDispatchMember } from "../lib/routine-repair.mjs";
 import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readSerialDepthApproval, readyAndLive, recordSerialDepthApproval, scopesOverlap, SERIAL_DEPTH_DEFINITION, serialDepthApprovalOffer, serialDepthPlanSha256, SLICE_QUEUE_MAX_BYTES, sliceProgress, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, recordSerialDepthApproval, scopesOverlap, SLICE_QUEUE_MAX_BYTES, sliceProgress, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
 import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
 
@@ -264,11 +264,10 @@ function writeQueueAtomicBytes(path, queue) {
   }
 }
 
-/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. `beforeWrite(validation)` may refuse too (only `add` does, on serial depth). */
-function commit(path, mutated, extra, beforeWrite = undefined) {
-  const validation = validateSliceQueue(mutated, { platform: process.platform });
+/** Validates the mutated raw queue; refuses (exit 3) without writing when it is not valid. Serial depth is advisory only (SQ-SERIAL-DEPTH warning). */
+function commit(path, mutated, extra, validateOptions = {}) {
+  const validation = validateSliceQueue(mutated, { platform: process.platform, ...validateOptions });
   if (!validation.ok) throw new CliError(validation.errors[0].code, EXIT.INVALID, "the change would make the queue invalid; nothing was written", { errors: validation.errors, warnings: validation.warnings });
-  beforeWrite?.(validation);
   writeQueueAtomic(path, mutated);
   return { warnings: validation.warnings, ...extra };
 }
@@ -583,30 +582,13 @@ function verbAdd({ flags }) {
   for (const [name, allowed, value] of [["tier", SLICE_TIERS, entry.tier], ["commit-mode", COMMIT_MODES, entry.commitMode], ["load-class", LOAD_CLASSES, entry.loadClass]]) {
     if (!allowed.includes(value)) throw usage(`add: --${name} must be one of ${allowed.join("|")}`);
   }
-  // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
+  // PO Option A: serial depth is advisory only. --max-serial-depth <1..16> stays validated (exit 2 SQ-USAGE on invalid) and sets the SQ-SERIAL-DEPTH warning threshold.
   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
-  // C72b D1 (B6) + C75 N1 (T-D1): an agent never raises the serial depth by itself. A depth above the default needs the PO's chat approval recorded for THIS plan digest and THIS depth
-  // (`approve-serial-depth`, the one command the refusal names); `--max-serial-depth` alone lifts nothing, and an explicit cap below the default stays honoured.
-  // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
+  // C69 I1: open serial depth skips slices already delivered (done in terminal dispatch records).
   const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
-  const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
-  const depthBefore = sliceSerialDepth(unfinished(loaded?.queue?.slices ?? [])).depth;
   raw.slices.push(entry);
-  return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
-    const rows = unfinished(validation.queue.slices);
-    const { depth, criticalPath } = sliceSerialDepth(rows);
-    if (depth <= Math.min(cap, DEFAULT_MAX_SERIAL_DEPTH) || depth <= depthBefore) return;
-    const deep = depth > DEFAULT_MAX_SERIAL_DEPTH;
-    const planSha256 = deep ? serialDepthPlanSha256(rows) : null;
-    if (deep && cap >= DEFAULT_MAX_SERIAL_DEPTH && readSerialDepthApproval(queueRoot(), { planSha256, depth }) !== null) return;
-    const extra = { serialDepth: depth, maxSerialDepth: cap, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION };
-    if (deep && cap > DEFAULT_MAX_SERIAL_DEPTH) throw new CliError("SQ-SERIAL-DEPTH-PO-REQUIRED", EXIT.INVALID, `--max-serial-depth ${cap} does not lift the cap: adding ${id} makes the queue run ${depth} slices one after the other (${criticalPath.join(" -> ")}), a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs the PO's approval recorded for this plan and this depth, and none is recorded; nothing was written`, { ...extra, defaultMaxSerialDepth: DEFAULT_MAX_SERIAL_DEPTH, ...serialDepthApprovalOffer({ planSha256, depth, criticalPath }) });
-    throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
-      ...extra, ...(deep ? serialDepthApprovalOffer({ planSha256, depth, criticalPath })
-        : { repair: `bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes), or raise the explicit cap you passed (a depth within ${DEFAULT_MAX_SERIAL_DEPTH} needs no approval)` }),
-    });
-  });
+  return commit(path, raw, { added: id, created: loaded === null }, { maxSerialDepth: cap, terminalIds: [...doneIds] });
 }
 
 function declare(verb, { positional, flags }, state, holdReason, kind) {
@@ -887,11 +869,11 @@ const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue 
        slice-queue.mjs --help | -h
 
 Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify | approve-serial-depth
-  approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat [--by "<the PO's name>"]   Records the PO's chat approval of ONE serial depth above 3 for ONE plan (bound to its digest and depth; attribution only); the command a serial-depth refusal prints.
+  approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat [--by "<the PO's name>"]   Backward-compatible attribution recorder (no longer required; serial depth above 3 is advisory only).
   progress [--session <id>]            Read-only: each running dispatch's launch, last activity and last dispatch-record log entry, and each active native item's checkpoint.
   requalify <id>                       Re-run the native Goldfish item qualification for a slice whose integration is refused for a missing or failed check record.
   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
-  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3 unless the PO's approval for this plan and depth is recorded (approve-serial-depth); the flag alone lifts nothing.
+  add ... [--max-serial-depth <n>]     Advisory only; emits a non-blocking SQ-SERIAL-DEPTH warning when serial depth exceeds the threshold (default 3; --max-serial-depth <1..16> sets the threshold), never blocks or requires PO approval.
   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
 `;

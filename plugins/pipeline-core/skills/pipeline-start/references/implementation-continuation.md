@@ -15,11 +15,10 @@ returns the independent ready slices to dispatch together (see "Fan-out is the
 default" in that file); serial is a recorded deviation (`defer` with a reason).
 Slices that write the same file are one slice. Read `serialDepth` from
 `module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
-the cap is 3. A real provider-before-consumer order deeper than 3 needs the
-PO's chat approval of exactly that plan and depth: after the PO confirmed it,
-run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n>
---po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone
-lifts nothing.
+the advisory threshold is 3. A real provider-before-consumer order deeper than 3
+emits a non-blocking advisory warning (`MSP-SERIAL-DEPTH` / `SQ-SERIAL-DEPTH`)
+and proceeds without extra PO confirmation (`--max-serial-depth <n>` adjusts the
+warning threshold).
 When a ready wave has two or more independent slices on disjoint write scopes
 (such as sibling domain modules after a shared foundation slice is integrated),
 dispatch the ready wave in parallel worktrees on every runner that supports

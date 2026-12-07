@@ -85,7 +85,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    (the readiness question about decomposition), never split one module by file.
    `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
    because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
-   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3. A real provider-before-consumer order deeper than 3 needs the PO's chat approval of exactly that plan and depth: after the PO confirmed it, run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone lifts nothing.
+   here or from `slice-queue.mjs wave` before the first dispatch; the advisory threshold is 3. A real provider-before-consumer order deeper than 3 emits a non-blocking advisory warning (`MSP-SERIAL-DEPTH` / `SQ-SERIAL-DEPTH`) and proceeds without extra PO confirmation (`--max-serial-depth <n>` adjusts the warning threshold).
    One definition on both sides (C75 G, R-23): the queue and the proposal count the longest `dependsOn` chain over the slices that are not done or cancelled
    (`serialDepthDefinition`); after a slice is delivered, `module-slice-proposal.mjs --done <module ids>` leaves it out the same way.
    An early shell (C75 G, R-19; no own PO gate): the plan should reach a thin end-to-end path (a shell plus one module, reload, one error state, its own automatic

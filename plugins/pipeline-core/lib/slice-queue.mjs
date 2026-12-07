@@ -644,11 +644,11 @@ export function validateSliceQueue(input, options = {}) {
       err("SQ-TIER", `slice ${entry.id} touches ${touched.canonical} (hook/guard/security/architecture) and needs a critic follow-up slice that depends on it`, { sliceId: entry.id, scope: touched.canonical });
     }
   }
-  // ---- SQ-SERIAL-DEPTH (C68 D17): a WARNING only, so no live queue strands; `slice-queue.mjs add` is the one place that refuses a deeper queue
+  // ---- SQ-SERIAL-DEPTH (PO Option A): non-blocking advisory warning only, never a refusal or PO approval gate
   const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
   const serial = sliceSerialDepth(entries);
   if (serial.depth > serialCap) {
-    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION });
+    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (advisory threshold ${serialCap}): ${serial.criticalPath.join(" -> ")}; consider bundling slices of this chain that write the same file into one slice when they do not require strict provider-before-consumer ordering (non-blocking advisory warning; no PO approval required)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION });
   }
   // ---- warnings (non-terminal slices only)
   for (const entry of active) {

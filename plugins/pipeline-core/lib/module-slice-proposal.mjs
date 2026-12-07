@@ -18,8 +18,8 @@
  * refusal MSP-CYCLE. `serialized` stays in the result as an always-empty list (existing readers pin it); nothing is serialized any more.
  *
  * Serial depth: `serialDepth` is the number of waves (the longest dependsOn chain, in slices) and `criticalPath` one longest chain of slice ids
- * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
- * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
+ * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). Both the proposal library and the script never refuse on depth
+ * (PO Option A); `scripts/module-slice-proposal.mjs` emits a non-blocking advisory warning (`MSP-SERIAL-DEPTH`) when `serialDepth` exceeds the threshold (`DEFAULT_MAX_SERIAL_DEPTH`, adjusted by `--max-serial-depth`).
  */
 import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, serialDepthPlanSha256, sliceSerialDepth } from "./slice-queue.mjs";
 import { findBuildArtifactScopeEntries } from "./dispatch-briefing-build.mjs";

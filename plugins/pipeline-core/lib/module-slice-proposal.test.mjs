@@ -201,35 +201,64 @@ function designPrd(dir, modules) {
 }
 const CHAIN4 = [{ id: "m1" }, { id: "m2", dependencies: ["m1"] }, { id: "m3", dependencies: ["m2"] }, { id: "m4", dependencies: ["m3"] }];
 
-test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH-EXCEEDED (exit 3, the chain, bundling first, then the flag, no add commands); --max-serial-depth raises it", () => {
+test("MSP10: the script never refuses on serial depth (exit 0 with full proposal and non-blocking advisory warning when depth > cap); --max-serial-depth validates 1..16", () => {
   const dir = tempDir();
   designPrd(dir, CHAIN4.slice(0, 3));
   const fine = runProposal(["--prd", "specs/prd.md", "--root", dir]);
   assert.equal(fine.exit, 0, JSON.stringify(fine.output));
   assert.equal(fine.output.serialDepth, 3);
   assert.deepEqual(fine.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3"]);
+  assert.equal(fine.output.warnings.some((entry) => entry.code === "MSP-SERIAL-DEPTH"), false, "depth 3 is at the default advisory threshold");
+
+  // PO Option A: a 4-stage architecture chain (core -> shopping -> meals -> shell) proceeds with exit 0, full proposal and zero PO confirmation.
+  const chain4Arch = [
+    { id: "core" },
+    { id: "shopping", dependencies: ["core"] },
+    { id: "meals", dependencies: ["shopping"] },
+    { id: "shell", dependencies: ["meals"] },
+  ];
+  designPrd(dir, chain4Arch);
+  const fourStage = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(fourStage.exit, 0, JSON.stringify(fourStage.output));
+  assert.equal(fourStage.output.ok, true);
+  assert.equal(fourStage.output.serialDepth, 4);
+  assert.deepEqual(fourStage.output.criticalPath, ["slice-core", "slice-shopping", "slice-meals", "slice-shell"]);
+  assert.equal(fourStage.output.slices.length, 4);
+  assert.equal(fourStage.output.addCommands.length, 4);
+  const archWarning = fourStage.output.warnings.find((entry) => entry.code === "MSP-SERIAL-DEPTH");
+  assert.ok(archWarning, JSON.stringify(fourStage.output.warnings));
+  assert.equal(archWarning.serialDepth, 4);
+  assert.equal(archWarning.maxSerialDepth, 3);
+  assert.deepEqual(archWarning.criticalPath, ["slice-core", "slice-shopping", "slice-meals", "slice-shell"]);
+  assert.equal(archWarning.serialDepthDefinition, SERIAL_DEPTH_DEFINITION);
+  assert.match(archWarning.message, /slice-core -> slice-shopping -> slice-meals -> slice-shell/u);
+  assert.match(archWarning.message, /bundl/iu);
+  assert.match(archWarning.message, /provider-before-consumer/u);
+
   designPrd(dir, CHAIN4);
-  const refused = runProposal(["--prd", "specs/prd.md", "--root", dir]);
-  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
-  assert.equal(refused.output.ok, false);
-  assert.equal(refused.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
-  assert.equal(refused.output.addCommands, undefined, "no add commands on that refusal");
-  assert.deepEqual(refused.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3", "slice-m4"]);
-  assert.equal(refused.output.serialDepth, 4);
-  const text = JSON.stringify(refused.output);
-  assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
-  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
-  assert.match(text, /provider-before-consumer/u);
-  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): no PO-approval route for a depth exists yet, so a cap above the default is refused by
-  // name and prints no add commands. The assertions that used to accept `--max-serial-depth 4` and `16` (exit 0, four add commands) are re-pinned to this refusal; the rest of the case is unchanged.
+  const deepDefault = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(deepDefault.exit, 0, JSON.stringify(deepDefault.output));
+  assert.equal(deepDefault.output.ok, true);
+  assert.equal(deepDefault.output.addCommands.length, 4);
+  assert.deepEqual(deepDefault.output.criticalPath, ["slice-m1", "slice-m2", "slice-m3", "slice-m4"]);
+  assert.equal(deepDefault.output.serialDepth, 4);
+  const deepWarning = deepDefault.output.warnings.find((entry) => entry.code === "MSP-SERIAL-DEPTH");
+  assert.ok(deepWarning, JSON.stringify(deepDefault.output.warnings));
+  assert.match(deepWarning.message, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
+
+  // --max-serial-depth >= depth suppresses the advisory warning; never refuses with MSP-SERIAL-DEPTH-PO-REQUIRED.
   for (const depth of ["4", "16"]) {
     const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", depth, "--root", dir]);
-    assert.equal(raised.exit, 3, JSON.stringify(raised.output));
-    assert.equal(raised.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED", depth);
-    assert.equal(raised.output.addCommands, undefined, "no add commands on that refusal");
-    assert.match(raised.output.reason, /PO/u);
+    assert.equal(raised.exit, 0, JSON.stringify(raised.output));
+    assert.equal(raised.output.ok, true);
+    assert.equal(raised.output.addCommands.length, 4);
+    assert.equal(raised.output.warnings.some((entry) => entry.code === "MSP-SERIAL-DEPTH"), false, depth);
   }
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "3", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "the default cap spelled out is the ordinary refusal");
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "3", "--root", dir]).output.warnings.some((entry) => entry.code === "MSP-SERIAL-DEPTH"), true, "the default threshold spelled out emits the advisory warning");
+  const stricter = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "2", "--root", dir]);
+  assert.equal(stricter.exit, 0, "a stricter threshold still never blocks");
+  assert.equal(stricter.output.warnings.find((entry) => entry.code === "MSP-SERIAL-DEPTH")?.maxSerialDepth, 2);
+
   for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
     const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
     assert.equal(usage.exit, 2, JSON.stringify(bad));
@@ -243,42 +272,12 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
   assert.match(both.output.reason, /--max-serial-depth <1-16> is invalid \(got "x"\)/u);
   assert.match(both.output.usage, /^usage: module-slice-proposal\.mjs --prd /u);
   assert.match(runProposal([]).output.reason, /^--prd <repository-relative path> is missing$/u);
-  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): every depth refusal names the ONE approval command (plan digest and depth in it); with the PO's chat approval
-  // of exactly this plan and this depth the proposal goes on; a changed plan or a greater depth is another subject and is refused again with its own command. An explicit cap below the default stays honoured.
-  assert.match(refused.output.planSha256, /^[a-f0-9]{64}$/u);
-  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${refused.output.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
-  assert.equal(refused.output.approveCommand, command);
-  assert.ok(refused.output.repair.includes(command), "the repair carries the same one command");
-  const raisedBefore = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
-  assert.equal(raisedBefore.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED");
-  assert.equal(raisedBefore.output.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
-  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"], ["commit", "--allow-empty", "-q", "-m", "fixture"]]) assert.equal(spawnSync("git", ["-C", dir, ...args]).status, 0, args.join(" "));
-  assert.equal(queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 3, by: "Pat" }).code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval and is not recorded");
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 3, "nothing is recorded yet");
-  const recorded = queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 4, by: "Pat" });
-  assert.equal(recorded.ok, true, JSON.stringify(recorded));
-  assert.equal(recorded.approval.mode, "chat-attributed-unattested");
-  assert.equal(recorded.approval.criticalProof, null, "an attribution record, never a proof");
-  const approved = runProposal(["--prd", "specs/prd.md", "--root", dir]);
-  assert.equal(approved.exit, 0, JSON.stringify(approved.output));
-  assert.equal(approved.output.addCommands.length, 4);
-  assert.deepEqual([approved.output.serialDepthApproval.mode, approved.output.serialDepthApproval.approvedBy, approved.output.serialDepthApproval.depth], ["chat-attributed-unattested", "Pat", 4]);
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]).exit, 0, "with the record the larger cap goes on too");
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "2", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "an explicit cap below the default is honoured even with a record");
-  designPrd(dir, [...CHAIN4, { id: "m5", dependencies: ["m4"] }]);
-  const deeper = runProposal(["--prd", "specs/prd.md", "--root", dir]);
-  assert.equal(deeper.exit, 3, "a greater depth makes the record stale");
-  assert.equal(deeper.output.serialDepth, 5);
-  assert.notEqual(deeper.output.planSha256, refused.output.planSha256);
-  assert.match(deeper.output.approveCommand, / --depth 5 /u);
-  designPrd(dir, ["n1", "n2", "n3", "n4"].map((id, index) => ({ id, dependencies: index === 0 ? [] : [`n${index}`] })));
-  const other = runProposal(["--prd", "specs/prd.md", "--root", dir]);
-  assert.equal(other.exit, 3, "another plan of the same depth is not covered");
-  assert.notEqual(other.output.planSha256, refused.output.planSha256);
-  designPrd(dir, CHAIN4);
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 0, "the original plan is covered again");
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir, "--done", "m1"]).exit, 0, "a delivered module shrinks the chain below the cap: no approval needed");
-  // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
+
+  // Delivered modules shrink the chain below the threshold: no advisory warning needed.
+  const shrunk = runProposal(["--prd", "specs/prd.md", "--root", dir, "--done", "m1"]);
+  assert.equal(shrunk.exit, 0, JSON.stringify(shrunk.output));
+  assert.equal(shrunk.output.warnings.some((entry) => entry.code === "MSP-SERIAL-DEPTH"), false);
+  // Bundling overlapping paths reduces serialDepth to 1.
   designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
   const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
   assert.equal(bundled.exit, 0, JSON.stringify(bundled.output));
@@ -318,16 +317,16 @@ test("MSP11: the add commands of a bundle build a queue the library accepts with
   assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
 });
 
-// QG-04 restatement (C75 T, PO tile T-D1): the cap is lifted by the PO's chat approval (`slice-queue.mjs approve-serial-depth`), never by `--max-serial-depth` alone;
-// all three references must name the verb and none may keep the flag as the way to raise the cap. The other assertions are unchanged.
-test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and approve-serial-depth (T-D1)", () => {
+// PO Option A: serial depth above 3 is a non-blocking advisory warning, never a PO gate or hard blocker.
+test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the advisory threshold of 3, and state that no PO confirmation is required", () => {
   for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
     const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
     assert.match(text, /same file are one (?:slice|module)/u, name);
     assert.match(text, /serialDepth/u, name);
-    assert.match(text, /cap is 3/u, name);
-    assert.match(text, /approve-serial-depth/u, name);
-    assert.doesNotMatch(text, /rais(?:ed|es)[^.]*with `--max-serial-depth <n>`/u, `${name}: the flag is no longer the documented route to raise the cap`);
+    assert.match(text, /advisory (?:cap|threshold) is 3/u, name);
+    assert.match(text, /non-blocking/u, name);
+    assert.doesNotMatch(text, /needs the PO's chat approval/u, `${name}: serial depth no longer demands PO chat approval`);
+    assert.doesNotMatch(text, /approve-serial-depth/u, `${name}: approve-serial-depth is no longer required`);
     assert.match(text, /provider-before-consumer/u, name);
   }
 });
@@ -563,23 +562,23 @@ test("MSP14: the proposal and the queue count serial depth by one stated definit
   // The queue measures the same chain by the same rule: depth 4 over four open slices, depth 3 once slice-m1 is done.
   const queuePath = join(tempDir(), "slice-queue.json");
   for (const [index, { argv }] of all.addCommands.slice(0, 3).entries()) assert.equal(runCli([...argv, "--queue", queuePath, ...(index === 0 ? ["--init-feature", "demo"] : [])]).exit, 0);
-  const refused = runCli([...all.addCommands[3].argv, "--queue", queuePath]);
-  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
-  assert.equal(refused.output.code, "SQ-SERIAL-DEPTH");
-  assert.equal(refused.output.serialDepth, 4);
-  assert.equal(refused.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the queue refusal states the same definition");
+  const advised = runCli([...all.addCommands[3].argv, "--queue", queuePath]);
+  assert.equal(advised.exit, 0, JSON.stringify(advised.output));
+  const sqWarning = advised.output.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(sqWarning, JSON.stringify(advised.output.warnings));
+  assert.equal(sqWarning.serialDepth, 4);
+  assert.equal(sqWarning.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the queue advisory warning states the same definition");
   const queue = JSON.parse(readFileSync(queuePath, "utf8"));
-  const fourth = { ...structuredClone(queue.slices.at(-1)), id: "slice-m4", title: "Implement module m4", dependsOn: ["slice-m3"], writeScope: ["src/m4/**"] };
-  queue.slices.push(fourth);
   const depthOf = (options) => validateSliceQueue(queue, options).warnings.find((warning) => warning.code === "SQ-SERIAL-DEPTH")?.serialDepth ?? 0;
   assert.equal(depthOf({}), 4);
   assert.equal(depthOf({ terminalIds: ["slice-m1"] }), 0, "with slice-m1 done the queue is back at the cap of 3, exactly the proposal's count over the open modules");
   const dir = tempDir();
   designPrd(dir, CHAIN4);
   const open = runProposal(["--prd", "specs/prd.md", "--root", dir]);
-  assert.equal(open.exit, 3, JSON.stringify(open.output));
-  assert.equal(open.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
-  assert.equal(open.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the script refusal states the same definition");
+  assert.equal(open.exit, 0, JSON.stringify(open.output));
+  const mspWarning = open.output.warnings.find((entry) => entry.code === "MSP-SERIAL-DEPTH");
+  assert.ok(mspWarning, JSON.stringify(open.output.warnings));
+  assert.equal(mspWarning.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the script advisory warning states the same definition");
   const reproposed = runProposal(["--prd", "specs/prd.md", "--done", "m1", "--root", dir]);
   assert.equal(reproposed.exit, 0, JSON.stringify(reproposed.output));
   assert.equal(reproposed.output.serialDepth, 3);

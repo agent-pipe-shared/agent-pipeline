@@ -232,13 +232,11 @@ was needed; capability evidence is not an Advisor answer.
    guideline: never split a small single-responsibility feature artificially.
    Modules that write the same file are one module, and the proposal bundles
    them into one slice. Before the first dispatch read `serialDepth` from
-   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3. A real
-   provider-before-consumer order deeper than 3 needs the PO's chat approval of
-   exactly that plan and depth (T-D1): put the chain to the PO, and only after the
-   PO confirmed it, run the one command the refusal prints (`slice-queue.mjs
-   approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat`,
-   an attribution record bound to the plan digest and the depth). A changed plan
-   or a greater depth needs a new approval; `--max-serial-depth` alone lifts nothing.
+   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the advisory threshold
+   is 3. A real provider-before-consumer order deeper than 3 emits a
+   non-blocking advisory warning (`MSP-SERIAL-DEPTH` / `SQ-SERIAL-DEPTH`) and
+   proceeds with no extra PO confirmation (`--max-serial-depth <n>` adjusts the
+   warning threshold).
    Cut an early shell (C75 G, R-19): a thin shell plus one module (reload, one error
    state) right after the foundation, with its own automatic acceptance test and no
    own PO gate; `module-slice-proposal.mjs` prints `earlyShell` and a late shell is a

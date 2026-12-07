@@ -773,6 +773,7 @@ check("SQ-SERIAL-DEPTH: a chain over the cap is a WARNING naming the chain and n
   assert.deepEqual(warning.criticalPath, ["A", "B", "C", "D"]);
   assert.match(warning.message, /A -> B -> C -> D/u);
   assert.match(warning.message, /bundl/iu, "the first repair is bundling slices that share a file");
+  assert.doesNotMatch(warning.message, /refused|PO's to approve/u, "PO Option A: non-blocking advisory warning, never claims refusal or PO gate");
   assert.equal(codes(validate(chain("A", "B", "C", "D"), {}, { ...LINUX, maxSerialDepth: 4 }).warnings).includes("SQ-SERIAL-DEPTH"), false, "an explicit cap raises the threshold");
   const terminal = validateSliceQueue(queue(chain("A", "B", "C", "D")), { ...LINUX, terminalIds: ["A"] });
   assert.equal(codes(terminal.warnings).includes("SQ-SERIAL-DEPTH"), false, "a done slice no longer counts");

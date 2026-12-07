@@ -524,70 +524,64 @@ check("usage: the verb list, the script header and the help text of the usage er
 // C68 D17: slices that share a written file are one slice, and the serial depth of the queue is capped at `add` time only.
 const addArgs = (id, scope, dependsOn) => ["add", "--queue", REL, "--id", id, "--title", `slice ${id}`, "--write-scope", scope, ...(dependsOn === undefined ? [] : ["--depends-on", dependsOn])];
 
-check("add: a slice that would raise the serial depth above 3 is refused SQ-SERIAL-DEPTH naming the chain, the flag and bundling; --max-serial-depth raises the cap", () => {
+check("add: a slice that raises the serial depth above 3 succeeds (exit 0) and emits non-blocking SQ-SERIAL-DEPTH advisory warning; --max-serial-depth raises the threshold and approve-serial-depth stays backward-compatible", () => {
   const dir = sandbox();
   assert.equal(cli(dir, [...addArgs("A", "a.mjs"), "--init-feature", "demo"]).status, 0);
   assert.equal(cli(dir, addArgs("B", "b.mjs", "A")).status, 0);
-  assert.equal(cli(dir, addArgs("C", "c.mjs", "B")).status, 0, "depth 3 is at the cap");
+  assert.equal(cli(dir, addArgs("C", "c.mjs", "B")).status, 0, "depth 3 is at the advisory threshold");
   const path = join(dir, ...REL.split("/"));
-  const before = readFileSync(path);
-  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
-  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
-  assert.equal(refused.json.ok, false);
-  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
-  const text = JSON.stringify(refused.json);
-  assert.match(text, /A -> B -> C -> D/u);
-  assert.match(text, /--max-serial-depth/u);
-  assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
-  assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
-  for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
-  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): the flag no longer raises the cap by itself. No PO-approval route for a depth exists
-  // yet, so a cap above the default is refused by name (SQ-SERIAL-DEPTH-PO-REQUIRED), the queue stays byte for byte, and a stricter cap still works. The two assertions that used to
-  // accept `--max-serial-depth 4` (the add landed; the next add was checked against the new depth) are re-pinned to this refusal; every other assertion of the case is unchanged.
-  const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
-  assert.equal(raised.status, 3, raised.stdout + raised.stderr);
-  assert.equal(raised.json.code, "SQ-SERIAL-DEPTH-PO-REQUIRED");
-  assert.match(JSON.stringify(raised.json), /PO/u);
-  assert.ok(readFileSync(path).equals(before), "a refused raise leaves the queue byte for byte");
-  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "3"]).json.code, "SQ-SERIAL-DEPTH", "the default cap spelled out is the ordinary refusal");
-  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "a stricter cap is honoured");
-  assert.equal(cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]).status, 0, "an add that does not deepen the queue passes under a stricter cap");
-  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): the refusal names ONE command bound to this queue's plan digest and depth; only the PO's chat
-  // approval recorded by that command (labelled chat-attributed-unattested) lets the add go on; a greater depth or another plan is another subject and is refused again with its own command.
-  const again = cli(dir, addArgs("D", "d.mjs", "C"));
-  assert.equal(again.json.code, "SQ-SERIAL-DEPTH");
-  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${again.json.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
-  assert.match(again.json.planSha256, /^[a-f0-9]{64}$/u);
-  assert.equal(again.json.approveCommand, command);
-  assert.ok(again.json.repair.includes(command), "the repair carries the same one command");
-  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]).json.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
-  const approve = (flags, env = {}) => cli(dir, ["approve-serial-depth", "--plan-sha256", again.json.planSha256, ...flags], env);
-  const noLabel = { HOME: join(dir, "no-home"), USERPROFILE: join(dir, "no-home") };
+  const advised = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(advised.status, 0, advised.stdout + advised.stderr);
+  assert.equal(advised.json.ok, true);
+  assert.equal(advised.json.added, "D");
+  const warning = advised.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(warning, JSON.stringify(advised.json.warnings));
+  assert.equal(warning.serialDepth, 4);
+  assert.equal(warning.maxSerialDepth, 3);
+  assert.deepEqual(warning.criticalPath, ["A", "B", "C", "D"]);
+  assert.match(warning.message, /A -> B -> C -> D/u);
+  assert.match(warning.message, /bundl/iu);
+  assert.match(warning.message, /provider-before-consumer/u);
+  assert.doesNotMatch(warning.message, /refused/u);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
+
+  // Invalid --max-serial-depth still exits 2 SQ-USAGE without mutating.
+  const beforeInvalid = readFileSync(path);
+  for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", bad]).status, 2, bad);
+  assert.ok(readFileSync(path).equals(beforeInvalid));
+
+  // PO Option A: 4-stage architecture chain (core -> shopping -> meals -> shell) succeeds without PO gate.
+  const archDir = sandbox();
+  for (const [id, scope, dep] of [["core", "core.mjs"], ["shopping", "shopping.mjs", "core"], ["meals", "meals.mjs", "shopping"], ["shell", "shell.mjs", "meals"]]) {
+    const res = cli(archDir, [...addArgs(id, scope, dep), ...(id === "core" ? ["--init-feature", "arch"] : [])]);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    if (id === "shell") {
+      const warn4 = res.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+      assert.ok(warn4, JSON.stringify(res.json.warnings));
+      assert.deepEqual(warn4.criticalPath, ["core", "shopping", "meals", "shell"]);
+    }
+  }
+
+  // --max-serial-depth 5 suppresses warning at depth 5, never SQ-SERIAL-DEPTH-PO-REQUIRED; --max-serial-depth 2 warns without blocking.
+  const raised = cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "5"]);
+  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
+  assert.equal(raised.json.warnings.some((entry) => entry.code === "SQ-SERIAL-DEPTH"), false);
+  const stricter = cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]);
+  assert.equal(stricter.status, 0, stricter.stdout + stricter.stderr);
+  assert.equal(stricter.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.maxSerialDepth, 2);
+
+  // Backward compatibility: approve-serial-depth verb still works cleanly for existing callers without crashing.
   gitInit(dir);
-  const unconfirmed = approve(["--depth", "4", "--by", "Pat"]);
-  assert.equal(unconfirmed.json.code, "SQ-SERIAL-DEPTH-APPROVAL-UNCONFIRMED", "the PO's confirmation in chat is stated, never defaulted");
-  assert.equal(approve(["--depth", "4", "--po-confirmed-in-chat"], noLabel).json.code, "SQ-SERIAL-DEPTH-APPROVAL-BY", "no name given or recorded for this machine: the PO's name is never invented");
-  assert.equal(approve(["--depth", "3", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval");
-  assert.equal(cli(dir, ["approve-serial-depth", "--plan-sha256", "abc", "--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a malformed digest is refused");
-  assert.equal(cli(dir, addArgs("D", "d.mjs", "C")).json.code, "SQ-SERIAL-DEPTH", "the refused approvals recorded nothing");
+  const sha = "a".repeat(64);
+  const approve = (flags, env = {}) => cli(dir, ["approve-serial-depth", "--plan-sha256", sha, ...flags], env);
+  const noLabel = { HOME: join(dir, "no-home"), USERPROFILE: join(dir, "no-home") };
+  assert.equal(approve(["--depth", "4", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-UNCONFIRMED");
+  assert.equal(approve(["--depth", "4", "--po-confirmed-in-chat"], noLabel).json.code, "SQ-SERIAL-DEPTH-APPROVAL-BY");
+  assert.equal(approve(["--depth", "3", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT");
+  assert.equal(cli(dir, ["approve-serial-depth", "--plan-sha256", "abc", "--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT");
   const approved = approve(["--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]);
   assert.equal(approved.status, 0, approved.stdout + approved.stderr);
-  assert.deepEqual([approved.json.mode, approved.json.approvedBy, approved.json.depth, approved.json.planSha256], ["chat-attributed-unattested", "Pat", 4, again.json.planSha256]);
-  const grown = cli(dir, addArgs("D", "d.mjs", "C"));
-  assert.equal(grown.status, 0, grown.stdout + grown.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "Z", "D"], "with the record the add landed");
-  const deeper = cli(dir, addArgs("E", "e.mjs", "D"));
-  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH", "a greater depth makes the record stale");
-  assert.equal(deeper.json.serialDepth, 5);
-  assert.notEqual(deeper.json.planSha256, again.json.planSha256);
-  assert.match(deeper.json.approveCommand, / --depth 5 /u);
-  const other = "specs/other/slice-queue.json";
-  const onOther = (id, scope, dep) => addArgs(id, scope, dep).map((token) => (token === REL ? other : token));
-  for (const [id, scope, dep] of [["W", "w.mjs"], ["X", "x.mjs", "W"], ["Y", "y.mjs", "X"]]) assert.equal(cli(dir, [...onOther(id, scope, dep), ...(id === "W" ? ["--init-feature", "other"] : [])]).status, 0);
-  const otherPlan = cli(dir, onOther("V", "v.mjs", "Y"));
-  assert.equal(otherPlan.json.code, "SQ-SERIAL-DEPTH", "another plan of the same depth is not covered by this record");
-  assert.notEqual(otherPlan.json.planSha256, again.json.planSha256);
-  assert.equal(cli(dir, [...addArgs("Q", "q.mjs", "D"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "an explicit cap below the default stays honoured");
+  assert.deepEqual([approved.json.mode, approved.json.approvedBy, approved.json.depth, approved.json.planSha256], ["chat-attributed-unattested", "Pat", 4, sha]);
 });
 
 // C72b D1 (B6 feature half, AC-264): `releases` as a queue key and as `add --releases`; the wave and `finish` read the release as the order it is.
@@ -611,17 +605,17 @@ check("C72b D1 releases: add --releases orders the released slices after the new
   assert.ok(JSON.stringify(unknown.json).includes("SQ-RELEASE-UNKNOWN"), JSON.stringify(unknown.json));
 });
 
-check("C72b D1 releases: a release is no way around the depth cap, and cancelling the releaser frees the slices it released", () => {
+check("C72b D1 releases: a release edge counts in serialDepth (non-blocking SQ-SERIAL-DEPTH warning when > 3), and cancelling the releaser frees the slices it released", () => {
   const dir = sandbox();
   writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
   const path = join(dir, ...REL.split("/"));
-  const before = readFileSync(path);
-  const refused = cli(dir, [...addArgs("D", "d.mjs"), "--releases", "A"]);
-  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
-  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH", "D -> A -> B -> C is a chain of 4 through the release");
-  assert.match(JSON.stringify(refused.json), /D -> A -> B -> C/u);
-  assert.ok(readFileSync(path).equals(before));
-  assert.equal(cli(dir, [...addArgs("E", "e.mjs"), "--releases", "C"]).status, 0, "a release that stays inside the cap is fine");
+  const advised = cli(dir, [...addArgs("D", "d.mjs"), "--releases", "A"]);
+  assert.equal(advised.status, 0, advised.stdout + advised.stderr);
+  const warn4 = advised.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(warn4, JSON.stringify(advised.json.warnings));
+  assert.equal(warn4.serialDepth, 4);
+  assert.match(warn4.message, /D -> A -> B -> C/u);
+  assert.equal(cli(dir, [...addArgs("E", "e.mjs"), "--releases", "C"]).status, 0);
   const cancelled = cli(dir, ["cancel", "E", "--queue", REL, "--reason", "not needed", "--class", "superseded"]);
   assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
   const after = JSON.parse(readFileSync(path, "utf8")).slices;
@@ -629,7 +623,7 @@ check("C72b D1 releases: a release is no way around the depth cap, and cancellin
   assert.deepEqual(cancelled.json.released, ["C"]);
 });
 
-check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
+check("an existing queue over the threshold warns (SQ-SERIAL-DEPTH) on validate, add and depend, always exit 0", () => {
   const dir = sandbox();
   const chain = ["A", "B", "C", "D", "E"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
   writeQueue(dir, [...chain, slice("X", ["x.mjs"]), slice("Y", ["y.mjs"])]);
@@ -640,38 +634,41 @@ check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, 
   assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
   assert.ok(codes(unrelated.json.warnings).includes("SQ-SERIAL-DEPTH"), "the warning stays visible");
   const shallow = cli(dir, addArgs("W", "w.mjs", "X"));
-  assert.equal(shallow.status, 0, "a slice that does not raise the depth is not refused");
+  assert.equal(shallow.status, 0, "a slice that does not raise the depth succeeds");
   const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
-  assert.equal(deeper.status, 3);
-  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH");
+  assert.equal(deeper.status, 0, deeper.stdout + deeper.stderr);
+  assert.equal(deeper.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.serialDepth, 6);
   const depend = cli(dir, ["depend", "Y", "E", "--queue", REL]);
-  assert.equal(depend.status, 0, "depend extends the queue and only warns: " + depend.stdout + depend.stderr);
+  assert.equal(depend.status, 0, "depend extends the queue and warns: " + depend.stdout + depend.stderr);
   assert.ok(codes(depend.json.warnings).includes("SQ-SERIAL-DEPTH"));
 });
 
 // C69 I1 (AC-239): `add` measures the serial depth the way `wave` does, over the slices that are not done or cancelled; a done slice is known by its terminal dispatch record.
-check("add: a queue whose first three chained slices are done accepts a fourth chained slice under the default cap; the same queue with nothing done refuses it", () => {
+check("add: a queue whose first three chained slices are done emits no SQ-SERIAL-DEPTH warning for a fourth chained slice; with nothing done it emits SQ-SERIAL-DEPTH", () => {
   const dir = sandbox();
   const chain = ["A", "B", "C"].map((id, index, ids) => slice(id, [`${id.toLowerCase()}.mjs`], index === 0 ? {} : { dependsOn: [ids[index - 1]] }));
   writeQueue(dir, chain);
   const path = join(dir, ...REL.split("/"));
-  const untouched = readFileSync(path);
-  const refused = cli(dir, addArgs("D", "d.mjs", "C"));
-  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
-  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH");
-  assert.match(JSON.stringify(refused.json), /A -> B -> C -> D/u);
-  assert.ok(readFileSync(path).equals(untouched), "the refused add leaves the queue byte for byte");
+  const withOpen = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(withOpen.status, 0, withOpen.stdout + withOpen.stderr);
+  assert.equal(withOpen.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH")?.serialDepth, 4);
+  writeQueue(dir, chain);
   mkdirSync(join(dir, "evidence"), { recursive: true });
   for (const id of ["A", "B", "C"]) writeFileSync(join(dir, "evidence", `dispatch-record-${id}.json`), `${JSON.stringify({ taskId: id, outcome: "completed" })}\n`);
   const accepted = cli(dir, addArgs("D", "d.mjs", "C"));
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  assert.equal(codes(accepted.json.warnings).includes("SQ-SERIAL-DEPTH"), false, "done slices are not counted in open serial depth");
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
-  // A hand-back is not done: with A and B done and C only handed back (outcome partial), the live chain C -> D has 2, an E behind D makes 3 and is accepted, a further F makes 4 and is not.
+  // A hand-back is not done: with A and B done and C only handed back (outcome partial), the live chain C -> D has 2, E behind D makes 3 (no warning), F makes 4 (advisory warning, exit 0).
   writeFileSync(join(dir, "evidence", "dispatch-record-C.json"), `${JSON.stringify({ taskId: "C", outcome: "partial" })}\n`);
-  assert.equal(cli(dir, addArgs("E", "e.mjs", "D")).status, 0, "C -> D -> E is a chain of 3");
+  const atThree = cli(dir, addArgs("E", "e.mjs", "D"));
+  assert.equal(atThree.status, 0, "C -> D -> E is a chain of 3");
+  assert.equal(codes(atThree.json.warnings).includes("SQ-SERIAL-DEPTH"), false);
   const deeper = cli(dir, addArgs("F", "f.mjs", "E"));
-  assert.equal(deeper.status, 3, deeper.stdout + deeper.stderr);
-  assert.match(JSON.stringify(deeper.json), /C -> D -> E -> F/u);
+  assert.equal(deeper.status, 0, deeper.stdout + deeper.stderr);
+  const warn4 = deeper.json.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(warn4, JSON.stringify(deeper.json.warnings));
+  assert.match(warn4.message, /C -> D -> E -> F/u);
 });
 
 check("wave: the receipt carries serialDepth (longest dependsOn chain over non-terminal slices) and criticalPath, and they shrink when a slice is done", () => {
