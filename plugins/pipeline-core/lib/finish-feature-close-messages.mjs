@@ -232,3 +232,15 @@ export function writeGateChangesRecord({ root, evidenceDir, listGateChanges }) {
   } catch { /* left out */ }
   return null;
 }
+
+// PO Decision 1A: require either a browser-verifier report or an explicit browser/device --open-check before offering acceptance for a web/UI feature.
+const BROWSER_OPEN_CHECK = /\b(?:browser|chrome|firefox|safari|webkit|playwright|chromium|android|ios|tablet|mobile|device|ger[aä]te?|headless)\b/iu;
+export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
+  if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
+  if (browserOpen?.browserProduct === true || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
+  return {
+    code: "ONESHOT-BROWSER-VERIFY-UNACCOUNTED",
+    reason: `This feature changed web/UI product files, no browser-verifier report exists under evidence/ or specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
+    repair: `Either (1) run the browser-verifier subagent and write its report to evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
+  };
+}

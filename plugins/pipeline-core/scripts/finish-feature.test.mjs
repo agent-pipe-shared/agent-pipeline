@@ -5030,5 +5030,61 @@ test("C81-10: testFirstBriefedWithoutEvidence partitions unattested dispatches i
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("PO 1A (C81-W7-1A): web/UI feature requires browser-verifier report or explicit browser/device --open-check before acceptance, while non-UI features and --human-decline are unaffected", () => {
+  // (a) web/UI feature committing an .html file without report and without --open-check stops with ONESHOT-BROWSER-VERIFY-UNACCOUNTED
+  const uiMissing = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(uiMissing, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const resA = oneShotClose(uiMissing.input, { runCommand: uiMissing.runner });
+    assert.equal(resA.status, "stopped", JSON.stringify(resA).slice(0, 400));
+    assert.equal(resA.stage, "acceptance");
+    assert.equal(resA.stop.code, "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+    assert.match(resA.stop.repair, /evidence\/browser-verifier-report\.md/u);
+    assert.match(resA.stop.repair, /--open-check/u);
+    const declined = oneShotClose({ ...uiMissing.input, humanDecline: "needs layout fix" }, { runCommand: uiMissing.runner });
+    assert.equal(declined.status, "declined");
+  } finally { rmSync(uiMissing.root, { recursive: true, force: true }); }
+
+  // (b) same feature WITH --open-check naming browser/device gap proceeds to acceptance stop
+  const uiDisclosed = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(uiDisclosed, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const openCheck = "Browser verification not run automatically (no Chrome in WSL); manual tablet check required";
+    const resB = oneShotClose({ ...uiDisclosed.input, openChecks: [openCheck] }, { runCommand: uiDisclosed.runner });
+    assert.equal(resB.status, "stopped", JSON.stringify(resB).slice(0, 400));
+    assert.equal(resB.stage, "acceptance");
+    assert.equal(resB.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.ok(resB.stop.reason.includes(openCheck), resB.stop.reason);
+  } finally { rmSync(uiDisclosed.root, { recursive: true, force: true }); }
+
+  // (c) same feature WITH evidence/browser-verifier-report.md present proceeds without needing --open-check
+  const uiReported = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(uiReported, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    commitFile(uiReported, "evidence/browser-verifier-report.md", "# Browser Verifier Report\nPassed\n", "docs: add browser verifier report");
+    const resC = oneShotClose(uiReported.input, { runCommand: uiReported.runner });
+    assert.equal(resC.status, "stopped", JSON.stringify(resC).slice(0, 400));
+    assert.equal(resC.stage, "acceptance");
+    assert.equal(resC.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+  } finally { rmSync(uiReported.root, { recursive: true, force: true }); }
+
+  // (d) non-UI feature (.js/.mjs) is unaffected; already-recorded acceptance is never blocked
+  const nonUi = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(nonUi, "src/app.mjs", "export const ok = true;\n", "feat: add backend module");
+    const resD = oneShotClose(nonUi.input, { runCommand: nonUi.runner });
+    assert.equal(resD.status, "stopped", JSON.stringify(resD).slice(0, 400));
+    assert.equal(resD.stage, "acceptance");
+    assert.equal(resD.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+  } finally { rmSync(nonUi.root, { recursive: true, force: true }); }
+
+  const uiAccepted = oneShotFixture({ acceptance: true });
+  try {
+    commitFile(uiAccepted, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const resE = oneShotClose(uiAccepted.input, { runCommand: uiAccepted.runner });
+    assert.equal(resE.status, "commit-required", JSON.stringify(resE).slice(0, 400));
+  } finally { rmSync(uiAccepted.root, { recursive: true, force: true }); }
+});
+
 
 
