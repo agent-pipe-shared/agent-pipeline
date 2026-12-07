@@ -328,8 +328,8 @@ function scriptSpellingHint(words, invocation, root) {
   if (verb === "approve-plan") {
     const unknown = rest.filter((word) => word.startsWith("--") && !APPROVE_PLAN_FLAGS.has(word));
     return `\`approve-plan\` ${unknown.length > 0 ? `takes no ${unknown.join(", ")} (the PO proof is read by the writer from the request, never given as a flag)` : "was given arguments it does not accept in this combination"}: ${NOT_ADMITTED_SPELLING}. `
-      + "The admitted forms: `approve-plan --by <name>`; `approve-plan [--by <name>] --design-approval-request scratch/design-approval-request-<64 hex>.json` (the request file the plan inspection names, an existing file); "
-      + "`approve-plan --by <name> --design-workflow-approval-request scratch/design-workflow-approval-request-<64 hex>.json`; "
+      + "The admitted forms: `approve-plan --by <name>`; `approve-plan [--by <name>] --design-approval-request scratch/design-approval-request-<64 hex>.json` (the request file the plan inspection names, an existing file; `--by <name>` may appear before or after the request flag); "
+      + "`approve-plan --by <name> --design-workflow-approval-request scratch/design-workflow-approval-request-<64 hex>.json` (`--by <name>` may appear before or after the request flag); "
       + "`approve-plan --bootstrap-acknowledgement-receipt scratch/bootstrap-plan-acknowledgement-receipt-<64 hex>.json`; `approve-plan --mini-plan-approval-request scratch/mini-plan-approval-request-<64 hex>.json`.";
   }
   return null;

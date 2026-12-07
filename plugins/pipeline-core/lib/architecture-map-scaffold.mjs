@@ -111,14 +111,19 @@ list of files, not a ledger: no index or status file has to be kept in step.
 ## How to add an item
 
 - One file per item: \`backlog/items/YYYY-MM-DD-slug.md\` (the date it was written).
-- Start the file with this frontmatter, then describe the item in plain words:
+- Start the file with this frontmatter (\`pipeline.backlog-item.v1\`), then describe the item in plain words:
 
 \`\`\`
 ---
-title: Short title
+schema: pipeline.backlog-item.v1
+id: project.<slug>
+type: defect | idea | requirement | workflow-improvement
+owner: project:<name>
 status: open
 created: YYYY-MM-DD
 source: where the idea came from
+sprint: none
+done_when: manual
 ---
 \`\`\`
 
@@ -126,9 +131,11 @@ source: where the idea came from
 
 - \`open\`: written down, not started.
 - \`in_progress\`: someone is working on it.
-- \`closed\`: finished or decided against; say which in the item's last lines.
+- \`closed\`: implemented with closure rationale.
+- \`rejected\`: triaged and declined; say why in the item's last lines.
+- \`deferred\`: triaged and postponed; state the revisit condition.
 
-Never delete an item. Close it, so the reason stays readable.
+Never delete an item. Close, reject, or defer it, so the reason stays readable.
 `;
 
 /** Separate create-only root documents: a README skeleton and the backlog skeleton. Like the agent

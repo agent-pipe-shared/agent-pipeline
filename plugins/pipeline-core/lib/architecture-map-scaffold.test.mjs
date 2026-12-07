@@ -101,3 +101,24 @@ test("the decision-record scaffold satisfies the ADR source reader without raisi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("AC-264: backlog/README.md documents required pipeline.backlog-item.v1 frontmatter keys and all five status words", () => {
+  const readme = initialGreenfieldProjectDocTargets("fresh").find((target) => target.path === "backlog/README.md");
+  assert.ok(readme, "backlog/README.md target exists");
+  for (const keyLine of [
+    "schema: pipeline.backlog-item.v1",
+    "id: project.<slug>",
+    "type: defect | idea | requirement | workflow-improvement",
+    "owner: project:<name>",
+    "status: open",
+    "created: YYYY-MM-DD",
+    "source: where the idea came from",
+    "sprint: none",
+    "done_when: manual",
+  ]) {
+    assert.ok(readme.bytes.includes(keyLine), `backlog/README.md must document ${keyLine}`);
+  }
+  for (const status of ["open", "in_progress", "closed", "rejected", "deferred"]) {
+    assert.match(readme.bytes, new RegExp(`\`${status}\``, "u"), `backlog/README.md must document status ${status}`);
+  }
+});

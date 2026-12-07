@@ -53,6 +53,7 @@ import { closedFeatureArtifactDenial, evaluateStagedDevPlanPaths } from "../lib/
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
 import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
 import { initializeSessionAuthorityRegistry } from "../lib/session-authority-registry.mjs";
+import { sanctionedPipelineStateArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
 
 const SCRIPTS = fileURLToPath(new URL(".", import.meta.url));
 const script = (name) => join(SCRIPTS, name);
@@ -982,4 +983,44 @@ test("AC-264: closedFeatureArtifactDenial blocks any file under a closed feature
     assert.match(denial, /evidence files/u);
   }
   assert.equal(closedFeatureArtifactDenial("specs/feat-beta/evidence/ok.json", state), null);
+});
+
+test("AC-264: sanctionedPipelineStateArgs admits order-free approve-plan flags and refuses invalid spellings", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c85-w3b-approve-")));
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const designReq = `scratch/design-approval-request-${"a".repeat(64)}.json`;
+    const workflowReq = `scratch/design-workflow-approval-request-${"b".repeat(64)}.json`;
+    const miniReq = `scratch/mini-plan-approval-request-${"c".repeat(64)}.json`;
+    for (const rel of [designReq, workflowReq, miniReq]) writeFileSync(join(root, rel), "{}\n");
+
+    for (const argv of [
+      ["approve-plan", "--by", "Alice", "--design-approval-request", designReq],
+      ["approve-plan", "--design-approval-request", designReq, "--by", "Alice"],
+      ["approve-plan", "--design-approval-request", designReq],
+      ["approve-plan", "--by", "Alice", "--design-workflow-approval-request", workflowReq],
+      ["approve-plan", "--design-workflow-approval-request", workflowReq, "--by", "Alice"],
+    ]) {
+      assert.equal(sanctionedPipelineStateArgs(argv, root), true, `expected admit: ${argv.join(" ")}`);
+    }
+
+    for (const argv of [
+      ["approve-plan", "--design-workflow-approval-request", workflowReq],
+      ["approve-plan", "--by", "Alice", "--mini-plan-approval-request", miniReq],
+      ["approve-plan", "--mini-plan-approval-request", miniReq, "--by", "Alice"],
+      ["approve-plan", "--by", "--extra", "--design-approval-request", designReq],
+      ["approve-plan", "--design-approval-request", designReq, "--by", "--extra"],
+      ["approve-plan", "--by", "Alice", "--design-workflow-approval-request", `scratch/design-workflow-approval-request-${"d".repeat(64)}.json`],
+      ["approve-plan", "--design-workflow-approval-request", `scratch/design-workflow-approval-request-${"d".repeat(64)}.json`, "--by", "Alice"],
+      ["approve-plan", "--by", "Alice", "--by", "Bob"],
+      ["approve-plan", "--design-approval-request", designReq, "--design-approval-request", designReq],
+      ["approve-plan", "--design-approval-request", designReq, "--by", "Alice", "--root", root],
+      ["approve-plan", "--design-approval-request", designReq, "--by", "Alice", "--unknown", "yes"],
+      ["approve-plan", "--design-approval-request", `scratch/../${designReq}`, "--by", "Alice"],
+    ]) {
+      assert.equal(sanctionedPipelineStateArgs(argv, root), false, `expected refuse: ${argv.join(" ")}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

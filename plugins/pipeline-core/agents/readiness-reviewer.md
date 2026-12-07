@@ -155,6 +155,14 @@ example a promise that nothing is lost, with no warning and no criterion for the
 that can be lost). An uncovered request clause is a question, never a blocking finding.
 Say explicitly when every clause is covered, or when the package names no original request.
 
+Entity lifecycle & user-operations completeness: in the full round, inspect every
+user-managed entity or collection in the PRD/Spec and verify whether create,
+read/view, update/edit, and delete/remove are each specified or explicitly
+declared a non-goal, and whether any obvious everyday user operation is omitted
+(for example search, filter, sort, undo/reset, or bulk clear where users manage a
+list). Raise any gap as a non-blocking `Question` (`DESIGN-QUESTION-*`), never a
+blocking finding.
+
 Contradiction inside the Spec: in the full round, also ask whether two sections of the
 Spec contradict each other (a requirement, a limit, a state or a name stated two ways).
 Like a contradiction between documents, a contradiction inside the Spec is a blocking
