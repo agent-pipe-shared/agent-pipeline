@@ -294,7 +294,7 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
   });
   if (notebook.status === BLOCK && (notebook.stderr ?? "").includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log("PASS  F23-d block NotebookEdit of a product notebook"); }
   else { failures.push(`F23-d: NotebookEdit exit ${notebook.status}: ${(notebook.stderr ?? "").slice(0, 160)}`); console.log("FAIL  F23-d NotebookEdit"); }
-  for (const silent of ["scratch/probe.mjs", ".agent-pipeline/x.json", "telemetry/t.jsonl", "HISTORY.md", "specs/next/spec.md", ".claude/notes.md"]) {
+  for (const silent of ["scratch/probe.mjs", ".agent-pipeline/x.json", "telemetry/t.jsonl", "HISTORY.md", "specs/next/spec.md", ".claude/plans/notes.md"]) {
     check(`F23-e silent between features (${silent})`, "Edit", silent, ALLOW, { projectDir: dir, stderrEmpty: true });
   }
   // The shell lane: direct writes to a product path refuse, silent paths and opaque scripts do not (ADR-0119 Decision 4).
@@ -450,7 +450,7 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
 
 // ---- DP08 default exempt prefixes -> allow ----------------------------------------------
 {
-  const prefixes = ["docs/", "specs/", ".claude/", "backlog/", "scratch/"];
+  const prefixes = ["docs/", "specs/", ".claude/plans/", "backlog/", "scratch/"];
   for (const prefix of prefixes) {
     const dir = freshDir(`exempt-${prefix.replace(/\W/g, "")}`);
     writeManifest(dir, MANIFEST_BLOCKING);
@@ -1873,7 +1873,7 @@ for (const lifecycle of ["draft", "implementation"]) {
       verify(`C73-S1b active feature (draft): the wrapped node scratch script is refused (${command})`, refusedAnyLayer(draft), summary(draft));
     }
     // (b) an interpreter runs a script outside scratch/ whose own path the gate exempts
-    const OUTSIDE = ["python3 docs/x.py", "python3 specs/x.py", "python3 backlog/x.py", "bash docs/x.sh", "perl specs/x.pl", "node docs/x.mjs", "node specs/x.mjs", "node .claude/x.mjs", "timeout 5 node docs/x.mjs", "bash -c 'python3 docs/x.py'"];
+    const OUTSIDE = ["python3 docs/x.py", "python3 specs/x.py", "python3 backlog/x.py", "bash docs/x.sh", "perl specs/x.pl", "node docs/x.mjs", "node specs/x.mjs", "node .claude/plans/x.mjs", "timeout 5 node docs/x.mjs", "bash -c 'python3 docs/x.py'"];
     for (const command of OUTSIDE) {
       const none = guard(nestedNoFeature, command);
       verify(`C73-S1b no feature: an interpreter run of a script outside scratch/ is refused and names the scanned route (${command})`, refusedBy(none, NO_FEATURE_CODE, ROUTE), summary(none));
@@ -1953,6 +1953,53 @@ for (const lifecycle of ["draft", "implementation"]) {
       verify(`C73-S1b active feature (implementing): a script outside scratch/ keeps the decision it had (${command})`, result.exitCode === direct.exitCode && !String(result.stderr).includes(NO_FEATURE_CODE), `${summary(result)} / direct ${summary(direct)}`);
     }
   }
+}
+
+// ---- PO 3A (T6): narrow .claude/ write exemption to allowlist and block unallowlisted .claude/* in all phases ----
+{
+  const draftDir = freshDir("t6-draft");
+  writeManifest(draftDir, MANIFEST_BLOCKING);
+  writeState(draftDir, UNAPPROVED_STATE);
+
+  const betweenDir = freshDir("t6-between");
+  writeManifest(betweenDir, MANIFEST_BLOCKING);
+  writeState(betweenDir, NO_FEATURE_STATE);
+
+  const implDir = freshDir("t6-impl", { enroll: false });
+  const initImpl = spawnSync("git", ["init", "--quiet", implDir], { encoding: "utf8" });
+  if (initImpl.status !== 0) throw new Error(initImpl.stderr);
+  enrollFixture(implDir);
+  writeManifest(implDir, MANIFEST_BLOCKING);
+  writeAuthorityDocs(implDir);
+  writeState(implDir, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
+  writeAdvisorTransaction(implDir);
+
+  check("T6 canary implementation phase allows product path", "Edit", "src/foo.ts", ALLOW, { projectDir: implDir, stderrEmpty: true });
+
+  for (const [phaseLabel, dir] of [["draft", draftDir], ["between-features", betweenDir], ["implementation", implDir]]) {
+    check(`T6 ${phaseLabel} blocks unallowlisted .claude/guard-probe-t6.txt (Write)`, "Write", ".claude/guard-probe-t6.txt", BLOCK, {
+      projectDir: dir,
+      stderrIncludes: ["GUARD-CLAUDE-CONFIG-UNALLOWLISTED"],
+    });
+    check(`T6 ${phaseLabel} blocks unallowlisted .claude/guard-probe-t6.txt (Edit)`, "Edit", ".claude/guard-probe-t6.txt", BLOCK, {
+      projectDir: dir,
+      stderrIncludes: ["GUARD-CLAUDE-CONFIG-UNALLOWLISTED"],
+    });
+    for (const allowed of [".claude/settings.local.json", ".claude/plans/p.md", ".claude/worktrees/x"]) {
+      check(`T6 ${phaseLabel} allows allowlisted ${allowed}`, "Edit", allowed, ALLOW, {
+        projectDir: dir,
+        stderrEmpty: true,
+      });
+    }
+  }
+
+  const warnDir = freshDir("t6-warn");
+  writeManifest(warnDir, MANIFEST_WARN);
+  writeState(warnDir, UNAPPROVED_STATE);
+  check("T6 warn mode warns on unallowlisted .claude/guard-probe-t6.txt", "Write", ".claude/guard-probe-t6.txt", WARN, {
+    projectDir: warnDir,
+    stderrIncludes: ["GUARD-CLAUDE-CONFIG-UNALLOWLISTED"],
+  });
 }
 
 // ---- Cleanup --------------------------------------------------------------------------

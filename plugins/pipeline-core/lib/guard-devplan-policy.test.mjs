@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isCriticScratchNotesPath, noActiveFeatureProductEditAdvisory } from "./guard-devplan-policy.mjs";
+import { CLAUDE_CONFIG_EXACT_ALLOWLIST, CLAUDE_CONFIG_PREFIX_ALLOWLIST, CLAUDE_CONFIG_UNALLOWLISTED_REASON, DEFAULT_EXEMPT_PREFIXES, completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isAllowedClaudeConfigPath, isCriticScratchNotesPath, noActiveFeatureProductEditAdvisory } from "./guard-devplan-policy.mjs";
+import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 
 function lifecycleFixture({ phase = "design", planApproved = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "staged-devplan-policy-"));
@@ -276,7 +278,7 @@ test("F23 (ADR-0119): a no-feature product edit is refused in blocking mode, war
     assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking, stagedCommit: true }).verdict, "allow");
     assert.equal(evaluateStagedDevPlanPaths({ projectDir: blocking, stagedPaths: ["src/app.mjs"] }).ok, true);
     // The silent paths of ADR-0113 stay silent.
-    for (const silent of ["docs/state.md", "backlog/items/x.md", "specs/next/spec.md", ".claude/notes.md", ".agent-pipeline/x.json", "scratch/x.mjs", "telemetry/t.jsonl", "HISTORY.md"]) {
+    for (const silent of ["docs/state.md", "backlog/items/x.md", "specs/next/spec.md", ".claude/plans/notes.md", ".agent-pipeline/x.json", "scratch/x.mjs", "telemetry/t.jsonl", "HISTORY.md"]) {
       const res = devPlanGateVerdict({ filePath: silent, projectDir: blocking });
       assert.equal(res.verdict, "allow", silent);
       assert.equal(res.advisory, undefined, silent);
@@ -306,4 +308,109 @@ test("F23 (ADR-0119 Decision 5): the refusal names the PO profile change while t
     const warnText = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", { mode: "warn" }, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "mini" });
     assert.equal(warnText.blocking, false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("PO 3A (T6): .claude/ write exemption is narrowed to the explicit allowlist and unallowlisted .claude/* writes are blocked in every phase", () => {
+  assert.equal(DEFAULT_EXEMPT_PREFIXES.includes(".claude/"), false);
+  assert.deepEqual([...CLAUDE_CONFIG_EXACT_ALLOWLIST], [".claude/settings.local.json"]);
+  assert.deepEqual([...CLAUDE_CONFIG_PREFIX_ALLOWLIST], [".claude/plans/", ".claude/worktrees/"]);
+  assert.match(CLAUDE_CONFIG_UNALLOWLISTED_REASON, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u);
+
+  for (const allowed of [".claude/settings.local.json", ".CLAUDE/Settings.Local.json", ".claude/plans/p.md", ".claude/worktrees/x", ".claude/worktrees/x/file.txt"]) {
+    assert.equal(isAllowedClaudeConfigPath(allowed), true, allowed);
+  }
+  for (const blocked of [".claude/guard-probe-t6.txt", ".claude/settings.json", ".claude/settings.local.json.bak", ".claude/pipeline-state.json", ".claude/notes.md", ".claude/plans-extra/p.md"]) {
+    assert.equal(isAllowedClaudeConfigPath(blocked), false, blocked);
+  }
+
+  const draftRoot = lifecycleFixture({ phase: "design", planApproved: false });
+  const betweenRoot = noFeatureFixture("blocking");
+  const warnRoot = noFeatureFixture("warn");
+  const implRoot = mkdtempSync(join(tmpdir(), "t6-impl-policy-"));
+  try {
+    mkdirSync(join(implRoot, ".claude"), { recursive: true });
+    mkdirSync(join(implRoot, "specs", "t6-mini"), { recursive: true });
+    const planBytes = "# PRD\n";
+    const specBytes = "# Spec\n";
+    writeFileSync(join(implRoot, "specs", "t6-mini", "prd.md"), planBytes);
+    writeFileSync(join(implRoot, "specs", "t6-mini", "spec.md"), specBytes);
+    const planSha256 = createHash("sha256").update(planBytes).digest("hex");
+    const specSha256 = createHash("sha256").update(specBytes).digest("hex");
+    const profileSha256 = "4".repeat(64);
+    const submission = {
+      schema: "pipeline.plan-submission.v1",
+      featureId: "t6-mini",
+      planPath: "specs/t6-mini/prd.md",
+      planSha256,
+      specPath: "specs/t6-mini/spec.md",
+      specSha256,
+      profile: "mini",
+      profileSha256,
+      submittedBy: "Coordinator",
+      submittedAt: "2026-12-07T00:00:00.000Z",
+    };
+    const submissionSha256 = sha256CanonicalJson(submission);
+    writeFileSync(join(implRoot, ".claude", "pipeline.yaml"),
+      "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
+    writeFileSync(join(implRoot, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "t6-mini", planPath: "specs/t6-mini/prd.md", phase: "implementation" },
+      planApproved: true,
+      planSubmission: submission,
+      planApproval: {
+        schema: "pipeline.plan-approval.v8",
+        approvedBy: "PO",
+        approvedAt: "2026-12-07T00:01:00.000Z",
+        submissionSha256,
+        profileSha256,
+        priorInvalidationSha256: null,
+        designApprovalBinding: null,
+        designApproval: null,
+        poGateAuthority: {
+          schema: "pipeline.po-gate-authority.v2",
+          humanFacing: "en",
+          sourceSha256: "1".repeat(64),
+          runtimeSha256: "2".repeat(64),
+          receiptSha256: "3".repeat(64),
+          repositoryFingerprint: "7".repeat(64),
+          planPath: "specs/t6-mini/prd.md",
+          planSha256,
+          specPath: "specs/t6-mini/spec.md",
+          specSha256,
+        },
+      },
+    }));
+
+    assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: implRoot }).verdict, "allow", "canary: implementation phase allows product code");
+
+    for (const [phaseName, root] of [["draft", draftRoot], ["between-features", betweenRoot], ["implementation", implRoot]]) {
+      const blockedProbe = devPlanGateVerdict({ filePath: ".claude/guard-probe-t6.txt", projectDir: root });
+      assert.equal(blockedProbe.verdict, "block", `${phaseName}: .claude/guard-probe-t6.txt`);
+      assert.match(blockedProbe.reason, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u, phaseName);
+
+      const blockedTraversal = devPlanGateVerdict({ filePath: ".claude/plans/../guard-probe-t6.txt", projectDir: root });
+      assert.equal(blockedTraversal.verdict, "block", `${phaseName}: traversal out of .claude/plans/`);
+      assert.match(blockedTraversal.reason, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u, phaseName);
+
+      for (const allowedPath of [".claude/settings.local.json", ".claude/plans/p.md", ".claude/worktrees/x"]) {
+        const res = devPlanGateVerdict({ filePath: allowedPath, projectDir: root });
+        assert.equal(res.verdict, "allow", `${phaseName}: ${allowedPath}`);
+        assert.equal(res.advisory, undefined, `${phaseName}: ${allowedPath}`);
+      }
+    }
+
+    const warned = devPlanGateVerdict({ filePath: ".claude/guard-probe-t6.txt", projectDir: warnRoot });
+    assert.equal(warned.verdict, "warn");
+    assert.match(warned.reason, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u);
+
+    const stagedBlocked = evaluateStagedDevPlanPaths({ projectDir: draftRoot, stagedPaths: [".claude/guard-probe-t6.txt"] });
+    assert.equal(stagedBlocked.ok, false);
+    assert.equal(stagedBlocked.code, "PIPELINE-STAGED-LIFECYCLE-BLOCKED");
+    assert.match(stagedBlocked.findings[0].reason, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u);
+  } finally {
+    rmSync(draftRoot, { recursive: true, force: true });
+    rmSync(betweenRoot, { recursive: true, force: true });
+    rmSync(warnRoot, { recursive: true, force: true });
+    rmSync(implRoot, { recursive: true, force: true });
+  }
 });

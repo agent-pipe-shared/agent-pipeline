@@ -148,7 +148,7 @@ import {
   validatePortablePipelineState,
 } from "../lib/project-authority.mjs";
 import { derivePlanLifecycle } from "../lib/plan-spec-state-v2.mjs";
-import { closedFeatureArtifactDenial, completedFeaturePackageEditDenial, designAdvisoryAdmission, designAdvisoryRemediation, lifecycleDesignApprovalDenial, isDispatchRecordCoordinationPath, isOnboardingScaffoldPath, noActiveFeatureProductEditAdvisory, unverifiedApprovalAdvisory } from "../lib/guard-devplan-policy.mjs";
+import { CLAUDE_CONFIG_UNALLOWLISTED_REASON, closedFeatureArtifactDenial, completedFeaturePackageEditDenial, designAdvisoryAdmission, designAdvisoryRemediation, lifecycleDesignApprovalDenial, isAllowedClaudeConfigPath, isDispatchRecordCoordinationPath, isOnboardingScaffoldPath, noActiveFeatureProductEditAdvisory, unverifiedApprovalAdvisory } from "../lib/guard-devplan-policy.mjs";
 // NVA-B-REBWIRE-1 (backlog: 2026-09-01-an-authorized-rebase-demands-a-fresh-po-signature-
 // after-every-conflict.md): the dev-plan gate's ONE relief and its denial disclosure, owned by
 // the policy module both of this gate's lanes already share, never re-decided here. See that
@@ -328,7 +328,7 @@ function hasGeneralizedLedgerBackedPlanApproval(state, projectDir) {
 /** The one schema whose approval carries a ledger reference that must still resolve. */
 const LEDGER_FIRST_APPROVAL_SCHEMA = "pipeline.plan-approval.v3";
 
-const DEFAULT_EXEMPT_PREFIXES = ["docs/", "specs/", ".claude/", "backlog/"];
+const DEFAULT_EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/"];
 
 // ---- sanctioned close-artifact writer (root-level History/telemetry close records) -----
 // The mandatory root-level History (`HISTORY.md`) and telemetry (`telemetry/`) close
@@ -499,6 +499,10 @@ export function evaluatePreToolUse(input, ctx = {}) {
 
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+    if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
+      return emit(gate.mode === "warn" ? 1 : 2, [CLAUDE_CONFIG_UNALLOWLISTED_REASON]);
+    }
+    if (isAllowedClaudeConfigPath(normalizedPath)) return done(0);
     const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
     // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
     if (noFeatureWarn !== null && noFeatureWarn.blocking) return emit(2, [noFeatureWarn.text]);
@@ -543,6 +547,10 @@ export function evaluatePreToolUse(input, ctx = {}) {
   // docstring above): every other schema now ALSO runs through the shared dual-evaluation
   // primitive -- trusting the old structural verdict when no ledger reference is present
   // (unchanged standing), but failing closed on disagreement the moment one is.
+  if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
+    return emit(gate.mode === "warn" ? 1 : 2, [CLAUDE_CONFIG_UNALLOWLISTED_REASON]);
+  }
+
   let ledgerAuthorityUnresolved = false;
   if (lifecycle.status === "implementing" && lifecycle.ok && lifecycle.nextAction === null) {
     const resolved = state.planApproval?.schema === LEDGER_FIRST_APPROVAL_SCHEMA
@@ -579,6 +587,7 @@ export function evaluatePreToolUse(input, ctx = {}) {
   const isExempt = isDraftAuthority
     || (!touchesAuthority
       && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+        || isAllowedClaudeConfigPath(normalizedPath)
         || isSanctionedCloseArtifact(normalizedPath)
         // D165 D5: same onboarding scaffold the shell lane and staged-commit check exempt (AC-207).
         || isOnboardingScaffoldPath(normalizedPath)));

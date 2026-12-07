@@ -289,8 +289,20 @@ export function unverifiedApprovalAdvisory(admission, state) {
 }
 
 
-/** Default exempt prefixes (`scratch/` is unconditional throwaway space; `docs/`, `specs/`, `.claude/`, `backlog/` are non-product coordination). */
-export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", ".claude/", "backlog/", "scratch/"]);
+/** Default exempt prefixes (`scratch/` is unconditional throwaway space; `docs/`, `specs/`, `backlog/` are non-product coordination). */
+export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", "backlog/", "scratch/"]);
+
+export const CLAUDE_CONFIG_EXACT_ALLOWLIST = Object.freeze([".claude/settings.local.json"]);
+export const CLAUDE_CONFIG_PREFIX_ALLOWLIST = Object.freeze([".claude/plans/", ".claude/worktrees/"]);
+export const CLAUDE_CONFIG_UNALLOWLISTED_REASON =
+  "GUARD-CLAUDE-CONFIG-UNALLOWLISTED: direct writes under .claude/ are restricted to .claude/settings.local.json, .claude/plans/, and .claude/worktrees/ (use sanctioned pipeline scripts for state/config files).";
+
+export function isAllowedClaudeConfigPath(normalizedPath) {
+  if (typeof normalizedPath !== "string") return false;
+  const target = normalize(normalizedPath);
+  return CLAUDE_CONFIG_EXACT_ALLOWLIST.some((exact) => target === normalize(exact))
+    || CLAUDE_CONFIG_PREFIX_ALLOWLIST.some((prefix) => target.startsWith(normalize(prefix)));
+}
 
 // ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5 / C42: onboarding-seeded lifecycle/release/license scaffold committable in draft phase.
 const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md", "third-party-licenses.json"]);
@@ -442,6 +454,7 @@ export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate
   const betweenFeaturePrefixes = [...DEFAULT_EXEMPT_PREFIXES, ".agent-pipeline/", "telemetry/", ...customExempt];
   if (normalizedPath === "history.md"
     || betweenFeaturePrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+    || isAllowedClaudeConfigPath(normalizedPath)
     || isOnboardingScaffoldPath(normalizedPath)) return null;
   const blocking = gate?.mode !== "warn";
   const startFeature = `Start a feature or a \`mini\` first: \`${pipelineStateScriptRef()} set-feature --id <id> --plan-path specs/<id>/prd.md\`, then \`submit-plan --by <name> --profile mini\`.`;
@@ -576,6 +589,11 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
 
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+    if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
+      if (stagedCommit && normalizedPath === ".claude/settings.json") return { verdict: "allow" };
+      return { verdict: gate.mode === "warn" ? "warn" : "block", reason: CLAUDE_CONFIG_UNALLOWLISTED_REASON };
+    }
+    if (isAllowedClaudeConfigPath(normalizedPath)) return { verdict: "allow" };
     // C68 D2: `stage0Commit` is set only by lib/stage0-commit-footprint.mjs, the commit-msg check of a `Dispatch: stage-0 (elephant)` commit.
     if ((!stagedCommit || stage0Commit) && !forceLifecycleGate) {
       const noFeature = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
@@ -599,6 +617,11 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
         feature: activeFeature.id,
       };
     }
+  }
+
+  if (normalizedPath.startsWith(".claude/") && !isAllowedClaudeConfigPath(normalizedPath)) {
+    if (stagedCommit && normalizedPath === ".claude/settings.json") return { verdict: "allow" };
+    return { verdict: gate.mode === "warn" ? "warn" : "block", reason: CLAUDE_CONFIG_UNALLOWLISTED_REASON };
   }
 
   function fileSha256(path) {
@@ -638,6 +661,7 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
     isDraftAuthority
     || (!touchesAuthority
       && (exemptPrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+        || isAllowedClaudeConfigPath(normalizedPath)
         // normalizedPath is case-folded by normalize(); fold the constants the same way,
         // otherwise a mixed-case entry such as "AGENTS.md" can never match.
         || isOnboardingScaffoldPath(normalizedPath)))
