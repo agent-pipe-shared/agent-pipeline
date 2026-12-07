@@ -433,10 +433,10 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = 
         retain(miniSigned.proofPath);
         retain("project/critical-human-proof.json");
         approvalBasis = "signature";
-      } else if ((mode.mode === "chat" || state.bootstrapAcknowledgementRequired !== true) && observed.status !== "chat"
-        && state.planApproval.schema !== "pipeline.plan-approval.v9" && typeof state.planApproval.approvedBy === "string" && state.planApproval.approvedBy.trim() !== ""
+      } else if (state.planApproval.schema !== "pipeline.plan-approval.v9" && typeof state.planApproval.approvedBy === "string" && state.planApproval.approvedBy.trim() !== ""
         && canonicalDesignApproval(state.planApprovalAttribution) === canonicalDesignApproval({ mode: "chat-attributed-unattested", kind: "plan", by: state.planApproval.approvedBy })) {
-        // C68 D8 F4 & C80 PO decision: the mini chat route (chat mode, or C80 chat start without start signature when bootstrapAcknowledgementRequired !== true).
+        // C68 D8 F4 & C80/C81-6 PO M3-A decision: the mini chat route (chat mode or chat start in signature mode, with or without a chat bootstrap receipt).
+        if (observed.status === "chat" && typeof observed.receiptPath === "string") retain(observed.receiptPath);
         if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
         approvalBasis = "chat-attributed-unattested";
       } else {

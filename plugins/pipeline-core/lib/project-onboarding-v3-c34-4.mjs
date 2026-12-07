@@ -459,7 +459,7 @@ export function bootstrapBindPlanAction(root, runner, intent) {
 // every runner. Chat policy consumes the explicit in-chat PO answer; signature
 // policy uses the existing detached proof. Neither path asks a PO to edit a
 // marker by hand, and neither delegates a second confirmation to the PO.
-export function collectPrdAcknowledgementAction(root, runner, intent, prd, spec, signatureObservation, signatureMode, spawn) {
+export function collectPrdAcknowledgementAction(root, runner, intent, prd, spec, signatureObservation, signatureMode, spawn, profile = null) {
   const seed = initialGreenfieldMapTargets("fresh");
   const greenfield = seed.every(target => {
     try { return readFileSync(join(root, target.path), "utf8") === target.bytes; } catch { return false; }
@@ -473,7 +473,7 @@ export function collectPrdAcknowledgementAction(root, runner, intent, prd, spec,
         guidance: "Agent design work is required before the single PO approval: author an explicit pipeline-architecture-design block in the staging PRD with module responsibilities, ownership, contracts, verification entry points, implementation surface, fitness model, zero-debt initial baseline, and scoped disposition. Review the whole design with the PO; do not sign a scaffold or infer approval." };
   }
 }
-  if (signatureMode) {
+  if (signatureMode && profile !== "mini") {
     if (signatureObservation?.requestStatus === "present" && signatureObservation.proofVerificationStatus === "verified") {
       // The only attended external action in signature mode is `sign-intent`.
       // Once its proof is present and verifies, consuming that proof and writing

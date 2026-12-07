@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-6" (layer 5), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { createHmac, randomBytes } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
@@ -10,6 +10,7 @@ import { validateContinuityState } from "../lib/continuity-state.mjs";
 import { readAuthoritySeal } from "../lib/authority-seal-reader.mjs";
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
 import { architectureDraftRepairGuidance, inspectArchitectureDesign, inspectArchitectureDesignDraft } from "../lib/architecture-design.mjs";
+import { initialGreenfieldMapTargets } from "../lib/architecture-map-scaffold.mjs";
 import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
 import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
@@ -87,7 +88,10 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
   }
   if (lifecycle.status === "draft") {
     const draftProfile = resolveDraftPlanSubmissionDefaults(dir).profile;
-    if (["epic", "feature"].includes(draftProfile)) {
+    const greenfieldMiniDraft = draftProfile === "mini" && initialGreenfieldMapTargets("fresh").every(
+      (target) => existsSync(join(dir, target.path)) && readFileSync(join(dir, target.path), "utf8") === target.bytes,
+    );
+    if (["epic", "feature"].includes(draftProfile) || greenfieldMiniDraft) {
       const authority = checkPoGateAuthority({ repoRoot: dir }, deps);
       if (authority?.ok && authority.value?.planPath === state.activeFeature?.planPath) {
         const designDraft = inspectArchitectureDesignDraft({ rootDir: dir,
@@ -353,7 +357,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
           expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
         };
       }
-      if (humanMode.scope === "global" && humanMode.mode === "signature" && state.bootstrapAcknowledgementRequired !== true) {
+      if (humanMode.scope === "global" && humanMode.mode === "signature") {
         const mini = observeMiniPlanApproval({ dir, submission, deps, signature: true });
         if (mini.status === "verified") {
           return {
@@ -365,7 +369,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
             expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
           };
         }
-        // C80 PO decision: under `mini` (without bootstrapAcknowledgementRequired), chat confirmation via `approve-plan --by <name>`
+        // C80 PO decision: under `mini` (M3-A), chat confirmation via `approve-plan --by <name>`
         // supersedes requiring an Ed25519 start signature even in signature mode; still write missing request file on pre-request presentations
         // so optional --mini-plan-approval-request remains usable, then fall through to PO chat confirmation below.
         if (mini.status === "request-missing" || mini.status === "request-invalid") {
@@ -382,7 +386,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
           }
         }
       }
-      if (humanMode.scope === "global" && state.bootstrapAcknowledgementRequired === true) {
+      if (humanMode.scope === "global" && state.bootstrapAcknowledgementRequired === true && humanMode.mode !== "signature") {
         return {
           kind: "collect-input",
           mutation: false,

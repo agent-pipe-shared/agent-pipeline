@@ -21,6 +21,7 @@ import { adrDraftHintText, inspectAdrDraftBindings, inspectArchitectureDecisionA
 import { adrDraftReferenceSlug } from "./module-inventory.mjs";
 import { designApprovalPolicyTarget } from "../lib/architecture-boundary-module-pairs.mjs";
 import { inspectArchitectureDesign, inspectArchitectureDesignDraft, publishArchitectureDesignTargets } from "../lib/architecture-design.mjs";
+import { initialGreenfieldMapTargets } from "../lib/architecture-map-scaffold.mjs";
 import { derivePlanLifecycle, reopenPlanDesign, sealCurrentPlanApproval, sha256CanonicalJson, submitPlan } from "../lib/plan-spec-state-v2.mjs";
 import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
 import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
@@ -193,8 +194,11 @@ export function handleStateVerb_5(sCtx) {
       }
       // Candidate 22 (CGF-19): an unchanged template is named here too, as a notice outside the critical profile (the verdict refuses in it).
       if (typeof threatModelVerdict.notice === "string") console.error(threatModelVerdict.notice);
+      const miniGreenfield = profileName === "mini" && (typeof deps.architectureDesignDraft === "function"
+        || initialGreenfieldMapTargets("fresh").every((t) => existsSync(join(dir, t.path)) && readFileSync(join(dir, t.path), "utf8") === t.bytes)
+        || /^```pipeline-architecture-design\r?\n/mu.test((() => { try { return (deps.readFile ?? readFileSync)(join(dir, authority.value.planPath), "utf8"); } catch { return ""; } })()));
       let submitDesignDraft = null;
-      if (["epic", "feature"].includes(profileName)) {
+      if (["epic", "feature"].includes(profileName) || miniGreenfield) {
         const designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir,
           planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256 });
         if (!designDraft.ok) {
@@ -208,12 +212,14 @@ export function handleStateVerb_5(sCtx) {
         // G20-15 (AGY greenfield): an invalid ADR sidecar (for example a missing `date`, or `null` for an optional field) was first
         // found by `set-phase implementation`, after the PO had signed, and forced reopen-design plus a second signature. The same
         // structural check runs here, before anything is recorded or signed.
+        if (["epic", "feature"].includes(profileName) || submitDesignDraft.required === true) {
         const submitDecisions = (deps.architectureDecisionAuthoringSources ?? inspectArchitectureDecisionAuthoringSources)({
           rootDir: dir, area: "project", now: new Date(now()).toISOString() });
         if (submitDecisions.status === "blocked") {
           const listed = (submitDecisions.findings ?? []).map((item) => `${item.code}${item.path ? ` ${item.path}` : ""}`).join("; ");
           console.error(`Error: submit-plan blocked by ${submitDecisions.code} (${listed || "no detail"}); fix each named ADR sidecar now (node <plugin-root>/scripts/architecture-baseline.mjs --validate docs/adr/<name>.json validates one), so the signed approval never has to be reopened for it. No submission or signature request was recorded.`);
           return 2;
+        }
         }
         // C28-PLAN-GATES (AC-108; WSL Claude greenfield 2026-11): the ADR proposals were written, never bound, and the design approval still passed
         // because only an accepted record is read as a decision. Where a design package applies, an unbound proposal is refused here, before the PO
@@ -709,8 +715,7 @@ export function handleStateVerb_12(sCtx) {
       let by = approvalFlags.by;
       const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
       const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
-      const miniChatStartAllowed = !advisorRequired && base.bootstrapAcknowledgementRequired !== true
-        && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
+      const miniChatStartAllowed = !advisorRequired && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
       const usesSharedPolicy = !advisorRequired && !miniChatStartAllowed && (
         (approvalMode?.scope === "global"
           && (approvalMode.mode === "signature" || base.bootstrapAcknowledgementRequired === true))
@@ -742,30 +747,21 @@ export function handleStateVerb_12(sCtx) {
           }
           by = `verified:${mini.signer.keyReference}`;
         } else {
+          const expectedStatus = approvalMode.mode === "signature" ? "verified" : "chat";
+          const miniChatReceipt = !advisorRequired && approvalMode.mode === "signature" && acknowledgement?.status === "chat";
           if (typeof receiptFlag !== "string"
             || miniRequestFlag !== undefined
-            || (approvalMode.mode === "signature" && approvalFlags.by !== undefined)
-            || (approvalMode.mode === "chat" && isBlank(approvalFlags.by))) {
+            || ((approvalMode.mode === "signature" && !miniChatReceipt) && approvalFlags.by !== undefined)
+            || ((approvalMode.mode === "chat" || miniChatReceipt) && isBlank(approvalFlags.by))) {
             console.error("Error: approve-plan under the shared human-approval policy requires the exact bootstrap receipt or signed mini-plan approval request; signature mode forbids --by, while chat mode requires the PO's explicit actor name.");
             return 2;
           }
-          let acknowledgement = defaultBootstrapAcknowledgement;
-          if (!acknowledgement) {
-            try {
-              acknowledgement = (deps.observeOnboardingBootstrapPlanApproval ?? observeOnboardingBootstrapPlanApproval)({
-                rootDir: dir,
-                authority: { planPath: authority.value.planPath, specPath: authority.value.specPath },
-                deps,
-              });
-            } catch { acknowledgement = { status: "unavailable" }; }
-          }
-          const expectedStatus = approvalMode.mode === "signature" ? "verified" : "chat";
-          if (acknowledgement?.status !== expectedStatus
+          if ((!miniChatReceipt && acknowledgement?.status !== expectedStatus)
             || acknowledgement.receiptPath !== receiptFlag) {
             console.error(`Error: approve-plan requires a current ${approvalMode.mode} bootstrap acknowledgement receipt (${acknowledgement?.status ?? "unavailable"}); a stale, foreign, or chat/signature-mismatched receipt is refused.`);
             return 2;
           }
-          if (approvalMode.mode === "signature") by = `verified:${acknowledgement.signer.keyReference}`;
+          if (approvalMode.mode === "signature" && !miniChatReceipt) by = `verified:${acknowledgement.signer.keyReference}`;
         }
       } else if (!(advisorRequired && approvalMode?.mode === "signature")
         && (isBlank(by) || receiptFlag !== undefined || miniRequestFlag !== undefined)) {

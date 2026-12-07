@@ -2367,8 +2367,9 @@ function awaitingApprovalFixture() {
   assert.equal(action.argv[4], "--by");
   assert.deepEqual(action.argv[5], { text: "<PO_PLAN_APPROVER_NAME>" },
     "chat keeps its explicit human attribution alongside the signed bootstrap receipt");
-  const downgraded = capturedStderr(() => run(["approve-plan", "--by", "po-test"], chatDeps));
-  assert.equal(downgraded.result, 2, "chat must not bypass its acknowledgement receipt with --by");
+  // C81-6 (M3-A): under `mini`, chat start via --by is admitted even when bootstrapAcknowledgementRequired is set.
+  const miniChatBypass = capturedStdout(() => run(["approve-plan", "--by", "po-test"], chatDeps));
+  assert.equal(miniChatBypass.result, 0, "M3-A: mini allows chat start via --by even with bootstrapAcknowledgementRequired");
 }
 
 // Awaiting approval must never publish a direct runnable command: an agent

@@ -317,7 +317,7 @@ function buildCoordinatorSourcedPromotionPlan({
   const acknowledgement = observeBootstrapBindAcknowledgement({
     rootDir: observed.root, repositoryCapability, spawn,
   });
-  if (acknowledgement.acknowledged === true && !new Set(["epic", "feature"]).has(input.profile)) {
+  if (acknowledgement.acknowledged === true && !new Set(["epic", "feature", "mini"]).has(input.profile)) {
     next.bootstrapAcknowledgementRequired = true;
   }
   const valid = validateContinuityState(next.continuity, featureId);

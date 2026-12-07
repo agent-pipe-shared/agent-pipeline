@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -15,6 +15,13 @@ import { verifyCommit, gitDeps, VERDICT } from "./dispatch-authorship-verify-cor
 import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
 import { resolvePublicationReviewRequirement } from "./publication-review-requirement.mjs";
 import { formatProfileComparison } from "./profile-comparison.mjs";
+import { initialGreenfieldAgentEntryTarget, initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PO_GATE_PRD_LANGUAGE_MARKER, createPoGateProfileReceipt, derivePoGateRepositoryFingerprint, poGateProfileReceiptPath, serializePoGateProfileReceipt } from "./po-gate-authority.mjs";
+import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST } from "./project-authority.mjs";
+import { applyOnboardingBootstrapBind, applyOnboardingIntakeCapture, applyOnboardingIntakeConsent, applyOnboardingIntakeDesignQuestions, applyOnboardingIntakeGenerate, applyOnboardingIntakeSpecMarker, observeBootstrapBindAcknowledgement, planOnboardingBootstrapBind, planOnboardingIntakeGenerate, planOnboardingIntakeSpecMarker } from "./onboarding-continuity.mjs";
+import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier } from "./codex-onboarding-runtime.mjs";
+import { applyProjectOnboardingLifecycleV4, applyProjectOnboardingV3, inspectProjectOnboardingV3, planProjectOnboardingLifecycleV4, planProjectOnboardingV3 } from "./project-onboarding-v3.mjs";
+import { main as runOnboardingCli } from "../scripts/project-onboarding-v3.mjs";
 import { run as runPipelineState } from "../scripts/pipeline-state.mjs";
 import { finishFeature } from "../scripts/finish-feature.mjs";
 const CLONE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../.."), CLOSE_COORDINATOR = resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/close-coordinator.mjs");
@@ -107,7 +114,7 @@ test("M5: formatProfileComparison renders de/en summaries and docs wire the conc
   assert.match(readFileSync(resolve(CLONE_ROOT, "docs/onboarding-recovery.md"), "utf8"), /mini.*feature.*epic/su);
 });
 
-test("M3-A + M4: mini allows chat start via approve-plan --by in signature mode while preserving bootstrapAcknowledgementRequired and feature signatures", () => {
+test("M3-A + M4: mini allows chat start via approve-plan --by in signature mode (even with bootstrapAcknowledgementRequired) while keeping feature signatures strict", () => {
   const repo = makeGovernedRepo("m3a-mini-chat", { profile: "mini", planApproved: false, phase: "design" });
   try {
     const profileObj = { schema: "pipeline.po-gate-profile.v1", humanFacing: "en" }, stateFile = join(repo.dir, "project", "pipeline-state.json");
@@ -124,8 +131,230 @@ test("M3-A + M4: mini allows chat start via approve-plan --by in signature mode 
     const after = JSON.parse(readFileSync(stateFile, "utf8"));
     assert.equal(after.planApproved, true); assert.equal(after.planApproval.approvedBy, "PO-Chat"); assert.equal(after.planApprovalAttribution?.mode, "chat-attributed-unattested");
     const reqState = JSON.parse(readFileSync(stateFile, "utf8")); reqState.planApproved = false; delete reqState.planApproval; delete reqState.planApprovalAttribution; reqState.bootstrapAcknowledgementRequired = true;
-    writeJson(stateFile, reqState); assert.equal(capture(() => runPipelineState(["approve-plan", "--by", "PO-Chat"], deps)).code, 2);
-    const featState = JSON.parse(readFileSync(stateFile, "utf8")); featState.bootstrapAcknowledgementRequired = false; featState.planSubmission.profile = "feature"; featState.planPresentation.submissionSha256 = sha256CanonicalJson(featState.planSubmission);
+    writeJson(stateFile, reqState); assert.equal(capture(() => runPipelineState(["approve-plan", "--by", "PO-Chat"], deps)).code, 0);
+    const featState = JSON.parse(readFileSync(stateFile, "utf8")); featState.bootstrapAcknowledgementRequired = false; featState.planApproved = false; delete featState.planApproval; delete featState.planApprovalAttribution; featState.planSubmission.profile = "feature"; featState.planPresentation.submissionSha256 = sha256CanonicalJson(featState.planSubmission);
     writeJson(stateFile, featState); assert.equal(capture(() => runPipelineState(["approve-plan", "--by", "PO-Chat"], deps)).code, 2);
   } finally { rmSync(repo.dir, { recursive: true, force: true }); }
+});
+
+function captureState(fn) {
+  const out = [], log = console.log, err = console.error;
+  console.log = (...a) => out.push(a.join(" "));
+  console.error = (...a) => out.push(a.join(" "));
+  try { return { code: fn(), out: out.join("\n") }; } finally { console.log = log; console.error = err; }
+}
+
+function greenfieldMiniDesignBlock(planPath) {
+  return JSON.stringify({
+    schema: "pipeline.architecture-design.v1",
+    repositoryKind: "greenfield",
+    disposition: {
+      decision: "approved-scoped",
+      scope: [planPath, "specs/", "architecture/", "src/", "tests/"],
+      rationale: "Greenfield mini application architecture.",
+    },
+    modules: [{
+      id: "app",
+      responsibility: "Core application module",
+      nonResponsibilities: ["External tooling"],
+      ownedPaths: ["src/**", "tests/**"],
+      publicContracts: ["src/index.mjs"],
+      allowedDependencies: [],
+      authorityEffects: [],
+      verificationEntryPoints: ["tests/app.test.mjs"],
+      adrReferences: [],
+    }],
+    implementationSurface: ["src/index.mjs"],
+    fitnessModel: {
+      schema: "pipeline.fitness-model.v1",
+      profileId: "mini-greenfield",
+      revision: 1,
+      allowedBoundaryCrossings: [],
+      antiFragmentationPolicy: { decision: "bounded" },
+    },
+  }, null, 2);
+}
+
+function seedGreenfieldMiniGitRepo(prefix, { includeHandover = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), `c81-gf-${prefix}-`));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir });
+  writeText(join(dir, ".gitignore"), "scratch/\nproject/pipeline-state.json\n.claude/pipeline-state.json\n");
+  const scope = createGovernanceScopeController();
+  const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
+  scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+  const userYaml = "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: signature\n";
+  const runtimeYaml = "schema: pipeline.manifest.v0\nlanguage:\n  human_facing: en\n";
+  writeText(join(dir, "pipeline.user.yaml"), userYaml);
+  writeText(join(dir, ".claude/pipeline.yaml"), runtimeYaml);
+  writeText(join(dir, NEUTRAL_MANIFEST), runtimeYaml);
+  const baseCal = { schema: "pipeline.project.v1", project: "fixture", handover: "docs/state.md", verify: null };
+  writeJson(join(dir, NEUTRAL_CALIBRATION), baseCal);
+  writeJson(join(dir, LEGACY_CALIBRATION), baseCal);
+  writeJson(join(dir, "project/critical-human-proof.json"), { schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [{ keyReference: "po-key", publicKeySha256: "a".repeat(64) }] });
+  for (const target of initialGreenfieldMapTargets("fresh")) writeText(join(dir, target.path), target.bytes);
+  const agentEntry = initialGreenfieldAgentEntryTarget("fresh");
+  writeText(join(dir, agentEntry.path), agentEntry.bytes);
+  for (const target of initialGreenfieldDecisionRecordTargets("fresh")) writeText(join(dir, target.path), target.bytes);
+  if (includeHandover) writeText(join(dir, "docs/state.md"), "# State\n\n## Current state\n\n**Last updated:** 2026-12-06\n**Lifecycle phase:** no active feature\n\n## Next action\n\nNone.\n");
+  gitCommit(dir, "chore(test): seed greenfield repo");
+  const common = join(dir, ".git");
+  const receipt = createPoGateProfileReceipt({
+    repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: dir }),
+    primaryRoot: dir,
+    sourceBytes: Buffer.from(userYaml),
+    runtimeBytes: Buffer.from(runtimeYaml),
+    updatedAt: "2026-12-06T00:00:00.000Z",
+  });
+  const receiptPath = poGateProfileReceiptPath(common);
+  mkdirSync(dirname(receiptPath), { recursive: true, mode: 0o700 });
+  writeFileSync(receiptPath, serializePoGateProfileReceipt(receipt), { mode: 0o600 });
+  chmodSync(receiptPath, 0o600);
+  return dir;
+}
+
+test("C81-5: greenfield mini submit-plan evaluates inspectArchitectureDesignDraft and completes approve-plan -> materialize-architecture -> set-phase implementation", () => {
+  const dir = seedGreenfieldMiniGitRepo("c81-5");
+  try {
+    const planPath = "specs/mini-gf/prd_mini-gf.md";
+    const specPath = "specs/mini-gf/spec.md";
+    const specText = "# Mini Spec\n\n## Acceptance Criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | The app exports greet. | tests/app.test.mjs |\n";
+    writeText(join(dir, specPath), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    const header = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${specSha} -->\n# Mini PRD\n\n## Problem\n\nBuild mini app.\n`;
+    writeText(join(dir, planPath), header);
+    gitCommit(dir, "docs(spec): add mini prd without design block");
+    const deps = {
+      dir,
+      now: () => "2026-12-06T00:05:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    assert.equal(captureState(() => runPipelineState(["set-feature", "--id", "mini-gf", "--plan-path", planPath], deps)).code, 0);
+    const missingBlock = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(missingBlock.code, 2);
+    assert.match(missingBlock.out, /ARCHITECTURE-DESIGN-PACKAGE-REQUIRED/u, `expected draft design refusal, got: ${missingBlock.out}`);
+    assert.doesNotMatch(missingBlock.out, /ARCHITECTURE-MAP-INVALID/u, `must not fall into brownfield map check: ${missingBlock.out}`);
+
+    writeText(join(dir, planPath), `${header}\n\`\`\`pipeline-architecture-design\n${greenfieldMiniDesignBlock(planPath)}\n\`\`\`\n`);
+    gitCommit(dir, "docs(spec): add greenfield mini architecture design");
+
+    const submitted = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submitted.code, 0, submitted.out);
+    const presented = captureState(() => runPipelineState(["present-plan", "--by", "Coordinator"], deps));
+    assert.equal(presented.code, 0, presented.out);
+    const approved = captureState(() => runPipelineState(["approve-plan", "--by", "PO-Mini"], deps));
+    assert.equal(approved.code, 0, approved.out);
+    const materialized = captureState(() => runPipelineState(["materialize-architecture"], deps));
+    assert.equal(materialized.code, 0, materialized.out);
+    assert.equal(existsSync(join(dir, "architecture/design-materialization.json")), true);
+    assert.equal(existsSync(join(dir, "architecture/map/app.md")), true);
+    gitCommit(dir, "chore(arch): materialize greenfield mini architecture");
+
+    const entered = captureState(() => runPipelineState(["set-phase", "--phase", "implementation", "--verify-command", "node --test tests/app.test.mjs"], { dir, now: deps.now }));
+    assert.equal(entered.code, 0, entered.out);
+    const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(finalState.activeFeature.phase, "implementation");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C81-6: greenfield mini onboarding uses chat acknowledgement under signature mode and completes approve-plan --by -> set-phase implementation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "c81-gf-c81-6-"));
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir });
+    const scope = createGovernanceScopeController();
+    const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
+    scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+    const portable = planProjectOnboardingV3({ rootDir: dir, runner: "antigravity" });
+    assert.equal(applyProjectOnboardingV3(portable, { rootDir: dir, activate: true }).status, "applied");
+    const runtimePlan = planProjectOnboardingLifecycleV4({ rootDir: dir, operation: "runtime", runner: "antigravity" });
+    const runtimeDigest = runtimePlan.nextAction.argv[runtimePlan.nextAction.argv.indexOf("--plan-sha256") + 1];
+    applyProjectOnboardingLifecycleV4({ rootDir: dir, operation: "runtime", planSha256: runtimeDigest, activate: true, runner: "antigravity" });
+    const barrier = readRestartBarrier({ rootDir: dir });
+    if (barrier?.rawSha256) {
+      const issued = issueLaunchTicket({ rootDir: dir, barrierSha256: barrier.rawSha256, now: 40_000, codexExecutable: process.execPath });
+      consumeRuntimeReadback({
+        rootDir: dir, ticketId: issued.ticketId, token: issued.token, now: 40_001, codexExecutable: process.execPath,
+        receipt: {
+          schema: "pipeline.codex-project-runtime-readback.v1",
+          barrierSha256: barrier.rawSha256, repositoryFingerprint: barrier.barrier.repositoryFingerprint,
+          sourceSha256: barrier.barrier.sourceSha256, runtimeTargetsSha256: barrier.barrier.runtimeTargetsSha256,
+          readerGenerationSha256: "a".repeat(64), effectiveConfigSha256: "b".repeat(64), validatedAgentsSha256: "c".repeat(64),
+          ticketId: issued.ticketId, observedAtEpochMs: 40_001,
+        },
+      });
+    }
+    writeJson(join(dir, "project/critical-human-proof.json"), { schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [{ keyReference: "po-key", publicKeySha256: "a".repeat(64) }] });
+    const commitFixture = (msg) => {
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", `${msg}\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true`], { cwd: dir });
+    };
+    commitFixture("chore(test): seed onboarded greenfield repo");
+    applyOnboardingIntakeConsent({ rootDir: dir, repositoryCapability: "local", granted: true, profile: "mini", language: "en", activate: true });
+    applyOnboardingIntakeCapture({ rootDir: dir, repositoryCapability: "local", text: "Build a greenfield mini CLI.", activate: true });
+    applyOnboardingIntakeDesignQuestions({ rootDir: dir, repositoryCapability: "local", answers: [{ question: "Goal?", answer: "Build CLI." }], activate: true });
+    const genPlan = planOnboardingIntakeGenerate({ rootDir: dir, repositoryCapability: "local" });
+    applyOnboardingIntakeGenerate({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: genPlan.planSha256, activate: true });
+
+    const obs = observeBootstrapBindAcknowledgement({ rootDir: dir, repositoryCapability: "local" });
+    const specText = "# Mini Spec\n\n## Acceptance Criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | CLI prints greeting. | tests/app.test.mjs |\n";
+    writeText(join(dir, obs.spec.path), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    writeText(join(dir, obs.prd.path), `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n<!-- technical-spec-sha256: ${specSha} -->\n# Mini PRD\n\n## Framing\n\nBuild a greenfield mini CLI.\n\n\`\`\`pipeline-architecture-design\n${greenfieldMiniDesignBlock(obs.prd.path)}\n\`\`\`\n`);
+    const markerPlan = planOnboardingIntakeSpecMarker({ rootDir: dir, repositoryCapability: "local" });
+    if (markerPlan.status === "repair-required") {
+      applyOnboardingIntakeSpecMarker({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: markerPlan.planSha256, activate: true });
+    }
+
+    const inspected = inspectProjectOnboardingV3({ rootDir: dir, runner: "antigravity" });
+    assert.equal(inspected.status, "bootstrap-binding-required", JSON.stringify(inspected));
+    assert.equal(inspected.nextAction.kind, "command", JSON.stringify(inspected.nextAction));
+    assert.equal(inspected.nextAction.argv[1], "bootstrap-acknowledge-chat-apply", JSON.stringify(inspected.nextAction));
+
+    let ackPlanOut = "";
+    let ackPlanErr = "";
+    const ackPlanCode = runOnboardingCli(["bootstrap-acknowledge-plan", "--root", dir, "--activate", "--runner", "antigravity"], {
+      write: (s) => { ackPlanOut += s; },
+      writeError: (s) => { ackPlanErr += s; },
+    });
+    assert.equal(ackPlanCode, 0, ackPlanErr);
+    const ackPlan = JSON.parse(ackPlanOut);
+    assert.equal(ackPlan.schema, "pipeline.bootstrap-plan-acknowledgement-chat-plan.v1");
+    assert.equal(ackPlan.nextAction.argv[1], "bootstrap-acknowledge-chat-apply");
+
+    let ackApplyErr = "";
+    const ackApplyCode = runOnboardingCli(["bootstrap-acknowledge-chat-apply", "--root", dir, "--plan-sha256", ackPlan.intentSha256, "--activate", "--runner", "antigravity"], {
+      write: () => {},
+      writeError: (s) => { ackApplyErr += s; },
+    });
+    assert.equal(ackApplyCode, 0, ackApplyErr);
+
+    const bindPlan = planOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local" });
+    const bindApplied = applyOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: bindPlan.planSha256, activate: true });
+    assert.equal(bindApplied.status, "applied");
+    const boundState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.notEqual(boundState.bootstrapAcknowledgementRequired, true, "mini must not carry a signature-only bootstrapAcknowledgementRequired gate");
+
+    commitFixture("docs(spec): commit mini onboarding design");
+    const deps = {
+      dir,
+      now: () => "2026-12-06T00:05:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    assert.equal(captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps)).code, 0);
+    assert.equal(captureState(() => runPipelineState(["present-plan", "--by", "Coordinator"], deps)).code, 0);
+    const approved = captureState(() => runPipelineState(["approve-plan", "--by", "PO-Mini"], deps));
+    assert.equal(approved.code, 0, approved.out);
+    const materialized = captureState(() => runPipelineState(["materialize-architecture"], deps));
+    assert.equal(materialized.code, 0, materialized.out);
+    commitFixture("chore(arch): materialize greenfield mini architecture");
+    const entered = captureState(() => runPipelineState(["set-phase", "--phase", "implementation", "--verify-command", "node --test tests/app.test.mjs"], { dir, now: deps.now }));
+    assert.equal(entered.code, 0, entered.out);
+    const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(finalState.activeFeature.phase, "implementation");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

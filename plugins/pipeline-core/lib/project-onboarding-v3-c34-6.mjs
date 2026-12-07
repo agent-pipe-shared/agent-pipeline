@@ -380,7 +380,7 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
       if (needsAcknowledgement) {
         try {
           const approval = (fs.readHumanApprovalMode ?? readHumanApprovalMode)(root, { spawn: fs.spawnSync });
-          signatureMode = approval.mode === "signature";
+          signatureMode = checkpointProfile !== "mini" && approval.mode === "signature";
           if (signatureMode) {
             signatureObservation = (fs.observeOnboardingBootstrapAcknowledgementSignature ?? observeOnboardingBootstrapAcknowledgementSignature)({
               rootDir: root, repositoryCapability: repository.mode, spawn: fs.spawnSync, deps: fs,
@@ -388,15 +388,15 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
           }
         } catch {
           // A missing/unreadable posture must not silently weaken the default
-          // signature boundary.  The planner below returns its typed repair.
-          signatureMode = true;
+          // signature boundary (except mini, which uses chat start under M3-A).
+          signatureMode = checkpointProfile !== "mini";
         }
       }
       return lifecycleResult({
         status: "bootstrap-binding-required",
         root, runner, intent, repository, runtime, continuity, appServer,
         nextAction: needsAcknowledgement
-          ? collectPrdAcknowledgementAction(root, runner, intent, acknowledgement.prd, acknowledgement.spec, signatureObservation, signatureMode, fs.spawnSync)
+          ? collectPrdAcknowledgementAction(root, runner, intent, acknowledgement.prd, acknowledgement.spec, signatureObservation, signatureMode, fs.spawnSync, checkpointProfile)
           : bootstrapBindPlanAction(root, runner, intent),
         diagnostics: [lifecycleDiagnostic(
           "$.continuity",

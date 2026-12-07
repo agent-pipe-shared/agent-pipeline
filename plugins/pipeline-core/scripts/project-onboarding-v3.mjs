@@ -14,7 +14,7 @@ import { loadManifestSafe, resolveHumanFacingLanguage, gateConfig } from "../lib
 import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
 import { planInstall as planPrePushHookInstall, MARKER_SCHEMA as PRE_PUSH_HOOK_MARKER_SCHEMA, DECLINE_MARKER_SCHEMA as PRE_PUSH_HOOK_DECLINE_MARKER_SCHEMA } from "./pre-push-hook-install.mjs";
 import { INTAKE_TEXT_FILE_POINTER } from "../lib/claude-intake-prompt-capture.mjs";
-import { applyOnboardingIntakeConsent, applyOnboardingIntakeCapture, applyOnboardingIntakeDesignQuestions, applyOnboardingIntakeGenerate, planOnboardingIntakeGenerate, planOnboardingIntakeSpecMarker, applyOnboardingIntakeSpecMarker, planOnboardingBootstrapBind, applyOnboardingBootstrapBind, planOnboardingBootstrapAcknowledgement, planOnboardingBootstrapAcknowledgementChat, applyOnboardingBootstrapAcknowledgement, INTAKE_CONSENT_APPLY_SCHEMA, INTAKE_CAPTURE_APPLY_SCHEMA, INTAKE_DESIGN_QUESTIONS_APPLY_SCHEMA, INTAKE_GENERATE_PLAN_SCHEMA, INTAKE_GENERATE_APPLY_SCHEMA, KICKOFF_PROMOTION_APPLY_SCHEMA } from "../lib/onboarding-continuity.mjs";
+import { applyOnboardingIntakeConsent, applyOnboardingIntakeCapture, applyOnboardingIntakeDesignQuestions, applyOnboardingIntakeGenerate, planOnboardingIntakeGenerate, planOnboardingIntakeSpecMarker, applyOnboardingIntakeSpecMarker, planOnboardingBootstrapBind, applyOnboardingBootstrapBind, planOnboardingBootstrapAcknowledgement, planOnboardingBootstrapAcknowledgementChat, applyOnboardingBootstrapAcknowledgement, readOnboardingIntakeCheckpoint, INTAKE_CONSENT_APPLY_SCHEMA, INTAKE_CAPTURE_APPLY_SCHEMA, INTAKE_DESIGN_QUESTIONS_APPLY_SCHEMA, INTAKE_GENERATE_PLAN_SCHEMA, INTAKE_GENERATE_APPLY_SCHEMA, KICKOFF_PROMOTION_APPLY_SCHEMA } from "../lib/onboarding-continuity.mjs";
 import { planEnrollmentGitCreation, applyEnrollmentGitCreation, ENROLLMENT_GIT_CREATION_SCHEMA, applyProjectOnboardingManifestRepairV4, applyProjectOnboardingKickoffV4, applyProjectOnboardingKickoffPromotionV4, applyProjectOnboardingLifecycleV4, inspectProjectOnboardingV3, planProjectOnboardingKickoffV4, planProjectOnboardingKickoffPromotionV4, planProjectOnboardingLifecycleV4, planProjectOnboardingManifestRepairV4, planProjectPartialAuthorityAdoption, applyProjectPartialAuthorityAdoption, applyProjectOnboardingReinstall, planProjectOnboardingReinstall, planProjectRemoteAdoptionV4, applyProjectRemoteAdoptionV4, planProjectOnboardingSourceRecoveryV4 } from "../lib/project-onboarding-v3.mjs";
 import { MUTATING_ONBOARDING_ARGV_SHAPES, ONBOARDING_SUBCOMMANDS, automatedLifecycleArgvCommands, automatedMutatingApplyArgv } from "../lib/onboarding-argv-shapes.mjs";
 import { APPLY_SHAPED_COMMANDS, FLAT_COMMANDS, laterIntakeLanguageAudit, privateIntakeRepositoryCapability, resolveIntakeAnswers, resolveIntakeCaptureInput, resolveIntakeCaptureText, resolveOnboardingCliRunner } from "./project-onboarding-v3-cli-support.mjs";
@@ -716,7 +716,17 @@ export function main(args = process.argv.slice(2), {
     else if (options.command === "bootstrap-acknowledge-plan") {
       if (!options.activate) throw Object.assign(new Error("signature acknowledgement request requires explicit activation"), { code: "BOOTSTRAP-ACK-ACTIVATION-REQUIRED" });
       const approval = readHumanApprovalMode(options.root, { spawn: deps?.spawnSync ?? deps?.spawn });
-      const planner = approval.mode === "chat"
+      let checkpointProfile = null;
+      try {
+        const cap = repositoryCapability
+          ?? (deps?.observeCodexOnboardingCapabilities ?? observeCodexOnboardingCapabilities)({ rootDir: options.root, intent: "onboarding" })?.mode
+          ?? "local";
+        const checkpoint = (deps?.readOnboardingIntakeCheckpoint ?? readOnboardingIntakeCheckpoint)({
+          rootDir: options.root, repositoryCapability: cap, spawn: deps?.spawn ?? hostSpawnSync,
+        });
+        checkpointProfile = checkpoint?.status === "present" ? (checkpoint.value?.values?.profile ?? null) : null;
+      } catch { checkpointProfile = null; }
+      const planner = (approval.mode === "chat" || checkpointProfile === "mini")
         ? planOnboardingBootstrapAcknowledgementChat
         : planOnboardingBootstrapAcknowledgement;
       output = planner({

@@ -83,11 +83,13 @@ import { observeOnboardingAppServer } from "./codex-onboarding-app-server.mjs";
 import {
   applyOnboardingBootstrapBind, applyOnboardingIntakeConsent, applyOnboardingIntakeGenerate, observeBootstrapBindAcknowledgement,
   readOnboardingIntakeMaterialInput,
+  observeOnboardingBootstrapAcknowledgementSignature,
   observeOnboardingBootstrapPlanApproval,
   planOnboardingBootstrapBind, planOnboardingBootstrapAcknowledgement, planOnboardingBootstrapAcknowledgementChat, applyOnboardingBootstrapAcknowledgement,
   planOnboardingIntakeGenerate, readOnboardingIntakeCheckpoint,
   readOnboardingSessionCleanupBinding,
 } from "./onboarding-continuity.mjs";
+import { collectPrdAcknowledgementAction } from "./project-onboarding-v3-c34-4.mjs";
 import {
   cleanupSession, listActiveSessionDescriptors, retireSessionDescriptor, startSessionDescriptor,
 } from "./worktree-lifecycle.mjs";
@@ -10248,14 +10250,26 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
         readConfiguredPoTrustAnchor: () => ({ status: "present", anchor: { keyReference: "other-key", publicKeySha256: "b".repeat(64) } }),
       },
     }), (error) => error?.code === "BOOTSTRAP-ACK-SIGNER-TRUST-MISMATCH");
-    // Signature posture uses the existing shared proof module; inspection
-    // offers its external sign action to every runner rather than a fakeable
-    // in-session acknowledgement command.
-    const acknowledgementPlanRun = invoke([
+    // C81-6 (M3-A): under `--profile mini`, bootstrap-acknowledge-plan and inspect
+    // select chat acknowledgement even under signature mode (1 Ed25519 signature stays at Close+Push).
+    const miniAckPlanRun = invoke([
       "bootstrap-acknowledge-plan", "--root", path, "--activate", "--runner", "codex",
     ], signatureDeps);
-    assert.equal(acknowledgementPlanRun.code, 0, stderr);
-    const acknowledgementPlan = acknowledgementPlanRun.result;
+    assert.equal(miniAckPlanRun.code, 0, stderr);
+    assert.equal(miniAckPlanRun.result.status, "confirmation-required");
+    assert.equal(miniAckPlanRun.result.nextAction.argv[1], "bootstrap-acknowledge-chat-apply");
+    for (const runner of ["claude", "codex", "antigravity"]) {
+      const miniInspect = inspectProjectOnboardingV3({ runner, rootDir: path, deps: signatureDeps });
+      assert.equal(miniInspect.nextAction.kind, "command", runner);
+      assert.equal(miniInspect.nextAction.argv[1], "bootstrap-acknowledge-chat-apply", runner);
+    }
+
+    // Signature posture uses the existing shared proof module; non-mini callers of
+    // planOnboardingBootstrapAcknowledgement and collectPrdAcknowledgementAction
+    // expose its external sign action to every runner rather than an in-session ack.
+    const acknowledgementPlan = planOnboardingBootstrapAcknowledgement({
+      rootDir: path, repositoryCapability: "local", spawn: fakeGit, deps: signatureDeps,
+    });
     assert.equal(acknowledgementPlan.status, "signature-required");
     assert.equal(acknowledgementPlan.nextAction.argv.at(-1), acknowledgementPlan.requestPath);
     const proof = {
@@ -10266,8 +10280,14 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
       signatureBase64: sign(null, Buffer.from(acknowledgementPlan.intentSha256, "utf8"), privateKey).toString("base64"),
     };
     const proofAbsolute = join(path, acknowledgementPlan.proofPath);
+    const sigInspect = (runner, depsObj = signatureDeps) => {
+      const sigObs = (depsObj.observeOnboardingBootstrapAcknowledgementSignature ?? observeOnboardingBootstrapAcknowledgementSignature)({
+        rootDir: path, repositoryCapability: "local", spawn: fakeGit, deps: depsObj,
+      });
+      return { nextAction: collectPrdAcknowledgementAction(path, runner, "onboarding", before.prd, before.spec, sigObs, true, fakeGit) };
+    };
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const awaitingHuman = inspectProjectOnboardingV3({ runner, rootDir: path, deps: signatureDeps });
+      const awaitingHuman = sigInspect(runner);
       assert.equal(awaitingHuman.nextAction.kind, "external-operator", runner);
       assert.equal(awaitingHuman.nextAction.executionBoundary, "attended-external-tool", runner);
       assert.equal(awaitingHuman.nextAction.action.argv[1], "sign-intent", runner);
@@ -10285,45 +10305,27 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
       assert.match(awaitingHuman.nextAction.guidance, /without printing its private path/u, runner);
       assert.match(awaitingHuman.nextAction.guidance, /only human command/u, runner);
     }
-    // Before a signature request exists, the returned driver instruction must
-    // prevent the historical shortcut of signing generated scaffolding. The
-    // runner has to finish and internally review the complete PRD/Spec package
-    // first; that one proof then owns the later approval transition.
-    const beforeRequest = inspectProjectOnboardingV3({
-      runner: "codex",
-      rootDir: path,
-      deps: { ...signatureDeps, observeOnboardingBootstrapAcknowledgementSignature: () => ({ requestStatus: "absent" }) },
+    const beforeRequest = sigInspect("codex", {
+      ...signatureDeps,
+      observeOnboardingBootstrapAcknowledgementSignature: () => ({ requestStatus: "absent" }),
     });
     assert.equal(beforeRequest.nextAction.argv[1], "bootstrap-acknowledge-plan");
     assert.match(beforeRequest.nextAction.guidance, /completed and internally reviewed the full design package/u);
     assert.match(beforeRequest.nextAction.guidance, /sole approval for the later design-to-implementation transition/u);
     assert.match(beforeRequest.nextAction.guidance, /not a request to sign an unfinished scaffold/u);
-    // Signature posture fails closed to its typed planner if the signing
-    // material is unavailable; it never silently falls back to chat.
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const missingSigningDirectory = inspectProjectOnboardingV3({
-        runner,
-        rootDir: path,
-        deps: { ...signatureDeps, readMachinePlane: () => ({ status: "valid", plane: {} }) },
-      });
+      const missingSigningDirectory = sigInspect(runner, { ...signatureDeps, readMachinePlane: () => ({ status: "valid", plane: {} }) });
       assert.equal(missingSigningDirectory.nextAction.kind, "command", runner);
       assert.equal(missingSigningDirectory.nextAction.argv[1], "bootstrap-acknowledge-plan", runner);
     }
-    // A mismatching signing directory likewise cannot alter the chat route.
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const mismatchedSigningDirectory = inspectProjectOnboardingV3({
-        runner,
-        rootDir: path,
-        deps: {
-          ...signatureDeps,
-          readConfiguredPoTrustAnchor: () => ({ status: "present", anchor: { keyReference: "other-key", publicKeySha256: "b".repeat(64) } }),
-        },
+      const mismatchedSigningDirectory = sigInspect(runner, {
+        ...signatureDeps,
+        readConfiguredPoTrustAnchor: () => ({ status: "present", anchor: { keyReference: "other-key", publicKeySha256: "b".repeat(64) } }),
       });
       assert.equal(mismatchedSigningDirectory.nextAction.kind, "command", runner);
       assert.equal(mismatchedSigningDirectory.nextAction.argv[1], "bootstrap-acknowledge-plan", runner);
     }
-    // A v3 policy with no listed anchors intentionally accepts any well-formed
-    // Ed25519 signer. Planning must mirror apply's unrestricted contract.
     const unrestrictedSignatureDeps = {
       ...signatureDeps,
       readCriticalHumanProofPolicy: () => ({ ok: true, trustAnchor: null, trustAnchors: [] }),
@@ -10333,14 +10335,11 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
     });
     assert.equal(unrestrictedPlan.status, "signature-required");
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const unrestricted = inspectProjectOnboardingV3({ runner, rootDir: path, deps: unrestrictedSignatureDeps });
+      const unrestricted = sigInspect(runner, unrestrictedSignatureDeps);
       assert.equal(unrestricted.nextAction.kind, "external-operator", runner);
       assert.equal(unrestricted.nextAction.action.argv[1], "sign-intent", runner);
       assert.equal(unrestricted.nextAction.requiresConfirmation, true, runner);
     }
-    // A trust-policy symlink is rejected by the human signer itself. The
-    // planner must detect that unsafe artifact before it offers the same
-    // inevitably failing external action.
     const unsafePolicyDirectory = mkdtempSync(join(tmpdir(), "bootstrap-ack-unsafe-policy-"));
     const unsafePolicyTarget = join(unsafePolicyDirectory, "outside-policy.json");
     writeFileSync(unsafePolicyTarget, JSON.stringify({ keyReference: "test-po-key", publicKeySha256: "a".repeat(64) }));
@@ -10354,7 +10353,7 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
       rootDir: path, repositoryCapability: "local", spawn: fakeGit, deps: unsafePolicyDeps,
     }), (error) => error?.code === "BOOTSTRAP-ACK-SIGNER-POLICY-UNAVAILABLE");
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const unsafePolicy = inspectProjectOnboardingV3({ runner, rootDir: path, deps: unsafePolicyDeps });
+      const unsafePolicy = sigInspect(runner, unsafePolicyDeps);
       assert.equal(unsafePolicy.nextAction.kind, "command", runner);
       assert.equal(unsafePolicy.nextAction.argv[1], "bootstrap-acknowledge-plan", runner);
     }
@@ -10365,10 +10364,8 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
     }), (error) => error?.code === "BOOTSTRAP-ACK-PLAN-DRIFT");
     const prdPreimage = readFileSync(prdAbsolutePath, "utf8");
     writeFileSync(proofAbsolute, JSON.stringify({ ...proof, signatureBase64: "AAAA" }), "utf8");
-    // A stray invalid proof cannot manufacture acknowledgement; every runner
-    // continues to expose only the external sign action.
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const invalidProof = inspectProjectOnboardingV3({ runner, rootDir: path, deps: signatureDeps });
+      const invalidProof = sigInspect(runner);
       assert.equal(invalidProof.nextAction.kind, "external-operator", runner);
       assert.equal(invalidProof.nextAction.action.argv[1], "sign-intent", runner);
     }
@@ -10379,7 +10376,7 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
     }), (error) => error?.code === "BOOTSTRAP-ACK-PROOF-INVALID");
     writeFileSync(proofAbsolute, JSON.stringify(proof), "utf8");
     for (const runner of ["claude", "codex", "antigravity"]) {
-      const signed = inspectProjectOnboardingV3({ runner, rootDir: path, deps: signatureDeps });
+      const signed = sigInspect(runner);
       assert.equal(signed.nextAction.kind, "command", runner);
       assert.equal(signed.nextAction.argv[1], "bootstrap-acknowledge-apply", runner);
       assert.equal(signed.nextAction.argv.includes(acknowledgementPlan.intentSha256), true, runner);
@@ -10446,8 +10443,8 @@ test("bootstrap-binding-required routes a hand-authored staging PRD through its 
     });
     assert.equal(bindApplied.status, "applied");
     const promoted = JSON.parse(readFileSync(join(path, "project", "pipeline-state.json"), "utf8"));
-    assert.equal(promoted.bootstrapAcknowledgementRequired, true,
-      "an authored coordinator PRD must carry its one acknowledgement requirement into plan approval");
+    assert.equal(promoted.bootstrapAcknowledgementRequired, undefined,
+      "C81-6 (M3-A): mini profile uses chat start and must not persist bootstrapAcknowledgementRequired");
     const carriedProof = observeOnboardingBootstrapPlanApproval({
       rootDir: path,
       authority: { planPath: promoted.activeFeature.planPath, specPath: promoted.continuity.authority.spec.path },

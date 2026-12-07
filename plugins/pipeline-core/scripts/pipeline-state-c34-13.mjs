@@ -933,7 +933,7 @@ export function handleStateVerb_8(sCtx) {
         console.log("The request is pending only; it does not approve the package or unlock implementation.");
       } else {
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
-        if (mode?.scope === "global" && mode?.mode === "signature" && base.bootstrapAcknowledgementRequired !== true) {
+        if (mode?.scope === "global" && mode?.mode === "signature") {
           const miniBuilt = buildMiniPlanApprovalRequest({ dir, submission: submitted });
           const miniPersisted = miniBuilt.ok ? writeMiniPlanApprovalRequest(dir, miniBuilt) : miniBuilt;
           if (!miniPersisted.ok) {
