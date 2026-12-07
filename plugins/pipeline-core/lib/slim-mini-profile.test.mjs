@@ -23,6 +23,7 @@ import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier } from ".
 import { applyProjectOnboardingLifecycleV4, applyProjectOnboardingV3, inspectProjectOnboardingV3, planProjectOnboardingLifecycleV4, planProjectOnboardingV3 } from "./project-onboarding-v3.mjs";
 import { main as runOnboardingCli } from "../scripts/project-onboarding-v3.mjs";
 import { run as runPipelineState } from "../scripts/pipeline-state.mjs";
+import { recordToolDeferral } from "./toolchain-deferrals.mjs";
 import { finishFeature } from "../scripts/finish-feature.mjs";
 const CLONE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../.."), CLOSE_COORDINATOR = resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/close-coordinator.mjs");
 const hash = (b) => createHash("sha256").update(b).digest("hex"), writeJson = (p, o) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify(o, null, 2)}\n`); }, writeText = (p, t) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, t); }, gitCommit = (cwd, msg) => { execFileSync("git", ["add", "."], { cwd }); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", msg], { cwd }); };
@@ -144,6 +145,23 @@ function captureState(fn) {
   try { return { code: fn(), out: out.join("\n") }; } finally { console.log = log; console.error = err; }
 }
 
+function setPhaseWithVerifyCommand(rootDir, verifyCommand, now) {
+  const fixtureHome = mkdtempSync(join(tmpdir(), "slim-mini-deferral-home-"));
+  const originalHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  for (const tool of ["gitleaks", "osv-scanner", "semgrep"]) recordToolDeferral(tool, "later", { homedirFn: () => fixtureHome });
+  process.env.HOME = fixtureHome;
+  process.env.USERPROFILE = fixtureHome;
+  try {
+    return captureState(() => runPipelineState(["set-phase", "--phase", "implementation", "--verify-command", verifyCommand], { dir: rootDir, now }));
+  } finally {
+    for (const [name, value] of Object.entries(originalHome)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixtureHome, { recursive: true, force: true });
+  }
+}
+
 function greenfieldMiniDesignBlock(planPath) {
   return JSON.stringify({
     schema: "pipeline.architecture-design.v1",
@@ -252,7 +270,7 @@ test("C81-5: greenfield mini submit-plan evaluates inspectArchitectureDesignDraf
     assert.equal(existsSync(join(dir, "architecture/map/app.md")), true);
     gitCommit(dir, "chore(arch): materialize greenfield mini architecture");
 
-    const entered = captureState(() => runPipelineState(["set-phase", "--phase", "implementation", "--verify-command", "node --test tests/app.test.mjs"], { dir, now: deps.now }));
+    const entered = setPhaseWithVerifyCommand(dir, "node --test tests/app.test.mjs", deps.now);
     assert.equal(entered.code, 0, entered.out);
     const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
     assert.equal(finalState.activeFeature.phase, "implementation");
@@ -352,7 +370,7 @@ test("C81-6: greenfield mini onboarding uses chat acknowledgement under signatur
     const materialized = captureState(() => runPipelineState(["materialize-architecture"], deps));
     assert.equal(materialized.code, 0, materialized.out);
     commitFixture("chore(arch): materialize greenfield mini architecture");
-    const entered = captureState(() => runPipelineState(["set-phase", "--phase", "implementation", "--verify-command", "node --test tests/app.test.mjs"], { dir, now: deps.now }));
+    const entered = setPhaseWithVerifyCommand(dir, "node --test tests/app.test.mjs", deps.now);
     assert.equal(entered.code, 0, entered.out);
     const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
     assert.equal(finalState.activeFeature.phase, "implementation");

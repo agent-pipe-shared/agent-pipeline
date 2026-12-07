@@ -533,7 +533,6 @@ export function collectPrdAcknowledgementAction(root, runner, intent, prd, spec,
     ...plan.nextAction,
     argv: lifecycleArgv(plan.nextAction.argv, runner, intent),
     guidance: `After the PO explicitly confirms in chat that staging PRD ${prd.path} (sha256 ${prd.sha256}) is content-sound and consistent with ${spec.path} (sha256 ${spec.sha256}), execute this exact action and read back the lifecycle. Do not ask the PO to edit the PRD or run a second terminal confirmation.`,
-    expected: { schema: SCHEMA, statuses: ["bootstrap-binding-required"] },
   };
 }
 

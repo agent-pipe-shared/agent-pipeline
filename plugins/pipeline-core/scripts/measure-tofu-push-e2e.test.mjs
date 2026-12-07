@@ -138,31 +138,29 @@ test("TOFU measurement stops typed at the ADR-0085 single-review design-course b
   assert.equal(result.outcome, "onboarding-not-ready", stdout);
   assert.equal(result.steps[0]?.step, "setup", stdout);
   assert.equal(result.steps[0]?.ok, true, stdout);
+  assert.equal(result.steps[0]?.code, "PO-HUMAN-AUTHORITY-READY", stdout);
   assert.equal(result.steps[1]?.step, "onboarding", stdout);
-  assert.equal(result.steps[1]?.outcome, "external-operator-failed", stdout);
+  assert.equal(result.steps[1]?.outcome, "error", stdout);
   // Turn count bound as the existing case measured it (six turns up to the boundary).
   assert.ok(result.steps[1]?.turns <= 6, stdout);
   assert.equal(result.onboarding?.turns, result.steps[1]?.turns, stdout);
   // Restated for the contract change 5e939278b (stagingDesignNeedsAuthoring; sibling restatement W7-R5, project-onboarding-e2e.test.mjs): the Driver now
   // stops at `design-authoring-required` BEFORE the bind, and the helper (measure-fresh-repo-onboarding-turns.mjs) authors the staging PRD, Spec and
   // architecture block there as the stand-in PO (round `authored-staging-design`), so the old stop (the plan acknowledgement refusing the generated
-  // placeholder content, via an `authored-architecture-design` round with ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE) is no longer reached. The walk
-  // gets one step further and stops typed at the PO's signature request for the plan acknowledgement (`signature-required`, a returned `sign-intent`
-  // external action): the disposable fixture key is unencrypted, so the real signing step refuses it (PO-KEY-UNENCRYPTED, passphrase-protected keys
-  // only). The intent is unchanged: setup ok, onboarding ends typed before the signed push, within the six turns, and no later ceremony step ran.
+  // placeholder content, via an `authored-architecture-design` round with ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE) is no longer reached.
   assert.ok(result.onboarding?.rounds.some((round) => round.resolved === "authored-staging-design" && round.ok === true), stdout);
   assert.equal(result.onboarding?.rounds.some((round) => round.resolved === "authored-architecture-design"), false, stdout);
-  assert.equal(result.onboarding?.rounds.at(-1)?.resolved, "executed-driver-provided-external-action", stdout);
-  assert.equal(result.onboarding?.rounds.at(-1)?.appliedExitCode, 2, stdout);
-  assert.equal(result.onboarding?.outcome, "external-operator-failed", stdout);
-  assert.equal(result.onboarding?.final?.schema, "pipeline.bootstrap-plan-acknowledgement-plan.v1", stdout);
-  assert.equal(result.onboarding?.final?.status, "signature-required", stdout);
-  assert.equal(result.onboarding?.final?.nextAction?.argv?.[1], "sign-intent", stdout);
-  // Restated 2026-11-02 (candidate 18, A18-M2, QG-04, own hunk; intent kept: the walk ends typed at the signing step, before any signed push): the signing
-  // step now refuses BEFORE the passphrase prompt and before the key is used when pipeline.user.yaml differs from HEAD (the disposable fixture leaves it
-  // untracked), so the typed stop is PO-SIGN-APPROVAL-MODE-UNCOMMITTED, which names its repair. A fixture that commits the file reaches the key refusal
-  // PO-KEY-UNENCRYPTED instead; both are the same typed stop at the signature request.
-  assert.match(result.onboarding?.error?.stderr ?? "", /PO-SIGN-APPROVAL-MODE-UNCOMMITTED|PO-KEY-UNENCRYPTED/, stdout);
+  // Restated C81-6 / C81B-W1 (QG-04, own hunk; PO Decision M3-A: `mini` uses chat start `bootstrap-acknowledge-chat-apply`, 1 Ed25519 signature at Close+Push):
+  // the onboarding Driver defaults to `--profile mini`, so after `authored-staging-design` it now completes chat acknowledgement and binding instead of stopping at
+  // `signature-required` / `sign-intent`. The walk advances into the design-course chain and stops typed at `submit-plan` (exit 2, `PLR-HANDOFF-NO-JOURNEY`) because
+  // the stand-in authored Spec's `AC-1` lacks `Journeys:` / `Asserts:`. The intent is unchanged: setup ok, onboarding ends typed at the design-course boundary before
+  // any signed push, within six turns, and no later ceremony step ran.
+  assert.equal(result.onboarding?.schema, "pipeline.measure-fresh-repo-onboarding-turns.v1", stdout);
+  assert.equal(result.onboarding?.outcome, "error", stdout);
+  assert.equal(result.onboarding?.rounds.at(-1)?.resolved, "dead-end", stdout);
+  assert.equal(result.onboarding?.lastStep?.subcommand, "submit-plan", stdout);
+  assert.equal(result.onboarding?.lastStep?.exitCode, 2, stdout);
+  assert.match(result.onboarding?.stopStderr ?? "", /PLR-HANDOFF-NO-JOURNEY/, stdout);
   // No ceremony step after onboarding ran: the signed push is out of this measurement's bound.
   assert.equal(result.steps.length, 2, stdout);
   assert.equal(result.steps.some((step) => step.step === "approve-push"), false, stdout);
