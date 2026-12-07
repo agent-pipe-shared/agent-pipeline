@@ -1762,7 +1762,8 @@
           "DAU004",
           "DAU005",
           "DAU006",
-          "DAU007"
+          "DAU007",
+          "DAU008"
         ],
         "maxBytes": 65536
       }
@@ -2107,7 +2108,8 @@
           "OBC331",
           "OBC332",
           "OBC333",
-          "OBC334"
+          "OBC334",
+          "OBC335"
         ],
         "maxBytes": 65536
       }
@@ -4276,6 +4278,22 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "f5bf80d6bd0dc7608fa8b268fed47e6cab12087d8e3c45db38d9949bfba14ea3"
+    },
+    {
+      "name": "bootstrap-acknowledgement-mode-tests",
+      "file": "plugins/pipeline-core/scripts/bootstrap-acknowledgement-mode.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "BAM001",
+          "BAM002",
+          "BAM003",
+          "BAM004",
+          "BAM005"
+        ],
+        "maxBytes": 16384
+      },
+      "previousPolicySha256": "e768bebb8a26a9495da73f538f58fe0b6150f44a2723fca81e24ce3ff035f256"
     }
   ]
 }
