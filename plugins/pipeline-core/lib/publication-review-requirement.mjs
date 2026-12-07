@@ -265,6 +265,8 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
 }
 
 const POST_CLOSE_PUSH_SETUP_EXACT_PATHS = new Set([
+  "project/pipeline.json",
+  ".claude/pipeline.json",
   "project/pipeline.yaml",
   ".claude/pipeline.yaml",
   "project/pipeline-manifest.json",
@@ -274,11 +276,19 @@ const POST_CLOSE_PUSH_SETUP_EXACT_PATHS = new Set([
   "docs/state.md",
 ]);
 
-function isPostClosePushSetupPath(path) {
+function isPostClosePushSetupPath(path, featureId = null) {
   if (!safeRepoRelativePath(path)) return false;
-  return POST_CLOSE_PUSH_SETUP_EXACT_PATHS.has(path)
+  if (POST_CLOSE_PUSH_SETUP_EXACT_PATHS.has(path)
     || path.startsWith("backlog/")
-    || path.startsWith("evidence/");
+    || path.startsWith("evidence/")) return true;
+  if (typeof featureId === "string" && ID.test(featureId)) {
+    const prefix = `specs/${featureId}/`;
+    if (path.startsWith(`${prefix}evidence/`)
+      || path === `${prefix}lifecycle.json`
+      || path === `${prefix}acceptance.md`
+      || path === `${prefix}result.md`) return true;
+  }
+  return false;
 }
 
 function readJsonSafe(path) {
@@ -333,7 +343,8 @@ export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, rep
       const diff = git(["diff", "--name-only", `${fv.candidateOid}..${headCommit}`]);
       if (diff?.status !== 0) continue;
       const changed = String(diff?.stdout ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
-      if (changed.length > 0 && changed.every(isPostClosePushSetupPath)) return true;
+      const closedFeatureId = typeof coord?.featureId === "string" ? coord.featureId : null;
+      if (changed.length > 0 && changed.every((p) => isPostClosePushSetupPath(p, closedFeatureId))) return true;
     }
   }
   return false;

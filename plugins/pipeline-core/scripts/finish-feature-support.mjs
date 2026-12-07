@@ -360,6 +360,30 @@ export function resolveMiniLowRiskFinishInputs({ root, state, featureId, auditRe
   return { miniLowRiskSkip };
 }
 
+/** C84: preserve `skipped-mini-low-risk` across `--resume-lifecycle-id` after `close-feature` clears `state.planSubmission`. */
+export function isClosedMiniLowRiskClose({ root, featureId, state, coordinator, miniLowRiskSkip = false } = {}) {
+  if (miniLowRiskSkip) return true;
+  if (coordinator?.featureCloseAudit) return false;
+  if (state?.planSubmission?.profile === "mini") return true;
+  if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return false;
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(root, `specs/${featureId}/lifecycle.json`), "utf8"));
+    if (manifest?.feature?.id !== featureId || !Array.isArray(manifest.artifacts)) return false;
+    if (manifest.artifacts.some((a) => typeof a?.path === "string" && /accepted-delivery-contract/u.test(a.path))) return false;
+    const prefix = `specs/${featureId}/evidence/mini-plan-approval-`;
+    const entry = manifest.artifacts.find((a) => a?.class === "candidate-evidence"
+      && typeof a?.path === "string" && a.path.startsWith(prefix) && a.path.endsWith(".json")
+      && /^[0-9a-f]{64}$/u.test(a.sha256 ?? ""));
+    if (!entry) return false;
+    const raw = readFileSync(resolve(root, entry.path));
+    if (sha256Hex(raw) !== entry.sha256) return false;
+    const parsed = JSON.parse(raw.toString("utf8"));
+    return parsed?.schema === "pipeline.mini-plan-approval-record.v1"
+      && parsed?.featureId === featureId
+      && parsed?.submission?.profile === "mini";
+  } catch { return false; }
+}
+
 /** C80: resolve packet-missing in one-shot close (admit low-risk `mini` without Critic; refuse if critical surfaces touched). */
 export function resolveOneShotMissingPacket({ root, state, featureId, runner, rerunBase, again, deps, stopResult }) {
   const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state, featureId, runGit: (args) => runner("git", args), criticalZonesTouched: deps.criticalZonesTouched });
