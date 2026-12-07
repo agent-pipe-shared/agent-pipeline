@@ -280,8 +280,16 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
       // generated staging draft is not a separate PO decision; bind it as an
       // unapproved design submission and keep implementation closed until the
       // final package proof is verified by pipeline-state.mjs.
+      let humanApprovalMode = "signature";
+      try {
+        const approval = (fs.readHumanApprovalMode ?? readHumanApprovalMode)(root, { spawn: fs.spawnSync });
+        humanApprovalMode = approval?.mode === "chat" ? "chat" : "signature";
+      } catch {
+        humanApprovalMode = "signature";
+      }
       const checkpointProfile = checkpoint.value?.values?.profile ?? null;
-      const finalPackageProfile = new Set(["epic", "feature"]).has(checkpointProfile);
+      const finalPackageProfile = new Set(["epic", "feature"]).has(checkpointProfile)
+        || (checkpointProfile === "mini" && humanApprovalMode === "signature");
       if (acknowledgement === null) {
         return lifecycleResult({ status: "bootstrap-binding-required", root, runner, intent,
           repository, runtime, continuity, appServer, nextAction: null,
@@ -296,7 +304,7 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
       // decision. Check it independently of the profile-scoped early
       // acknowledgement so final-package profiles receive the same exact
       // mechanical repair before bootstrap-bind-plan can report plain text.
-      if (finalPackageProfile || needsAcknowledgement) {
+      if ((finalPackageProfile && acknowledgement.acknowledged === false) || needsAcknowledgement) {
         let markerPlan;
         try {
           markerPlan = (fs.planOnboardingIntakeSpecMarker ?? planOnboardingIntakeSpecMarker)({
@@ -380,7 +388,7 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
       if (needsAcknowledgement) {
         try {
           const approval = (fs.readHumanApprovalMode ?? readHumanApprovalMode)(root, { spawn: fs.spawnSync });
-          signatureMode = checkpointProfile !== "mini" && approval.mode === "signature";
+          signatureMode = approval.mode === "signature";
           if (signatureMode) {
             signatureObservation = (fs.observeOnboardingBootstrapAcknowledgementSignature ?? observeOnboardingBootstrapAcknowledgementSignature)({
               rootDir: root, repositoryCapability: repository.mode, spawn: fs.spawnSync, deps: fs,
@@ -388,8 +396,8 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
           }
         } catch {
           // A missing/unreadable posture must not silently weaken the default
-          // signature boundary (except mini, which uses chat start under M3-A).
-          signatureMode = checkpointProfile !== "mini";
+          // signature boundary.
+          signatureMode = true;
         }
       }
       return lifecycleResult({

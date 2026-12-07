@@ -473,7 +473,7 @@ export function collectPrdAcknowledgementAction(root, runner, intent, prd, spec,
         guidance: "Agent design work is required before the single PO approval: author an explicit pipeline-architecture-design block in the staging PRD with module responsibilities, ownership, contracts, verification entry points, implementation surface, fitness model, zero-debt initial baseline, and scoped disposition. Review the whole design with the PO; do not sign a scaffold or infer approval." };
   }
 }
-  if (signatureMode && profile !== "mini") {
+  if (signatureMode) {
     if (signatureObservation?.requestStatus === "present" && signatureObservation.proofVerificationStatus === "verified") {
       // The only attended external action in signature mode is `sign-intent`.
       // Once its proof is present and verifies, consuming that proof and writing

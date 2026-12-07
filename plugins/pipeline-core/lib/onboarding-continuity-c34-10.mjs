@@ -11,7 +11,7 @@ import { readState as readSanctionedState } from "./continuity-status-core.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PRD_ACKNOWLEDGEMENT_MARKER, poGateProfileProjectionPaths, resolvePoGateRepositoryTopology } from "./po-gate-authority.mjs";
 import { initializePoGateProfileReceipt, publishPoGateProfileReceipt } from "./po-gate-profile-publisher.mjs";
 import { correctPromotedLanguage } from "./onboarding-language-correction.mjs";
-import { readCriticalHumanProofPolicy, verifyAgainstTrustAnchors } from "./critical-human-proof-policy.mjs";
+import { readCriticalHumanProofPolicy, readHumanApprovalMode, verifyAgainstTrustAnchors } from "./critical-human-proof-policy.mjs";
 import { SHA256_RE, absoluteProjectPath, acquireLock, assertPhysicalChain, canonicalJson, canonicalSha256, continuityAuthorityEqual, continuityAuthorityRepository, defaultGitSpawn, exactKeys, fail, fsyncDirectory, isObject, observeOptionalProjectFile, physicalRoot, readPhysicalFile, releaseLock, resolvePrivate, sha256, unlinkOwned, writeExclusiveSynced } from "./onboarding-continuity-support.mjs";
 import { SESSION_CLEANUP_BINDING_BASENAME, promotedPrivateCleanupBinding, readPrivateCleanupBinding, replacePromotedPrivateCleanupBinding } from "./onboarding-continuity-session-cleanup-private.mjs";
 import { BOOTSTRAP_ACKNOWLEDGEMENT_APPLY_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_PLAN_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_RECEIPT_SCHEMA, DEFAULT_ONBOARDING_SCRIPT, HISTORY_BASENAME, KICKOFF_APPLY_SCHEMA, KICKOFF_PROMOTION_CLEANUP_RECOVERY_APPLY_SCHEMA, KICKOFF_SUPERSESSION_BASENAME, SimulatedKickoffCrash, observeDetailed } from "./onboarding-continuity-c34-1.mjs";
@@ -719,13 +719,23 @@ export function applyOnboardingKickoffPromotion({
       if (seed === null) fail("KICKOFF-PROMOTION-CAS-DRIFT", "promotion kickoff seed drifted");
     }
     // Re-admit marker policy at apply time against the current authority bytes
-    // for mini/legacy profiles. Epic/feature uses the final complete DWP as its
-    // single PO decision and remains unapproved after this mechanical bind.
+    // for chat-mode mini/legacy profiles. Signature-mode mini and epic/feature
+    // use the final complete DWP/design-approval signature as their single PO
+    // decision and remain unapproved after this mechanical bind.
+    let miniSignatureFinalPackage = false;
+    if (plan.profile === "mini") {
+      try {
+        const approval = (deps?.readHumanApprovalMode ?? readHumanApprovalMode)(plan.root, { spawn: deps?.spawn ?? defaultGitSpawn });
+        miniSignatureFinalPackage = approval?.mode !== "chat";
+      } catch {
+        miniSignatureFinalPackage = true;
+      }
+    }
     const authority = promotionArtifacts(plan.root, {
       profile: plan.profile, featureId: plan.feature.id, planPath: plan.feature.planPath,
       prdPath: plan.authority.prd.path, specPath: plan.authority.spec.path,
       designInputPath: plan.authority.designInput.path,
-    }, { checkMarkers: !new Set(["epic", "feature"]).has(plan.profile) });
+    }, { checkMarkers: !new Set(["epic", "feature"]).has(plan.profile) && !miniSignatureFinalPackage });
     if (authority.prd.sha256 !== plan.authority.prd.sha256 || authority.spec.sha256 !== plan.authority.spec.sha256
       || authority.designInput.sha256 !== plan.authority.designInput.sha256) {
       fail("KICKOFF-PROMOTION-CAS-DRIFT", "promotion authority bytes drifted");

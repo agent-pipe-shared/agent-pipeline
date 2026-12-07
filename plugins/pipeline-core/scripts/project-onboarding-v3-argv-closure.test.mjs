@@ -573,7 +573,7 @@ test("the generate plan summary carries a private-identifier warning, and no war
   assert.equal("warnings" in summarizeOnboardingIntakeGeneratePlan(plan), false);
 });
 
-test("project-onboarding-v3 CLI: mini retains early acknowledgement while feature and epic wait for the final package", () => {
+test("project-onboarding-v3 CLI: mini in signature mode skips early acknowledgement like feature and epic, while chat mode retains it", () => {
   for (const profile of ["mini", "feature", "epic"]) {
   const dir = neutralGitFixture("bootstrap-bind-e2e-" + profile);
   try {
@@ -598,14 +598,12 @@ test("project-onboarding-v3 CLI: mini retains early acknowledgement while featur
     assert.equal(result.status, 0, result.output);
     const generated = JSON.parse(result.output);
 
-    // Contract change (5e939278b, stagingDesignNeedsAuthoring; sibling restatement of the same drift: project-onboarding-e2e.test.mjs
-    // in W7-R5): the bind planner refuses the untouched generated PRD and Spec before binding their bytes. Mini keeps its early
-    // acknowledgement, so mini's refusal is still the missing acknowledgement marker; feature and epic wait for the final package, so
-    // theirs is the new design-authoring refusal (before 5e939278b they bound the unauthored bytes, exit 0). The intent of the case
-    // (mini keeps the early acknowledgement, feature and epic wait for the final package) is asserted on the authored package below, unchanged.
+    // Under default signature mode, mini matches feature and epic: the bind planner
+    // refuses the untouched draft with BOOTSTRAP-BIND-DESIGN-AUTHORING-REQUIRED,
+    // and binds the authored draft directly with planApproved === false.
     result = invoke(["bootstrap-bind-plan", "--root", dir]);
     assert.equal(result.status, 2, result.output);
-    assert.match(result.output, profile === "mini" ? /KICKOFF-PROMOTION-PRD-ACKNOWLEDGEMENT-MARKER-MISSING/u : /BOOTSTRAP-BIND-DESIGN-AUTHORING-REQUIRED/u, `${profile}: ${result.output}`);
+    assert.match(result.output, /BOOTSTRAP-BIND-DESIGN-AUTHORING-REQUIRED/u, `${profile}: ${result.output}`);
 
     // First authoring pass (the same minimal edit the e2e restatement makes): a real criterion row and traceability row in the Spec,
     // the PRD's Spec digest moved to those bytes, the draft banner gone and the architecture prose fields written.
@@ -632,14 +630,15 @@ test("project-onboarding-v3 CLI: mini retains early acknowledgement while featur
     writeFileSync(prdFile, authoredPrd);
 
     result = invoke(["bootstrap-bind-plan", "--root", dir]);
+    assert.equal(result.status, 0, result.output);
+    const bindPlan = JSON.parse(result.output);
+    assert.equal(bindPlan.targets.state.value.planApproved, false, "binding the unsigned design must not approve implementation");
+    assert.equal(bindPlan.nextAction.argv.includes("bootstrap-bind-apply"), true);
     if (profile === "mini") {
+      commitGlobalHumanApproval(dir, "chat");
+      result = invoke(["bootstrap-bind-plan", "--root", dir]);
       assert.equal(result.status, 2, result.output);
       assert.match(result.output, /KICKOFF-PROMOTION-PRD-ACKNOWLEDGEMENT-MARKER-MISSING/u);
-    } else {
-      assert.equal(result.status, 0, result.output);
-      const bindPlan = JSON.parse(result.output);
-      assert.equal(bindPlan.targets.state.value.planApproved, false, "binding the unsigned design must not approve implementation");
-      assert.equal(bindPlan.nextAction.argv.includes("bootstrap-bind-apply"), true);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

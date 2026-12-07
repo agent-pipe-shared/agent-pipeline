@@ -386,25 +386,7 @@ test("C81-6: greenfield mini onboarding uses single-turn Ed25519 design approval
     const inspected = inspectProjectOnboardingV3({ rootDir: dir, runner: "antigravity" });
     assert.equal(inspected.status, "bootstrap-binding-required", JSON.stringify(inspected));
     assert.equal(inspected.nextAction.kind, "command", JSON.stringify(inspected.nextAction));
-    assert.equal(inspected.nextAction.argv[1], "bootstrap-acknowledge-chat-apply", JSON.stringify(inspected.nextAction));
-
-    let ackPlanOut = "";
-    let ackPlanErr = "";
-    const ackPlanCode = runOnboardingCli(["bootstrap-acknowledge-plan", "--root", dir, "--activate", "--runner", "antigravity"], {
-      write: (s) => { ackPlanOut += s; },
-      writeError: (s) => { ackPlanErr += s; },
-    });
-    assert.equal(ackPlanCode, 0, ackPlanErr);
-    const ackPlan = JSON.parse(ackPlanOut);
-    assert.equal(ackPlan.schema, "pipeline.bootstrap-plan-acknowledgement-chat-plan.v1");
-    assert.equal(ackPlan.nextAction.argv[1], "bootstrap-acknowledge-chat-apply");
-
-    let ackApplyErr = "";
-    const ackApplyCode = runOnboardingCli(["bootstrap-acknowledge-chat-apply", "--root", dir, "--plan-sha256", ackPlan.intentSha256, "--activate", "--runner", "antigravity"], {
-      write: () => {},
-      writeError: (s) => { ackApplyErr += s; },
-    });
-    assert.equal(ackApplyCode, 0, ackApplyErr);
+    assert.equal(inspected.nextAction.argv[1], "bootstrap-bind-plan", JSON.stringify(inspected.nextAction));
 
     const bindPlan = planOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local" });
     const bindApplied = applyOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: bindPlan.planSha256, activate: true });

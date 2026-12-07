@@ -4696,7 +4696,15 @@ check("recapture-design-input: a stop between the file and the history finishes 
 // landed). Proves the fix: the freshly generated PRD now already carries
 // BOTH mechanical markers with the correct values.
 //
-check("planOnboardingBootstrapBind: mechanical markers stay mandatory while feature and epic defer acknowledgement", () => {
+function commitChatApprovalYaml(root) {
+  assert.equal(spawnSync("git", ["-C", root, "config", "user.email", "po@example.invalid"], { encoding: "utf8", shell: false }).status, 0);
+  assert.equal(spawnSync("git", ["-C", root, "config", "user.name", "PO"], { encoding: "utf8", shell: false }).status, 0);
+  writeFileSync(join(root, "pipeline.user.yaml"), "schema: pipeline.user.v3\ngates:\n  human_approval: chat\n");
+  assert.equal(spawnSync("git", ["-C", root, "add", "--", "pipeline.user.yaml"], { encoding: "utf8", shell: false }).status, 0);
+  assert.equal(spawnSync("git", ["-C", root, "commit", "--no-verify", "-m", "chat mode"], { encoding: "utf8", shell: false }).status, 0);
+}
+
+check("planOnboardingBootstrapBind: mechanical markers stay mandatory while signature mini, feature and epic defer acknowledgement", () => {
   for (const profile of ["mini", "feature", "epic"]) {
     const root = readyToGenerateRoot("bootstrap-bind-ac1-markers-" + profile, "requirement material one", profile);
     const generatePlan = planOnboardingIntakeGenerate({ rootDir: root });
@@ -4704,24 +4712,25 @@ check("planOnboardingBootstrapBind: mechanical markers stay mandatory while feat
     const prdPath = join(root, generatePlan.targets.prd.path);
     const prdText = readFileSync(prdPath, "utf8");
     assert.equal(prdText.startsWith("<!-- po-language: en -->\n<!-- technical-spec-sha256: " + generatePlan.targets.spec.afterSha256 + " -->\n"), true);
+    // Generated scaffold bytes cannot be bound until the design is authored (5e939278b, stagingDesignNeedsAuthoring).
+    expectKickoffError("BOOTSTRAP-BIND-DESIGN-AUTHORING-REQUIRED", () => planOnboardingBootstrapBind({ rootDir: root }));
+    const spec = "# Bootstrap binding specification\n\n## Acceptance criteria\n- AC-01: WHEN a completed package is acknowledged, the system SHALL bind its exact PRD and Spec digests to the active feature.\n- AC-02: WHEN the same binding is applied twice, the system SHALL preserve all stored bytes on replay.\n- AC-03: WHEN activation is absent, the system SHALL refuse binding without publishing authority.\n- AC-04: WHEN binding succeeds, the system SHALL publish authority accepted by the PO gate.\n\n## Architecture\nThe intake checkpoint owns the design paths. The existing acknowledgement writer binds the final documents; the existing promotion writer publishes continuity and profile authority. No new decision is introduced.\n";
+    const prd = "<!-- po-language: en -->\n<!-- technical-spec-sha256: " + generatePlan.targets.spec.afterSha256 + " -->\n# Completed bootstrap binding design\n\n## Goal\nBind the reviewed intake design package to a local active feature so implementation can use its exact authority.\n\n## Scope\nPreserve digest checks, explicit activation, byte-null replay and PO profile validation. Refuse re-planning once continuity is bound.\n\n## Acceptance\nThe specification defines observable binding, replay, activation and authority outcomes. The existing writers own these transitions.\n";
+    writeFileSync(join(root, generatePlan.targets.spec.path), spec);
+    writeFileSync(prdPath, prd);
+    const marker = planOnboardingIntakeSpecMarker({ rootDir: root });
+    applyOnboardingIntakeSpecMarker({ rootDir: root, expectedPlanSha256: marker.planSha256, activate: true });
+    const plan = planOnboardingBootstrapBind({ rootDir: root });
+    assert.equal(plan.targets.state.value.planApproved, false);
+    assert.equal(plan.targets.state.value.bootstrapAcknowledgementRequired, undefined);
+    const authoredText = readFileSync(prdPath, "utf8");
+    assert.equal(authoredText.includes("<!-- technical-spec-sha256:"), true);
+    writeFileSync(prdPath, authoredText.split("\n").filter(line => !line.startsWith("<!-- technical-spec-sha256:")).join("\n"));
+    expectKickoffError("KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISSING", () => planOnboardingBootstrapBind({ rootDir: root }));
     if (profile === "mini") {
+      writeFileSync(prdPath, authoredText);
+      commitChatApprovalYaml(root);
       expectKickoffError("KICKOFF-PROMOTION-PRD-ACKNOWLEDGEMENT-MARKER-MISSING", () => planOnboardingBootstrapBind({ rootDir: root }));
-    } else {
-      // Generated scaffold bytes cannot be bound until the design is authored (5e939278b, stagingDesignNeedsAuthoring).
-      expectKickoffError("BOOTSTRAP-BIND-DESIGN-AUTHORING-REQUIRED", () => planOnboardingBootstrapBind({ rootDir: root }));
-      const spec = "# Bootstrap binding specification\n\n## Acceptance criteria\n- AC-01: WHEN a completed package is acknowledged, the system SHALL bind its exact PRD and Spec digests to the active feature.\n- AC-02: WHEN the same binding is applied twice, the system SHALL preserve all stored bytes on replay.\n- AC-03: WHEN activation is absent, the system SHALL refuse binding without publishing authority.\n- AC-04: WHEN binding succeeds, the system SHALL publish authority accepted by the PO gate.\n\n## Architecture\nThe intake checkpoint owns the design paths. The existing acknowledgement writer binds the final documents; the existing promotion writer publishes continuity and profile authority. No new decision is introduced.\n";
-      const prd = "<!-- po-language: en -->\n<!-- technical-spec-sha256: " + generatePlan.targets.spec.afterSha256 + " -->\n# Completed bootstrap binding design\n\n## Goal\nBind the reviewed intake design package to a local active feature so implementation can use its exact authority.\n\n## Scope\nPreserve digest checks, explicit activation, byte-null replay and PO profile validation. Refuse re-planning once continuity is bound.\n\n## Acceptance\nThe specification defines observable binding, replay, activation and authority outcomes. The existing writers own these transitions.\n";
-      writeFileSync(join(root, generatePlan.targets.spec.path), spec);
-      writeFileSync(prdPath, prd);
-      const marker = planOnboardingIntakeSpecMarker({ rootDir: root });
-      applyOnboardingIntakeSpecMarker({ rootDir: root, expectedPlanSha256: marker.planSha256, activate: true });
-      const plan = planOnboardingBootstrapBind({ rootDir: root });
-      assert.equal(plan.targets.state.value.planApproved, false);
-      assert.equal(plan.targets.state.value.bootstrapAcknowledgementRequired, undefined);
-      const authoredText = readFileSync(prdPath, "utf8");
-      assert.equal(authoredText.includes("<!-- technical-spec-sha256:"), true);
-      writeFileSync(prdPath, authoredText.split("\n").filter(line => !line.startsWith("<!-- technical-spec-sha256:")).join("\n"));
-      expectKickoffError("KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISSING", () => planOnboardingBootstrapBind({ rootDir: root }));
     }
   }
 });
@@ -4850,6 +4859,7 @@ function bootstrapBindPureGeneratorRoot(name, { acknowledged = false, profile = 
 
 check("planOnboardingBootstrapBind: a marker-less generated PRD is refused even before a hand edit", () => {
   const { root, generatePlan } = bootstrapBindPureGeneratorRoot("one-byte-edit", { profile: "mini" });
+  commitChatApprovalYaml(root);
   const prdAbsolute = join(root, generatePlan.targets.prd.path);
   const original = readFileSync(prdAbsolute, "utf8");
   assert.equal(original.includes("po-plan-acknowledged"), false, "fixture must start marker-less");
@@ -4903,6 +4913,7 @@ check("applyOnboardingBootstrapBind: consent withdrawal after an acknowledged pl
 
 check("planOnboardingBootstrapBind: the same pure-generator staging PRD is refused when the checkpoint's recorded consent is absent (NVA-R2-STAGINGACKTESTS)", () => {
   const { root } = bootstrapBindPureGeneratorRoot("no-consent", { profile: "mini" });
+  commitChatApprovalYaml(root);
   const paths = resolveIntakeCheckpointPaths({ rootDir: root });
   const checkpoint = JSON.parse(readFileSync(paths.checkpoint, "utf8"));
   checkpoint.consent = null;
@@ -5482,6 +5493,7 @@ check("two worktrees keep root-bound intake slots and preserve the other root's 
 // but it must keep a typed next step (the same kind `inspect` returns while architecture authoring is incomplete).
 check("planOnboardingBootstrapBind: the marker-missing refusal on an unfinished architecture draft carries the architecture-design next action (greenfield walk F7)", () => {
   const { root, generatePlan } = bootstrapBindPureGeneratorRoot("f7-next-step", { profile: "mini" });
+  commitChatApprovalYaml(root);
   const prd = readFileSync(join(root, generatePlan.targets.prd.path), "utf8");
   assert.match(prd, /<!-- DRAFT TEMPLATE: replace every REPLACE value/u, "fixture must hold the unfinished architecture draft");
   let refusal = null;

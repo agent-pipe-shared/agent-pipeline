@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { validateContinuityState } from "./continuity-state.mjs";
 import { resolveOnboardingIntakeScope } from "./codex-onboarding-runtime.mjs";
 import { PRD_ACKNOWLEDGEMENT_MARKER } from "./po-gate-authority.mjs";
+import { readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { inSealScope } from "./authority-seal-reader.mjs";
 import { SHA256_RE, authorityPaths, canonicalIsoTimestamp, canonicalJson, canonicalSha256, defaultGitSpawn, exactKeys, expectedStateBytes, fail, fsyncDirectory, isObject, observeOptionalProjectFile, physicalRoot, readPhysicalFile, safeRelativePath, sha256 } from "./onboarding-continuity-support.mjs";
 import { promotedPrivateCleanupBinding, readPrivateCleanupBinding } from "./onboarding-continuity-session-cleanup-private.mjs";
@@ -217,7 +218,7 @@ export function validatePromotionPlan(plan) {
 // shape instead of the kickoff transaction's.
 function buildCoordinatorSourcedPromotionPlan({
   input, observed, profile, runner, repositoryCapability, onboardingScript, allowAppliedReplay,
-  spawn = defaultGitSpawn,
+  spawn = defaultGitSpawn, deps = {},
 }) {
   const replay = allowAppliedReplay && observed.continuity.status === "valid";
   if (observed.continuity.status !== "absent-pristine" && !replay) {
@@ -268,7 +269,16 @@ function buildCoordinatorSourcedPromotionPlan({
   // separately signed PRD marker here would create a second PO approval before
   // the design course. Mini/legacy profiles retain the established marker.
   const checkMarkers = !allowAppliedReplay;
-  const checkAcknowledgement = !new Set(["epic", "feature"]).has(input.profile);
+  let miniSignatureFinalPackage = false;
+  if (input.profile === "mini") {
+    try {
+      const approval = (deps?.readHumanApprovalMode ?? readHumanApprovalMode)(observed.root, { spawn });
+      miniSignatureFinalPackage = approval?.mode !== "chat";
+    } catch {
+      miniSignatureFinalPackage = true;
+    }
+  }
+  const checkAcknowledgement = !new Set(["epic", "feature"]).has(input.profile) && !miniSignatureFinalPackage;
   const authority = promotionArtifacts(observed.root, input, { checkMarkers, checkAcknowledgement });
   // Generated scaffold bytes remain editable until the actual design is authored.
   // This also runs during apply's fresh plan reconstruction before any write.
@@ -392,7 +402,7 @@ export function buildKickoffPromotionPlan({
   rootDir, profile, featureId, planPath, prdPath, specPath, designInputPath,
   runner = "codex",
   repositoryCapability = "local", onboardingScript = DEFAULT_ONBOARDING_SCRIPT,
-  spawn = defaultGitSpawn, allowAppliedReplay = false, coordinatorSourced = false,
+  spawn = defaultGitSpawn, allowAppliedReplay = false, coordinatorSourced = false, deps = {},
 } = {}) {
   if (!isAbsolute(onboardingScript)) fail("KICKOFF-PROMOTION-PLAN", "onboarding script must be absolute");
   const input = promotionInput({ profile, featureId, planPath, prdPath, specPath, designInputPath });
@@ -400,7 +410,7 @@ export function buildKickoffPromotionPlan({
   const observed = observeDetailed({ rootDir, repositoryCapability, spawn });
   if (coordinatorSourced) {
     return buildCoordinatorSourcedPromotionPlan({
-      input, observed, profile: input.profile, runner, repositoryCapability, onboardingScript, allowAppliedReplay, spawn,
+      input, observed, profile: input.profile, runner, repositoryCapability, onboardingScript, allowAppliedReplay, spawn, deps,
     });
   }
   // A generated coordinator checkpoint is a one-way routing boundary.  The
