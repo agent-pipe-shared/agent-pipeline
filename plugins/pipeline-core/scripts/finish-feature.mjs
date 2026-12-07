@@ -585,7 +585,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       // (VEP-CVL-CARRY-RANGE; a human had to reset). Only a tree whose every dirty path is such an output, with an evidence file proving an earlier attempt, is rolled back; the stages write the same again.
       // C22: the acceptance record is such an output too (the answer is already held in `recorded` / `accepted`, and written again after the package moves below).
       // C30G-E1: the call that asked the question stopped after its Verify, so its Verify evidence and package move are exactly such leftovers; the rollback runs before the decline as well, so a decline never commits them.
-      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/security-triage-decisions.json`, `${evidenceDir}/dispatch-projection.json`, ...["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"].map((name) => `evidence/${name}`), ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
+      const verifyFinalPath = `${evidenceDir}/verify-final.json`;
+      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, verifyFinalPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/security-triage-decisions.json`, `${evidenceDir}/dispatch-projection.json`, ...["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"].map((name) => `evidence/${name}`), ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
+      const isOwnOutput = ({ tracked, path }) => ownOutputs.has(path) || (!tracked && path === "evidence/verify-latest.json");
       const leftovers = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
       const dirtyOutputs = leftovers?.status === 0 ? String(leftovers.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
       // A decline discards exactly the own outputs even beside a foreign dirty path (never that path): its commit sweeps specs/<feature>, and the asking call's Verify evidence and package move must not travel in it.
@@ -593,13 +595,13 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       // and puts them back after the Verify below, never deletes them. A decline keeps them where they are; a modified tracked export is a person's work and stays foreign.
       const keptOutputs = humanDecline === null ? dirtyOutputs.filter(({ tracked, path }) => !tracked && isCloseHeldOutput(path, evidenceDir)).map(({ path }) => path) : [];
       let heldOutputs = []; let heldSecurity = [];
-      if (dirtyOutputs.some(({ tracked, path }) => !tracked && (path === auditRequestPath || path === verifyPath)) && (humanDecline !== null || dirtyOutputs.every(({ path }) => ownOutputs.has(path) || keptOutputs.includes(path)))) {
+      if (dirtyOutputs.some(({ tracked, path }) => !tracked && (path === auditRequestPath || path === verifyPath || path === verifyFinalPath || path === "evidence/verify-latest.json")) && (humanDecline !== null || dirtyOutputs.every((entry) => isOwnOutput(entry) || keptOutputs.includes(entry.path)))) {
         stages.push("discard-own-leftovers");
         heldOutputs = holdOutputs(root, keptOutputs);
         // C71 A (W5): the Verify security record of the asking call belongs to the Verify the rerun may reuse; held here and put back only when the reuse is decided below.
         // C71 H2: the scan evidence the triage stop reads (evidence/security-latest.json) is held the same way, so a rerun that reuses the Verify still finds the findings and stops again instead of passing the stop.
         heldSecurity = holdOutputs(root, dirtyOutputs.filter(({ tracked, path }) => !tracked && (SECURITY_RECORD_FILES.includes(path) || path === "evidence/security-latest.json")).map(({ path }) => path));
-        for (const { tracked, path } of dirtyOutputs.filter(({ path }) => ownOutputs.has(path) || keptOutputs.includes(path))) {
+        for (const { tracked, path } of dirtyOutputs.filter((entry) => isOwnOutput(entry) || keptOutputs.includes(entry.path))) {
           if (tracked) runner("git", ["checkout", "--", path]); else rmSync(resolve(root, path), { force: true });
         }
       }

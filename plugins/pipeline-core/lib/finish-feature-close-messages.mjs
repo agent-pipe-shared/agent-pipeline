@@ -142,14 +142,23 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
   try {
     const { records = [], briefings = new Map() } = (readInputs ?? readCloseDispatchInputs)(root);
     const dispatches = [];
+    const presentUnattested = [];
+    const missing = [];
     for (const { record } of records) {
       if ((briefings.get(record.taskId) ?? []).some((hit) => typeof hit.itemId === "string" && !hit.itemId.startsWith(`${featureId}.`))) continue;
       const notes = (Array.isArray(record.log) ? record.log : []).map((entry) => (typeof entry?.note === "string" ? entry.note : ""));
-      if (notes.some((note) => /\btestFirstBriefed: yes\b/u.test(note)) && !notes.some((note) => /\btestFirstEvidence: attested\b/u.test(note))) dispatches.push(record.taskId);
+      if (notes.some((note) => /\btestFirstBriefed: yes\b/u.test(note)) && !notes.some((note) => /\btestFirstEvidence: attested\b/u.test(note))) {
+        dispatches.push(record.taskId);
+        if (typeof root === "string" && existsSync(join(root, "evidence", `${record.taskId}-red-evidence.txt`))) presentUnattested.push(record.taskId);
+        else missing.push(record.taskId);
+      }
     }
     if (dispatches.length === 0) return null;
     dispatches.sort();
-    return { status: "listed", dispatches, notice: `Warning: ${dispatches.length} dispatch(es) of this feature were briefed test-first and carry no attested RED evidence: ${dispatches.slice(0, 8).join("; ")}${dispatches.length > 8 ? "; ..." : ""}. Nothing is refused; the Critic rubric names the point.` };
+    presentUnattested.sort();
+    missing.sort();
+    const breakdown = presentUnattested.length > 0 ? ` (${presentUnattested.length} present on disk under evidence/*-red-evidence.txt but unattested; ${missing.length} missing)` : "";
+    return { status: "listed", dispatches, presentUnattested, missing, notice: `Warning: ${dispatches.length} dispatch(es) of this feature were briefed test-first and carry no attested RED evidence: ${dispatches.slice(0, 8).join("; ")}${dispatches.length > 8 ? "; ..." : ""}${breakdown}. Nothing is refused; the Critic rubric names the point.` };
   } catch { return null; }
 }
 

@@ -767,8 +767,10 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       if (owner === null) return null;
       const ghAccount = typeof deps.ghAccount === "string" ? deps.ghAccount : readActiveGhAccount(deps);
       const accountText = ghAccount ? `active gh account "${ghAccount}"` : "active gh account unavailable";
-      const mismatch = ghAccount && ghAccount !== owner ? " (differs from remote owner)" : "";
-      return { id: "gh-account", code: "PUSH-GH-ACCOUNT-NOTICE", ghAccount, remoteOwner: owner, message: `Notice: ${accountText}; GitHub remote "${remote}" owner "${owner}"${mismatch}.` };
+      const mismatchAccounts = Boolean(ghAccount && ghAccount !== owner);
+      const mismatch = mismatchAccounts ? ` (differs from remote owner; switch in your terminal before pushing: gh auth switch --user ${owner})` : "";
+      const poCommand = mismatchAccounts ? `gh auth switch --user ${owner}` : undefined;
+      return { id: "gh-account", code: "PUSH-GH-ACCOUNT-NOTICE", ghAccount, remoteOwner: owner, ...(poCommand === undefined ? {} : { poCommand }), message: `Notice: ${accountText}; GitHub remote "${remote}" owner "${owner}"${mismatch}.` };
     } catch { return null; }
   })();
   if (ghNotice !== null) notices.push(ghNotice);

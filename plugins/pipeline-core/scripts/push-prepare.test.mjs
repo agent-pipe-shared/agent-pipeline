@@ -2505,3 +2505,42 @@ test("C80-W4-4B D4: pushPrepareReport auto-discards consumed untracked project/r
     assert.equal(res.report.checks.find((c) => c.id === "working-tree-clean")?.ok, false);
   } finally { rmSync(tracked.root, { recursive: true, force: true }); }
 });
+
+test("C81-9: PUSH-GH-ACCOUNT-NOTICE includes gh auth switch poCommand and hint on mismatch and omits poCommand on match or unavailable gh", () => {
+  const { root, prepare } = c1Fixture({ model: true, mode: "remote-tracked" });
+  try {
+    const withRemote = (extra) => prepare({
+      spawn: (cmd, args) => {
+        if (cmd === "git" && args.includes("get-url")) return { status: 0, stdout: "git@github.com:octo-owner/my-repo.git\n", stderr: "" };
+        if (cmd === "git" && args.includes("remote")) return { status: 0, stdout: "origin\n", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+      ...extra,
+    });
+
+    const mismatch = withRemote({
+      ghSpawn: () => ({ status: 0, stdout: "github.com\n  ✓ Logged in to github.com account octo-user (keyring)\n  - Active account: true\n", stderr: "" }),
+    });
+    const mismatchNotice = mismatch.report.notices?.find((entry) => entry.code === "PUSH-GH-ACCOUNT-NOTICE");
+    assert.ok(mismatchNotice, "expected PUSH-GH-ACCOUNT-NOTICE on mismatch");
+    assert.equal(mismatchNotice.poCommand, "gh auth switch --user octo-owner");
+    assert.ok(mismatchNotice.message.includes("; switch in your terminal before pushing: gh auth switch --user octo-owner"));
+    assert.ok(mismatch.lines.authorize.some((line) => line.includes("gh auth switch --user octo-owner")));
+
+    const match = withRemote({
+      ghSpawn: () => ({ status: 0, stdout: "github.com\n  ✓ Logged in to github.com account octo-owner (keyring)\n  - Active account: true\n", stderr: "" }),
+    });
+    const matchNotice = match.report.notices?.find((entry) => entry.code === "PUSH-GH-ACCOUNT-NOTICE");
+    assert.ok(matchNotice, "expected PUSH-GH-ACCOUNT-NOTICE on match");
+    assert.equal(Object.hasOwn(matchNotice, "poCommand"), false);
+    assert.doesNotMatch(matchNotice.message, /gh auth switch/u);
+
+    const unavailable = withRemote({
+      ghSpawn: () => ({ error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }), status: null, stdout: "", stderr: "" }),
+    });
+    const unavailableNotice = unavailable.report.notices?.find((entry) => entry.code === "PUSH-GH-ACCOUNT-NOTICE");
+    assert.ok(unavailableNotice, "expected PUSH-GH-ACCOUNT-NOTICE when gh is unavailable");
+    assert.equal(Object.hasOwn(unavailableNotice, "poCommand"), false);
+    assert.doesNotMatch(unavailableNotice.message, /gh auth switch/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

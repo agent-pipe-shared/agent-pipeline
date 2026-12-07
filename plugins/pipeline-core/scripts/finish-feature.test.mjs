@@ -4949,4 +4949,86 @@ test("C80-W4-4B D3: --po-test-note is parsed, validated, recorded as confirmed-b
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C81-8: discard-own-leftovers rolls back untracked verify-final.json and untracked evidence/verify-latest.json while preserving CFC-2 foreign and tracked protections", () => {
+  const f = oneShotFixture({ verifyRed: true });
+  try {
+    const manifest = join(f.root, "specs/feature-abc/lifecycle.json");
+    const verifyFinal = join(f.root, "specs/feature-abc/evidence/verify-final.json");
+    const verifyLatest = join(f.root, "evidence/verify-latest.json");
+    writeFileSync(manifest, "{\"state\":\"implementing\"}\n");
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "package");
+
+    // 1. Tracked-modified lifecycle.json + untracked verify-final.json -> rolled back
+    writeFileSync(manifest, "{\"state\":\"completed\"}\n");
+    writeFileSync(verifyFinal, "{}\n");
+    oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(readFileSync(manifest, "utf8"), "{\"state\":\"implementing\"}\n");
+    assert.equal(existsSync(verifyFinal), false);
+
+    // 2. Tracked-modified lifecycle.json + untracked evidence/verify-latest.json -> rolled back
+    writeFileSync(manifest, "{\"state\":\"completed\"}\n");
+    mkdirSync(join(f.root, "evidence"), { recursive: true });
+    writeFileSync(verifyLatest, "{}\n");
+    oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(readFileSync(manifest, "utf8"), "{\"state\":\"implementing\"}\n");
+    assert.equal(existsSync(verifyLatest), false);
+
+    // 3. Foreign dirty file + untracked verify-final.json -> never rolled back
+    writeFileSync(manifest, "{\"state\":\"completed\"}\n");
+    writeFileSync(verifyFinal, "{}\n");
+    writeFileSync(join(f.root, "foreign.txt"), "x\n");
+    oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(readFileSync(manifest, "utf8"), "{\"state\":\"completed\"}\n");
+    assert.equal(existsSync(verifyFinal), true);
+    rmSync(join(f.root, "foreign.txt"));
+    rmSync(verifyFinal);
+
+    // 4. Tracked-modified evidence/verify-latest.json + untracked verify-final.json -> tracked verify-latest.json is never discarded
+    writeFileSync(manifest, "{\"state\":\"implementing\"}\n");
+    writeFileSync(verifyLatest, "{\"committed\":1}\n");
+    f.git("add", "specs/feature-abc/lifecycle.json", "evidence/verify-latest.json");
+    f.git("commit", "-q", "-m", "track verify-latest");
+    writeFileSync(manifest, "{\"state\":\"completed\"}\n");
+    writeFileSync(verifyLatest, "{\"localEdit\":2}\n");
+    writeFileSync(verifyFinal, "{}\n");
+    oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(readFileSync(verifyLatest, "utf8"), "{\"localEdit\":2}\n");
+    assert.equal(readFileSync(manifest, "utf8"), "{\"state\":\"completed\"}\n");
+    assert.equal(existsSync(verifyFinal), true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C81-10: testFirstBriefedWithoutEvidence partitions unattested dispatches into presentUnattested and missing", async () => {
+  const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c81-10-red-"));
+  try {
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", "T-PRESENT-red-evidence.txt"), "RED output\n");
+    const entry = (taskId, note) => ({ record: { taskId, log: [{ phase: "close", toolUseCount: 5, note }] }, source: null });
+    const records = [
+      entry("T-PRESENT", "testFirstBriefed: yes. testFirstEvidence: absent."),
+      entry("T-MISSING", "testFirstBriefed: yes. testFirstEvidence: absent."),
+      entry("T-ATTESTED", "testFirstBriefed: yes. testFirstEvidence: attested."),
+    ];
+    const listed = testFirstBriefedWithoutEvidence({ root, featureId: "shop-demo", readInputs: () => ({ records, briefings: new Map() }) });
+    assert.equal(listed?.status, "listed", JSON.stringify(listed));
+    assert.deepEqual(listed.dispatches, ["T-MISSING", "T-PRESENT"]);
+    assert.deepEqual(listed.presentUnattested, ["T-PRESENT"]);
+    assert.deepEqual(listed.missing, ["T-MISSING"]);
+    assert.match(listed.notice, /\(1 present on disk under evidence\/\*?-?red-evidence\.txt but unattested; 1 missing\)/u);
+    assert.ok(listed.notice.includes("(1 present on disk under evidence/*-red-evidence.txt but unattested; 1 missing)"));
+
+    const missingOnly = testFirstBriefedWithoutEvidence({
+      root,
+      featureId: "shop-demo",
+      readInputs: () => ({ records: [entry("T-MISSING", "testFirstBriefed: yes. testFirstEvidence: absent.")], briefings: new Map() }),
+    });
+    assert.deepEqual(missingOnly.presentUnattested, []);
+    assert.deepEqual(missingOnly.missing, ["T-MISSING"]);
+    assert.doesNotMatch(missingOnly.notice, /present on disk/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
 
