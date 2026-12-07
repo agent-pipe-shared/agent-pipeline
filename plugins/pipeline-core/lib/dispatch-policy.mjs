@@ -29,7 +29,7 @@
  */
 
 import { bindDispatchBudget, readAgentMaxTurns } from "./dispatch-budget-binding.mjs";
-import { claimsDeltaDesignReview, verifyDesignReviewBriefing } from "./design-review-briefing.mjs";
+import { claimsDeltaDesignReview, verifyDesignReviewBriefing } from "./design-review-briefing-verify.mjs";
 
 const CRITIC_ROLES = /critic|readiness-reviewer|plan-verifier/i;
 const GOLDFISH_ROLES = /goldfish/i;

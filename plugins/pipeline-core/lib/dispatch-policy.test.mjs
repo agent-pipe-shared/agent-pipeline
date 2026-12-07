@@ -14,6 +14,7 @@
  * either template's field wording is exactly what this suite exercises.
  */
 import assert from "node:assert/strict";
+import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -973,4 +974,20 @@ registerTestCaseCompletion({
   cases: cases,
   fd: completionFd,
   maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536"),
+});
+
+test("LAT4 dispatch-policy imports only stdlib-only design-review-briefing-verify leaf", async () => {
+  const libDir = dirname(fileURLToPath(import.meta.url));
+  const leafSource = readFileSync(join(libDir, "design-review-briefing-verify.mjs"), "utf8");
+  const imports = [...leafSource.matchAll(/^\s*import\b[^;]+;/gmu)].map((m) => m[0]);
+  assert.deepEqual(imports, ['import { createHash } from "node:crypto";']);
+  const leaf = await import("./design-review-briefing-verify.mjs");
+  const full = await import("./design-review-briefing.mjs");
+  for (const name of ["DESIGN_REVIEW_BRIEFING_MARKER", "stampDesignReviewBriefing", "verifyDesignReviewBriefing", "claimsDeltaDesignReview"]) {
+    assert.equal(full[name], leaf[name], `design-review-briefing.mjs re-exports ${name}`);
+  }
+  assert.equal(leaf.verifyDesignReviewBriefing(leaf.stampDesignReviewBriefing("Body", { featureId: "lat4" })).ok, true);
+  const policySource = readFileSync(join(libDir, "dispatch-policy.mjs"), "utf8");
+  assert.match(policySource, /from\s+"\.\/design-review-briefing-verify\.mjs"/u);
+  assert.doesNotMatch(policySource, /design-review-briefing\.mjs/u);
 });
