@@ -89,16 +89,15 @@ node <plugin-root>/scripts/create-adr.mjs --root "$PWD" --slug <slug> --title "<
 - Bind the proposals to the common design approval with the one sanctioned step, before the design review; never hand-build the
   manifest, the chat selections or the `pipeline-design-decision-bindings` block, and do not treat `status: "accepted"` as that proof:
   ```bash
-  node <plugin-root>/scripts/bind-adr-proposals.mjs --root "$PWD" --feature <feature-id> --carrier <design-companion>.md --selection <po-selection>.json --draft <slug> [--draft <slug>...]
+  node <plugin-root>/scripts/bind-adr-proposals.mjs --root "$PWD" --feature <feature-id> --carrier <design-companion>.md [--selection <po-selection>.json] --draft <slug> [--draft <slug>...]
   ```
-  `--selection` is a JSON file next to the design file in the feature folder (it is committed with the package, so never under the
-  git-ignored `scratch/`), holding the PO's own selection, saved verbatim from the PO's reply except that a private identifier is replaced:
+  `--selection` is optional. When omitted, drafts bind as `pending-design-approval` proposals with no fabricated PO words; `present-plan` lists them alongside PRD & Spec and the single design approval (`approve-plan` in signature or chat mode) approves and materializes them with zero extra approval gates. When `--selection` is provided, it is a JSON file next to the design file in the feature folder (committed with the package, never under `scratch/`), holding the PO's own selection saved verbatim except that a private identifier is replaced:
   `{"attributedTo": "PO chat selection <date>", "selections": [{"topic": "...", "text": "<the PO's words>", "adr": "<optional slug>"}]}`.
-  The step copies it and never writes or edits it, so do not invent selection text; if the PO has not chosen yet, ask first. It
+  The script copies `--selection` verbatim when given and never invents selection text. It
   refuses a draft that still has `REPLACE:` lines or a stale digest and names the repair. On success it writes the manifest and one
   chat selection per draft next to the carrier, puts the v2 bindings block into the carrier (re-running replaces it in place), numbers
   the future records consecutively, and prints `companions`: pass every one of them as `--companion <path>` to
-  `design-review-receipt.mjs create`, commit the written files, then `submit-plan`, `present-plan`, `approve-plan` and
+  `design-review-receipt.mjs create` (or omit `--companion` to auto-attach), commit the written files, then `submit-plan`, `present-plan`, `approve-plan` and
   `materialize-architecture` as usual. A later edit of a draft needs `create-adr.mjs --refresh` and this step again.
 
 ### 3. Identify Applicable Inherited Decisions

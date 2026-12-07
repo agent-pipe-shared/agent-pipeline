@@ -84,7 +84,7 @@ const REPAIRS = new Map([
   ["DDB-TRUST-UNAVAILABLE", "No signing key is registered for this repository, so a signature could not be verified after it is given. The PO registers one once with po-human-approval.mjs setup."],
   ["DDB-CANDIDATE-SOURCE-MODE", "A bound file is not in the current commit. Commit it, then run this command again."],
   ["DDB-CANDIDATE-SOURCE-DRIFT", "A bound file differs from the current commit. Commit it, then run this command again."],
-  ["DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED", "This package carries decision bindings, and those are approved only by signature: set gates.human_approval to signature, or remove the bindings block."],
+  ["DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED", "Decision bindings require either a design signature (gates.human_approval: signature) or a committed global chat approval mode (gates.human_approval: chat in pipeline.user.yaml)."],
 ]);
 
 export function entryGateRepair(code) {

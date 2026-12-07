@@ -256,12 +256,12 @@ was needed; capability evidence is not an Advisor answer.
    boundary, cross-module contract, or module cut), link each ADR path in the
    affected module's `adrReferences`, refresh digests once with
    `create-adr.mjs --root <root> --refresh`, and bind every proposal with
-   `node <plugin-root>/scripts/bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> --selection <po-selection.json> --draft <slug>`
-   before dispatching the design review. PRD `adrReferences` must cite
+   `node <plugin-root>/scripts/bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> [--selection <po-selection.json>] --draft <slug>`
+   before dispatching the design review (`--selection` is optional: when omitted, drafts bind as `pending-design-approval` proposals covered by the single design approval in signature or chat mode, with zero extra approval gates; `present-plan` lists every bound ADR alongside PRD & Spec). PRD `adrReferences` must cite
    `docs/adr/000N-<slug>.md`, never `docs/adr/draft-*.md`. Do not leave `docs/adr/` empty
    when an epic or greenfield design establishes foundational architecture
    choices; draft ADRs travel inside the same bundled design approval with no
-   extra PO signature.
+   extra PO signature or chat confirmation detour.
 5. Establish an exact current submission with `submit-plan` when needed. This
    is mechanical agent work, not another PO permission. Inspect the resulting
    state. For `epic`/`feature`, use `present-plan --by <presenter>

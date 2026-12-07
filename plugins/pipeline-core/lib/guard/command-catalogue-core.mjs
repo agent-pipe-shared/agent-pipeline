@@ -408,7 +408,7 @@ export function sanctionedCreateAdrArgs(args, root) {
 
 // C20 w256 (G20-23): scripts/bind-adr-proposals.mjs writes only the binding files next to the named design carrier and the bindings block
 // inside it (it has no output, status or authority flag; it validates its own inputs again and refuses with a repair). One closed argv
-// shape bound to this root: --feature, --carrier (.md), --selection (.json) once each, --draft one to sixteen times, order-free.
+// shape bound to this root: --feature, --carrier (.md), optional --selection (.json), and --draft one to sixteen times, order-free.
 const BIND_ADR_RELATIVE = /^[A-Za-z0-9_@][A-Za-z0-9._@/-]{0,239}$/u;
 
 const bindAdrPath = (extension) => (value) => typeof value === "string" && BIND_ADR_RELATIVE.test(value) && value.endsWith(extension)
@@ -428,6 +428,8 @@ export function sanctionedBindAdrProposalsArgs(args, root) {
       "--root": (value) => value === root,
       "--feature": (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value),
       "--carrier": bindAdrPath(".md"),
+    },
+    optionalValue: {
       "--selection": bindAdrPath(".json"),
     },
   });

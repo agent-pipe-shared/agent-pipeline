@@ -1077,3 +1077,29 @@ test("C80-W4: auto-attaches specs/<feature>/prospective-architecture.json, desig
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.receipt.sources.companions, expected.map((path) => ({ path, sha256: sha(readFileSync(join(repo, path))) })));
 }));
+
+test("C81-W1-ADR: auto-attaches bound ADR companions when prospective-chat-selection has origin: null (bound without --selection)", withRepo((repo) => {
+  mkdirSync(join(repo, "docs/adr"), { recursive: true });
+  const manifest = "specs/feat-x/prospective-architecture.json";
+  const designDoc = "specs/feat-x/design.md";
+  const selection = "specs/feat-x/prospective-chat-selection-choice.json";
+  const draftMd = "docs/adr/draft-choice.md";
+  const draftJson = "docs/adr/draft-choice.json";
+  writeFileSync(join(repo, designDoc), "# Design carrier\n");
+  writeFileSync(join(repo, selection), `${JSON.stringify({ schema: "pipeline.architecture-prospective-chat-selection.v1", id: "draft-choice", decision: "pending-design-approval", attributedTo: null, origin: null, selections: [] })}\n`);
+  writeFileSync(join(repo, draftMd), "# Draft choice\n");
+  writeFileSync(join(repo, draftJson), "{\"id\":\"draft-choice\"}\n");
+  writeFileSync(join(repo, manifest), `${JSON.stringify({
+    schema: "pipeline.architecture-prospective-materialization.v1",
+    decisions: [{
+      id: "0001-choice",
+      proposedMarkdown: { path: draftMd, sha256: "a".repeat(64) },
+      proposedSidecar: { path: draftJson, sha256: "b".repeat(64) },
+      chatSelection: { path: selection, sha256: "c".repeat(64) },
+    }],
+  })}\n`);
+  const run = runMain(baseArgv(repo));
+  assert.equal(run.code, 0, run.stderr);
+  const expected = [draftJson, draftMd, designDoc, manifest, selection].sort();
+  assert.deepEqual(run.json.autoAttachedCompanions, expected);
+}));

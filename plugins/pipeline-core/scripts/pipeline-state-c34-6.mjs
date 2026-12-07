@@ -201,8 +201,11 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
       }
       if (mode?.mode === "signature") return { kind: "command", executable: process.execPath, argv: [script, "approve-plan", "--design-approval-request", presentation.designApprovalRequestPath], mutation: true, requiresConfirmation: false };
       if (mode?.mode !== "chat") return { kind: "repair-required", code: "DAB-APPROVAL-MODE-UNAVAILABLE", mutation: false, requiresConfirmation: false };
+      const boundAdrPaths = (observed.decisionBindingsDisclosure?.prospectiveArchitecture?.targets ?? [])
+        .map((t) => t.path).filter((p) => p.startsWith("docs/adr/") && p.endsWith(".md"));
+      const adrNote = boundAdrPaths.length > 0 ? ` Covers bound ADR proposal(s): ${boundAdrPaths.join(", ")}.` : "";
       return { kind: "collect-input", inputs: [{ name: "by", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 128, singleLine: true, rejectNul: true }], mutation: false, requiresConfirmation: false,
-        guidance: "Collect the PO actor and complete the attended final chat approval.", applyAction: { kind: "command", executable: process.execPath, argv: [script, "approve-plan", "--by", placeholder(PLAN_APPROVER_NAME_PLACEHOLDER), "--design-approval-request", presentation.designApprovalRequestPath], mutation: true, requiresConfirmation: true } };
+        guidance: `Collect the PO actor and complete the attended final chat approval.${adrNote}`, applyAction: { kind: "command", executable: process.execPath, argv: [script, "approve-plan", "--by", placeholder(PLAN_APPROVER_NAME_PLACEHOLDER), "--design-approval-request", presentation.designApprovalRequestPath], mutation: true, requiresConfirmation: true } };
     }
     const presentationCurrent = validPlanPresentation(state.planPresentation)
       && state.planPresentation.submissionSha256 === lifecycle.submissionSha256

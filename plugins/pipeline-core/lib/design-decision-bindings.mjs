@@ -7,9 +7,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { canonicalizeJson, parseStrictJson } from './governance-event.mjs';
 import { resolveProjectAuthorityPaths } from './project-authority.mjs';
-import { readCriticalHumanProofPolicy } from './critical-human-proof-policy.mjs';
+import { readCriticalHumanProofPolicy, readHumanApprovalMode, verifyAgainstTrustAnchors } from './critical-human-proof-policy.mjs';
 import { verifyDesignApprovalRequest } from './design-approval-binding.mjs';
-import { verifyAgainstTrustAnchors } from './critical-human-proof-policy.mjs';
 import { designAdvisoryAdmission } from './guard-devplan-policy.mjs';
 import { registeredModelFamilyTaskRoutes } from './model-family-route-source.mjs';
 import { registeredFunctionalTaskRoutes } from './model-role-route-source.mjs';
@@ -284,8 +283,8 @@ function refusal(error) {
 }
 /** The two facts the signed approval is later verified against and that can already be read before it exists: a registered trust anchor
  * and every bound source in the candidate commit. The same owners as verifyBasis, so the entry gate cannot disagree with them. */
-export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate } = {}) {
-  try { const root = rootPath(rootDir); trust(root); candidateProvenance(root, candidate, sources); return { ok: true }; }
+export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate, signature = true } = {}) {
+  try { const root = rootPath(rootDir); if (signature !== false) trust(root); candidateProvenance(root, candidate, sources); return { ok: true }; }
   catch (error) { return refusal(error); }
 }
 function reopen(root, files) {
@@ -327,7 +326,14 @@ function candidateProvenance(root, candidate, sources) {
 function verifyBasis(root, requestFile, approval, receiptFiles) {
   const request = parseStrictJson(requestFile.bytes), sourceFiles = readSources(root, request.binding?.sources);
   requireValue(own(approval, ['schema','mode','approvedBy','approvedAt','bindingSha256','intentSha256','proofSha256','proof'])
-    && approval.schema === 'pipeline.design-approval.v1' && approval.mode === 'signature', 'DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED');
+    && approval.schema === 'pipeline.design-approval.v1' && ['signature', 'chat'].includes(approval.mode), 'DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED');
+  if (approval.mode === 'chat') {
+    const humanMode = readHumanApprovalMode(root);
+    requireValue(humanMode?.mode === 'chat' && humanMode?.scope === 'global' && humanMode?.source === 'pipeline.user.yaml'
+      && typeof approval.approvedBy === 'string' && approval.approvedBy.trim().length > 0
+      && approval.approvedBy.length <= 160 && !/[\r\n\0]/u.test(approval.approvedBy)
+      && approval.proofSha256 === null && approval.proof === null, 'DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED');
+  }
   const receipts = request.binding.reviewReceipts.map((ref, index) => {
     const file = receiptFiles[index]; requireValue(file && file.originalPath === ref.path && file.sha256 === ref.sha256, 'DDB-REVIEW-RECEIPT-DRIFT');
     return { path: ref.path, bytes: file.bytes };
@@ -340,8 +346,12 @@ function verifyBasis(root, requestFile, approval, receiptFiles) {
   requireValue(checked.ok && checked.bindingSha256 === approval.bindingSha256
     && checked.intentSha256 === approval.intentSha256, 'DDB-REQUEST-BINDING');
   candidateProvenance(root, checked.candidate, request.binding.sources);
-  const anchors = trust(root), proof = verifyAgainstTrustAnchors({ intent: request.approvalIntent, anchors, proof: approval.proof });
-  requireValue(proof.verified && proof.proofSha256 === approval.proofSha256, 'DDB-SIGNATURE-INVALID');
+  let anchors = [];
+  if (approval.mode === 'signature') {
+    anchors = trust(root);
+    const proof = verifyAgainstTrustAnchors({ intent: request.approvalIntent, anchors, proof: approval.proof });
+    requireValue(proof.verified && proof.proofSha256 === approval.proofSha256, 'DDB-SIGNATURE-INVALID');
+  }
   const result = subset(root, request.binding.sources);
   if (!result.required) return result;
   requireValue(result.binding.featureId === request.binding.featureId, 'DDB-FEATURE-BINDING');
@@ -349,7 +359,8 @@ function verifyBasis(root, requestFile, approval, receiptFiles) {
     featureId: request.binding.featureId, repositoryFingerprint: result.binding.repositoryFingerprint,
     candidateAtApproval: checked.candidate, bindingSha256: checked.bindingSha256, intentSha256: checked.intentSha256,
     proofSha256: approval.proofSha256, descriptorSha256: result.bindingSha256 });
-  const files = [requestFile, ...receiptFiles, ...sourceFiles, ...result.files]; reopen(root, files);
+  const files = [requestFile, ...receiptFiles, ...sourceFiles, ...result.files, ...(approval.mode === 'chat' ? [physical(root, 'pipeline.user.yaml')] : [])];
+  reopen(root, files);
   return { ...result, approvalBasis, requestFile, receiptFiles, approval: frozen(approval), trustAnchors: frozen(anchors), files };
 }
 function approved(root, area) {
@@ -404,7 +415,7 @@ function branded(root, area, result, retained = null) {
   const handle = Object.freeze(Object.create(null));
   handles.set(handle, { root, area, approvalBasis: result.approvalBasis, retained });
   return { ok: true, required: true, handle, approvalBasis: result.approvalBasis,
-    disclosure: frozen({ ...result.disclosure, approval: 'approved-canonical-design-signature' }) };
+    disclosure: frozen({ ...result.disclosure, approval: result.approval?.mode === 'chat' ? 'approved-canonical-design-chat' : 'approved-canonical-design-signature' }) };
 }
 export function inspectApprovedDesignDecisionBindings({ rootDir, area } = {}) {
   try { const root = rootPath(rootDir); return branded(root, area, approved(root, area)); } catch (error) { return refusal(error); }

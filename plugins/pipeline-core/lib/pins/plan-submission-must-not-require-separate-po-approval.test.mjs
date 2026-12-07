@@ -350,7 +350,7 @@ test("C28 ADR gate: an unbound draft refuses submit-plan before the PO signs, na
   const refused = capture(submitArgs("feature"), f.designDeps);
   assert.equal(refused.status, 2, refused.err);
   assert.match(refused.err, /submit-plan blocked by ADR-DRAFT-UNBOUND \(docs\/adr\/draft-storage-adapter\.md\)/u);
-  assert.ok(refused.err.includes(`bind-adr-proposals.mjs --root ${f.root} --feature pin-adr-unbound --carrier specs/pin-adr-unbound/design.md --selection specs/pin-adr-unbound/po-selection.json --draft storage-adapter`), refused.err);
+  assert.ok(refused.err.includes(`bind-adr-proposals.mjs --root ${f.root} --feature pin-adr-unbound --carrier specs/pin-adr-unbound/design.md --draft storage-adapter`), refused.err);
   assert.ok(refused.err.includes(`create-adr.mjs --root ${f.root} --slug storage-adapter --discard --reason "<why it is not wanted>"`), refused.err);
   assert.match(refused.err, /No submission or signature request was recorded\./u);
   // C32 F15: the carrier is explained where it is named, so nobody has to learn it from the bind's own refusal.

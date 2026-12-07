@@ -1918,3 +1918,37 @@ test("C80-W4: prepare-dispatch design-review refuses unbound ADR drafts (ADR-DRA
   assert.match(briefingText, /specs\/feat-x\/design\.md/u);
   assert.match(briefingText, /specs\/feat-x\/prospective-chat-selection-local-cache\.json/u);
 });
+
+test("C81-W1-ADR: prepare-dispatch design-review auto-attaches bound companions produced without --selection (pending-design-approval)", async (t) => {
+  const { main: runBindAdr } = await import("./bind-adr-proposals.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "prep-dr-nosel-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8" });
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  mkdirSync(join(repo, "docs/adr"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+  writeFileSync(join(repo, "specs/feat-x/design.md"), "# Design\n");
+  const draftMd = "# Draft choice\n\n## Decision\nUse local cache.\n";
+  const draftSha = createHash("sha256").update(draftMd, "utf8").digest("hex");
+  writeFileSync(join(repo, "docs/adr/draft-local-cache.md"), draftMd);
+  writeFileSync(join(repo, "docs/adr/draft-local-cache.json"), `${JSON.stringify({
+    schema: "pipeline.architecture-decision.v1",
+    id: "draft-local-cache",
+    title: "Use local cache",
+    status: "proposed",
+    digest: draftSha,
+    scope: "project",
+    date: "2026-10-10",
+  })}\n`);
+  assert.equal(runBindAdr(["--root", repo, "--feature", "feat-x", "--carrier", "specs/feat-x/design.md", "--draft", "local-cache"]), 0);
+  const ready = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(ready.status, "ready", JSON.stringify(ready));
+  const briefingText = readFileSync(join(repo, ready.briefing), "utf8");
+  assert.match(briefingText, /COMPANIONS: .*specs\/feat-x\/prospective-architecture\.json/u);
+  assert.match(briefingText, /docs\/adr\/draft-local-cache\.md/u);
+  assert.match(briefingText, /specs\/feat-x\/prospective-chat-selection-local-cache\.json/u);
+});

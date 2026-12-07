@@ -4,21 +4,22 @@
  * bind-adr-proposals.mjs -- the sanctioned step that binds ADR proposals into the design package (C20 G20-23, remainder).
  *
  * Usage:
- *   bind-adr-proposals.mjs --root <root> --feature <featureId> --carrier <design.md> --selection <po-selection.json> --draft <slug> [--draft <slug>...]
+ *   bind-adr-proposals.mjs --root <root> --feature <featureId> --carrier <design.md> [--selection <po-selection.json>] --draft <slug> [--draft <slug>...]
  *
  * `create-adr.mjs` writes the proposals docs/adr/draft-<slug>.{md,json}. This script turns them into what the PO's single design
- * approval can sign, so that `pipeline-state.mjs materialize-architecture` publishes the accepted `docs/adr/NNNN-<slug>` records (and the
+ * approval covers, so that `pipeline-state.mjs materialize-architecture` publishes the accepted `docs/adr/NNNN-<slug>` records (and the
  * superseded predecessor) with no hand-built file. It writes, BEFORE the design review:
- *   - <dir of carrier>/prospective-chat-selection-<slug>.json for each draft (the pre-approval selection, bound to the exact proposal bytes),
+ *   - <dir of carrier>/prospective-chat-selection-<slug>.json for each draft (either the pre-approval selection bound to --selection,
+ *     or a `pending-design-approval` proposal record with no fabricated PO words when --selection is omitted),
  *   - <dir of carrier>/prospective-architecture.json (the prospective materialization manifest, every output digest computed by the same
  *     functions the consumer uses: lib/architecture-prospective-materialization.mjs),
  *   - the `pipeline-design-decision-bindings` v2 block inside the carrier (an existing block is replaced in place; its architectureDecisions
  *     and modelPolicy are kept).
- * and prints every companion path the design review receipt must carry (`design-review-receipt.mjs create --companion ...`).
+ * and prints every companion path the design review receipt must carry (`design-review-receipt.mjs create --companion ...`, or omit `--companion` to auto-attach).
  *
  * Authority: this script never writes `accepted`, `superseded` or `waived` anywhere. Those statuses appear only in the files
- * `materialize-architecture` publishes after the PO's approval, with the exact bytes the signed package pre-bound. The PO's own words
- * come only from --selection, a file the PO's reply was saved into; the script validates and copies it, it never invents or edits it.
+ * `materialize-architecture` publishes after the PO's approval, with the exact bytes the approved package pre-bound. When --selection is
+ * given, the PO's own words come only from that file (never invented or edited); when omitted, no PO words are fabricated.
  * Nothing is written unless the whole result passed the consumer's own manifest check; a refused request leaves no file behind.
  */
 import { spawnSync } from "node:child_process";
@@ -141,7 +142,8 @@ function bind(root, values, slugs) {
   const featureProblem = featureIdProblem("--feature", feature);
   if (featureProblem) refuse(featureProblem);
   const carrierPath = safeRelative("--carrier", values.get("--carrier"));
-  const selectionPath = safeRelative("--selection", values.get("--selection"));
+  const hasSelection = values.has("--selection");
+  const selectionPath = hasSelection ? safeRelative("--selection", values.get("--selection")) : null;
   if (!carrierPath.endsWith(".md")) refuse("--carrier must be the design Markdown file of this package (a .md file that is one of its companions)");
   if (slugs.length === 0 || slugs.length > 16 || new Set(slugs).size !== slugs.length || !slugs.every((slug) => SLUG.test(slug))) {
     refuse("name 1 to 16 distinct proposals with --draft <slug> (the slug given to create-adr.mjs)");
@@ -150,18 +152,21 @@ function bind(root, values, slugs) {
   let existingBinding;
   try { existingBinding = parseDesignDecisionBindings(carrier.bytes); }
   catch (error) { return refuse(`${carrierPath} holds a malformed pipeline-design-decision-bindings block (${error.message}); repair or remove that block, then run this command again`); }
-  // Claude greenfield 2026-11-08: a selection under the git-ignored scratch/ became a bound companion nobody could commit; two reopens and three receipts.
-  if (spawnSync("git", ["-C", root, "check-ignore", "-q", "--", selectionPath], { encoding: "utf8", shell: false }).status === 0) {
-    refuse(`${selectionPath} is git-ignored, but the PO's selection is bound into the signed package and has to be committed. Move it next to the design file (${dirname(carrierPath) === "." ? "" : `${dirname(carrierPath)}/`}po-selection.json), then run this command again with that path as --selection.`);
-  }
-  const selection = readSelection(root, selectionPath);
-  // Antigravity greenfield 2026-11-08: the PO's reply held an address, the pre-commit hook refused it after the binding. Refused here, before any file exists.
-  let identifiers = [];
-  try { identifiers = intakePrivateIdentifierFindings({ root, targets: { selection: { path: selectionPath, content: selection.file.text } }, spawn: spawnSync }); }
-  catch { identifiers = []; }
-  if (identifiers.length > 0) refuse(`${selectionPath} holds a private identifier (${identifiers[0].categories.join(", ")}), and the pre-commit hook would refuse the bound copy. Replace the identifier with a neutral word such as [address], keep the rest of the PO's words, then run this command again.`);
-  for (const item of selection.selections) {
-    if (item.adr !== undefined && !slugs.includes(item.adr)) refuse(`${selectionPath}: a selection names the draft ${JSON.stringify(item.adr)}, which is not among the --draft slugs (${slugs.join(", ")})`);
+  let selection = null;
+  if (hasSelection) {
+    // Claude greenfield 2026-11-08: a selection under the git-ignored scratch/ became a bound companion nobody could commit; two reopens and three receipts.
+    if (spawnSync("git", ["-C", root, "check-ignore", "-q", "--", selectionPath], { encoding: "utf8", shell: false }).status === 0) {
+      refuse(`${selectionPath} is git-ignored, but the PO's selection is bound into the signed package and has to be committed. Move it next to the design file (${dirname(carrierPath) === "." ? "" : `${dirname(carrierPath)}/`}po-selection.json), then run this command again with that path as --selection.`);
+    }
+    selection = readSelection(root, selectionPath);
+    // Antigravity greenfield 2026-11-08: the PO's reply held an address, the pre-commit hook refused it after the binding. Refused here, before any file exists.
+    let identifiers = [];
+    try { identifiers = intakePrivateIdentifierFindings({ root, targets: { selection: { path: selectionPath, content: selection.file.text } }, spawn: spawnSync }); }
+    catch { identifiers = []; }
+    if (identifiers.length > 0) refuse(`${selectionPath} holds a private identifier (${identifiers[0].categories.join(", ")}), and the pre-commit hook would refuse the bound copy. Replace the identifier with a neutral word such as [address], keep the rest of the PO's words, then run this command again.`);
+    for (const item of selection.selections) {
+      if (item.adr !== undefined && !slugs.includes(item.adr)) refuse(`${selectionPath}: a selection names the draft ${JSON.stringify(item.adr)}, which is not among the --draft slugs (${slugs.join(", ")})`);
+    }
   }
 
   let fingerprint;
@@ -175,9 +180,9 @@ function bind(root, values, slugs) {
   const first = Number(nextFreeNumber(adrDirectory));
   if (first + slugs.length > 10000) refuse("no free four-digit ADR numbers remain");
 
-  const files = new Map(), companions = new Set([carrierPath, manifestPath, selectionPath]), writes = [], rows = [], bound = [];
+  const files = new Map(), companions = new Set(hasSelection ? [carrierPath, manifestPath, selectionPath] : [carrierPath, manifestPath]), writes = [], rows = [], bound = [];
   const remember = (file) => { files.set(file.path, file); companions.add(file.path); return { path: file.path, sha256: file.sha256 }; };
-  const origin = remember(selection.file);
+  const origin = hasSelection ? remember(selection.file) : null;
   slugs.forEach((slug, index) => {
     const draftId = `draft-${slug}`, number = String(first + index).padStart(4, "0"), id = `${number}-${slug}`;
     for (const name of [`${id}.md`, `${id}.json`]) {
@@ -193,10 +198,16 @@ function bind(root, values, slugs) {
       refuse(`docs/adr/${draftId}.md still has REPLACE: lines from the template. Replace each one with the real text, run create-adr.mjs --root <root> --slug ${slug} --refresh to recompute the digest, then run this command again`);
     }
     if (proposed.digest !== markdown.sha256) refuse(`docs/adr/${draftId}.json carries a stale digest. Run create-adr.mjs --root <root> --slug ${slug} --refresh, then run this command again`);
-    const own = selection.selections.filter((item) => item.adr === undefined || item.adr === slug).map(({ topic, text }) => ({ topic, text }));
-    if (own.length === 0) refuse(`${selectionPath} holds no selection for ${slug}: add the PO's words for it (an entry with "adr": ${JSON.stringify(slug)}), then run this command again`);
-    const choice = { schema: CHOICE_SCHEMA, id: draftId, decision: "selected", markdownSha256: markdown.sha256, sidecarSha256: sidecar.sha256,
-      scope: proposed.scope, moduleIds: proposed.moduleIds ?? [], supersedes: proposed.supersedes ?? null, attributedTo: selection.attributedTo, origin, selections: own };
+    let choice;
+    if (hasSelection) {
+      const own = selection.selections.filter((item) => item.adr === undefined || item.adr === slug).map(({ topic, text }) => ({ topic, text }));
+      if (own.length === 0) refuse(`${selectionPath} holds no selection for ${slug}: add the PO's words for it (an entry with "adr": ${JSON.stringify(slug)}), then run this command again`);
+      choice = { schema: CHOICE_SCHEMA, id: draftId, decision: "selected", markdownSha256: markdown.sha256, sidecarSha256: sidecar.sha256,
+        scope: proposed.scope, moduleIds: proposed.moduleIds ?? [], supersedes: proposed.supersedes ?? null, attributedTo: selection.attributedTo, origin, selections: own };
+    } else {
+      choice = { schema: CHOICE_SCHEMA, id: draftId, decision: "pending-design-approval", markdownSha256: markdown.sha256, sidecarSha256: sidecar.sha256,
+        scope: proposed.scope, moduleIds: proposed.moduleIds ?? [], supersedes: proposed.supersedes ?? null, attributedTo: null, origin: null, selections: [] };
+    }
     const choicePath = `${dir}prospective-chat-selection-${slug}.json`;
     const choiceBytes = Buffer.from(prospectiveJson(choice), "utf8");
     const existingChoice = readRegular(root, choicePath);
@@ -265,7 +276,7 @@ function bind(root, values, slugs) {
       + "If a draft changes later, run create-adr.mjs --refresh and then this command again with the same arguments; it replaces its own files in place." };
 }
 
-const USAGE = "Usage: bind-adr-proposals.mjs --root <abs-root> --feature <featureId> --carrier <design.md> --selection <po-selection.json> --draft <slug> [--draft <slug>...]";
+const USAGE = "Usage: bind-adr-proposals.mjs --root <abs-root> --feature <featureId> --carrier <design.md> [--selection <po-selection.json>] --draft <slug> [--draft <slug>...]";
 
 export function main(argv = process.argv.slice(2)) {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {

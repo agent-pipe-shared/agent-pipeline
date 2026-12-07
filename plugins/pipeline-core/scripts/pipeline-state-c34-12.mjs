@@ -524,8 +524,8 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
     } },
     { id: "signature-verifiability", run: () => {
       if (!decisionDraft?.ok || decisionDraft.required !== true) return null;
-      if (!signature) return { code: "DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED", repair: entryGateRepair("DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED") };
-      const precondition = inspectDesignApprovalPreconditions({ rootDir: dir, sources: sources(), candidate: designWorkflowGitCandidate(dir, deps) });
+      if (!signature && approvalMode?.mode !== "chat") return { code: "DAB-APPROVAL-MODE-UNAVAILABLE", repair: "Set gates.human_approval to signature or chat in pipeline.user.yaml and commit." };
+      const precondition = inspectDesignApprovalPreconditions({ rootDir: dir, sources: sources(), candidate: designWorkflowGitCandidate(dir, deps), signature });
       return precondition.ok ? null : { code: precondition.code, repair: entryGateRepair(precondition.code) };
     } },
     // A draft package is presented only with a current, prepared seal plan: its digest becomes part of the binding the PO signs.
@@ -560,7 +560,7 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
         ? { code: entry.code, message: entry.message, repair: typeof entry.nextAction?.guidance === "string" ? entry.nextAction.guidance : `Next action: ${JSON.stringify(entry.nextAction)}` } : null;
     } },
   ] });
-  return { result, inputs, sealGate };
+  return { result, inputs, sealGate, decisionDraft };
 }
 
 /** The PRD or Spec with changes git has not recorded: exactly the files the commit guard refuses once the plan is submitted. Unreadable git status reports nothing: the package check names it later. */

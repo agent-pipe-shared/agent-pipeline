@@ -100,16 +100,23 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
       && proposed.id === row.proposedMarkdown.path.slice('docs/adr/'.length, -3)
       && proposed.id.startsWith('draft-') && proposed.digest === markdown.sha256, 'PROPOSAL-INVALID');
     need(own(choice, ['schema', 'id', 'decision', 'markdownSha256', 'sidecarSha256', 'scope', 'moduleIds', 'supersedes', 'attributedTo', 'origin', 'selections'])
-      && choice.schema === 'pipeline.architecture-prospective-chat-selection.v1' && choice.id === proposed.id && choice.decision === 'selected'
+      && choice.schema === 'pipeline.architecture-prospective-chat-selection.v1' && choice.id === proposed.id
+      && ['selected', 'pending-design-approval'].includes(choice.decision)
       && choice.markdownSha256 === markdown.sha256 && choice.sidecarSha256 === sidecar.sha256
       && choice.scope === proposed.scope && canonicalizeJson(choice.moduleIds) === canonicalizeJson(proposed.moduleIds ?? [])
-      && choice.supersedes === (proposed.supersedes ?? null) && typeof choice.attributedTo === 'string'
-      && choice.attributedTo.trim() && choice.attributedTo.length <= 160 && !/[\r\n\0]/u.test(choice.attributedTo), 'SELECTION-INVALID');
-    const origin = parseStrictJson(get(choice.origin).bytes);
-    need(Array.isArray(choice.selections) && choice.selections.length > 0 && choice.selections.length <= 64
-      && Array.isArray(origin.selections) && choice.selections.every(item => own(item, ['topic', 'text'])
-        && typeof item.topic === 'string' && typeof item.text === 'string' && item.text.trim()
-        && origin.selections.some(original => original.topic === item.topic && original.text === item.text)), 'SELECTION-ORIGIN-DRIFT');
+      && choice.supersedes === (proposed.supersedes ?? null), 'SELECTION-INVALID');
+    if (choice.decision === 'selected') {
+      need(typeof choice.attributedTo === 'string'
+        && choice.attributedTo.trim() && choice.attributedTo.length <= 160 && !/[\r\n\0]/u.test(choice.attributedTo), 'SELECTION-INVALID');
+      const origin = parseStrictJson(get(choice.origin).bytes);
+      need(Array.isArray(choice.selections) && choice.selections.length > 0 && choice.selections.length <= 64
+        && Array.isArray(origin.selections) && choice.selections.every(item => own(item, ['topic', 'text'])
+          && typeof item.topic === 'string' && typeof item.text === 'string' && item.text.trim()
+          && origin.selections.some(original => original.topic === item.topic && original.text === item.text)), 'SELECTION-ORIGIN-DRIFT');
+    } else {
+      need(choice.attributedTo === null && choice.origin === null
+        && Array.isArray(choice.selections) && choice.selections.length === 0, 'SELECTION-INVALID');
+    }
     const { acceptedMarkdown, acceptedSidecar, acceptedChoice } = deriveAcceptedRecords({ id: row.id, proposed, markdownText: markdown.text, choice });
     need(validateArchitectureDecisionSidecar(acceptedSidecar), 'POSTIMAGE-INVALID');
     need(own(row.outputs, ['markdown', 'sidecar', 'chatSelection']) && Object.values(row.outputs).every(refOK)
@@ -134,7 +141,7 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
       need(validateArchitectureDecisionSidecar(record) && (preimage || record.scope !== 'module'), 'PREDECESSOR-INVALID');
       add(row.predecessor.sidecar.path, json(record), row.predecessor.sidecar.sha256, preimage ? row.predecessor.sidecarPreimageSha256 : null);
     } else need(row.predecessor === null, 'PREDECESSOR-UNEXPECTED');
-    decisions.push({ entry, record: acceptedSidecar });
+    decisions.push({ entry, record: acceptedSidecar, draftPath: row.proposedMarkdown.path });
   }
   need(ids.join('\0') === [...new Set(ids)].sort().join('\0'), 'ORDER');
   return { files, targets, decisions, materialized: targets.every(target => target.present) };

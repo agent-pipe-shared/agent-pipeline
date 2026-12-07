@@ -821,7 +821,7 @@ export function handleStateVerb_8(sCtx) {
       const submissionSha256 = lifecycle.submissionSha256;
       const submitted = base.planSubmission;
       const requiresWorkflowPackage = ["epic", "feature"].includes(submitted?.profile);
-      let approvalRequestPath = null, approvalReview = null;
+      let approvalRequestPath = null, approvalReview = null, boundDecisionDraft = null;
       if (requiresWorkflowPackage) {
         // C68 D8 R5: the tracked tree is checked against the PROPOSED architecture design of the PRD before the plan is shown (architecture-boundary-check --preview-prd), because a
         // design that forbids a load the Spec requires cost a signature round and a Critic finding in the field. Only a real finding refuses; a preview that cannot decide does not.
@@ -844,7 +844,8 @@ export function handleStateVerb_8(sCtx) {
         for (const advisory of Array.isArray(presentHandoffVerdict?.advisories) ? presentHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
         const entry = beforeSignatureEntryGate(dir, base, submitted, reviewPaths, deps, { handoffRefusal: presentHandoff, submissionSha256 });
         if (entry.result.status !== "ready") { console.error(renderImplementationEntryGate({ verb: "present-plan", result: entry.result })); return 2; }
-        const { inputs, sealGate } = entry;
+        const { inputs, sealGate, decisionDraft } = entry;
+        boundDecisionDraft = decisionDraft ?? null;
         const binding = createDesignApprovalBinding({ featureId: submitted.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
           ...(sealGate.draft ? { sealPlanSha256: sealGate.plan.planSha256 } : {}),
           // C67 TF2W (ADR-0123): the Critic route probed before the design approval; only a needed fallback adds the acknowledgement the one signature covers.
@@ -906,6 +907,16 @@ export function handleStateVerb_8(sCtx) {
             if (line !== null) console.log(line);
           }
           if (entry.fallback !== undefined) console.log(`Review route: ${entry.path} ran on the fallback-self-dispatch route (${entry.fallback.reasonCode}; requested ${entry.fallback.requestedRoute}, observed ${entry.fallback.observedIdentity}) -- a single-review fallback, not an independent native review.`);
+        }
+        console.log(`Design package sources: PRD ${submitted.planPath} (${approvalReview.sources.prd.sha256.slice(0, 12)}...), Spec ${submitted.specPath} (${approvalReview.sources.spec.sha256.slice(0, 12)}...).`);
+        const boundAdrs = boundDecisionDraft?.prospective?.decisions ?? [];
+        if (boundAdrs.length > 0) {
+          console.log(`Bound ADR proposals (${boundAdrs.length}, covered by this one design approval):`);
+          for (const row of boundAdrs) {
+            const draftPath = row.draftPath ?? `docs/adr/draft-${row.entry.id.slice(5)}.md`;
+            const sup = row.record?.supersedes ? `, supersedes ${row.record.supersedes}` : "";
+            console.log(`  - proposed ${row.entry.id} (${draftPath}): ${row.record?.title ?? row.entry.id}${sup} -> materializes as ${row.entry.markdown.path}`);
+          }
         }
         console.log("Complete bounded design-workflow review (still pending PO approval):");
         console.log(JSON.stringify(approvalReview, null, 2));

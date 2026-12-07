@@ -771,6 +771,7 @@ test("C20 w256 bind-adr-proposals: the closed shape is admitted, every near-miss
     const bind = (...rest) => scriptAction(script, "--root", f.root, ...rest);
     const core = ["--feature", "e2e", "--carrier", "specs/e2e/design.md", "--selection", "specs/e2e/po-selection.json"];
     bothAdmit(bind(...core, "--draft", "storage-adapter"), f, "one draft");
+    bothAdmit(bind("--feature", "e2e", "--carrier", "specs/e2e/design.md", "--draft", "storage-adapter"), f, "without selection");
     bothAdmit(bind("--draft", "a", "--selection", "specs/e2e/po-selection.json", "--draft", "b", "--carrier", "specs/e2e/design.md", "--feature", "e2e"), f, "several drafts, flag order is free");
     for (const [label, action] of [
       ["foreign root", scriptAction(script, "--root", join(f.root, ".."), ...core, "--draft", "s")],
@@ -779,7 +780,7 @@ test("C20 w256 bind-adr-proposals: the closed shape is admitted, every near-miss
       ["no draft", bind(...core)],
       ["no feature", bind("--carrier", "specs/e2e/design.md", "--selection", "specs/e2e/po-selection.json", "--draft", "s")],
       ["no carrier", bind("--feature", "e2e", "--selection", "specs/e2e/po-selection.json", "--draft", "s")],
-      ["no selection", bind("--feature", "e2e", "--carrier", "specs/e2e/design.md", "--draft", "s")],
+      ["selection without value", bind("--feature", "e2e", "--carrier", "specs/e2e/design.md", "--draft", "s", "--selection")],
       ["duplicate draft", bind(...core, "--draft", "s", "--draft", "s")],
       ["seventeen drafts", bind(...core, ...Array.from({ length: 17 }, (_, index) => ["--draft", `d${index}`]).flat())],
       ["draft with a separator", bind(...core, "--draft", "a/b")],

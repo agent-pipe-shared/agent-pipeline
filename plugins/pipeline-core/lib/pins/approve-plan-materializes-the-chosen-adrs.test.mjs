@@ -402,3 +402,128 @@ test("C80-W4: present-plan refuses with DDB-BOUND-ADR-NOT-IN-SOURCES when bound 
   assert(existsSync(join(f.dir, "docs/adr/0001-bound-choice.md")), "bound ADR materialized to accepted record");
   assert(existsSync(join(f.dir, "docs/adr/0001-bound-choice.json")), "bound ADR sidecar materialized");
 });
+
+test("C81-W1-ADR: bind-adr-proposals without --selection binds drafts as pending-design-approval, present-plan lists them alongside PRD & Spec, and signature approval materializes them", async () => {
+  const { main: runBindAdr } = await import("../../scripts/bind-adr-proposals.mjs");
+  const { main: runCreateReceipt } = await import("../../scripts/design-review-receipt.mjs");
+  const f = fxt.makeFixture("signature", { stage: "draft", withDecisionBindings: false, bindProposals: () => {} });
+  const draftMd = "# Use local index\n\n## Decision\nStore index locally.\n";
+  const draftPath = "docs/adr/draft-local-index.md";
+  const sidecarPath = "docs/adr/draft-local-index.json";
+  fxt.write(f, draftPath, draftMd);
+  fxt.writeJson(f, sidecarPath, {
+    schema: "pipeline.architecture-decision.v1",
+    id: "draft-local-index",
+    title: "Use local index",
+    status: "proposed",
+    digest: fxt.hash(Buffer.from(draftMd, "utf8")),
+    scope: "project",
+    date: "2026-10-10",
+  });
+  fxt.git(f, "rm", "-q", "--", "specs/e2e/traceability.md");
+  assert.equal(runBindAdr(["--root", f.dir, "--feature", "e2e", "--carrier", "specs/e2e/design.md", "--draft", "local-index"]), 0);
+  const choice = fxt.json(f, "specs/e2e/prospective-chat-selection-local-index.json");
+  assert.equal(choice.schema, "pipeline.architecture-prospective-chat-selection.v1");
+  assert.equal(choice.decision, "pending-design-approval");
+  assert.equal(choice.attributedTo, null);
+  assert.equal(choice.origin, null);
+  assert.deepEqual(choice.selections, []);
+  assert.equal(fxt.json(f, sidecarPath).status, "proposed", "draft sidecar stays proposed before approval");
+  assert.equal(existsSync(join(f.dir, "docs/adr/0001-local-index.md")), false, "no accepted ADR before approval");
+
+  const receiptPath = "specs/e2e/review/design-review-no-sel.receipt.json";
+  assert.equal(runCreateReceipt(
+    ["create", "--repo", f.dir, "--feature", "e2e", "--report", "specs/e2e/review/design-review-1.md", "--prd", fxt.PLAN, "--spec", fxt.SPEC, "--out", receiptPath],
+    { ANTIGRAVITY_AGENT: "1" },
+    { now: () => new Date(fxt.AT), writeFn: () => {} },
+  ), 0);
+  fxt.git(f, "add", "--", "specs/e2e/", "docs/adr/");
+  fxt.git(f, "commit", "-q", "-m", "test(c81): commit selectionless bound ADR\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  fxt.must(f, ["continuity-init", "--expected-revision", "absent", "--request-file", "continuity-init-request.json", "--lock-token", "p16-fixture-token"]);
+  fxt.must(f, ["submit-plan", "--by", "synthetic-author", "--profile", "feature"]);
+
+  const presented = fxt.must(f, ["present-plan", "--by", "synthetic-presenter", "--review-receipt", receiptPath]);
+  assert.match(presented.text, /specs\/e2e\/prd_e2e\.md/u);
+  assert.match(presented.text, /specs\/e2e\/spec\.md/u);
+  assert.match(presented.text, /0001-local-index/u);
+  assert.match(presented.text, /docs\/adr\/draft-local-index\.md/u);
+  assert.match(presented.text, /Use local index/u);
+
+  const reqPath = fxt.state(f).planPresentation.designApprovalRequestPath;
+  const req = fxt.json(f, reqPath);
+  fxt.writeJson(f, reqPath.replace("request-", "proof-"), {
+    schema: "pipeline.po-approval-proof.v1",
+    intentSha256: req.approvalIntent.sha256,
+    keyReference: f.keyReference,
+    publicKey: f.publicKey,
+    signatureBase64: f.signDigest(req.approvalIntent.sha256),
+  });
+  fxt.must(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", reqPath]);
+  assert.equal(fxt.json(f, "docs/adr/0001-local-index.json").status, "accepted");
+  assert.equal(fxt.json(f, "project/architecture-chat-selections/0001-local-index.json").decision, "accepted");
+  fxt.must(f, ["materialize-architecture"]);
+  assert.equal(inspectArchitectureDesign(f.dir).status, "materialized");
+  fxt.must(f, ["set-phase", "--phase", "implementation"]);
+  assert.equal(readEffectiveDesignArchitectureAuthority({ rootDir: f.dir }).decisions[0].id, "0001-local-index");
+});
+
+test("C81-W1-ADR: chat mode approves and materializes bound ADRs with zero extra approval gates (DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED lifted)", async () => {
+  const { main: runBindAdr } = await import("../../scripts/bind-adr-proposals.mjs");
+  const { main: runCreateReceipt } = await import("../../scripts/design-review-receipt.mjs");
+  const f = fxt.makeFixture("chat", { stage: "draft", withDecisionBindings: false, bindProposals: () => {} });
+  // Ensure no signing trust policy is required in chat mode.
+  fxt.git(f, "rm", "-q", "--", "project/critical-human-proof.json", "specs/e2e/traceability.md");
+  const draftMd = "# Chat ADR choice\n\n## Decision\nPersist state in SQLite.\n";
+  fxt.write(f, "docs/adr/draft-sqlite-store.md", draftMd);
+  fxt.writeJson(f, "docs/adr/draft-sqlite-store.json", {
+    schema: "pipeline.architecture-decision.v1",
+    id: "draft-sqlite-store",
+    title: "SQLite state store",
+    status: "proposed",
+    digest: fxt.hash(Buffer.from(draftMd, "utf8")),
+    scope: "project",
+    date: "2026-10-10",
+  });
+  assert.equal(runBindAdr(["--root", f.dir, "--feature", "e2e", "--carrier", "specs/e2e/design.md", "--draft", "sqlite-store"]), 0);
+  const receiptPath = "specs/e2e/review/design-review-chat.receipt.json";
+  assert.equal(runCreateReceipt(
+    ["create", "--repo", f.dir, "--feature", "e2e", "--report", "specs/e2e/review/design-review-1.md", "--prd", fxt.PLAN, "--spec", fxt.SPEC, "--out", receiptPath],
+    { ANTIGRAVITY_AGENT: "1" },
+    { now: () => new Date(fxt.AT), writeFn: () => {} },
+  ), 0);
+  fxt.git(f, "add", "--", "specs/e2e/", "docs/adr/");
+  fxt.git(f, "commit", "-q", "-m", "test(c81): commit chat-mode bound ADR\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  fxt.must(f, ["continuity-init", "--expected-revision", "absent", "--request-file", "continuity-init-request.json", "--lock-token", "p16-fixture-token"]);
+  fxt.must(f, ["submit-plan", "--by", "synthetic-author", "--profile", "feature"]);
+
+  const presented = fxt.must(f, ["present-plan", "--by", "synthetic-presenter", "--review-receipt", receiptPath]);
+  assert.doesNotMatch(presented.text, /DDB-WHOLE-DESIGN-SIGNATURE-REQUIRED/u);
+  assert.match(presented.text, /0001-sqlite-store/u);
+  assert.match(presented.text, /docs\/adr\/draft-sqlite-store\.md/u);
+  assert.match(presented.text, /SQLite state store/u);
+
+  const reqPath = fxt.state(f).planPresentation.designApprovalRequestPath;
+  fxt.must(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", reqPath]);
+  const approvedState = fxt.state(f);
+  assert.equal(approvedState.planApproved, true);
+  assert.equal(approvedState.planApproval.designApproval.mode, "chat");
+  assert.equal(approvedState.planApproval.designApproval.proof, null);
+  assert.equal(fxt.json(f, "docs/adr/0001-sqlite-store.json").status, "accepted");
+  assert.equal(fxt.json(f, "project/architecture-chat-selections/0001-sqlite-store.json").decision, "accepted");
+  fxt.must(f, ["materialize-architecture"]);
+  assert.equal(inspectArchitectureDesign(f.dir).status, "materialized");
+  fxt.must(f, ["set-phase", "--phase", "implementation"]);
+  fxt.requireEligible(f);
+  const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+  assert.equal(effective.ok, true, JSON.stringify(effective));
+  assert.deepEqual(effective.decisions.map((d) => d.id), ["0001-sqlite-store"]);
+});
+
+test("C81-W1-ADR security control: signature-mode repository still refuses unattested chat approval for bound decision bindings", () => {
+  const f = fxt.makeAggregateFixture({ stage: "presented" });
+  fxt.write(f, "pipeline.user.yaml", "schema: pipeline.user.v1\nlanguage:\n  human_facing: de\n  agent_facing: en\ngates:\n  human_approval: chat\n");
+  // Uncommitted flip to chat must still read as signature mode (fail-closed) and refuse unattested chat approval.
+  const refused = refuse(f, ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath]);
+  assert.notEqual(refused.status, 0);
+  assert.notEqual(fxt.state(f).planApproved, true);
+});
