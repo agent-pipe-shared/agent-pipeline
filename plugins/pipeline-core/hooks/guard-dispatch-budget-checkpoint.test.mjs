@@ -473,8 +473,15 @@ register("GDBC15", "grant script: refuses malformed arguments, an unknown agent 
   assert.equal(grantDispatchBudget(["--extra", "5", "--extra", "6", ...base]).code, "duplicate-argument");
   assert.equal(grantDispatchBudget(["--extra", "5", "--agent-id", "s1", "--root", root]).code, "missing-argument");
   assert.equal(readdirSafe(join(budgetDir(root), "grants")), null, "no refused call wrote a record");
-  seed(root, { agentId: "small", agentType: "pipeline-core:plan-verifier", maxTurns: 15, baseCalls: 10, workingCap: 10, count: 0 });
+  seed(root, { agentId: "small", agentType: "pipeline-core:consult-advisor", maxTurns: 10, baseCalls: 5, workingCap: 5, count: 0 });
   assert.equal(grantDispatchBudget(["--extra", "5", "--agent-id", "small", "--reason", "why", "--root", root]).code, "grant-exceeds-headroom", "the small-role lane has no headroom");
+  for (let call = 1; call <= 5; call += 1) {
+    assert.equal(read(root, "small", "pipeline-core:consult-advisor").status, 0, `small-role consult-advisor call ${call} within 5-call working cap`);
+  }
+  const smallPast = read(root, "small", "pipeline-core:consult-advisor");
+  assert.equal(smallPast.status, 2, "small-role consult-advisor call 6 exceeds 5-call working cap");
+  assert.match(smallPast.stderr, /DISPATCH-BUDGET-EXHAUSTED/u);
+  assert.equal(readAgentMaxTurns("plan-verifier", PLUGIN_ROOT), 35, "AC-264: plan-verifier carries maxTurns: 35");
 
   const viaCli = spawnSync(process.execPath, [GRANT_SCRIPT, "--agent-id", "s1", "--extra", "5", "--reason", "cli from the repo cwd"], { cwd: root, encoding: "utf8", timeout: 60000 });
   assert.equal(viaCli.status, 0, viaCli.stderr);

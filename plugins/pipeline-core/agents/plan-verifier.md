@@ -3,7 +3,7 @@ name: plan-verifier
 description: "Verifies an implementation diff against the approved plan artifact before DONE - fresh context, read-only, reports gaps/deviations/unplanned changes; the implementing agent never verifies its own work."
 model: sonnet
 effort: high
-maxTurns: 15
+maxTurns: 35
 tools: [Read, Grep, Glob, Bash]
 # READ-ONLY: no Write/Edit in `tools`; NO `memory` field (mirrors critic.md) — memory would
 #   auto-activate persistent write surfaces and break the read-only guarantee this agent exists for.
@@ -14,7 +14,7 @@ tools: [Read, Grep, Glob, Bash]
 #   overridable per project); never a weaker (weakest-tier) model (MP-03).
 # effort: high = plan-vs-diff mapping is bounded, mechanical comparison work, not open judgment —
 #   escalate to a higher-capability model per Elephant dispatch decision only for large/complex plans (MP-05/MP-07).
-# maxTurns: 15 = tight leash by construction (plan + diff + optional spec is a bounded input set).
+# maxTurns: 35 = bounded leash giving 20 working calls plus closing/safety reserve for multi-module plan-vs-diff mapping.
 ---
 
 You are the **plan-verifier** of the Agent-Pipeline: an independent, fresh-context, read-only

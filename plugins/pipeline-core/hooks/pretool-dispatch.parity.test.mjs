@@ -351,7 +351,7 @@ test("PTD-16 BUDGET AT CAP: the budget guard refuses first (its stderr only), th
     const identity = seedSubagent(root, "pt3");
     mkdirSync(join(root, ".git", "agent-pipeline", "dispatch-budget"), { recursive: true });
     writeFileSync(join(root, ".git", "agent-pipeline", "dispatch-budget", "pt3.json"), `${JSON.stringify({
-      schema: "pipeline.dispatch-budget-counter.v1", agentId: "pt3", agentType: "pipeline-core:plan-verifier", maxTurns: 15, baseCalls: 10, workingCap: 10, count: 10, updatedAt: "2026-11-29T00:00:00.000Z",
+      schema: "pipeline.dispatch-budget-counter.v1", agentId: "pt3", agentType: "pipeline-core:plan-verifier", maxTurns: 35, baseCalls: 20, workingCap: 20, count: 20, updatedAt: "2026-11-29T00:00:00.000Z",
     }, null, 2)}\n`);
     return identity;
   };
@@ -359,7 +359,7 @@ test("PTD-16 BUDGET AT CAP: the budget guard refuses first (its stderr only), th
     name: "budget at cap", tool: "Read", setup: atCap, toolInput: { file_path: join(tmpPathOutsideRoot(), "x.txt") }, expectExit: 2, stateMoves: true,
   });
   assert.equal(reference.refusers[0].file, "guard-dispatch-budget.mjs", "the budget guard is the first refuser");
-  assert.equal(JSON.parse(referenceState[".git/agent-pipeline/dispatch-budget/pt3.json"]).count, 11, "the over-cap call was counted");
+  assert.equal(JSON.parse(referenceState[".git/agent-pipeline/dispatch-budget/pt3.json"]).count, 21, "the over-cap call was counted");
 });
 
 test("PTD-17 the handover guard's two roots: CLAUDE_PROJECT_DIR (stand-down) is a never enrolled repository while the cwd (its own rule) is enrolled and holds a handover at its cap", () => {
