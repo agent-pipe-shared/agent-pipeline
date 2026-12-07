@@ -21,7 +21,7 @@ import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes, freshnessCodeSuffix } from "../lib/evidence-freshness-codes.mjs";
 import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
 import { inspectCriticBoundVerify } from "../lib/critic-verify-readiness.mjs";
-import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
+import { hasSealedMiniLowRiskClose, requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
 import { attestationFailureDiagnostic, checkAnonymousPublicPush, fallbackProjectDir, globalChatPushApprovalBound, isTrustedGlobalChatWaiver, projectStateRelPath, sanitizedFaultDiagnostic } from "./guard-push-part-1.mjs";
 
@@ -73,7 +73,11 @@ function checkIndependentPublicationReview() {
     gitCommonDir: repository.commonDir, head: pCtx.srcCommit, tree: resolveSourceTree(),
     worktreeState: "dirty", requireClean: false,
     evidencePath: VERIFY_EVIDENCE_DEFAULT_PATH, evidence: verify.data });
-  return review.currentCheckoutOk ? [] : [`candidate-bound independent review and Verify are unavailable (${review.code})`];
+  if (!review.currentCheckoutOk) {
+    if (hasSealedMiniLowRiskClose({ commonDir: repository.commonDir, headCommit: pCtx.srcCommit, headTree: resolveSourceTree(), repoDir: pCtx.evDir })) return [];
+    return [`candidate-bound independent review and Verify are unavailable (${review.code})`];
+  }
+  return [];
 }
 
 /** The record class a carry-forward is decided for, or null for a path that is neither the Verify nor the Security record. */

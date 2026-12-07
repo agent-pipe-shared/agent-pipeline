@@ -48,6 +48,7 @@ import {
   resolveVerifyRemedy,
   resolveVerifyRemedyPlan,
 } from "./push-prepare.mjs";
+import { hasSealedMiniLowRiskClose } from "./push-prepare-cli-support.mjs";
 import { authorizeRecordedPush } from "../lib/critical-action-authorization.mjs";
 import { sliceQueueLocation, writeWorkingQueue } from "../lib/slice-queue-location.mjs";
 import { resolvePoKeyDirectory } from "./po-human-approval.mjs";
@@ -2644,5 +2645,101 @@ test("C81B-W1: sealed mini low-risk close passes critic-bound-verify when commit
     assert.equal(mismatchedCommit.report.checks.find((check) => check.id === "critic-bound-verify")?.ok, false);
   } finally {
     rmSync(miniDir, { recursive: true, force: true });
+  }
+});
+
+test("C84-W5: hasSealedMiniLowRiskClose carries sealed mini close across post-close push-setup commits and blocks on product/test/architecture edits", () => {
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-c84w5-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => {
+    const res = spawnSync("git", args, { cwd: repoDir, env: cleanEnv, encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const put = (rel, content) => {
+    mkdirSync(dirname(join(repoDir, rel)), { recursive: true });
+    writeFileSync(join(repoDir, rel), content);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    put("src/app.mjs", "export const ok = true;\n");
+    put("project/pipeline.yaml", "mode: local-only\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: close mini feature");
+    const closeCommit = git("rev-parse", "HEAD");
+    const closeTree = git("rev-parse", "HEAD^{tree}");
+
+    const commonDir = join(repoDir, ".git");
+    const closeDir = join(commonDir, "agent-pipeline", "publication-close", "lc-mini-c84w5");
+    mkdirSync(join(closeDir, "evidence"), { recursive: true });
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "skipped-mini-low-risk",
+    }));
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      phase: "closed-local",
+    }));
+
+    // Advance HEAD by 2 commits touching ONLY post-close push-setup files
+    put("project/pipeline.yaml", "mode: remote-tracked\n");
+    git("add", "project/pipeline.yaml");
+    git("commit", "-qm", "chore: promote repository to remote-tracked");
+
+    put("project/push-threat-model.md", "# Push Threat Model\n\nScoped entry.\n");
+    git("add", "project/push-threat-model.md");
+    git("commit", "-qm", "docs: commit push-threat-model");
+
+    const headCommit = git("rev-parse", "HEAD");
+    const headTree = git("rev-parse", "HEAD^{tree}");
+
+    // (a) Direct + pushPrepareReport pass when HEAD is 2 commits ahead touching only push-setup files
+    assert.equal(hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, repoDir }), true);
+    const prepared = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({
+        dir: repoDir,
+        gitHead: () => headCommit,
+        gitCommonDir: () => commonDir,
+        readFile: (path) => {
+          if (path.endsWith("verify-latest.json")) return JSON.stringify(pushVerifyEvidence(headCommit));
+          return readyDeps().readFile(path);
+        },
+        requiresPublicationReview: () => true,
+        checkCriticBoundVerify: () => ({ ok: false, code: "private-critic-binding-unavailable" }),
+      }),
+    );
+    const carryCheck = prepared.report.checks.find((check) => check.id === "critic-bound-verify");
+    assert.equal(carryCheck?.ok, true, JSON.stringify(carryCheck));
+    assert.match(carryCheck?.message ?? "", /skipped-mini-low-risk/u);
+    assert.equal(prepared.report.ready, true);
+
+    // (b) Any post-close commit touching product, test, or architecture files must return false
+    for (const [rel, content] of [
+      ["src/app.mjs", "export const ok = false;\n"],
+      ["src/app.test.mjs", "import assert from 'node:assert/strict'; assert.ok(true);\n"],
+      ["architecture/boundary-policy.json", "{}\n"],
+    ]) {
+      git("checkout", "-q", headCommit);
+      put(rel, content);
+      git("add", rel);
+      git("commit", "-qm", `chore: touch ${rel}`);
+      const badCommit = git("rev-parse", "HEAD");
+      const badTree = git("rev-parse", "HEAD^{tree}");
+      assert.equal(
+        hasSealedMiniLowRiskClose({ commonDir, headCommit: badCommit, headTree: badTree, repoDir }),
+        false,
+        `expected false when post-close commit touches ${rel}`,
+      );
+    }
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
   }
 });

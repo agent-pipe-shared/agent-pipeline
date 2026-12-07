@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Resolve the existing feature review duty from validated State and package evidence. */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSyncClosed } from "./sync-process.mjs";
 import { validateRigorHistory } from "./rigor-lifecycle.mjs";
@@ -262,4 +262,79 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
   const skipDecision = evaluateMiniLowRiskCriticSkip({ profile, changedPaths, criticalZonesTouched: zoneTouched });
   const reviewRequirement = resolvePublicationReviewRequirement(state, { rootDir, changedPaths, criticalZonesTouched: zoneTouched });
   return { mini: true, changedPaths, criticalZonesTouched: zoneTouched, skipDecision, reviewRequirement };
+}
+
+const POST_CLOSE_PUSH_SETUP_EXACT_PATHS = new Set([
+  "project/pipeline.yaml",
+  ".claude/pipeline.yaml",
+  "project/pipeline-manifest.json",
+  "project/push-threat-model.md",
+  "project/pipeline-state.json",
+  ".claude/pipeline-state.json",
+  "docs/state.md",
+]);
+
+function isPostClosePushSetupPath(path) {
+  if (!safeRepoRelativePath(path)) return false;
+  return POST_CLOSE_PUSH_SETUP_EXACT_PATHS.has(path)
+    || path.startsWith("backlog/")
+    || path.startsWith("evidence/");
+}
+
+function readJsonSafe(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether a sealed local low-risk mini close (`skipped-mini-low-risk`) matches `headCommit`
+ * and `headTree` directly, or carries forward across post-close push-setup commits only.
+ */
+export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, repoDir = null, runGit = null } = {}) {
+  if (typeof commonDir !== "string" || commonDir === ""
+    || typeof headCommit !== "string" || headCommit === ""
+    || typeof headTree !== "string" || headTree === "") return false;
+  const closeRoot = join(commonDir, "agent-pipeline", "publication-close");
+  let lifecycles;
+  try {
+    lifecycles = readdirSync(closeRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()
+      .slice(0, 256);
+  } catch {
+    return false;
+  }
+  for (const lifecycle of lifecycles) {
+    const lifecycleDir = join(closeRoot, lifecycle);
+    const fv = readJsonSafe(join(lifecycleDir, "evidence", "final-verification.json"));
+    if (fv?.schema !== "pipeline.close-final-verification.v1"
+      || typeof fv.candidateOid !== "string" || fv.candidateOid === ""
+      || typeof fv.candidateTree !== "string" || fv.candidateTree === ""
+      || fv.verifyStatus !== "green"
+      || fv.securityStatus !== "green"
+      || fv.criticStatus !== "skipped-mini-low-risk") continue;
+    const coord = readJsonSafe(join(lifecycleDir, "coordinator.json"));
+    if (coord?.candidateOid !== fv.candidateOid
+      || coord?.candidateTree !== fv.candidateTree
+      || (coord?.phase !== "closed-local" && coord?.phase !== "delivered")) continue;
+    if (fv.candidateOid === headCommit && fv.candidateTree === headTree) return true;
+    if (typeof repoDir === "string" && repoDir !== ""
+      && COMMIT_SHA.test(fv.candidateOid)
+      && COMMIT_SHA.test(headCommit)
+      && fv.candidateOid !== headCommit) {
+      const git = runGit ?? ((args) => spawnSyncClosed("git", ["-C", repoDir, ...args], { encoding: "utf8", timeout: 15000 }));
+      if (git(["merge-base", "--is-ancestor", fv.candidateOid, headCommit])?.status !== 0) continue;
+      const revTree = git(["rev-parse", "--verify", `${fv.candidateOid}^{tree}`]);
+      if (revTree?.status !== 0 || String(revTree?.stdout ?? "").trim() !== fv.candidateTree) continue;
+      const diff = git(["diff", "--name-only", `${fv.candidateOid}..${headCommit}`]);
+      if (diff?.status !== 0) continue;
+      const changed = String(diff?.stdout ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+      if (changed.length > 0 && changed.every(isPostClosePushSetupPath)) return true;
+    }
+  }
+  return false;
 }

@@ -714,7 +714,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     if ((deps.requiresPublicationReview ?? requiresPublicationReview)(stateRead?.status === "ok" ? stateRead.state : null,
       { readSource })) {
       const review = (deps.checkCriticBoundVerify ?? checkCurrentCriticBoundVerify)(dir);
-      if (review.ok !== true && hasSealedMiniLowRiskClose({ commonDir: resolveGitCommonDirPath(dir, deps), headCommit, headTree: gitOutput(dir, ["rev-parse", "HEAD^{tree}"], deps) })) {
+      if (review.ok !== true && hasSealedMiniLowRiskClose({ commonDir: resolveGitCommonDirPath(dir, deps), headCommit, headTree: gitOutput(dir, ["rev-parse", "HEAD^{tree}"], deps), repoDir: dir })) {
         checks.push({ id: "critic-bound-verify", ok: true, message: "low-risk mini feature closed locally with verified Verify/Security (skipped-mini-low-risk)" });
       } else {
         // AC-108: a review carried across later commits is named in the readback (original reviewed commit, passed-over commits).
