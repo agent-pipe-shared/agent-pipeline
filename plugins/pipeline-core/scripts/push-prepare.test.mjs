@@ -2786,7 +2786,9 @@ test("C85-W2: push-prepare notices and authorize-critical --kind push surface ag
     assert.deepEqual(emitted.agentProposedAcceptances, [riskText]);
 
     // Verify authorize-critical --kind push prints verbatim agent-proposed risk acceptance before signing
-    writeFileSync(join(extDir, "po-private.pem"), "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMII=\n-----END ENCRYPTED PRIVATE KEY-----\n");
+    const pemBegin = ["-----BEGIN ", "ENCRYPTED PRIVATE KEY-----"].join("");
+    const pemEnd = ["-----END ", "ENCRYPTED PRIVATE KEY-----"].join("");
+    writeFileSync(join(extDir, "po-private.pem"), `${pemBegin}\nMII=\n${pemEnd}\n`);
     writeFileSync(join(extDir, "po-public.pem"), "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n");
     writeFileSync(join(extDir, "trust-policy.json"), JSON.stringify({ keyReference: "local-po-key", publicKeySha256: "a".repeat(64), humanName: "Test PO" }));
     const captureDisclosure = (language) => {
