@@ -2,6 +2,7 @@
 // Guard module "onboarding-continuity-c34-10" (layer 9), split out of onboarding-continuity.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { randomUUID } from "node:crypto";
+import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
 import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -57,6 +58,8 @@ function observeBootstrapAcknowledgementProofVerification(plan, deps = {}) {
 
 function bootstrapAcknowledgementSignAction(plan) {
   let lang = "en"; try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) if (existsSync(join(plan.root, r))) { const v = JSON.parse(readFileSync(join(plan.root, r), "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") { lang = v; break; } } } catch {}
+  const argv = [join(dirname(DEFAULT_ONBOARDING_SCRIPT), "po-human-approval.mjs"), "sign-intent", "--repo-root", plan.root, "--request", plan.requestPath];
+  const rendered = renderPoTerminalCommand({ label: "PO signs bootstrap acknowledgement", executable: process.execPath, argv });
   return {
     kind: "external-operator",
     executionBoundary: "attended-external-tool",
@@ -64,7 +67,9 @@ function bootstrapAcknowledgementSignAction(plan) {
     mutation: true,
     requiresConfirmation: true,
     executable: process.execPath,
-    argv: [join(dirname(DEFAULT_ONBOARDING_SCRIPT), "po-human-approval.mjs"), "sign-intent", "--repo-root", plan.root, "--request", plan.requestPath],
+    argv,
+    copyCommand: rendered.copyCommand,
+    poCommand: rendered.text,
     signaturePurpose: signatureHandoverPurpose({ kind: "bootstrap-plan-acknowledgement", language: lang }),
     expected: { schema: "pipeline.po-approval-proof.v1", intentSha256: plan.intentSha256 },
   };

@@ -535,9 +535,15 @@ function executeHumanApprovalCore(args, dependencies = {}) {
               const candidateRecord = JSON.parse(read(cReq, "utf8"));
               if (candidateRecord?.schema === "pipeline.human-guard-override-signature-digest.v1") {
                 gs1Override = isPipelineUserYamlOverrideIntent({ rootDir: repository, pluginRoot: PLUGIN_ROOT, scriptPath: SCRIPT, signatureRequest: candidateRecord });
+              } else if (candidateRecord?.schema === BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA
+                && describeBootstrapAcknowledgementRequest(candidateRecord, candidateRecord?.intentSha256)?.resolved === true) {
+                try { designSigningGit(repository, ["rev-parse", "--verify", "HEAD"], dependencies); } catch (err) {
+                  if (err?.code === "PO-SIGN-GIT-UNAVAILABLE") throw err;
+                  try { gs1Override = designSigningGit(repository, ["rev-parse", "--is-inside-work-tree"], dependencies).trim() === "true"; } catch {}
+                }
               }
             }
-          } catch { gs1Override = false; }
+          } catch (err) { if (err?.code === "PO-SIGN-GIT-UNAVAILABLE") throw err; gs1Override = false; }
         } else if (SHA.test(args.intentSha256 ?? "")) {
           gs1Override = isPipelineUserYamlOverrideIntent({ rootDir: repository, pluginRoot: PLUGIN_ROOT, scriptPath: SCRIPT, intentSha256: args.intentSha256 });
         }

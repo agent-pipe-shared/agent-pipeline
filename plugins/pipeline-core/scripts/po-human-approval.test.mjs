@@ -8279,3 +8279,132 @@ test("MAC18-1: darwin resolveOpensslExecutable admits canonical Homebrew OpenSSL
   }
 });
 
+test("C81-4: sign-intent exempts valid scratch bootstrap-plan-acknowledgement-request on unborn HEAD while strictly enforcing PO-SIGN-APPROVAL-MODE-UNCOMMITTED when HEAD exists or request is invalid/other", () => {
+  const canonical = (value) => Array.isArray(value) ? `[${value.map(canonical).join(",")}]`
+    : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`
+    : JSON.stringify(value);
+  const writeBootstrapRequest = (repoRoot) => {
+    const action = {
+      kind: "bootstrap-plan-acknowledgement",
+      decision: "content-sound-and-spec-consistent",
+      root: repoRoot,
+      featureId: "greenfield-c81-4",
+      checkpoint: { revision: 1, sha256: "a".repeat(64) },
+      prd: { path: "specs/greenfield-c81-4/prd.md", sha256: "b".repeat(64) },
+      spec: { path: "specs/greenfield-c81-4/spec.md", sha256: "c".repeat(64) },
+    };
+    const intentSha256 = createHash("sha256").update(canonical(action)).digest("hex");
+    const relPath = `scratch/bootstrap-plan-acknowledgement-request-${intentSha256}.json`;
+    mkdirSync(join(repoRoot, "scratch"), { recursive: true });
+    writeFileSync(join(repoRoot, relPath), `${JSON.stringify({
+      schema: "pipeline.bootstrap-plan-acknowledgement-request.v1",
+      intentSha256,
+      action,
+    }, null, 2)}\n`);
+    return { relPath, intentSha256 };
+  };
+
+  // 1. Unborn HEAD (git init, zero commits) + untracked pipeline.user.yaml + valid bootstrap acknowledgement request -> succeeds.
+  const unbornRepo = fixtureTemp("po-c81-4-unborn-");
+  const unbornExt = fixtureTemp("po-c81-4-ext-");
+  try {
+    fixtureGit(unbornRepo, ["init", "-q"]);
+    keyFixture(unbornExt);
+    anchorFixtureKey(unbornRepo, unbornExt);
+    writeFileSync(join(unbornRepo, "pipeline.user.yaml"), "gates:\n  human_approval: signature\n");
+    const req = writeBootstrapRequest(unbornRepo);
+    const prompts = [];
+    const signed = runHumanApproval(
+      ["sign-intent", "--repo-root", unbornRepo, "--directory", unbornExt, "--request", req.relPath],
+      disclosureChannel({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } }),
+    );
+    assert.equal(signed.ok, true, JSON.stringify(signed));
+    assert.equal(prompts.length, 1);
+    assert.equal(existsSync(join(unbornRepo, req.relPath.replace("request", "proof"))), true);
+
+    // 2. Unborn HEAD + forged bootstrap acknowledgement request (missing action) still refuses with PO-SIGN-APPROVAL-MODE-UNCOMMITTED.
+    writeFileSync(join(unbornRepo, "scratch", "forged-bootstrap.json"), JSON.stringify({
+      schema: "pipeline.bootstrap-plan-acknowledgement-request.v1",
+      intentSha256: "d".repeat(64),
+    }));
+    let asked = 0;
+    assert.throws(
+      () => runHumanApproval(
+        ["sign-intent", "--repo-root", unbornRepo, "--directory", unbornExt, "--request", "scratch/forged-bootstrap.json"],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+
+    // 3. Unborn HEAD + bare --intent-sha256 still refuses with PO-SIGN-APPROVAL-MODE-UNCOMMITTED.
+    assert.throws(
+      () => runHumanApproval(
+        ["sign-intent", "--repo-root", unbornRepo, "--directory", unbornExt, "--intent-sha256", req.intentSha256],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+
+    // 4. Unborn HEAD + non-bootstrap schema still refuses with PO-SIGN-APPROVAL-MODE-UNCOMMITTED.
+    writeFileSync(join(unbornRepo, "scratch", "other-request.json"), JSON.stringify({
+      schema: "pipeline.signed-quality-package-request.v1",
+      intentSha256: "e".repeat(64),
+    }));
+    assert.throws(
+      () => runHumanApproval(
+        ["sign-intent", "--repo-root", unbornRepo, "--directory", unbornExt, "--request", "scratch/other-request.json"],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+  } finally {
+    rmSync(unbornRepo, { recursive: true, force: true });
+    rmSync(unbornExt, { recursive: true, force: true });
+  }
+
+  // 5. Committed repo (HEAD exists) + uncommitted pipeline.user.yaml + valid bootstrap acknowledgement request MUST still refuse.
+  const committedDirs = fixtureDirs();
+  try {
+    keyFixture(committedDirs.directory);
+    anchorFixtureKey(committedDirs.repoRoot, committedDirs.directory);
+    writeFileSync(join(committedDirs.repoRoot, "pipeline.user.yaml"), "gates:\n  human_approval: signature\n");
+    const req = writeBootstrapRequest(committedDirs.repoRoot);
+    let asked = 0;
+    assert.throws(
+      () => runHumanApproval(
+        ["sign-intent", "--repo-root", committedDirs.repoRoot, "--directory", committedDirs.directory, "--request", req.relPath],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+  } finally {
+    cleanup(committedDirs);
+  }
+
+  // 6. Non-git directory (no .git) + valid bootstrap acknowledgement request MUST refuse (WT-GIT-FAILED at custody inspection, before signing).
+  const nonGitRepo = fixtureTemp("po-c81-4-nongit-");
+  const nonGitExt = fixtureTemp("po-c81-4-nongit-ext-");
+  try {
+    keyFixture(nonGitExt);
+    anchorFixtureKey(nonGitRepo, nonGitExt);
+    writeFileSync(join(nonGitRepo, "pipeline.user.yaml"), "gates:\n  human_approval: signature\n");
+    const req = writeBootstrapRequest(nonGitRepo);
+    let asked = 0;
+    assert.throws(
+      () => runHumanApproval(
+        ["sign-intent", "--repo-root", nonGitRepo, "--directory", nonGitExt, "--request", req.relPath],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "WT-GIT-FAILED",
+    );
+    assert.equal(asked, 0);
+  } finally {
+    rmSync(nonGitRepo, { recursive: true, force: true });
+    rmSync(nonGitExt, { recursive: true, force: true });
+  }
+});
+

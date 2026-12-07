@@ -38,6 +38,7 @@ import { validateContinuityState } from "./continuity-state.mjs";
 import { mkdtempTestScratch as createTestScratch } from "./test-tmpdir.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 
+import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
 import {
   KICKOFF_FAULT_STAGES,
   KICKOFF_PROMOTION_PLAN_SCHEMA,
@@ -54,7 +55,9 @@ import {
   planOnboardingBootstrapBind,
   planOnboardingIntakeSpecMarker,
   applyOnboardingIntakeSpecMarker,
+  planOnboardingBootstrapAcknowledgement,
   planOnboardingBootstrapAcknowledgementChat,
+  observeOnboardingBootstrapAcknowledgementSignature,
   applyOnboardingContinuityRepair,
   applyOnboardingIntakeCapture,
   applyOnboardingIntakeConsent,
@@ -5829,7 +5832,36 @@ check("C66 F37a: the bootstrap-bind profile precondition names the exact intake-
   }
 });
 
-assert.equal(cases.length, 334,"the complete onboarding continuity corpus must be registered before execution begins");
+check("C81-3: bootstrapAcknowledgementSignAction emits copyCommand and poCommand via renderPoTerminalCommand while preserving executable, argv, signaturePurpose, and expected", () => {
+  const { root, generatePlan } = bootstrapBindPureGeneratorRoot("c81-3-copysafe", { profile: "mini" });
+  finishPositiveAcknowledgementFixture(root, generatePlan);
+  const keyAnchor = { keyReference: "c81-test-po-key", publicKeySha256: "a".repeat(64) };
+  const deps = {
+    readMachinePlane: () => ({ status: "valid", plane: { poKeyDirectory: "/external/po-key" } }),
+    readCriticalHumanProofPolicy: () => ({ ok: true, trustAnchor: null, trustAnchors: [keyAnchor] }),
+    readConfiguredPoTrustAnchor: () => ({ status: "present", anchor: keyAnchor }),
+  };
+  const plan = planOnboardingBootstrapAcknowledgement({ rootDir: root, deps });
+  const observed = observeOnboardingBootstrapAcknowledgementSignature({ rootDir: root, deps });
+  for (const action of [plan.nextAction, observed.signAction]) {
+    assert.equal(action.executable, process.execPath);
+    assert.equal(action.argv[1], "sign-intent");
+    assert.equal(action.argv[3], plan.root);
+    assert.equal(action.argv[5], plan.requestPath);
+    assert.equal(action.signaturePurpose?.kind, "bootstrap-plan-acknowledgement");
+    assert.deepEqual(action.expected, { schema: "pipeline.po-approval-proof.v1", intentSha256: plan.intentSha256 });
+    assert.equal(action.copyCommand?.maxColumns, 72);
+    assert.equal(typeof action.copyCommand?.posix, "string");
+    assert.equal(typeof action.copyCommand?.powershell, "string");
+    assert.equal(typeof action.poCommand, "string");
+    assert.ok(action.poCommand.split(/\r?\n/u).every((line) => line.length <= 72), action.poCommand);
+    const wslChecked = renderPoTerminalCommand({ label: "PO signs bootstrap acknowledgement", executable: action.executable, argv: action.argv, env: { WSL_DISTRO_NAME: "Ubuntu" }, hostPlatform: "linux" });
+    assert.ok(wslChecked.text.split(/\r?\n/u).every((line) => line.length <= 72), wslChecked.text);
+  }
+  assert.deepEqual(observed.signAction, plan.nextAction);
+});
+
+assert.equal(cases.length, 335,"the complete onboarding continuity corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -111,4 +111,33 @@ registerTestCaseCompletion({ fd: 3, maxBytes: 16384, cases: [
       } finally { rmSync(fixture.root, { recursive: true, force: true }); }
     }
   } },
+  { id: "BAM005", name: "C81-3: signature configuration emits bounded copyCommand and poCommand via renderPoTerminalCommand while preserving action contract", run() {
+    const fixture = finishedFixture("signature");
+    const keyAnchor = { keyReference: "bam005-po-key", publicKeySha256: "a".repeat(64) };
+    const signedFixture = {
+      ...fixture,
+      deps: {
+        ...fixture.deps,
+        readMachinePlane: () => ({ status: "valid", plane: { poKeyDirectory: "/external/po-key" } }),
+        readCriticalHumanProofPolicy: () => ({ ok: true, trustAnchor: null, trustAnchors: [keyAnchor] }),
+        readConfiguredPoTrustAnchor: () => ({ status: "present", anchor: keyAnchor }),
+      },
+    };
+    try {
+      const actual = invoke(signedFixture);
+      assert.equal(actual.code, 0, actual.error);
+      assert.equal(actual.result.status, "signature-required");
+      const action = actual.result.nextAction;
+      assert.equal(action.executable, process.execPath);
+      assert.equal(action.argv[1], "sign-intent");
+      assert.equal(action.expected?.schema, "pipeline.po-approval-proof.v1");
+      assert.equal(action.signaturePurpose?.kind, "bootstrap-plan-acknowledgement");
+      assert.equal(action.copyCommand?.maxColumns, 72);
+      assert.equal(typeof action.copyCommand?.posix, "string");
+      assert.equal(typeof action.copyCommand?.powershell, "string");
+      assert.equal(typeof action.poCommand, "string");
+      assert.ok(action.poCommand.length > 0);
+      assert.equal(action.poCommand.split(/\r?\n/u).every((line) => line.length <= 72), true, action.poCommand);
+    } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+  } },
 ] });
