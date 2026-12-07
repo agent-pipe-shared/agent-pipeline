@@ -453,14 +453,18 @@ export function evaluateReviewAdmissionCore(options = {}, historicalEntries = []
     for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
       const candidatePath = join(root, rel);
       if (!existsSync(candidatePath)) continue;
-      try { state = JSON.parse(readFileSync(candidatePath, "utf8")); } catch { state = null; }
-      break;
+      try {
+        const parsed = JSON.parse(readFileSync(candidatePath, "utf8"));
+        if (parsed?.planApproved === true
+          && parsed?.planSubmission?.profile === "mini"
+          && typeof parsed?.activeFeature?.id === "string"
+          && parsed.activeFeature.id !== "") {
+          state = parsed;
+          break;
+        }
+      } catch { /* try next state candidate */ }
     }
-    if (state?.planApproved === true
-      && state?.planSubmission?.profile === "mini"
-      && typeof state?.activeFeature?.id === "string"
-      && state.activeFeature.id !== ""
-      && (taskId === state.activeFeature.id || taskId.startsWith(`${state.activeFeature.id}-`))) {
+    if (state !== null && isSafeTaskId(taskId)) {
       try {
         const verified = (options.readGit ?? readGit)(root, ["rev-parse", "--verify", `${candidateCommit}^{commit}`], options);
         if (typeof verified === "string" && verified.trim() !== "") {

@@ -1496,11 +1496,18 @@ test("D216A the coverage script re-exports every symbol it moved to lib/review-a
   }
 });
 
-test("C81B-W1: approved mini feature with zero dispatch records admits mini-direct-candidate while feature/unrelated fail", () => {
+test("C81B-W1: approved mini feature with zero dispatch records admits mini-direct-candidate across state candidates and any valid taskId while unapproved/feature fail", () => {
   const repo = courseRepository();
-  const statePath = join(repo.root, "project", "pipeline-state.json");
-  mkdirSync(dirname(statePath), { recursive: true });
-  writeFileSync(statePath, JSON.stringify({
+  const projectStatePath = join(repo.root, "project", "pipeline-state.json");
+  const claudeStatePath = join(repo.root, ".claude", "pipeline-state.json");
+  mkdirSync(dirname(projectStatePath), { recursive: true });
+  mkdirSync(dirname(claudeStatePath), { recursive: true });
+  writeFileSync(projectStatePath, JSON.stringify({
+    schema: "pipeline.state.v0",
+    planApproved: false,
+    activeFeature: null,
+  }));
+  writeFileSync(claudeStatePath, JSON.stringify({
     schema: "pipeline.state.v0",
     planApproved: true,
     planSubmission: { profile: "mini" },
@@ -1512,20 +1519,27 @@ test("C81B-W1: approved mini feature with zero dispatch records admits mini-dire
   assert.equal(admittedRound.admittedCount, 1);
   assert.equal(admittedRound.admittedRecordKind, "mini-direct-candidate");
 
-  const admittedExact = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf", candidateCommit: repo.head, readChangedPaths: () => [] });
-  assert.equal(admittedExact.ok, true, admittedExact.readFindings.join("\n"));
-  assert.equal(admittedExact.admittedRecordKind, "mini-direct-candidate");
+  const admittedArbitrary = evaluateReviewAdmission({ root: repo.root, taskId: "CRITIC-R1", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(admittedArbitrary.ok, true, admittedArbitrary.readFindings.join("\n"));
+  assert.equal(admittedArbitrary.admittedCount, 1);
+  assert.equal(admittedArbitrary.admittedRecordKind, "mini-direct-candidate");
 
-  const unrelatedTask = evaluateReviewAdmission({ root: repo.root, taskId: "other-task-r1", candidateCommit: repo.head, readChangedPaths: () => [] });
-  assert.equal(unrelatedTask.ok, false);
-  assert.equal(unrelatedTask.admittedCount, 0);
-  assert.match(unrelatedTask.readFindings.join("\n"), /found 0/u);
-
-  const missingCommit = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf-critic-r1", candidateCommit: "f".repeat(40), readChangedPaths: () => [] });
+  const missingCommit = evaluateReviewAdmission({ root: repo.root, taskId: "CRITIC-R1", candidateCommit: "f".repeat(40), readChangedPaths: () => [] });
   assert.equal(missingCommit.ok, false);
   assert.equal(missingCommit.admittedCount, 0);
 
-  writeFileSync(statePath, JSON.stringify({
+  writeFileSync(claudeStatePath, JSON.stringify({
+    schema: "pipeline.state.v0",
+    planApproved: false,
+    planSubmission: { profile: "mini" },
+    activeFeature: { id: "mini-gf" },
+  }));
+  const unapprovedMini = evaluateReviewAdmission({ root: repo.root, taskId: "CRITIC-R1", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(unapprovedMini.ok, false);
+  assert.equal(unapprovedMini.admittedCount, 0);
+  assert.match(unapprovedMini.readFindings.join("\n"), /found 0/u);
+
+  writeFileSync(claudeStatePath, JSON.stringify({
     schema: "pipeline.state.v0",
     planApproved: true,
     planSubmission: { profile: "feature" },

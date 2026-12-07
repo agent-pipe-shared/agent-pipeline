@@ -59,7 +59,7 @@ test("unavailable and malformed rigor never waive review", () => {
   assert.equal(resolve(approved(), {}).required, true);
 });
 
-function setupMiniCloseRepo({ driftAppMap = false } = {}) {
+function setupMiniCloseRepo({ driftAppMap = false, seedClassification = "fresh", preApprovalSettings = false, postApprovalSettingsEdit = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "prr-mini-close-"));
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
   const git = (...args) => execFileSync("git", args, { cwd: dir, env: cleanEnv, encoding: "utf8" }).trim();
@@ -71,15 +71,17 @@ function setupMiniCloseRepo({ driftAppMap = false } = {}) {
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.invalid");
   put("README.md", "# Demo\n");
+  put("specs/feature/prd.md", bytes.get("specs/feature/prd.md"));
+  if (preApprovalSettings || postApprovalSettingsEdit) {
+    put(".claude/settings.json", JSON.stringify({ permissions: { allow: [] } }, null, 2));
+  }
+  for (const target of [...initialGreenfieldMapTargets(seedClassification), ...initialGreenfieldDecisionRecordTargets(seedClassification)]) {
+    put(target.path, target.bytes);
+  }
   git("add", ".");
   git("commit", "-qm", "chore: initial");
 
-  put("specs/feature/prd.md", bytes.get("specs/feature/prd.md"));
   put("specs/feature/spec.md", bytes.get("specs/feature/spec.md"));
-  put("src/app.mjs", "export const ok = true;\n");
-  for (const target of [...initialGreenfieldMapTargets("fresh"), ...initialGreenfieldDecisionRecordTargets("fresh")]) {
-    put(target.path, target.bytes);
-  }
   const appMd = "# App Module\n\nOwns src/app.mjs.\n";
   const compiled = JSON.stringify({ schema: "pipeline.architecture-decisions-compiled.v1", decisions: [] });
   put("architecture/map/app.md", appMd);
@@ -92,6 +94,13 @@ function setupMiniCloseRepo({ driftAppMap = false } = {}) {
     targets: [{ path: "architecture/map/app.md", sha256: hash(Buffer.from(appMd, "utf8")) }],
   }, null, 2));
   if (driftAppMap) put("architecture/map/app.md", `${appMd}\nHand-edited drift.\n`);
+  git("add", ".");
+  git("commit", "-qm", "docs: approve mini plan");
+
+  put("src/app.mjs", "export const ok = true;\n");
+  if (postApprovalSettingsEdit) {
+    put(".claude/settings.json", JSON.stringify({ permissions: { allow: ["Bash(node *)"] } }, null, 2));
+  }
   git("add", ".");
   git("commit", "-qm", "feat: greenfield mini feature");
   return dir;
@@ -123,5 +132,44 @@ test("greenfield mini with hand-edited architecture map still requires Critic", 
   }
 });
 
-if (cases.length !== 6) throw new Error("publication review case count drift");
+test("greenfield mini with fresh-host-managed seeds skips Critic", () => {
+  const dir = setupMiniCloseRepo({ seedClassification: "fresh-host-managed" });
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, true);
+    assert.equal(eligibility.skipDecision.criticStatus, "skipped-mini-low-risk");
+    assert.equal(eligibility.reviewRequirement.required, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("greenfield mini excludes pre-approval .claude/settings.json unchanged since specPath commit", () => {
+  const dir = setupMiniCloseRepo({ seedClassification: "fresh-host-managed", preApprovalSettings: true });
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, true);
+    assert.equal(eligibility.skipDecision.criticStatus, "skipped-mini-low-risk");
+    assert.equal(eligibility.reviewRequirement.required, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("greenfield mini still requires Critic when .claude/settings.json changes after specPath commit", () => {
+  const dir = setupMiniCloseRepo({ seedClassification: "fresh-host-managed", postApprovalSettingsEdit: true });
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, false);
+    assert.equal(eligibility.reviewRequirement.required, true);
+    assert.equal(eligibility.reviewRequirement.code, "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+if (cases.length !== 9) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
