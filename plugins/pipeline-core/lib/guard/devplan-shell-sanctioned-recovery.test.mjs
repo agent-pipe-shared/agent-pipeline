@@ -286,6 +286,7 @@ check('restoring committed bytes of a product path needs no feature', () => {
   for (const command of [
     'git checkout -- src/core/pin.js', 'git checkout HEAD -- src/core/pin.js', 'git restore -- src/core/pin.js', 'git restore --staged -- src/core/pin.js',
     'git restore --worktree -- src/core/pin.js', 'git restore --staged --worktree -- src/core/pin.js', 'git checkout -- src/a.js src/b/c.js', `git checkout -- ${join(root, 'src/a.js')}`,
+    `git -C ${root} restore -- specs/f/lifecycle.json`, 'git -C . restore -- src/core/pin.js', `git -C ${root} checkout -- src/core/pin.js`,
   ]) assert.equal(devPlanShellRefusalHit(command, root, dependencies()), null, command);
 });
 check('a restore-shaped command outside the committed-bytes route stays refused', () => {
@@ -294,6 +295,8 @@ check('a restore-shaped command outside the committed-bytes route stays refused'
     'git checkout -- .git/config', 'git checkout -- .git', 'git checkout -- sub/.git/HEAD', 'git checkout -- .agent-pipeline/state.json', 'git checkout -- .claude/settings.json', 'git checkout -- project/pipeline.json',
     'git checkout -- pipeline.user.yaml', 'git checkout -- ../outside.js', 'git checkout -- .', 'git restore -- src/*.js', 'git checkout -- :/src/a.js', 'git checkout -- src/a.js ../b.js',
     `git checkout -- ${join(root, '..', 'outside.js')}`, 'git -C sub checkout -- src/a.js', 'git restore --patch -- src/a.js',
+    'git -C sub restore -- src/a.js', 'git -C .. restore -- src/a.js', `git -C ${root} restore -- pipeline.user.yaml`, `git -C ${root} restore --source=HEAD~1 -- src/a.js`,
+    'git -C scratch/outlink restore -- src/a.js', 'git -C scratch/outlink/.. restore -- src/a.js', `git -C ${root} -C ${root} restore -- src/a.js`,
   ]) assert.ok(refused(devPlanShellRefusalHit(command, root, dependencies())), command);
 });
 check('the refusal of a product-path write names the restore route and the scratch cleanup', () => {

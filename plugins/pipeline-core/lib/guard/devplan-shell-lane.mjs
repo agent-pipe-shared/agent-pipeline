@@ -2,7 +2,7 @@
 // Guard module "devplan-shell-lane" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadDeclarativeVerifySuites } from "../verify-suite-registration.mjs";
 import { observeReaderPlanScope } from '../doc-reader-plan-scope.mjs';
@@ -557,12 +557,33 @@ function isPlainInRootPath(word, root) {
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
   return rel.split(sep);
 }
+function isExactRepoRootDir(dir, root) {
+  // Reject `..` segments before lexical path.resolve() so a symlink + `..` traversal cannot collapse to `root`.
+  if (typeof dir !== "string" || dir === "" || dir.split(/[\\/]/u).includes("..")) return false;
+  const resolvedRoot = resolve(root);
+  const resolvedDir = resolve(root, dir);
+  if (resolvedDir !== resolvedRoot) return false;
+  if (existsSync(resolvedDir) && existsSync(resolvedRoot)) {
+    try {
+      if (realpathSync(resolvedDir) !== realpathSync(resolvedRoot)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 function isRestoreToCommittedBytes(words, root) {
   if (!Array.isArray(words) || !["git", "git.exe"].includes(basename(String(words[0])).toLowerCase())) return false;
-  let rest = words.slice(2);
-  if (words[1] === "checkout") {
+  let subIdx = 1;
+  if (words[1] === "-C") {
+    if (!isExactRepoRootDir(words[2], root)) return false;
+    subIdx = 3;
+  }
+  const subcommand = words[subIdx];
+  let rest = words.slice(subIdx + 1);
+  if (subcommand === "checkout") {
     if (rest[0] === "HEAD") rest = rest.slice(1);
-  } else if (words[1] === "restore") {
+  } else if (subcommand === "restore") {
     const dashDash = rest.indexOf("--");
     if (dashDash === -1 || !rest.slice(0, dashDash).every((option) => ["--staged", "--worktree", "-S", "-W"].includes(option))) return false;
     rest = rest.slice(dashDash);
