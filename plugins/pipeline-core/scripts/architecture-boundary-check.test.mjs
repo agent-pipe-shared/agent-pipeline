@@ -15,6 +15,7 @@ import {
   DEFAULT_LINE_BOUND,
   checkArchitectureBoundaries,
   exitCodeForBoundaryCheck,
+  extractGlobalAccesses,
   extractScriptSources,
   measureArchitecture,
   owningModules,
@@ -2785,4 +2786,69 @@ test("C71E-04 a real finding stays findings, and the shared global is still list
   assert.equal(result.status, "findings");
   assert.deepEqual(rules(result), [["forbidden-dependency", "src/app/ui.js", "src/lib/store.js"]]);
   assert.equal(result.sharedGlobals.length, 1);
+});
+
+// C85-W1 (AC-264): chained property/bracket writes on shared globals and surfacing unconfirmed-boundary-edge in verdict.reportOnlyOpen.
+test("C85W1-01 cross-module chained global writes (dot, bracket, compound) are unverified and surfaced in verdict.reportOnlyOpen; comparisons stay reads", () => {
+  const root = fixture({ files: sharedGlobalFiles("globalThis.App.store = { items: [] };\n", "const v = globalThis.App.store.get();\nexport { v };\n") });
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "unverified", JSON.stringify(result));
+  assert.deepEqual(result.sharedGlobals, [{ root: "globalThis", property: "App", writers: ["src/lib/store.js"], readers: ["src/app/ui.js"] }]);
+  assert.equal(result.openItems[0].kind, "unconfirmed-boundary-edge");
+  assert.deepEqual(result.verdict.reportOnlyOpen, [{
+    classId: "unconfirmed-boundary-edge",
+    open: 1,
+    detail: "1 unverified shared-global coupling edge not covered by static import checks",
+  }]);
+
+  const deep = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: sharedGlobalFiles(
+        'window.Ns.a.b = 1;\nglobalThis.App["key"] = 2;\nself.Cfg.x ??= 3;\n',
+        'const a = window.Ns.a.b;\nconst b = globalThis.App["key"];\nconst c = self.Cfg.x;\nexport { a, b, c };\n',
+      ),
+    }),
+  });
+  assert.equal(deep.status, "unverified");
+  assert.deepEqual(deep.sharedGlobals.map((row) => `${row.root}.${row.property}`), ["globalThis.App", "self.Cfg", "window.Ns"]);
+  assert.equal(deep.verdict.reportOnlyOpen[0].open, 3);
+
+  const cmpCode = "if (window.Ns.a == 1 || window.Ns.b === 2 || window.Ns.c != 3 || window.Ns.d !== 4 || window.Ns.e <= 5 || window.Ns.f >= 6) {}\nconst fn = (x = window.Ns.g) => x;\n";
+  assert.ok(extractGlobalAccesses(cmpCode).every((entry) => entry.write === false), "comparisons and arrow-default reads must not count as writes");
+  const cmpOnly = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles(cmpCode, "const y = window.Ns.a;\nexport { y };\n") }) });
+  assert.equal(cmpOnly.status, "pass");
+});
+
+test("C85W1-02 single-module chained write stays pass with sharedGlobals undefined and empty reportOnlyOpen", () => {
+  const root = fixture({
+    files: {
+      "src/app/a.js": 'globalThis.App.store = { count: 0 };\nglobalThis.App["ready"] = true;\n',
+      "src/app/b.js": "const x = globalThis.App.store.count;\nexport { x };\n",
+    },
+  });
+  const result = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(result.status, "pass");
+  assert.equal(result.sharedGlobals, undefined);
+  assert.equal(result.openItems, undefined);
+  assert.deepEqual(result.verdict.reportOnlyOpen, []);
+});
+
+test("C85W1-03 measureArchitecture preserves unconfirmed-boundary-edge in verdict.reportOnlyOpen with and without other report-only classes", () => {
+  const plainRoot = fixture({ files: sharedGlobalFiles("globalThis.App.store = {};\n", "const s = globalThis.App.store.get();\nexport { s };\n") });
+  const plainMeasured = measureArchitecture({ rootDir: plainRoot });
+  assert.equal(plainMeasured.status, "unverified");
+  assert.deepEqual(plainMeasured.verdict.reportOnlyOpen.map((entry) => entry.classId), ["unconfirmed-boundary-edge"]);
+
+  const model = JSON.stringify({ schema: "pipeline.fitness-model.v1", profileId: "p", revision: 1, modules: ["app", "lib"], allowedBoundaryCrossings: [], sizeBudgets: { maxFileLines: 1, maxModuleLines: 1 } });
+  const bigBlob = `${"x".repeat(33 * 1024)}\n`;
+  const combinedRoot = fixture({
+    files: {
+      ...sharedGlobalFiles("globalThis.App.store = {};\n// line 2\n", "const s = globalThis.App.store.get();\nexport { s };\n"),
+      "architecture/fitness-model.json": model,
+      "src/lib/big.mjs": `export const big = ${JSON.stringify(bigBlob)};\n`,
+    },
+  });
+  const combined = measureArchitecture({ rootDir: combinedRoot });
+  assert.equal(combined.status, "unverified");
+  assert.deepEqual(combined.verdict.reportOnlyOpen.map((entry) => entry.classId), ["unconfirmed-boundary-edge", "size-budget", "context-cost"]);
 });

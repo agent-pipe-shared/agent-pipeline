@@ -244,9 +244,9 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals: sharedGlobalReport(globalAccesses) };
 }
 
-// C71-E (W12, AC-264): a browser app can couple its modules through a property of a shared global object, which no import shows. Detection is static and bounded: `root.name` of the four
-// roots below, a plain or compound assignment is a write and every other member access a read; no data flow, no bracket access, no aliasing.
-const GLOBAL_ACCESS = /(?<![\w$.])(window|globalThis|self|document)\s*\.\s*([A-Za-z_$][\w$]*)(\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>]))?/gu;
+// C71-E / C85-W1 (AC-264): a browser app can couple its modules through a property of a shared global object, which no import shows. Detection is static and bounded: `root.name` of the four
+// roots below, a plain or compound assignment (including chained member/bracket targets) is a write and every other member access a read; no data flow, no aliasing.
+const GLOBAL_ACCESS = /(?<![\w$.])(window|globalThis|self|document)\s*\.\s*([A-Za-z_$][\w$]*)((?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[(?:[^[\]\n]|\[[^\]\n]*\])*\])*\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>]))?/gu;
 export function extractGlobalAccesses(text) {
   const clean = text.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/^\s*\/\/.*$/gmu, "");
   return [...clean.matchAll(GLOBAL_ACCESS)].map((match) => ({ root: match[1], property: match[2], write: match[3] !== undefined }));
@@ -698,13 +698,16 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     .map((entry) => ({ rule: entry.rule, path: entry.path, ...(entry.target ? { target: entry.target } : {}) }));
   // C71-E (W12): modules coupled through a shared global are a coupling this check cannot see: never a pass, and never a failure either (exit 0). A real finding keeps the status `findings`.
   const status = violations.length ? "findings" : sharedGlobals.length ? "unverified" : "pass";
+  const unconfirmedOpen = sharedGlobals.length > 0
+    ? [{ classId: "unconfirmed-boundary-edge", open: sharedGlobals.length, detail: `${plural(sharedGlobals.length, "unverified shared-global coupling edge", "unverified shared-global coupling edges")} not covered by static import checks` }]
+    : [];
   return {
     ...base,
     status,
     ...(sharedGlobals.length ? { sharedGlobals, openItems: unconfirmedEdgeOpenItems(sharedGlobals) } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
-    verdict: boundaryVerdictLabel(root, status, deps),
+    verdict: boundaryVerdictLabel(root, status, deps, unconfirmedOpen),
     policy: { lineBound: policy.lineBound, excludedPaths: policy.excludedPaths.length, exceptions: policy.exceptions.length, source: policy.source },
     counts: { sourceFiles: sources.length, modules: bundle.modules.length, violations: violations.length, excepted },
     sizeDistribution: sizeDistribution(rows, excludedSources), // C33-AFA, additive and report only
@@ -794,6 +797,7 @@ export function measureArchitecture({ rootDir = process.cwd(), sourceExtensions 
   const context = contextReportOrNull(root, measured);
   const openContext = context?.contextCost.open ?? 0;
   const reportOnlyOpen = [
+    ...(publicOut.verdict?.reportOnlyOpen ?? []),
     ...(openBudgets === 0 ? [] : [{ classId: "size-budget", open: openBudgets, detail: `${openBudgets} over-budget entries, advisory` }]),
     ...(openContext === 0 ? [] : [{ classId: CONTEXT_COST_CLASS_ID, open: openContext, detail: `${plural(openContext, "entry", "entries")} over a context-cost threshold, report only` }]),
   ];
