@@ -21,7 +21,7 @@ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "../lib/
 import { repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags } from "../lib/pipeline-state-core.mjs";
 import { checkPoGateAuthority, physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRequest, observeDesignApprovalRequest, observeMiniPlanApproval, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { acquireContinuityLock, safeUnlink, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
 import { INSPECT_SCHEMA, PLUGIN_ROOT, RESULT_CASE_MIGRATION_APPLY_SCHEMA, RESULT_CASE_MIGRATION_JOURNAL_SCHEMA, RESULT_CASE_MIGRATION_LOCK_TOKEN, RESULT_CASE_MIGRATION_PLAN_SCHEMA, defaultGitCommonDir, psFacadeOps, readPrivateBootstrap, readStateRaw, writePrivateBootstrap } from "./pipeline-state-c34-1.mjs";
 import { assertContinuityLockOwned, parseExpectedRevision, sameJson } from "./pipeline-state-c34-2.mjs";
@@ -369,9 +369,6 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
             expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
           };
         }
-        // C80 PO decision: under `mini` (M3-A), chat confirmation via `approve-plan --by <name>`
-        // supersedes requiring an Ed25519 start signature even in signature mode; still write missing request file on pre-request presentations
-        // so optional --mini-plan-approval-request remains usable, then fall through to PO chat confirmation below.
         if (mini.status === "request-missing" || mini.status === "request-invalid") {
           const presenter = state.planPresentation?.presentedBy ?? resolveRecordedActorName(dir, deps);
           if (typeof presenter === "string" && presenter.trim().length > 0) {
@@ -380,10 +377,25 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
               ...boundedCopySafeCommand({ executable: process.execPath, argv: [scriptPath, "present-plan", "--by", presenter] }),
               mutation: true,
               requiresConfirmation: false,
-              guidance: "Run present-plan to record the mini-plan presentation, then inspect again for PO chat approval.",
+              guidance: "Run present-plan to generate the mini-plan signature request, then hand the signing command to the PO.",
               expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
             };
           }
+        }
+        const reqPath = mini.requestPath ?? buildMiniPlanApprovalRequest({ dir, submission }).requestPath;
+        if (typeof reqPath === "string") {
+          return {
+            kind: "collect-input",
+            mutation: false,
+            requiresConfirmation: false,
+            guidance: `Mini profile in signature mode requires the PO's single Ed25519 design-approval signature (${mini.status ?? "unavailable"}). Hand the signing command to the PO, then inspect again.`,
+            ...awaitSignatureFields({
+              root: resolve(dir),
+              proofPath: reqPath.replace("request-", "proof-"),
+              signCommand: boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, reqPath)], forceCopyCommand: true }),
+            }),
+            expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
+          };
         }
       }
       if (humanMode.scope === "global" && state.bootstrapAcknowledgementRequired === true && humanMode.mode !== "signature") {

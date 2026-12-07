@@ -725,7 +725,7 @@ export function handleStateVerb_12(sCtx) {
       let by = approvalFlags.by;
       const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
       const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
-      const miniChatStartAllowed = !advisorRequired && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
+      const miniChatStartAllowed = !advisorRequired && approvalMode?.mode !== "signature" && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
       const usesSharedPolicy = !advisorRequired && !miniChatStartAllowed && (
         (approvalMode?.scope === "global"
           && (approvalMode.mode === "signature" || base.bootstrapAcknowledgementRequired === true))
@@ -757,6 +757,8 @@ export function handleStateVerb_12(sCtx) {
           }
           by = `verified:${mini.signer.keyReference}`;
         } else {
+          let acknowledgement = defaultBootstrapAcknowledgement;
+          if (!acknowledgement) try { acknowledgement = (deps.observeOnboardingBootstrapPlanApproval ?? observeOnboardingBootstrapPlanApproval)({ rootDir: dir, authority: { planPath: authority.value.planPath, specPath: authority.value.specPath }, deps }); } catch { acknowledgement = { status: "unavailable" }; }
           const expectedStatus = approvalMode.mode === "signature" ? "verified" : "chat";
           const miniChatReceipt = !advisorRequired && approvalMode.mode === "signature" && acknowledgement?.status === "chat";
           if (typeof receiptFlag !== "string"
