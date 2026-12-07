@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { reconcileRunnerNativeContinuation } from "./continuity-state.mjs";
+import { bindContinuityResultForClose, queueHeadLag, reconcileRunnerNativeContinuation } from "./continuity-state.mjs";
 import {
   appendPhaseHistory,
   applyLegacyV2RevocationRecovery,
@@ -240,7 +240,15 @@ test("submission atomically rebinds Continuity authority before approval and imp
       at: IMPLEMENTED,
     });
     assert.equal(implementation.ok, true, JSON.stringify(implementation));
-    assert.deepEqual(implementation.state.continuity, awaiting.continuity);
+    assert.deepEqual(implementation.state.continuity, {
+      ...awaiting.continuity,
+      queueHead: {
+        ...awaiting.continuity.queueHead,
+        packageId: "implementation",
+        actionId: "execute-slices",
+        nextAction: "review",
+      },
+    });
     assert.equal(derivePlanLifecycle(implementation.state).status, "implementing");
   }
 });
@@ -1267,4 +1275,54 @@ test("Cancellation history schema remains closed, bounded, feature-bound and pre
  for(const mutate of [v=>{v.unexpected=true;},v=>{v.previousCancellation.featureId="foreign";},v=>{v.previousCancellation.unexpected=true;},v=>{v.previousCancellation.submissionSha256=v.submissionSha256;},v=>{v.previousCancellation.cancelledAt=IMPLEMENTED;},v=>{v.previousCancellation=null;},v=>{v.cancelledBy="x".repeat(65537);}]){const value=structuredClone(current);mutate(value);assert.equal(validPlanCancellation(value),false);}
  let history={...old,submissionSha256:"1".padStart(64,"0")};for(let i=2;i<=64;i++)history={...old,schema:"pipeline.plan-cancellation.v2",submissionSha256:i.toString(16).padStart(64,"0"),previousCancellation:history};assert.equal(validPlanCancellation(history),true);
  const before={...draft(),planCancellation:history},next=submitted(before,AUTHORITY,RESUBMITTED),digest=sha256CanonicalJson(next),result=cancelSubmittedPlan({state:next,expectedStateSha256:digest,expectedSubmissionSha256:sha256CanonicalJson(next.planSubmission),by:"PO",at:REAPPROVED});assert.equal(result.ok,false);assert.equal(result.code,"PLAN-CANCEL-HISTORY-LIMIT");assert.equal(sha256CanonicalJson(next),digest);assert.deepEqual(next.planCancellation,history);
+});
+
+test("C81-13: enterPlanImplementation advances idle planning queueHead keeping nextAction review and leaves non-planning/dispatched/absent untouched", () => {
+  const baseAccepted = approved();
+  for (const [packageId, actionId, nextAction] of [
+    ["initial-planning", "review-goal", "review"],
+    ["kickoff-promotion", "promote-kickoff", "dispatch"],
+    ["continuity-adoption", "review-active-feature", "review"],
+  ]) {
+    const state = {
+      ...baseAccepted,
+      continuity: {
+        ...baseAccepted.continuity,
+        queueHead: { ...baseAccepted.continuity.queueHead, packageId, actionId, nextAction, dispatch: null },
+      },
+    };
+    const res = enterPlanImplementation({ state, expectedStateSha256: sha256CanonicalJson(state), at: IMPLEMENTED });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(res.state.continuity.queueHead, {
+      ...state.continuity.queueHead,
+      packageId: "implementation",
+      actionId: "execute-slices",
+      nextAction: "review",
+    });
+    assert.equal(queueHeadLag(res.state.continuity, "implementation"), null);
+    const closeBind = bindContinuityResultForClose(
+      res.state.continuity,
+      { expectedRevision: res.state.continuity.revision, result: { path: "specs/feature/Result.md", sha256: "d".repeat(64) } },
+      "feature",
+    );
+    assert.equal(closeBind.ok, true, JSON.stringify(closeBind));
+    assert.equal(closeBind.code, "CS-RESULT-CLOSE-APPLIED");
+  }
+
+  const noContinuity = structuredClone(baseAccepted);
+  delete noContinuity.continuity;
+  const resNoContinuity = enterPlanImplementation({ state: noContinuity, expectedStateSha256: sha256CanonicalJson(noContinuity), at: IMPLEMENTED });
+  assert.equal(resNoContinuity.ok, true);
+  assert.equal(Object.hasOwn(resNoContinuity.state, "continuity"), false);
+
+  for (const queueHead of [
+    null,
+    { ...baseAccepted.continuity.queueHead, packageId: "initial-planning", dispatch: { dispatchId: "d-1" } },
+    { ...baseAccepted.continuity.queueHead, packageId: "implementation", actionId: "custom-action", nextAction: "dispatch", dispatch: null },
+  ]) {
+    const state = { ...baseAccepted, continuity: { ...baseAccepted.continuity, queueHead } };
+    const res = enterPlanImplementation({ state, expectedStateSha256: sha256CanonicalJson(state), at: IMPLEMENTED });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.state.continuity, state.continuity);
+  }
 });

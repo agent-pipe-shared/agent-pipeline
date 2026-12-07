@@ -2,8 +2,8 @@
 // Guard module "plan-spec-state-v2-transitions" (layer 1), split out of plan-spec-state-v2.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { readAuthoritySeal } from "./authority-seal-reader.mjs";
-import { validateContinuityState } from "./continuity-state.mjs";
-import { INVALIDATION_REASONS, PLAN_CANCELLATION_HISTORY_SCHEMA, PLAN_CANCELLATION_SCHEMA, PLAN_INVALIDATION_SCHEMA, PLAN_MIXED_STATE_RECOVERY_SCHEMA, PLAN_SUBMISSION_SCHEMA, PREVIOUS_CURRENT_APPROVAL_SCHEMA, PROFILES, REOPEN_UNSUBMITTED_BINDING_REASON, SHA256, V7_CURRENT_APPROVAL_SCHEMA, appendPhaseHistory, currentStateMatches, currentSubmission, derivePlanLifecycle, equalCanonical, fail, isCanonicalIso, isNonBlankString, isRepositoryPath, sha256CanonicalJson, validActiveFeature, validAuthority, validCurrentPlanApproval, validDesignWorkflowApproval, validPlanCancellation, validPlanInvalidation, validPlanMixedStateRecovery, validPlanSubmission, validPreviousCurrentPlanApproval, validV2Approval } from "./plan-spec-state-v2-schema.mjs";
+import { PLANNING_ENTRY_PACKAGES, validateContinuityState } from "./continuity-state.mjs";
+import { INVALIDATION_REASONS, PLAN_CANCELLATION_HISTORY_SCHEMA, PLAN_CANCELLATION_SCHEMA, PLAN_INVALIDATION_SCHEMA, PLAN_MIXED_STATE_RECOVERY_SCHEMA, PLAN_SUBMISSION_SCHEMA, PREVIOUS_CURRENT_APPROVAL_SCHEMA, PROFILES, REOPEN_UNSUBMITTED_BINDING_REASON, SHA256, V7_CURRENT_APPROVAL_SCHEMA, appendPhaseHistory, currentStateMatches, currentSubmission, derivePlanLifecycle, equalCanonical, fail, isCanonicalIso, isNonBlankString, isPlainObject, isRepositoryPath, sha256CanonicalJson, validActiveFeature, validAuthority, validCurrentPlanApproval, validDesignWorkflowApproval, validPlanCancellation, validPlanInvalidation, validPlanMixedStateRecovery, validPlanSubmission, validPreviousCurrentPlanApproval, validV2Approval } from "./plan-spec-state-v2-schema.mjs";
 
 function exactTransitionState(state, expectedStateSha256) {
   if (!currentStateMatches(state, expectedStateSha256)) return fail("PLAN-LIFECYCLE-STATE-STALE");
@@ -644,11 +644,28 @@ export function enterPlanImplementation({ state, expectedStateSha256, at }) {
     return fail("PLAN-IMPLEMENTATION-STATE-INVALID");
   }
   if (!isCanonicalIso(at)) return fail("PLAN-IMPLEMENTATION-REQUEST-INVALID");
+  const head = state.continuity?.queueHead;
+  const advanceHead = isPlainObject(state.continuity)
+    && isPlainObject(head)
+    && head.dispatch === null
+    && PLANNING_ENTRY_PACKAGES.includes(head.packageId);
   return {
     ok: true,
     replay: false,
     state: {
       ...state,
+      ...(advanceHead ? {
+        continuity: {
+          ...state.continuity,
+          queueHead: {
+            ...head,
+            packageId: "implementation",
+            actionId: "execute-slices",
+            // Keep nextAction "review" (not "dispatch") so bindContinuityResultForClose preimage holds.
+            nextAction: "review",
+          },
+        },
+      } : {}),
       activeFeature: {
         ...state.activeFeature,
         phase: "implementation",
