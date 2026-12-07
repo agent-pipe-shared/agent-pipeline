@@ -142,7 +142,6 @@ these prefixes (derived from its exported `DEFAULT_EXEMPT_PREFIXES`):
 
 - `docs/`
 - `specs/`
-- `.claude/`
 - `backlog/`
 - `scratch/`
 
