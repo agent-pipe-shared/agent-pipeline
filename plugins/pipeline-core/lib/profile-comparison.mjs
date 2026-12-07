@@ -7,13 +7,13 @@
 const COMPARISONS = Object.freeze({
   en: [
     "Profile comparison (PO choice):",
-    "- mini: direct Elephant implementation with no line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; PO chat start without a start signature (1 Ed25519 signature at Close+Push in signature mode); Verify & security-scan always mandatory.",
+    "- mini: direct Elephant implementation with no line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; 1 Ed25519 design-approval signature at present-plan + push signature in signature mode (chat approval only in chat mode); Verify & security-scan always mandatory.",
     "- feature: Goldfish worker dispatch from the first implementation edit; PRD/Spec + Advisor/Readiness review; independent Critic always mandatory; start signature + Close+Push signature in signature mode; Verify & security-scan always mandatory.",
     "- epic: cross-package initiative; Goldfish worker dispatch from the first implementation edit; full PRD/Spec + Advisor/Readiness + architecture design; independent Critic always mandatory; start signature + Close+Push signature in signature mode; Verify & security-scan always mandatory.",
   ].join("\n"),
   de: [
     "Profilvergleich (PO-Entscheidung):",
-    "- mini: direkte Elephant-Umsetzung ohne Zeilen-/Dateigrenze nach Plan-Freigabe; Low-Risk-Critic-Skip (kein Critic, solange weder Architektur, Guardrails, Security noch kritische Zonen berührt werden); Chat-Start ohne Start-Signatur (1 Ed25519-Signatur bei Close+Push im Signaturmodus); Verify & Security-Scan immer Pflicht.",
+    "- mini: direkte Elephant-Umsetzung ohne Zeilen-/Dateigrenze nach Plan-Freigabe; Low-Risk-Critic-Skip (kein Critic, solange weder Architektur, Guardrails, Security noch kritische Zonen berührt werden); 1 Ed25519-Design-Approval-Signatur bei present-plan + Push-Signatur im Signaturmodus (Chat-Freigabe nur im Chat-Modus); Verify & Security-Scan immer Pflicht.",
     "- feature: Goldfish-Worker-Dispatch ab dem ersten Implementierungs-Edit; PRD/Spec + Advisor/Readiness-Review; unabhängiger Critic immer Pflicht; Start-Signatur + Close+Push-Signatur im Signaturmodus; Verify & Security-Scan immer Pflicht.",
     "- epic: paketübergreifende Initiative; Goldfish-Worker-Dispatch ab dem ersten Implementierungs-Edit; vollständiges PRD/Spec + Advisor/Readiness + Architekturdesign; unabhängiger Critic immer Pflicht; Start-Signatur + Close+Push-Signatur im Signaturmodus; Verify & Security-Scan immer Pflicht.",
   ].join("\n"),

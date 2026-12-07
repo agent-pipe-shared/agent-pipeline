@@ -357,7 +357,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
           expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
         };
       }
-      if (humanMode.scope === "global" && humanMode.mode === "signature") {
+      if (humanMode.mode === "signature" && (humanMode.scope === "global" || existsSync(join(dir, "project", "critical-human-proof.json")))) {
         const mini = observeMiniPlanApproval({ dir, submission, deps, signature: true });
         if (mini.status === "verified") {
           return {

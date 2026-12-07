@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-13" (layer 12), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { measureDesignSize } from "../lib/design-size-budget.mjs";
 import { featureIdProblem } from "../lib/feature-id.mjs";
@@ -933,7 +933,7 @@ export function handleStateVerb_8(sCtx) {
         console.log("The request is pending only; it does not approve the package or unlock implementation.");
       } else {
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
-        if (mode?.scope === "global" && mode?.mode === "signature") {
+        if (mode?.mode === "signature" && (mode?.scope === "global" || existsSync(join(dir, "project", "critical-human-proof.json")))) {
           const miniBuilt = buildMiniPlanApprovalRequest({ dir, submission: submitted });
           const miniPersisted = miniBuilt.ok ? writeMiniPlanApprovalRequest(dir, miniBuilt) : miniBuilt;
           if (!miniPersisted.ok) {

@@ -730,7 +730,7 @@ export function handleStateVerb_12(sCtx) {
         (approvalMode?.scope === "global"
           && (approvalMode.mode === "signature" || base.bootstrapAcknowledgementRequired === true))
         || (approvalMode?.scope === "default" && approvalMode.mode === "signature"
-          && (defaultBootstrapAcknowledgement?.status === "verified" || base.bootstrapAcknowledgementRequired === true))
+          && (defaultBootstrapAcknowledgement?.status === "verified" || base.bootstrapAcknowledgementRequired === true || existsSync(join(dir, "project", "critical-human-proof.json"))))
       );
       if (advisorRequired && receiptFlag !== undefined) {
         console.error("Error: the final complete package is the Epic/Feature PO decision; do not supply a bootstrap acknowledgement receipt.");

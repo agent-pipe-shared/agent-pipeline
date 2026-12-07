@@ -149,6 +149,6 @@ fails closed.
 ## Profile comparison (`mini` vs `feature` vs `epic`)
 
 When collecting the PO's explicit profile choice (`mini`, `feature`, or `epic`), render `formatProfileComparison({ language })` (`plugins/pipeline-core/lib/profile-comparison.mjs`):
-- `mini`: direct Elephant implementation without line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; PO chat start without a start signature (1 signature at Close+Push); Verify & security-scan mandatory.
+- `mini`: direct Elephant implementation without line/file cap once approved; low-risk Critic skip unless architecture, guardrails, security, or critical zones are touched; 1 Ed25519 design-approval signature at present-plan + push signature in signature mode (chat approval only in chat mode); Verify & security-scan mandatory.
 - `feature`: Goldfish worker dispatch from first edit, PRD/Spec review, mandatory Critic, start + Close+Push signatures, mandatory Verify & security-scan.
 - `epic`: cross-package Goldfish dispatch, full PRD/Spec + architecture design, mandatory Critic, start + Close+Push signatures, mandatory Verify & security-scan.

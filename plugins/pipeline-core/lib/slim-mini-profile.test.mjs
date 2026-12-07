@@ -241,7 +241,7 @@ function greenfieldMiniDesignBlock(planPath) {
   }, null, 2);
 }
 
-function seedGreenfieldMiniGitRepo(prefix, { includeHandover = true, signer = createTestSigner("po-key") } = {}) {
+function seedGreenfieldMiniGitRepo(prefix, { includeHandover = true, signer = createTestSigner("po-key"), omitHumanApprovalGate = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), `c81-gf-${prefix}-`));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
@@ -250,7 +250,9 @@ function seedGreenfieldMiniGitRepo(prefix, { includeHandover = true, signer = cr
   const scope = createGovernanceScopeController();
   const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
   scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
-  const userYaml = "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: signature\n";
+  const userYaml = omitHumanApprovalGate
+    ? "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\n"
+    : "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: signature\n";
   const runtimeYaml = "schema: pipeline.manifest.v0\nlanguage:\n  human_facing: en\n";
   writeText(join(dir, "pipeline.user.yaml"), userYaml);
   writeText(join(dir, ".claude/pipeline.yaml"), runtimeYaml);
@@ -433,5 +435,59 @@ test("C81-6: greenfield mini onboarding uses single-turn Ed25519 design approval
     assert.equal(entered.code, 0, entered.out);
     const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
     assert.equal(finalState.activeFeature.phase, "implementation");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C82B-W1a: profile comparison and docs use design-approval signature (not chat start)", () => {
+  const en = formatProfileComparison({ language: "en" });
+  const de = formatProfileComparison({ language: "de" });
+  assert.match(en, /design-approval/u);
+  assert.doesNotMatch(en, /chat start/iu);
+  assert.match(de, /Design-Approval/u);
+  assert.doesNotMatch(de, /Chat-Start/iu);
+  const kickoff = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"), "utf8");
+  const onboarding = readFileSync(resolve(CLONE_ROOT, "docs/onboarding-recovery.md"), "utf8");
+  assert.match(kickoff, /1 Ed25519 design-approval signature at present-plan/u);
+  assert.doesNotMatch(kickoff, /PO chat start without a start signature/iu);
+  assert.match(onboarding, /1 Ed25519 design-approval signature at present-plan/u);
+  assert.doesNotMatch(onboarding, /PO chat start without a start signature/iu);
+});
+
+test("C82B-W1b: greenfield mini under default signature mode enforces Ed25519 design-approval signature", () => {
+  const signer = createTestSigner("po-key");
+  const dir = seedGreenfieldMiniGitRepo("c82b-default-sig", { signer, omitHumanApprovalGate: true });
+  try {
+    const planPath = "specs/mini-gf/prd_mini-gf.md";
+    const specPath = "specs/mini-gf/spec.md";
+    const specText = "# Mini Spec\n\n## Acceptance Criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | The app exports greet. | tests/app.test.mjs |\n";
+    writeText(join(dir, specPath), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    const header = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${specSha} -->\n# Mini PRD\n\n## Problem\n\nBuild mini app.\n`;
+    writeText(join(dir, planPath), `${header}\n\`\`\`pipeline-architecture-design\n${greenfieldMiniDesignBlock(planPath)}\n\`\`\`\n`);
+    gitCommit(dir, "docs(spec): add greenfield mini architecture design");
+    const deps = {
+      dir,
+      now: () => "2026-12-06T00:05:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    assert.equal(captureState(() => runPipelineState(["set-feature", "--id", "mini-gf", "--plan-path", planPath], deps)).code, 0);
+    assert.equal(captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps)).code, 0);
+    const presented = captureState(() => runPipelineState(["present-plan", "--by", "Coordinator"], deps));
+    assert.equal(presented.code, 0, presented.out);
+    assert.match(presented.out, /Purpose:/u);
+    assert.match(presented.out, /sign-intent/u);
+    const inspected = JSON.parse(captureState(() => runPipelineState(["inspect"], deps)).out);
+    const nextAction = inspected.nextAction;
+    assert.equal(nextAction?.kind, "collect-input", JSON.stringify(inspected));
+    assert.match(nextAction?.proofPath ?? "", /^scratch\/mini-plan-approval-proof-[a-f0-9]{64}\.json$/u);
+    assert.match((nextAction?.commands?.posix ?? "").replace(/'\nCMD=\$\{CMD\}'/gu, ""), /sign-intent/u);
+    assert.equal(captureState(() => runPipelineState(["approve-plan", "--by", "PO-Chat"], deps)).code, 2);
+    const requestRel = signMiniPlanRequest(dir, presented.out, signer);
+    const approved = captureState(() => runPipelineState(["approve-plan", "--mini-plan-approval-request", requestRel], deps));
+    assert.equal(approved.code, 0, approved.out);
+    const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(finalState.planApproved, true);
+    assert.equal(finalState.planApproval?.approvedBy, "verified:po-key");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
