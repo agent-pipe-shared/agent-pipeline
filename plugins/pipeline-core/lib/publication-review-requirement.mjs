@@ -9,10 +9,16 @@ import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
 import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
 import { featureRangeChangedPaths } from "./close-acceptance-record.mjs";
 import { initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+import { BASELINE_BOUNDARY_POLICY_PATH, baselineBoundaryPolicy, parseArchitectureDesign } from "./architecture-design.mjs";
 
 const RANK = Object.freeze({ mini: 0, feature: 1, epic: 2 });
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const COMMIT_SHA = /^[0-9a-f]{40}$/u;
+const GREENFIELD_UNAVAILABLE_RIGOR_TRIGGERS = new Set([
+  "UNAVAILABLE_OR_UNKNOWN_INPUT:architectureProfile",
+  "UNAVAILABLE_OR_UNKNOWN_INPUT:fitnessOutcomes",
+  "UNAVAILABLE_OR_UNKNOWN_INPUT:interruptionLineage",
+]);
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const safeRepoRelativePath = path => typeof path === "string" && path !== ""
@@ -23,6 +29,45 @@ const safePath = path => safeRepoRelativePath(path) && path.startsWith("specs/")
 const isOnboardingSurfacePath = path => typeof path === "string"
   && (path === ".claude/settings.json" || path.startsWith("architecture/")
     || path.startsWith("docs/adr/") || path.startsWith("project/architecture-decisions"));
+
+function isVerifiedMiniPackage(value, featureId, state, read) {
+  if (state.planSubmission?.profile !== "mini" || value.feature.rigor !== 1) return false;
+  if (!Array.isArray(value.artifacts)) return false;
+  if (value.artifacts.some((artifact) => typeof artifact?.path === "string" && /accepted-delivery-contract/u.test(artifact.path))) {
+    return false;
+  }
+  const prefix = `specs/${featureId}/evidence/mini-plan-approval-`;
+  const miniRecord = value.artifacts.find((artifact) => artifact?.class === "candidate-evidence"
+    && typeof artifact?.path === "string"
+    && artifact.path.startsWith(prefix)
+    && artifact.path.endsWith(".json")
+    && safePath(artifact.path)
+    && /^[0-9a-f]{64}$/u.test(artifact.sha256 ?? ""));
+  if (!miniRecord) return false;
+  try {
+    const miniRecordBytes = read(miniRecord.path);
+    if (miniRecordBytes === null || miniRecordBytes === undefined) return false;
+    if (sha256(miniRecordBytes) !== miniRecord.sha256) return false;
+    const parsed = JSON.parse(Buffer.from(miniRecordBytes).toString("utf8"));
+    return parsed?.schema === "pipeline.mini-plan-approval-record.v1"
+      && parsed?.featureId === featureId
+      && parsed?.submission?.profile === "mini";
+  } catch { return false; }
+}
+
+function isGreenfieldUnavailableOnlyRigor(featureRows, submitted) {
+  if (submitted !== "mini" || !Array.isArray(featureRows) || featureRows.length === 0) return false;
+  const escalatedRows = featureRows.filter((row) => RANK[row.body?.observation?.retainedProfile] >= 1);
+  return escalatedRows.length > 0 && escalatedRows.every((row) => {
+    const observation = row.body?.observation;
+    const triggers = observation?.derivation?.escalationTriggers;
+    return observation?.mode === "report-only"
+      && observation?.promotionAuthority === "unavailable-no-threshold-promotion-granted"
+      && Array.isArray(triggers)
+      && triggers.length > 0
+      && triggers.every((trigger) => GREENFIELD_UNAVAILABLE_RIGOR_TRIGGERS.has(trigger));
+  });
+}
 
 /** `readSource` must read the exact candidate tree at publication; null means absent. */
 export function resolvePublicationReviewRequirement(state, { rootDir, readSource, changedPaths, criticalZonesTouched } = {}) {
@@ -37,7 +82,8 @@ export function resolvePublicationReviewRequirement(state, { rootDir, readSource
   let history;
   try { history = validateRigorHistory(state.rigorHistory); }
   catch { return { required: true, code: "REVIEW-RIGOR-HISTORY-INVALID" }; }
-  const retained = history.filter(row => row.body.featureId === featureId).at(-1)?.body.observation.retainedProfile;
+  const featureRows = history.filter(row => row.body.featureId === featureId);
+  const retained = featureRows.at(-1)?.body.observation.retainedProfile;
   if (retained !== undefined && !Object.hasOwn(RANK, retained)) return { required: true, code: "REVIEW-RETAINED-PROFILE-INVALID" };
   // A registered package has integer rigor 1 or 2, even for profile mini.
   // Malformed package bytes are unknown, and unknown never grants a waiver.
@@ -45,16 +91,20 @@ export function resolvePublicationReviewRequirement(state, { rootDir, readSource
   try { packageBytes = read(`specs/${featureId}/lifecycle.json`); }
   catch { return { required: true, code: "REVIEW-PACKAGE-UNAVAILABLE" }; }
   if (packageBytes !== null && packageBytes !== undefined) {
+    let verifiedMini = false;
     try {
       const value = JSON.parse(Buffer.from(packageBytes).toString("utf8"));
       if (value?.feature?.id !== featureId || ![1, 2].includes(value?.feature?.rigor)) throw Error("package");
-      return { required: true, code: "REVIEW-PACKAGE-REQUIRED" };
+      verifiedMini = isVerifiedMiniPackage(value, featureId, state, read);
     } catch { return { required: true, code: "REVIEW-PACKAGE-INVALID" }; }
+    if (!verifiedMini) return { required: true, code: "REVIEW-PACKAGE-REQUIRED" };
   }
   const submitted = state.planSubmission?.profile;
   if (submitted === undefined && retained === undefined) return { required: true, code: "REVIEW-PROFILE-UNAVAILABLE" };
   if (submitted !== undefined && !Object.hasOwn(RANK, submitted)) return { required: true, code: "REVIEW-PROFILE-INVALID" };
-  if (retained !== undefined && RANK[retained] >= 1) return { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" };
+  if (retained !== undefined && RANK[retained] >= 1 && !isGreenfieldUnavailableOnlyRigor(featureRows, submitted)) {
+    return { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" };
+  }
   if (submitted === undefined) return { required: true, code: "REVIEW-APPROVAL-UNAVAILABLE" };
   if (RANK[submitted] >= 1) return { required: true, code: "REVIEW-PROFILE-REQUIRED" };
   const submission = state.planSubmission;
@@ -117,6 +167,40 @@ function unmodifiedPipelineArchitecturePaths(rootDir, featureId, { state = null,
           if (sha256(readFileSync(join(rootDir, target.path))) === target.sha256) excluded.add(target.path);
           else failedMaterializedTargets.add(target.path);
         } catch { failedMaterializedTargets.add(target.path); /* missing target stays unexcluded */ }
+      }
+      if (safePath(receipt.planPath)) {
+        try {
+          const design = parseArchitectureDesign(readFileSync(join(rootDir, receipt.planPath), "utf8"));
+          const expectedPolicy = baselineBoundaryPolicy(design.modules, { rootDir });
+          if (expectedPolicy !== null) {
+            try {
+              const actualPolicy = readFileSync(join(rootDir, BASELINE_BOUNDARY_POLICY_PATH), "utf8");
+              if (actualPolicy === `${JSON.stringify(expectedPolicy, null, 2)}\n`) {
+                excluded.add(BASELINE_BOUNDARY_POLICY_PATH);
+              } else {
+                failedMaterializedTargets.add(BASELINE_BOUNDARY_POLICY_PATH);
+              }
+            } catch { /* missing policy stays unexcluded */ }
+          }
+          const expectedInventory = `${JSON.stringify({
+            schema: "pipeline.architecture-map-scaffold.v1",
+            origin: "greenfield-bootstrap",
+            status: "materialized",
+            coverage: "designed",
+            modules: design.modules.map((m) => m.id),
+            designSource: receipt.planPath,
+          }, null, 2)}\n`;
+          try {
+            const actualInventory = readFileSync(join(rootDir, "architecture/map/inventory.json"), "utf8");
+            if (actualInventory === expectedInventory) {
+              excluded.add("architecture/map/inventory.json");
+            } else {
+              const isGreenfieldSeed = ["fresh", "fresh-host-managed"].some((cls) =>
+                initialGreenfieldMapTargets(cls).some((seed) => seed.path === "architecture/map/inventory.json" && seed.bytes === actualInventory));
+              if (!isGreenfieldSeed) failedMaterializedTargets.add("architecture/map/inventory.json");
+            }
+          } catch { /* missing inventory stays unexcluded */ }
+        } catch { /* unreadable or invalid PRD stays unexcluded */ }
       }
     }
   } catch { /* missing or invalid materialization receipt */ }

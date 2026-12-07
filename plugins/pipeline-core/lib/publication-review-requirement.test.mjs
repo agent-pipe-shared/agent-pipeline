@@ -8,6 +8,9 @@ import { dirname, join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { CURRENT_APPROVAL_SCHEMA, PLAN_SUBMISSION_SCHEMA, sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 import { initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+import { architectureDesignTargets, BASELINE_BOUNDARY_POLICY_PATH, baselineBoundaryPolicy, parseArchitectureDesign } from "./architecture-design.mjs";
+import { deriveLifecycleRigorObservation, normalizeInputs } from "./rigor-floor-core.mjs";
+import { RIGOR_JOURNAL_SCHEMA } from "./rigor-lifecycle.mjs";
 import { assessMiniCloseCriticEligibility, resolvePublicationReviewRequirement as resolve } from "./publication-review-requirement.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -171,5 +174,253 @@ test("greenfield mini still requires Critic when .claude/settings.json changes a
   }
 });
 
-if (cases.length !== 9) throw new Error("publication review case count drift");
+function setupMaterializedDesignMiniRepo({ editBoundaryPolicy = false, editInventory = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "prr-mini-design-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, env: cleanEnv, encoding: "utf8" }).trim();
+  const put = (rel, content) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), content);
+  };
+  const designObj = {
+    schema: "pipeline.architecture-design.v1",
+    repositoryKind: "greenfield",
+    disposition: {
+      decision: "approved-scoped",
+      scope: ["specs/feature/prd.md", "architecture/map/index.md", "architecture/fitness-model.json", "architecture/baseline.json", "src/app.mjs"],
+      rationale: "Greenfield mini application",
+    },
+    modules: [{
+      id: "app",
+      responsibility: "Application entrypoint",
+      nonResponsibilities: [],
+      ownedPaths: ["src/app.mjs"],
+      publicContracts: ["src/app.mjs"],
+      allowedDependencies: [],
+      authorityEffects: ["none"],
+      verificationEntryPoints: ["src/app.test.mjs"],
+      adrReferences: [],
+    }],
+    implementationSurface: ["src/app.mjs"],
+    fitnessModel: {
+      schema: "pipeline.fitness-model.v1",
+      revision: 1,
+      profileId: "inherited-agent-first",
+      allowedBoundaryCrossings: [],
+      antiFragmentationPolicy: { maxOwnedFilesPerModule: 50, disallowSingleUsePassThroughModules: true },
+    },
+  };
+  const prdText = `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(designObj, null, 2)}\n\`\`\`\n`;
+  const specText = "# Spec\n\n- AC-1: Works.\n";
+  const prdBytes = Buffer.from(prdText, "utf8");
+  const specBytes = Buffer.from(specText, "utf8");
+  const design = parseArchitectureDesign(prdText);
+  const targets = architectureDesignTargets(design);
+  const expectedPolicy = baselineBoundaryPolicy(design.modules, { rootDir: dir });
+
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.invalid");
+  put("README.md", "# Demo\n");
+  put("specs/feature/prd.md", prdBytes);
+  for (const target of [...initialGreenfieldMapTargets("fresh"), ...initialGreenfieldDecisionRecordTargets("fresh")]) {
+    put(target.path, target.bytes);
+  }
+  git("add", ".");
+  git("commit", "-qm", "chore: initial");
+
+  put("specs/feature/spec.md", specBytes);
+  for (const target of targets) put(target.path, target.bytes);
+  put("project/architecture-decisions.compiled.json", JSON.stringify({ schema: "pipeline.architecture-decisions-compiled.v1", decisions: [] }));
+  put("architecture/design-materialization.json", JSON.stringify({
+    schema: "pipeline.architecture-design-materialization.v1",
+    featureId: "feature",
+    planPath: "specs/feature/prd.md",
+    planSha256: hash(prdBytes),
+    specSha256: hash(specBytes),
+    designSha256: "d".repeat(64),
+    targets: targets.map((t) => ({ path: t.path, sha256: hash(Buffer.from(t.bytes, "utf8")) })),
+  }, null, 2));
+  const policyText = `${JSON.stringify(expectedPolicy, null, 2)}\n`;
+  put(BASELINE_BOUNDARY_POLICY_PATH, editBoundaryPolicy ? `${policyText}\n` : policyText);
+  const inventoryText = `${JSON.stringify({
+    schema: "pipeline.architecture-map-scaffold.v1",
+    origin: "greenfield-bootstrap",
+    status: "materialized",
+    coverage: "designed",
+    modules: design.modules.map((m) => m.id),
+    designSource: "specs/feature/prd.md",
+  }, null, 2)}\n`;
+  put("architecture/map/inventory.json", editInventory ? `${inventoryText}// edited\n` : inventoryText);
+  git("add", ".");
+  git("commit", "-qm", "docs: approve and materialize mini plan");
+
+  put("src/app.mjs", "export const ok = true;\n");
+  git("add", ".");
+  git("commit", "-qm", "feat: implement mini feature");
+
+  const submission = {
+    schema: PLAN_SUBMISSION_SCHEMA,
+    featureId: "feature",
+    planPath: "specs/feature/prd.md",
+    planSha256: hash(prdBytes),
+    specPath: "specs/feature/spec.md",
+    specSha256: hash(specBytes),
+    profile: "mini",
+    profileSha256: "a".repeat(64),
+    submittedBy: "fixture",
+    submittedAt: "2026-10-24T00:00:00.000Z",
+  };
+  const poGateAuthority = {
+    schema: "pipeline.po-gate-authority.v2",
+    humanFacing: "en",
+    sourceSha256: "b".repeat(64),
+    runtimeSha256: "c".repeat(64),
+    receiptSha256: "d".repeat(64),
+    repositoryFingerprint: "e".repeat(64),
+    planPath: "specs/feature/prd.md",
+    planSha256: hash(prdBytes),
+    specPath: "specs/feature/spec.md",
+    specSha256: hash(specBytes),
+  };
+  const state = {
+    schema: "pipeline.state.v0",
+    activeFeature: { id: "feature", planPath: "specs/feature/prd.md", phase: "implementation" },
+    planApproved: true,
+    planSubmission: submission,
+    planApproval: {
+      schema: CURRENT_APPROVAL_SCHEMA,
+      approvedBy: "fixture",
+      approvedAt: "2026-10-24T00:01:00.000Z",
+      submissionSha256: sha256CanonicalJson(submission),
+      profileSha256: "a".repeat(64),
+      poGateAuthority,
+      priorInvalidationSha256: null,
+      designApprovalBinding: null,
+      designApproval: null,
+    },
+  };
+  return { dir, state };
+}
+
+test("greenfield mini with exact materialized boundary-policy and map inventory skips Critic cleanly", () => {
+  const { dir, state } = setupMaterializedDesignMiniRepo();
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state, featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, true);
+    assert.equal(eligibility.skipDecision.criticStatus, "skipped-mini-low-risk");
+    assert.equal(eligibility.reviewRequirement.required, false);
+    assert.equal(eligibility.reviewRequirement.code, "REVIEW-LOW-RIGOR");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("greenfield mini with hand-edited architecture/boundary-policy.json still requires Critic", () => {
+  const { dir, state } = setupMaterializedDesignMiniRepo({ editBoundaryPolicy: true });
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state, featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, false);
+    assert.equal(eligibility.reviewRequirement.required, true);
+    assert.equal(eligibility.reviewRequirement.code, "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("greenfield mini with hand-edited architecture/map/inventory.json still requires Critic", () => {
+  const { dir, state } = setupMaterializedDesignMiniRepo({ editInventory: true });
+  try {
+    const eligibility = assessMiniCloseCriticEligibility({ rootDir: dir, state, featureId: "feature" });
+    assert.equal(eligibility.mini, true);
+    assert.equal(eligibility.skipDecision.skip, false);
+    assert.equal(eligibility.reviewRequirement.required, true);
+    assert.equal(eligibility.reviewRequirement.code, "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function buildMiniLifecycleReadSource(state, { tamperRecord = false, includeAcceptedContract = false, rigor = 1 } = {}) {
+  const recordBytes = Buffer.from(`${JSON.stringify({
+    schema: "pipeline.mini-plan-approval-record.v1",
+    featureId: "feature",
+    manifestPath: "specs/feature/lifecycle.json",
+    submission: state.planSubmission,
+    approval: state.planApproval,
+  }, null, 2)}\n`, "utf8");
+  const recordSha = hash(recordBytes);
+  const recordPath = `specs/feature/evidence/mini-plan-approval-${recordSha}.json`;
+  const artifacts = [{ class: "candidate-evidence", path: recordPath, sha256: recordSha, authority: false, mutability: "immutable", retention: "retain" }];
+  if (includeAcceptedContract) {
+    artifacts.push({ class: "candidate-evidence", path: `specs/feature/evidence/accepted-delivery-contract-${"f".repeat(64)}.json`, sha256: "f".repeat(64) });
+  }
+  const lifecycleBytes = Buffer.from(`${JSON.stringify({ feature: { id: "feature", rigor }, artifacts }, null, 2)}\n`, "utf8");
+  const extra = new Map([
+    ["specs/feature/lifecycle.json", lifecycleBytes],
+    [recordPath, tamperRecord ? Buffer.from("{\"tampered\":true}\n", "utf8") : recordBytes],
+  ]);
+  return { readSource: (path) => extra.get(path) ?? readSource(path) };
+}
+
+test("mini with verified lifecycle.json and mini-plan-approval record skips Critic when low-risk and forces Critic on critical surface", () => {
+  const state = approved("mini");
+  const miniSource = buildMiniLifecycleReadSource(state);
+  assert.deepEqual(resolve(state, { ...miniSource, changedPaths: ["src/app.mjs"] }), { required: false, code: "REVIEW-LOW-RIGOR" });
+  assert.deepEqual(resolve(state, { ...miniSource, changedPaths: [".claude/settings.json"] }), { required: true, code: "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED" });
+});
+
+test("tampered mini-plan-approval record or unverified lifecycle.json still returns REVIEW-PACKAGE-REQUIRED", () => {
+  const state = approved("mini");
+  assert.deepEqual(resolve(state, buildMiniLifecycleReadSource(state, { tamperRecord: true })), { required: true, code: "REVIEW-PACKAGE-REQUIRED" });
+  assert.deepEqual(resolve(state, buildMiniLifecycleReadSource(state, { includeAcceptedContract: true })), { required: true, code: "REVIEW-PACKAGE-REQUIRED" });
+  assert.deepEqual(resolve(state, buildMiniLifecycleReadSource(state, { rigor: 2 })), { required: true, code: "REVIEW-PACKAGE-REQUIRED" });
+});
+
+function buildGreenfieldRigorRow({ protectedTouches = false, contractDeltas = false } = {}) {
+  const candidate = { commit: "1".repeat(40), tree: "2".repeat(40) };
+  const inputs = normalizeInputs({
+    plannedPaths: { value: ["src/app.mjs"], status: "available", sourceContract: "pipeline.architecture-planning-surface.v1" },
+    actualPaths: { value: [], status: "available", sourceContract: "git.working-tree" },
+    protectedTouches: { value: protectedTouches, status: "available", sourceContract: "pipeline.protected-baseline.v1" },
+    contractDeltas: { value: contractDeltas, status: "available", sourceContract: "pipeline.contract-freeze.v1" },
+    reversibility: { value: "high", status: "available", sourceContract: "pipeline.reversibility-assessment.v1" },
+    diffStats: { value: { files: 0, lines: 0 }, status: "available", sourceContract: "git.diff-stat" },
+    selectedProfile: { value: "mini", status: "available", sourceContract: "pipeline.state.v0:selectedProfile" },
+    protectedIdentity: { value: { baselineRevision: 1, baselineDigest: "a".repeat(64), mergedDigest: "b".repeat(64) }, status: "available", sourceContract: "pipeline.protected-baseline.v1" },
+    architectureProfile: { value: null, status: "unavailable", sourceContract: "pipeline.architecture-profile.v1" },
+    fitnessOutcomes: { value: null, status: "unavailable", sourceContract: "pipeline.fitness-evidence.v1" },
+    interruptionLineage: { value: null, status: "unavailable", sourceContract: "pipeline.interruption-store-snapshot.v1" },
+  });
+  const obs = deriveLifecycleRigorObservation({ boundary: "plan-submission", featureId: "feature", candidate, inputs, previous: null });
+  const body = {
+    featureId: "feature",
+    planPath: "specs/feature/prd.md",
+    boundary: "plan-submission",
+    observedAt: "2026-10-24T00:00:00.000Z",
+    candidate,
+    baselineCandidate: candidate,
+    inputs,
+    observation: obs,
+    bindings: {},
+    fitnessProjection: null,
+  };
+  return { schema: RIGOR_JOURNAL_SCHEMA, previousEntrySha256: null, entrySha256: sha256CanonicalJson({ previousEntrySha256: null, body }), body };
+}
+
+test("mini with report-only rigorHistory carrying only greenfield-unavailable triggers skips Critic", () => {
+  const row = buildGreenfieldRigorRow();
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [row] }, source), { required: false, code: "REVIEW-LOW-RIGOR" });
+});
+
+test("mini with rigorHistory carrying a real risk trigger still returns REVIEW-RETAINED-PROFILE-REQUIRED", () => {
+  const row = buildGreenfieldRigorRow({ protectedTouches: true });
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [row] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
+  const contractRow = buildGreenfieldRigorRow({ contractDeltas: true });
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [contractRow] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
+});
+
+if (cases.length !== 16) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
