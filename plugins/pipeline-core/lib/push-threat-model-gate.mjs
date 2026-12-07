@@ -13,8 +13,8 @@
  * A project without an active push approval is never refused here. When it is active the file must exist as a regular file, hold more than
  * whitespace and carry at least one markdown heading (the shipped template does; a handwritten model is free in its words).
  */
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { gateConfig, loadManifestSafe } from "./manifest.mjs";
@@ -91,4 +91,88 @@ export function pushThreatModelVerdict(root, deps = {}) {
 export function pushThreatModelRefusalText(verdict, where = "this step") {
   if (verdict === null || typeof verdict !== "object" || verdict.ok !== false) return null;
   return `${where} refused (${verdict.code}): ${verdict.message}. Repair: ${verdict.repair.command}. Commit rule: ${verdict.repair.commitRule}.`;
+}
+
+const RISK_SECTION_HEADING = /^#{1,4}[ \t]+(.+)$/u;
+const RISK_HEADING_MATCH = /\b(?:residual|accepted|open)\s+risks?\b|\brisk\s+acceptances?\b|\brestrisik(?:o|en)\b|\bakzeptierte\s+risik(?:o|en)\b/iu;
+const ANY_HEADING = /^#{1,6}[ \t]+\S/u;
+const RISK_LINE_PREFIX = /^(?:[-*]\s*)?(?:\*\*)?(?:Residual risk|Accepted risk|Risk acceptance|Restrisiko|Akzeptiertes Risiko)\s*:(?:\*\*)?/iu;
+const RISK_LINE_VALUE_PREFIX = /^(?:Residual risk|Accepted risk|Risk acceptance|Restrisiko|Akzeptiertes Risiko)\s*:\s*(.*)$/iu;
+const RISK_LINE_ACCEPTED_FOR = /\baccepted\s+for\s+(?:a\s+|this\s+)?(?:private|internal|local|test)\b/iu;
+const TRIVIAL_NONE_RISK = /^(?:none|n\/?a|not\s+applicable|keine[rs]?|no\s+(?:extra\s+)?(?:residual|accepted|open)\s+risks?|keine\s+(?:weiteren\s+)?restrisiken|keine\s+akzeptierten\s+risiken|[-–—]+)\.?$/iu;
+
+function cleanRiskAcceptanceLine(raw) {
+  const noCtrl = raw.replace(/\t/gu, " ").replace(/[\u0000-\u001f\u007f-\u009f]/gu, "").trim();
+  const unbulleted = noCtrl.replace(/^(?:[-*]\s+|[-*](?=\*\*))+/u, "").trim();
+  const cleaned = unbulleted.replace(/^\*\*([^*\n]+?)\*\*(\s*:?)/u, "$1$2").replace(/^\*\*|\*\*$/gu, "").trim();
+  if (cleaned === "" || TRIVIAL_NONE_RISK.test(cleaned)) return null;
+  const labeled = RISK_LINE_VALUE_PREFIX.exec(cleaned);
+  if (labeled !== null && (labeled[1].trim() === "" || TRIVIAL_NONE_RISK.test(labeled[1].trim()))) return null;
+  return cleaned.slice(0, 220).trimEnd();
+}
+
+/** Extracts up to 5 explicit risk-acceptance or residual-risk entries from push-threat-model markdown. */
+export function extractThreatModelRiskAcceptances(markdownText) {
+  if (typeof markdownText !== "string" || markdownText.trim() === "") return [];
+  const entries = [];
+  const seen = new Set();
+  let inRiskSection = false;
+  let inHtmlComment = false;
+  for (const rawLine of markdownText.split(/\r?\n/u)) {
+    let line = rawLine;
+    if (inHtmlComment) {
+      const end = line.indexOf("-->");
+      if (end < 0) continue;
+      line = line.slice(end + 3);
+      inHtmlComment = false;
+    }
+    line = line.replace(/<!--[\s\S]*?-->/gu, "");
+    const open = line.indexOf("<!--");
+    if (open >= 0) {
+      line = line.slice(0, open);
+      inHtmlComment = true;
+    }
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    if (ANY_HEADING.test(trimmed)) {
+      const heading = RISK_SECTION_HEADING.exec(trimmed);
+      inRiskSection = Boolean(heading && RISK_HEADING_MATCH.test(heading[1]));
+      continue;
+    }
+    if (!inRiskSection && !RISK_LINE_PREFIX.test(trimmed) && !RISK_LINE_ACCEPTED_FOR.test(trimmed)) continue;
+    const entry = cleanRiskAcceptanceLine(trimmed);
+    if (entry === null || seen.has(entry)) continue;
+    seen.add(entry);
+    entries.push(entry);
+    if (entries.length >= 5) break;
+  }
+  return entries;
+}
+
+/** Safely reads explicit risk acceptances from a regular non-symlink threat-model file inside `root`. */
+export function readThreatModelRiskAcceptances(root, { threatModelPath = PUSH_THREAT_MODEL_FILE } = {}) {
+  try {
+    if (typeof root !== "string" || root.trim() === "" || typeof threatModelPath !== "string" || threatModelPath.trim() === "") return [];
+    const rootAbs = resolve(root);
+    const target = resolve(rootAbs, threatModelPath);
+    const rel = relative(rootAbs, target);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return [];
+    const info = lstatSync(target);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_MODEL_BYTES) return [];
+    const relReal = relative(realpathSync(rootAbs), realpathSync(target));
+    if (relReal === "" || relReal.startsWith("..") || isAbsolute(relReal)) return [];
+    const text = readFileSync(target, "utf8");
+    if (isPushThreatModelTemplateUnchanged(text, shippedTemplate())) return [];
+    return extractThreatModelRiskAcceptances(text);
+  } catch { return []; }
+}
+
+/** Returns confirmation disclosure lines for agent-proposed push risk acceptances, or [] when none exist. */
+export function pushThreatModelRiskConfirmationLines(root, { threatModelPath = PUSH_THREAT_MODEL_FILE, language = "en" } = {}) {
+  const entries = readThreatModelRiskAcceptances(root, { threatModelPath });
+  if (entries.length === 0) return [];
+  const label = language === "de"
+    ? "vom Agenten vorgeschlagene Push-Risikoakzeptanz (Ihre Signatur entscheidet)"
+    : "agent-proposed push risk acceptance (signing decides this)";
+  return entries.map((entry) => `${label}: "${entry}"`);
 }

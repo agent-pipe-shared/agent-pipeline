@@ -74,4 +74,77 @@ assert.deepEqual(evaluateThreatBoundaryCore({ boundary: "release", deliveryCandi
     assert.ok(tm.isPushThreatModelTemplateUnchanged(rendered, "# Threat Model\n") && !tm.isPushThreatModelTemplateUnchanged(tm.completePushThreatModelAnswers(rendered, [p.answers[0], p.answers[1], p.answers[2], "No extra residual risk."]), "# Threat Model\n"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
+
+// C85-W2: extract verbatim agent-proposed risk acceptances and format EN/DE confirmation lines.
+{
+  const { mkdtempSync, mkdirSync, readFileSync: readFs, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = await import("./push-threat-model-gate.mjs");
+  const tm = await import("./push-threat-model-materialize.mjs");
+  assert.equal(typeof gate.extractThreatModelRiskAcceptances, "function");
+  assert.equal(typeof gate.pushThreatModelRiskConfirmationLines, "function");
+
+  const shipped = readFs("plugins/pipeline-core/docs/default-push-threat-model.md", "utf8");
+  assert.deepEqual(gate.extractThreatModelRiskAcceptances(shipped), []);
+
+  const longRisk = `Accepted risk: ${"x".repeat(240)}`;
+  const doc = [
+    "# Push Threat Model",
+    "",
+    "## Residual risks",
+    "<!-- ignore html comment -->",
+    "",
+    "- None",
+    "- N/A",
+    "- Keine",
+    "- **Allow direct push to main without PR review**\x07",
+    "* Second residual item",
+    "",
+    "## Other Section",
+    "This unrelated line is not extracted.",
+    "- **Residual risk:** Duplicate residual item",
+    "- **Residual risk:** Duplicate residual item",
+    "Restrisiko: Force-push nur auf privaten Branch",
+    "We proceed because this risk is accepted for a private mirror.",
+    `4. ${longRisk}`,
+    "",
+    "#### Akzeptierte Risiken",
+    "Seventh item should be capped at 5",
+  ].join("\n");
+  const extracted = gate.extractThreatModelRiskAcceptances(doc);
+  assert.equal(extracted.length, 5);
+  assert.deepEqual(extracted.slice(0, 4), [
+    "Allow direct push to main without PR review",
+    "Second residual item",
+    "Residual risk: Duplicate residual item",
+    "Restrisiko: Force-push nur auf privaten Branch",
+  ]);
+  assert.equal(extracted[4], "We proceed because this risk is accepted for a private mirror.");
+  assert.equal(gate.extractThreatModelRiskAcceptances(`- ${longRisk}`)[0].length, 220);
+
+  const root = mkdtempSync(join(tmpdir(), "c85-w2-gate-"));
+  try {
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root), []);
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "push-threat-model.md"), `${shipped}\n${tm.PUSH_THREAT_MODEL_UNCHANGED_MARKER}\n## Residual risks\n- Should stay hidden while template-unchanged\n`);
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root), []);
+
+    writeFileSync(join(root, "project", "push-threat-model.md"), "# Threat Model\n\n## Residual risks\n- None\n");
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root), []);
+
+    writeFileSync(join(root, "project", "push-threat-model.md"), "# Threat Model\n\n- **Accepted risk:** Skip staging soak for hotfix\n");
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root, { language: "en" }), [
+      'agent-proposed push risk acceptance (signing decides this): "Accepted risk: Skip staging soak for hotfix"',
+    ]);
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root, { language: "de" }), [
+      'vom Agenten vorgeschlagene Push-Risikoakzeptanz (Ihre Signatur entscheidet): "Accepted risk: Skip staging soak for hotfix"',
+    ]);
+
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root, { threatModelPath: "../outside.md" }), []);
+    writeFileSync(join(root, "project", "real.md"), "# Threat Model\n\n- **Accepted risk:** Outside link\n");
+    symlinkSync(join(root, "project", "real.md"), join(root, "project", "link.md"));
+    assert.deepEqual(gate.pushThreatModelRiskConfirmationLines(root, { threatModelPath: "project/link.md" }), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
 console.log("40 threat-model checks passed");

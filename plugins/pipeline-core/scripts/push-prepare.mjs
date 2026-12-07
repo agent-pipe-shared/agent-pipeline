@@ -35,7 +35,7 @@ import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, hasSealedMiniLowRiskClose, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, hasSealedMiniLowRiskClose, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, threatModelRiskAcceptanceNotice } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -760,6 +760,8 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const notices = [];
   const modelCheck = checks.find((check) => check.id === "push-threat-model");
   if (modelCheck?.ok === true && modelCheck.code === PUSH_THREAT_MODEL_TEMPLATE_STATE) notices.push({ id: modelCheck.id, code: modelCheck.code, message: modelCheck.message });
+  const riskAcceptanceNotice = threatModelRiskAcceptanceNotice(dir);
+  if (riskAcceptanceNotice !== null) notices.push(riskAcceptanceNotice);
   const modeNotice = repositoryModeNotice(dir, { remote, destination }, deps);
   if (modeNotice !== null) notices.push(modeNotice);
   // C75 AB (V2): a dismissal receipt no recorded acceptance of the project decided is an open item, never accepted (advice, like the notices above; the push gate is untouched).

@@ -9,6 +9,7 @@ import { runOwnedPoHumanApprovalCeremony } from "../lib/chat-gate-ceremony.mjs";
 import { registerPoHumanApprovalCeremonyExecutor } from "../lib/po-human-approval-ceremony-core.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
 import { verifyThreatModelApprovalRequest } from "../lib/threat-model-approval-request.mjs";
+import { pushThreatModelRiskConfirmationLines } from "../lib/push-threat-model-gate.mjs";
 import { createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "../lib/critical-action-approval-request.mjs";
 import { criticalActionApprovalCard } from "../lib/critical-action-approval-card.mjs";
 import { gateChangeAcknowledgementConfirmationLines } from "../lib/gate-definition-changes.mjs";
@@ -481,6 +482,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       ...(request.action.kind === GATE_CHANGE_ACKNOWLEDGEMENT_KIND ? gateChangeAcknowledgementConfirmationLines(subjectPreimage) : []),
       ...(request.action.kind === MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND ? maintenanceAcknowledgementConfirmationLines(subjectPreimage) : []),
       ...(request.action.kind === VERIFY_REPLACEMENT_KIND ? verifyReplacementConfirmationLines(subjectPreimage) : []),
+      ...(request.action.kind === "push" ? pushThreatModelRiskConfirmationLines(repository, { threatModelPath: subjectPreimage?.threatModel?.path, language: humanFacingLanguage }) : []),
       "this approval does NOT cover: any other commit or tree than the candidate above, any other subject digest, any action attempted after the expiry above, and any action of a different kind -- each of those needs its own approval.",
     ];
     // C66-SIGNONCE: the same one-human-act rule sign-intent follows (NVA-SIGNONCE-1). The key was just proven

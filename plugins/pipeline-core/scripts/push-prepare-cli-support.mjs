@@ -15,6 +15,7 @@ import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs
 import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
 import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
+import { readThreatModelRiskAcceptances } from "../lib/push-threat-model-gate.mjs";
 
 export { hasSealedMiniLowRiskClose } from "../lib/publication-review-requirement.mjs";
 
@@ -23,6 +24,19 @@ export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --de
 export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
 
 export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
+
+/** Builds a non-blocking push-prepare notice when agent-proposed risk acceptances appear in `project/push-threat-model.md`. */
+export function threatModelRiskAcceptanceNotice(root, threatModelPath = PUSH_THREAT_MODEL_PATH) {
+  const entries = readThreatModelRiskAcceptances(root, { threatModelPath });
+  if (entries.length === 0) return null;
+  const quoted = entries.map((entry) => `"${entry}"`).join("; ");
+  return {
+    id: "push-threat-model-risk-acceptances",
+    code: "PUSH-THREAT-MODEL-AGENT-RISK-ACCEPTANCES",
+    agentProposedAcceptances: entries,
+    message: `Notice: ${threatModelPath} states ${entries.length} agent-proposed risk acceptance(s) (signing decides): ${quoted}.`,
+  };
+}
 
 export function readCandidateSource(dir, commit, path) {
   const listed = spawnSync("git", ["-C", dir, "ls-tree", "--name-only", commit, "--", path],

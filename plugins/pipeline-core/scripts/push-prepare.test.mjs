@@ -848,6 +848,7 @@ function readyDeps(overrides = {}) {
     dir: FIXTURE_DIR,
     gitHead: () => HEAD,
     gitStatus: () => "",
+    ghSpawn: () => ({ status: 1, stdout: "", stderr: "" }),
     exists: (path) => path.endsWith("push-threat-model.md") || path.endsWith("trust-policy.json"),
     readFile: (path) => {
       if (path.endsWith("trust-policy.json")) return JSON.stringify({ keyReference: "local-po-key", publicKeySha256: "a".repeat(64), humanName: "Test Human" });
@@ -2741,5 +2742,81 @@ test("C84-W5: hasSealedMiniLowRiskClose carries sealed mini close across post-cl
     }
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("C85-W2: push-prepare notices and authorize-critical --kind push surface agent-proposed risk acceptances verbatim", async () => {
+  const support = await import("./push-prepare-cli-support.mjs");
+  const { runHumanApproval } = await import("./po-human-approval.mjs");
+  assert.equal(typeof support.threatModelRiskAcceptanceNotice, "function");
+
+  const root = mkdtempSync(join(SCRATCH, "push-prepare-c85w2-"));
+  const extDir = mkdtempSync(join(SCRATCH, "push-prepare-c85w2-ext-"));
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "specs", "c85-w2"), { recursive: true });
+    writeFileSync(join(root, "specs", "c85-w2", "plan.md"), "# Plan\n");
+    writeFileSync(join(root, "specs", "c85-w2", "spec.md"), "# Spec\n");
+    writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ project: "demo", repositoryMode: "remote-tracked" }));
+    writeFileSync(join(root, "project", "push-threat-model.md"), "# Threat Model\n\n## Residual risks\n- None\n");
+
+    assert.equal(support.threatModelRiskAcceptanceNotice(root), null);
+    const cleanPrep = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: root }),
+      { foldPendingApprovalWrite: false },
+    );
+    assert.equal(cleanPrep.report.notices?.some((n) => n.code === "PUSH-THREAT-MODEL-AGENT-RISK-ACCEPTANCES") ?? false, false);
+
+    const riskText = "Branch protection disabled; accepted for a private mirror";
+    writeFileSync(join(root, "project", "push-threat-model.md"), `# Threat Model\n\n## Residual risks\n- ${riskText}\n`);
+    const notice = support.threatModelRiskAcceptanceNotice(root);
+    assert.equal(notice?.id, "push-threat-model-risk-acceptances");
+    assert.equal(notice?.code, "PUSH-THREAT-MODEL-AGENT-RISK-ACCEPTANCES");
+    assert.deepEqual(notice?.agentProposedAcceptances, [riskText]);
+    assert.ok(notice?.message?.includes("agent-proposed") || notice?.message?.includes(riskText));
+
+    const prepWithRisk = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: root }),
+      { foldPendingApprovalWrite: false },
+    );
+    const emitted = prepWithRisk.report.notices?.find((n) => n.code === "PUSH-THREAT-MODEL-AGENT-RISK-ACCEPTANCES");
+    assert.ok(emitted, `expected PUSH-THREAT-MODEL-AGENT-RISK-ACCEPTANCES in ${JSON.stringify(prepWithRisk.report.notices)}`);
+    assert.deepEqual(emitted.agentProposedAcceptances, [riskText]);
+
+    // Verify authorize-critical --kind push prints verbatim agent-proposed risk acceptance before signing
+    writeFileSync(join(extDir, "po-private.pem"), "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMII=\n-----END ENCRYPTED PRIVATE KEY-----\n");
+    writeFileSync(join(extDir, "po-public.pem"), "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n");
+    writeFileSync(join(extDir, "trust-policy.json"), JSON.stringify({ keyReference: "local-po-key", publicKeySha256: "a".repeat(64), humanName: "Test PO" }));
+    const captureDisclosure = (language) => {
+      let captured = "";
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (chunk, ...rest) => { captured += String(chunk); return true; };
+      try {
+        assert.throws(() => runHumanApproval([
+          "authorize-critical", "--repo-root", root, "--directory", extDir,
+          "--feature-id", "c85-w2", "--plan", "specs/c85-w2/plan.md", "--spec", "specs/c85-w2/spec.md",
+          "--kind", "push", "--subject-sha256", "b".repeat(64), "--expires-at", "2099-01-01T00:00:00.000Z",
+        ], {
+          observeCandidate: () => ({ commit: "c".repeat(40), tree: "d".repeat(40) }),
+          resolveHumanFacingLanguageFn: () => language,
+          spawn: (cmd, args) => {
+            if (cmd === "openssl" && Array.isArray(args) && args[0] === "pkeyutl") throw new Error("stop-at-sign");
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        }), /stop-at-sign/u);
+      } finally {
+        process.stdout.write = origWrite;
+      }
+      return captured;
+    };
+    const enOut = captureDisclosure("en");
+    assert.ok(enOut.includes(`agent-proposed push risk acceptance (signing decides this): "${riskText}"`), enOut);
+    const deOut = captureDisclosure("de");
+    assert.ok(deOut.includes(`vom Agenten vorgeschlagene Push-Risikoakzeptanz (Ihre Signatur entscheidet): "${riskText}"`), deOut);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(extDir, { recursive: true, force: true });
   }
 });
