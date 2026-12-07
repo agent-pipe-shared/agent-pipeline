@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { captureCriticReturn, openPacketsOf } from "../lib/critic-round.mjs";
-import { diagnoseCriticVerdict } from "../lib/critic-source-return.mjs";
+import { diagnoseCriticVerdict } from "../lib/critic-verdict-diagnose.mjs";
 import { criticVerdictStopText } from "../lib/dispatch-budget-notice.mjs";
 import { readSubagentHandbackMessage } from "../lib/native-goldfish-host-finalizer.mjs";
 

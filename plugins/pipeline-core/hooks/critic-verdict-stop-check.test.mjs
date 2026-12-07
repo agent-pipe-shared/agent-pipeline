@@ -175,3 +175,15 @@ test("C81-4A criticVerdictStopText keeps byte-identical base when detail is omit
     assert.match(res.reason, /Validation detail:.*deliberately_not_flagged/u);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+test("C81B-W1-CRITIC-LATENCY: critic-verdict-diagnose.mjs is a leaf module importing only node:fs and ./schema-lite.mjs", async () => {
+  const { readFileSync } = await import("node:fs");
+  const modPath = fileURLToPath(new URL("../lib/critic-verdict-diagnose.mjs", import.meta.url));
+  const source = readFileSync(modPath, "utf8");
+  const imports = [...source.matchAll(/^\s*import\s+[^;]*?\s+from\s+["']([^"']+)["'];/gmu)].map((m) => m[1]);
+  assert.deepEqual(imports.sort(), ["./schema-lite.mjs", "node:fs"]);
+  const leaf = await import("../lib/critic-verdict-diagnose.mjs");
+  assert.equal(typeof leaf.diagnoseCriticVerdict, "function");
+  assert.equal(typeof leaf.extractCriticVerdict, "function");
+  assert.equal(typeof leaf.lastJsonFenceBody, "function");
+});

@@ -15,7 +15,7 @@ import { parallelReminderPreToolUseStdout, readParallelReminderEvery, tickParall
 import { bindDispatchBudget, consumePendingDispatchBudgetBinding, persistPendingDispatchBudgetBindings, readAgentMaxTurns, resolvePendingDispatchBudgetBinding } from "../lib/dispatch-budget-binding.mjs";
 import { dispatchBudgetContractForRole } from "../lib/dispatch-policy.mjs";
 import { criticExcludedRole } from "../lib/critic-correction-input-bindings.mjs";
-import { diagnoseCriticVerdict } from "../lib/critic-source-return.mjs";
+import { diagnoseCriticVerdict } from "../lib/critic-verdict-diagnose.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority-read.mjs";
 import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepairText, criticResumeRefusalText, criticResumeText, grantCommandLine } from "../lib/dispatch-budget-notice.mjs";
 import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, appendGrant, decideDispatchBudgetCall, dispatchCheckpointDecision, dispatchGrantHeadroom, dispatchWorkingCap, isValidGrantAgentId, validateGrantRecord } from "../lib/dispatch-budget-core.mjs";
@@ -363,10 +363,28 @@ function advanceCounter({ path, counter, identity, maxTurns, baseCalls, rootDir,
         const content = typeof input?.tool_input?.content === "string" ? input.tool_input.content : "";
         const writePath = String(input?.tool_input?.file_path ?? input?.tool_input?.path ?? "");
         const hasVerdictFence = /^[ \t]*`{3,}(?:json)?[ \t]*$/imu.test(content) && /"(?:findings|verdict|pass)"/u.test(content);
-        if (writePath.toLowerCase().endsWith(".json") || hasVerdictFence) {
+        const isJsonTarget = writePath.toLowerCase().endsWith(".json");
+        let isEmptyJsonStub = false;
+        let jsonTargetError = null;
+        if (isJsonTarget && !hasVerdictFence) {
+          try {
+            const parsed = JSON.parse(content.trim());
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+              if (Object.keys(parsed).length === 0) isEmptyJsonStub = true;
+            } else {
+              jsonTargetError = `JSON value must be a verdict object, got ${parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed}`;
+            }
+          } catch (err) {
+            jsonTargetError = `JSON parse error: ${err.message}`;
+          }
+        }
+        if ((isJsonTarget && !isEmptyJsonStub) || hasVerdictFence) {
           const diag = diagnoseCriticVerdict(content);
           if (!diag.ok && diag.code === "CSM-CHILD-INVALID") {
             return verdict(2, `DISPATCH-BUDGET-CRITIC-VERDICT-INVALID: ${diag.errors.join("; ")}. Fix the verdict JSON fields before writing or returning.\n`);
+          }
+          if (jsonTargetError !== null) {
+            return verdict(2, `DISPATCH-BUDGET-CRITIC-VERDICT-INVALID: ${jsonTargetError}. Fix the verdict JSON fields before writing or returning.\n`);
           }
         }
       }

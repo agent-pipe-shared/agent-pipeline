@@ -2762,3 +2762,96 @@ test("C81-4A: Critic Write with invalid or contradictory verdict JSON is blocked
   const proseOnly = ckptRealRun([writeContent(proseNotes)]).results[0];
   assert.equal(proseOnly.exitCode, 0, `plain prose notes must be allowed -- got: ${ckptWhy(proseOnly)}`);
 });
+
+test("C81B-W1-CRITIC-LATENCY: Critic Write to owned .json verdict path allows empty {} stub and valid verdict while blocking invalid JSON, non-object JSON, broken/contradictory verdict, and fenced verdict", () => {
+  const root = activeGovernanceRoot("json-stub");
+  try {
+    const commonDir = join(root, ".git");
+    const packetId = "5".repeat(32);
+    const packetDir = join(commonDir, "agent-pipeline", "critic-packets", packetId);
+    mkdirSync(packetDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(packetDir, "packet.json"), JSON.stringify({
+      packetId,
+      route: { runner: "claude", adapter: "session-functional-equivalent" },
+      request: { sessionBinding: { sessionId: "session-json-stub" } },
+    }));
+    writeFileSync(join(packetDir, "state.json"), JSON.stringify({ packetId, phase: "claimed" }));
+    const roundDir = join(root, "scratch", "critic-briefing", "f1");
+    mkdirSync(roundDir, { recursive: true });
+    const verdictRel = "scratch/critic-briefing/f1/verdict.json";
+    const requestRel = "scratch/critic-briefing/f1/finalization-request.json";
+    writeFileSync(join(root, requestRel), JSON.stringify({ packetId, verdictPath: verdictRel }));
+    writeFileSync(join(roundDir, "round.json"), JSON.stringify({
+      schema: "pipeline.critic-round.v1",
+      packetId,
+      requestPath: requestRel,
+      runner: "claude",
+    }));
+
+    const callWrite = (content) => {
+      const files = ckptCriticFiles();
+      const metaPath = join(root, "session", "parent", "subagents", "agent-abc123.meta.json");
+      mkdirSync(dirname(metaPath), { recursive: true });
+      writeFileSync(metaPath, files[PARENT_META_PATH]);
+      const remapped = {};
+      for (const [k, v] of Object.entries(files)) {
+        const mapped = k === PARENT_META_PATH ? metaPath
+          : k.startsWith(COMMON_DIR) ? commonDir + k.slice(COMMON_DIR.length)
+          : k.startsWith(FAKE_ROOT) ? root + k.slice(FAKE_ROOT.length)
+          : k;
+        remapped[mapped] = v;
+      }
+      return ckptRun({
+        rootDir: root,
+        commonDir,
+        realBudgetBinding: true,
+        files: remapped,
+        steps: [{
+          op: "guard",
+          input: {
+            ...measuredSubagentPayload({
+              agent_type: "pipeline-core:critic",
+              tool_name: "Write",
+              tool_input: { file_path: join(root, verdictRel), content },
+            }),
+            transcript_path: join(root, "session", "parent.jsonl"),
+          },
+        }],
+      }).results[0];
+    };
+
+    const validVerdict = {
+      findings: [],
+      deliberately_not_flagged: ["scope"],
+      trajectory_verdict: "consistent",
+      trajectory_evidence: "checked",
+      briefing_violations: [],
+      pass: true,
+    };
+    const contradictoryVerdict = { ...validVerdict, trajectory_verdict: "inconsistent" };
+
+    for (const stub of ["{}\n", "  { }  "]) {
+      const res = callWrite(stub);
+      assert.equal(res.exitCode, 0, `empty JSON object stub ${JSON.stringify(stub)} must be allowed -- got: ${ckptWhy(res)}`);
+    }
+    const okValid = callWrite(JSON.stringify(validVerdict));
+    assert.equal(okValid.exitCode, 0, `valid verdict JSON must be allowed -- got: ${ckptWhy(okValid)}`);
+
+    for (const [label, badContent] of [
+      ["invalid JSON syntax", "{bad"],
+      ["non-object array JSON", "[]"],
+      ["non-object null JSON", "null"],
+      ["non-object number JSON", "123"],
+      ["non-empty broken verdict JSON", "{\"findings\": [], \"pass\": true}"],
+      ["contradictory verdict JSON", JSON.stringify(contradictoryVerdict)],
+      ["fenced empty JSON", "```json\n{}\n```"],
+      ["fenced broken verdict", "```json\n{\"pass\": true}\n```"],
+    ]) {
+      const res = callWrite(badContent);
+      assert.equal(res.exitCode, 2, `${label} must be blocked -- got: ${ckptWhy(res)}`);
+      assert.match(res.stderr, /DISPATCH-BUDGET-CRITIC-VERDICT-INVALID/u, `${label} must report DISPATCH-BUDGET-CRITIC-VERDICT-INVALID`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
