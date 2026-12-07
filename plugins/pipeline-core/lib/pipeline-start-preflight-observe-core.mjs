@@ -48,7 +48,7 @@ import {
 } from "./installed-plugin-attestation-host-core.mjs";
 import { LOCAL_PLUGIN_ID, PLUGIN_ID, describeClaudeRegistryBindingRepair, installedPipelineIdentity, observeCodexRegistryContentBinding, observeDutyNotRuntimeLive, readClaudeKnownMarketplaces, readInstalledPluginList, resolveActiveRunner, resolveCodexAttestationSourceForPreflight } from "./pipeline-start-preflight-plugin-core.mjs";
 import { ANTIGRAVITY_HARD_ENFORCEMENT_NOT_OBSERVED_STATUS, observeAntigravityHardEnforcement, observeConcurrentSessionWarning, observeContinuityAuthorityDrift, observePrePushHookInstallation, observeUnseenPushToRemote, planMandatoryHookRefresh, staleMandatoryHookSnapshots } from "./pipeline-start-preflight-hooks-core.mjs";
-import { attachModelRoleBootstrap, scopePreflightToRole } from "./pipeline-start-preflight-core.mjs";
+import { attachModelRoleBootstrap, observeCoordinatorModelDrift, scopePreflightToRole } from "./pipeline-start-preflight-core.mjs";
 
 const PIPELINE_START_PREFLIGHT_SCRIPT_URL = new URL("../scripts/pipeline-start-preflight.mjs", import.meta.url).href;
 
@@ -839,6 +839,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   const staleHookSnapshots = staleMandatoryHookSnapshots(cloneProvisioning);
   let addressRoot = null; // C72 W2-RT2 (B15): the address-root bound is named here, before a Goldfish stop meets it
   try { addressRoot = observeAddressRootBoundFn({ home: homedir() }); } catch { /* an unreadable root stays unreported */ }
+  const coordinatorModelDrift = observeCoordinatorModelDrift({ rootDir: resolve(cwd), runner, env });
   const result = {
     schema: SCHEMA,
     status: windowsAuthorityBlocked ? "windows-authority-unavailable" : resultStatus,
@@ -863,6 +864,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
     ...(dutyNotRuntimeLive.status !== "not-applicable" ? { dutyNotRuntimeLive } : {}),
     ...(staleHookSnapshots.length > 0 ? { staleHookSnapshots, statusLine: staleHookStatusLine(staleHookSnapshots) } : {}),
     ...(addressRoot && addressRoot.status !== "ok" ? { addressRoot } : {}),
+    ...(coordinatorModelDrift ? { coordinatorModelDrift } : {}),
     ...(sessionReadiness ? { sessionReadiness } : {}),
     ...(windowsAuthorityReadiness ? { windowsAuthorityReadiness } : {}),
     nextAction: windowsAuthorityBlocked

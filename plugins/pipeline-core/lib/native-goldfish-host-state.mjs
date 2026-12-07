@@ -136,19 +136,21 @@ export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, wr
  * It gets its own code and the one repair that applies. Every other unreadable registry keeps the dependency code and the full repair route.
  */
 export function integrationReadinessRefusal(readiness) {
+  const checkNote = typeof readiness.checkPath === "string" && readiness.checkPath !== "" ? `Colliding check path: ${readiness.checkPath}. ` : "";
   // C29 K-37 follow-up: the readiness read compares an integrated dependency's check sources in the working tree with the commit. A change there
   // (an in-flight edit, or a weakened checker) is no registry fault, so it never gets the inspect/heal/move-aside route.
   // C73 G12a (5): the differing file is inside the write scope of a dispatch that is still running: name it and wait for it (it is not a changed checker, and nothing needs repair).
   if (readiness.reason === "item-check-source-not-candidate" && typeof readiness.sibling?.dispatchId === "string") return { ...fail("NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT"),
     reason: `integration readiness waits for the dispatch ${readiness.sibling.dispatchId} (slice ${readiness.sibling.sliceId}): a check file of an integrated dependency differs from the commit inside that dispatch's write scope, which is its own uncommitted edit`,
-    repair: `wait for ${readiness.sibling.dispatchId} to land its host commit (node <plugin-root>/scripts/wait-host-commit.mjs --root <root> --dispatch ${readiness.sibling.dispatchId} --after <launch time>), then dispatch this one again; no checker was changed and the session registry needs no repair` };
+    repair: `${checkNote}wait for ${readiness.sibling.dispatchId} to land its host commit (node <plugin-root>/scripts/wait-host-commit.mjs --root <root> --dispatch ${readiness.sibling.dispatchId} --after <launch time>), then dispatch this one again; no checker was changed and the session registry needs no repair` };
   if (readiness.reason === "item-check-source-not-candidate") return { ...fail("NGHS-ITEM-INTEGRATION-CHECKER-CHANGED"),
     reason: "integration readiness refused: a check source of an integrated dependency differs between the working tree and the commit",
-    repair: "a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair" };
+    repair: `${checkNote}a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair` };
   // C73 G2 (CX2): a workspace sandbox that cannot read the host integration state answers with an errno, never with a module state. Say that, and the rerun, instead of "no accepted result" or a dependency held.
   if (SANDBOX_BLIND.test(String(readiness.reason ?? ""))) return { ...fail("NGHS-ITEM-INTEGRATION-SANDBOX-BLIND"),
     reason: `integration readiness not observed (${readiness.code}): this process could not read the host integration state from this sandbox (${String(readiness.reason).slice(0, 80)}); no dependency or lock was judged`,
     repair: SANDBOX_RERUN };
+  if (readiness.code !== "SDC-LOCK-HELD" && checkNote !== "") return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:`integration readiness ${readiness.status} (${readiness.code}): ${String(readiness.reason??'').slice(0,120)}`,repair:`${checkNote}${readinessUnavailableRepair()}`};
   if (readiness.code !== "SDC-LOCK-HELD") return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:`integration readiness ${readiness.status} (${readiness.code}): ${String(readiness.reason??'').slice(0,120)}`,repair:readinessUnavailableRepair()};
   return { ...fail("NGHS-ITEM-INTEGRATION-LOCK-HELD"), reason: `integration readiness not observed (${readiness.code}): the session registry lock was held by another launch`,
     repair: `another launch held the session registry lock until this admission's wait ran out; the dependency itself was not judged. Send this dispatch again, alone, with one Agent call per message; nothing else needs repair. If node ${REPAIR_SCRIPT} inspect --root <root> shows the lock absent, the lock is not held: this process could not create or read it from its sandbox, so ${SANDBOX_RERUN}` };
@@ -860,8 +862,10 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
       ...(derived.length>0?{derived:[...derived],deliveryLabel:DERIVED_DELIVERY_LABEL,registryFault:{code:registryFault.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:registryFault.reason??registryFault.message,repair:typeof registryFault.repair==='string'?registryFault.repair:readinessUnavailableRepair()}}:{})};
   }catch(error){
     // C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running is that dispatch's own edit, not a weakened checker: name the sibling.
-    const sibling=error?.reason==='item-check-source-not-candidate'&&typeof error.checkPath==='string'?inFlightSiblingOwningPath(root,error.checkPath):null;
-    return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(sibling!==null?{sibling}:{}),...(typeof error.repair==='string'?{repair:error.repair}:{})};}
+    const checkPath=typeof error?.checkPath==='string'&&error.checkPath!==''?error.checkPath:null;
+    const sibling=error?.reason==='item-check-source-not-candidate'&&checkPath!==null?inFlightSiblingOwningPath(root,checkPath):null;
+    const repair=typeof error?.repair==='string'?error.repair:checkPath!==null?`Colliding check path: ${checkPath}.`:null;
+    return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(sibling!==null?{sibling}:{}),...(checkPath!==null?{checkPath}:{}),...(repair!==null?{repair}:{})};}
 }
 
 /** The integrating commit per slice that the same scan found by direct evidence (a superseded stopped attempt has none). */

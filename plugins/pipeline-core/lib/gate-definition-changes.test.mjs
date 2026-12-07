@@ -346,3 +346,9 @@ test("C30J-J7: the way out of an unproven gate-definition change is derived text
   assert.match(two, /git restore -- a\.yaml b\.json/u);
   assert.match(two, /one more unproven change/u, "keeping the edit adds a change to the same list");
 });
+
+test("AC-264: CONFIGURE_VERIFY_LABEL states configure-verify is not signed and does not claim confirmed via runner prompt", () => {
+  assert.match(CONFIGURE_VERIFY_LABEL, /not signed/u);
+  assert.doesNotMatch(CONFIGURE_VERIFY_LABEL, /confirmed via runner prompt/iu);
+  assert.equal(CONFIGURE_VERIFY_LABEL, "recorded via configure-verify, not signed (human prompt not verified)");
+});

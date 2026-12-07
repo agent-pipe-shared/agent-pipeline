@@ -120,6 +120,24 @@ function d177Setup(root, prepareBoth = true) {
 }
 
 const cases = [
+  { id: "AC-264-colliding-check-path-in-repair", name: "AC-264 integrationReadinessRefusal includes the colliding checkPath in repair diagnostics", run: () => {
+    const checkerWithPath = integrationReadinessRefusal({
+      status: "refused",
+      code: "SDC-AUTHORITY-UNAVAILABLE",
+      reason: "item-check-source-not-candidate",
+      checkPath: "plugins/pipeline-core/lib/foo.test.mjs",
+    });
+    assert.equal(checkerWithPath.code, "NGHS-ITEM-INTEGRATION-CHECKER-CHANGED");
+    assert.match(checkerWithPath.repair, /Colliding check path: plugins\/pipeline-core\/lib\/foo\.test\.mjs\./u);
+    const checkPathFault = integrationReadinessRefusal({
+      status: "refused",
+      code: "SDC-AUTHORITY-UNAVAILABLE",
+      reason: "item-check-path",
+      checkPath: "plugins/pipeline-core/lib/bar.test.mjs",
+    });
+    assert.equal(checkPathFault.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+    assert.match(checkPathFault.repair, /Colliding check path: plugins\/pipeline-core\/lib\/bar\.test\.mjs\./u);
+  } },
   { id: "C27-readiness-lock-is-not-a-held-dependency", name: "C27 a registry lock met by the readiness read is not reported as a held dependency", run: () => {
     const lock = integrationReadinessRefusal({ status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
     assert.equal(lock.code, "NGHS-ITEM-INTEGRATION-LOCK-HELD");

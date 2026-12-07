@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
+import { parseYaml } from "./yaml-lite.mjs";
 import {
   bindScratchDescriptor,
   resolveRunnerHostPid,
@@ -273,4 +274,73 @@ export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args
     return value.then((settled) => refuseUnboundChild(attach(settled), args), () => attach(null));
   }
   return refuseUnboundChild(attach(value), args);
+}
+
+const MODEL_ENV_BY_RUNNER = Object.freeze({
+  claude: ["CLAUDE_MODEL", "ANTHROPIC_MODEL"],
+  codex: ["CODEX_MODEL"],
+  antigravity: ["AGY_MODEL", "GEMINI_MODEL"],
+});
+
+const COORDINATOR_ALIAS_FAMILIES = [
+  [/^opus$/iu, /opus/iu],
+  [/^sonnet$/iu, /sonnet/iu],
+  [/^haiku$/iu, /haiku/iu],
+  [/^flash[-_]?lite$/iu, /flash[-_]?lite/iu],
+  [/^flash$/iu, /flash/iu],
+  [/^pro$/iu, /pro/iu],
+];
+
+function coordinatorModelsMatch(declared, observed) {
+  if (declared.toLowerCase() === observed.toLowerCase()) return true;
+  return COORDINATOR_ALIAS_FAMILIES.some(([alias, family]) =>
+    (alias.test(declared) && family.test(observed)) || (alias.test(observed) && family.test(declared))
+  );
+}
+
+/**
+ * Pure fail-open observer for mismatch between declared coordinator model routing and observed
+ * session model env vars. Never blocks preflight; returns null when unset, unreadable, or matched.
+ */
+export function observeCoordinatorModelDrift({ rootDir, runner, env = process.env } = {}) {
+  if (typeof rootDir !== "string" || rootDir.trim() === "" || typeof runner !== "string" || runner.trim() === "") return null;
+  const keys = ["PIPELINE_SESSION_MODEL", ...(MODEL_ENV_BY_RUNNER[runner] ?? [])];
+  const observedModel = keys.map((k) => env?.[k]).find((v) => typeof v === "string" && v.trim() !== "")?.trim() ?? null;
+  if (observedModel === null) return null;
+  const readYamlObject = (relPath) => {
+    try {
+      const file = resolve(rootDir, relPath);
+      if (!existsSync(file)) return null;
+      const parsed = parseYaml(readFileSync(file, "utf8"));
+      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  let declaredModel = null;
+  let source = null;
+  const userCfg = readYamlObject("pipeline.user.yaml");
+  const fromUser = userCfg?.routing?.duties?.coordinator?.[runner]?.selector?.value
+    ?? userCfg?.routing?.duties?.elephant?.[runner]?.selector?.value
+    ?? userCfg?.modelRouting?.coordinator?.model;
+  if (typeof fromUser === "string" && fromUser.trim() !== "") {
+    declaredModel = fromUser.trim();
+    source = "pipeline.user.yaml";
+  } else {
+    const manifestCfg = readYamlObject(".claude/pipeline.yaml");
+    const fromManifest = manifestCfg?.modelRouting?.coordinator?.model;
+    if (typeof fromManifest === "string" && fromManifest.trim() !== "") {
+      declaredModel = fromManifest.trim();
+      source = ".claude/pipeline.yaml";
+    }
+  }
+  if (declaredModel === null || coordinatorModelsMatch(declaredModel, observedModel)) return null;
+  return {
+    status: "drift",
+    runner,
+    declaredModel,
+    observedModel,
+    source,
+    message: `Notice: declared coordinator model (${declaredModel}, from ${source}) differs from observed session model (${observedModel}); host runtime does not enforce coordinator model routing automatically.`,
+  };
 }

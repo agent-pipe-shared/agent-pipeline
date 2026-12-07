@@ -3357,3 +3357,84 @@ test("AGY18-P0-3: --role critic skips Elephant-only probes and scratch/worktree 
     assert.equal(Object.hasOwn(line, omitted), false, `critic preflight must omit ${omitted}`);
   }
 });
+
+test("AC-264: observeCoordinatorModelDrift detects drift against pipeline.user.yaml and .claude/pipeline.yaml, honors aliases, and ignores unset env", () => {
+  assert.equal(typeof preflightCoreW1i.observeCoordinatorModelDrift, "function");
+  const root = mkdtempSync(join(tmpdir(), "preflight-model-drift-"));
+  try {
+    writeFileSync(
+      join(root, "pipeline.user.yaml"),
+      "routing:\n  duties:\n    coordinator:\n      claude:\n        selector:\n          value: opus\n"
+    );
+    const drift = preflightCoreW1i.observeCoordinatorModelDrift({
+      rootDir: root,
+      runner: "claude",
+      env: { CLAUDE_MODEL: "claude-sonnet-5-5" },
+    });
+    assert.deepEqual(drift, {
+      status: "drift",
+      runner: "claude",
+      declaredModel: "opus",
+      observedModel: "claude-sonnet-5-5",
+      source: "pipeline.user.yaml",
+      message: "Notice: declared coordinator model (opus, from pipeline.user.yaml) differs from observed session model (claude-sonnet-5-5); host runtime does not enforce coordinator model routing automatically.",
+    });
+    assert.equal(
+      preflightCoreW1i.observeCoordinatorModelDrift({
+        rootDir: root,
+        runner: "claude",
+        env: { CLAUDE_MODEL: "claude-opus-4-6" },
+      }),
+      null,
+      "alias family match (opus vs claude-opus-4-6) produces no drift"
+    );
+    assert.equal(
+      preflightCoreW1i.observeCoordinatorModelDrift({
+        rootDir: root,
+        runner: "claude",
+        env: {},
+      }),
+      null,
+      "unset env produces no drift"
+    );
+
+    // Fallback to .claude/pipeline.yaml when pipeline.user.yaml lacks coordinator routing.
+    writeFileSync(join(root, "pipeline.user.yaml"), "language:\n  human_facing: en\n");
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "modelRouting:\n  coordinator:\n    model: flash\n");
+    const agyDrift = preflightCoreW1i.observeCoordinatorModelDrift({
+      rootDir: root,
+      runner: "antigravity",
+      env: { AGY_MODEL: "gemini-2.5-pro" },
+    });
+    assert.equal(agyDrift?.status, "drift");
+    assert.equal(agyDrift?.source, ".claude/pipeline.yaml");
+    assert.equal(
+      preflightCoreW1i.observeCoordinatorModelDrift({
+        rootDir: root,
+        runner: "antigravity",
+        env: { GEMINI_MODEL: "gemini-4-flash" },
+      }),
+      null
+    );
+
+    // Preflight envelope surfaces coordinatorModelDrift only on drift.
+    const withDrift = preflight({
+      env: { PIPELINE_SESSION_MODEL: "claude-sonnet-5-5" },
+      pluginList: pluginList(),
+      read: () => manifest,
+      cwd: root,
+    });
+    assert.equal(withDrift.coordinatorModelDrift?.status, "drift");
+    assert.equal(withDrift.coordinatorModelDrift?.declaredModel, "flash");
+    const withoutDrift = preflight({
+      env: {},
+      pluginList: pluginList(),
+      read: () => manifest,
+      cwd: root,
+    });
+    assert.equal(Object.hasOwn(withoutDrift, "coordinatorModelDrift"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

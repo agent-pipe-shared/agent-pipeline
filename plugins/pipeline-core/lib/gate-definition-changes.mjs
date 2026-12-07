@@ -19,7 +19,7 @@
  *   verify-replacement      GS-10/GS-11 only (ADR-0100): such a record that carries a `replacement` member whose approval of kind
  *                           replace-verify-command is in this device's store; no label when signed, "chat-attributed, not signed" else
  *   configure-verify        GS-10/GS-11 only: this device's ready configure-verify transition record for that parent and those bytes;
- *                           labelled "confirmed via runner prompt, not signed" (PO tile)
+ *                           labelled "recorded via configure-verify, not signed (human prompt not verified)" (PO tile)
  *   human-guard-override    a consumed override capability of this device for the path, authenticated by its MAC, armed at the
  *                           parent or at an ancestor with no change of the path in between
  *   po-acknowledgement      the PO's acknowledgement of the range (kind acknowledge-gate-definition-changes), naming this exact
@@ -46,7 +46,7 @@ import { parseYaml } from "./yaml-lite.mjs";
 export const GATE_DEFINITION_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
 export { GATE_CHANGE_ACKNOWLEDGEMENT_KIND };
 export const GATE_DEFINITION_IDS = Object.freeze(["GS-1", "GS-2", "GS-3", "GS-4", "GS-5", "GS-7", "GS-10", "GS-11", "GS-12", "GS-13", "GS-14", "GS-16", "GS-17"]);
-export const CONFIGURE_VERIFY_LABEL = "confirmed via runner prompt, not signed";
+export const CONFIGURE_VERIFY_LABEL = "recorded via configure-verify, not signed (human prompt not verified)";
 export const ACKNOWLEDGEMENT_LABEL = "acknowledged after the fact";
 const MAX_CHANGES = 4096;
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;

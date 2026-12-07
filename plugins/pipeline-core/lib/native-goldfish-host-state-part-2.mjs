@@ -732,13 +732,13 @@ export function itemCheckSnapshot(root,itemDelivery,candidate) {
   const paths=[...new Set(itemDelivery.checks.flatMap(check=>[check.path,...check.dependencies]))].sort();
   const files=paths.map(path=>{
     const absolute=resolve(physical,path);
-    if(relative(physical,absolute).startsWith('..')||realpathSync(absolute)!==absolute)throw nativeManagedFault('item-check-path');
+    if(relative(physical,absolute).startsWith('..')||realpathSync(absolute)!==absolute)throw Object.assign(nativeManagedFault('item-check-path'),{checkPath:path});
     const before=lstatSync(absolute);
-    if(!before.isFile()||before.isSymbolicLink()||before.size>4*1024*1024)throw nativeManagedFault('item-check-source');
+    if(!before.isFile()||before.isSymbolicLink()||before.size>4*1024*1024)throw Object.assign(nativeManagedFault('item-check-source'),{checkPath:path});
     const fd=openSync(absolute,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
     try {
       const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),now=lstatSync(absolute);
-      for(const key of ['dev','ino','mode','size','mtimeMs','ctimeMs'])if(opened[key]!==before[key]||after[key]!==opened[key]||now[key]!==opened[key])throw nativeManagedFault('item-check-source-cas');
+      for(const key of ['dev','ino','mode','size','mtimeMs','ctimeMs'])if(opened[key]!==before[key]||after[key]!==opened[key]||now[key]!==opened[key])throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
       const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:4*1024*1024});
       if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
       return {path,sha256:digest(bytes),size:bytes.length};
