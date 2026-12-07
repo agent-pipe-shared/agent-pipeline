@@ -2687,6 +2687,85 @@ const cases = [
     assert.match(held.repair, /session-authority-repair\.mjs inspect --root/u, "the held dependency also names the registry repair");
   }) },
 
+  { id: "NGHSZ10", name: "C81B-W2: isDirectoryScopeRefinement validates positive refinement and rejects out-of-dir, dropped file, symlink dir, and empty dir coverage", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.isDirectoryScopeRefinement, "function", "isDirectoryScopeRefinement must be exported");
+    mkdirSync(join(root, "app"), { recursive: true });
+    mkdirSync(join(root, "tests"), { recursive: true });
+    mkdirSync(join(root, "outside"), { recursive: true });
+    writeFileSync(join(root, "app/start.html"), "<html></html>\n");
+    writeFileSync(join(root, "tests/core.test.mjs"), "export {};\n");
+    writeFileSync(join(root, "package.json"), "{}\n");
+    symlinkSync(join(root, "outside"), join(root, "linked-dir"));
+
+    const pos = hostState.isDirectoryScopeRefinement(
+      root,
+      ["app", "tests", "package.json"],
+      ["app/start.html", "tests/core.test.mjs", "package.json"],
+    );
+    assert.equal(pos.refined, true);
+    assert.deepEqual([...pos.directories].sort(), ["app", "tests"]);
+
+    assert.equal(hostState.isDirectoryScopeRefinement(
+      root,
+      ["app", "tests", "package.json"],
+      ["app/start.html", "tests/core.test.mjs", "package.json", "outside/file.js"],
+    ).refined, false, "out-of-dir file must not refine");
+
+    assert.equal(hostState.isDirectoryScopeRefinement(
+      root,
+      ["app", "tests", "package.json"],
+      ["app/start.html", "tests/core.test.mjs"],
+    ).refined, false, "dropped non-directory file must not refine");
+
+    assert.equal(hostState.isDirectoryScopeRefinement(
+      root,
+      ["linked-dir"],
+      ["linked-dir/a.js"],
+    ).refined, false, "symlink directory must not refine");
+
+    assert.equal(hostState.isDirectoryScopeRefinement(
+      root,
+      ["app", "tests", "package.json"],
+      ["app/start.html", "package.json"],
+    ).refined, false, "queued directory with zero covering files must not refine");
+
+    assert.equal(hostState.isDirectoryScopeRefinement(
+      root,
+      ["app", "package.json"],
+      ["app", "app/start.html", "package.json"],
+    ).refined, false, "bare directory remaining in allowedPaths must not refine");
+  }) },
+
+  { id: "NGHSZ11", name: "C81B-W2: inspectGovernedItemAdmission and prepareGovernedItemQueue admit exact-file refinement of a directory-scoped ready queue row", run: () => fixture(({ root }) => {
+    assert.equal(typeof hostState.isDirectoryScopeRefinement, "function", "isDirectoryScopeRefinement must be exported");
+    const q = governedItemQHarness(root);
+    mkdirSync(join(root, "app"), { recursive: true });
+    mkdirSync(join(root, "tests"), { recursive: true });
+    writeFileSync(join(root, "app/start.html"), "<html></html>\n");
+    writeFileSync(join(root, "tests/core.test.mjs"), "export {};\n");
+    writeFileSync(join(root, "package.json"), "{}\n");
+    assert.equal(q.prepare("ITEM-AC-1").status, "required");
+    q.rewriteRow("ITEM-AC-1", (row) => ({ ...row, writeScope: ["app", "tests", "package.json"] }));
+
+    const refinedFiles = ["app/start.html", "tests/core.test.mjs", "package.json"];
+    const clear = q.inspect("ITEM-AC-1", refinedFiles);
+    assert.equal(clear.status, "clear", JSON.stringify(clear));
+
+    const outside = q.inspect("ITEM-AC-1", [...refinedFiles, "other.mjs"]);
+    assert.equal(outside.status, "refused", JSON.stringify(outside));
+    assert.equal(outside.code, "NGHS-ITEM-SCOPE-UNBOUND");
+
+    const prepared = q.runtime.run(() => prepareGovernedItemQueue({
+      root,
+      itemDelivery: { ...q.delivery("ITEM-AC-1"), checks: [{ id: "criterion-one", path: "tests/core.test.mjs", dependencies: refinedFiles }] },
+      candidate: q.original.candidate,
+      writeScope: refinedFiles,
+    }));
+    assert.equal(prepared.status, "required", JSON.stringify(prepared));
+    const updatedRow = prepared.normalized.slices.find((row) => row.id === "ITEM-AC-1");
+    assert.deepEqual([...updatedRow.writeScope].sort(), [...refinedFiles].sort());
+  }) },
+
 ];
 
 /** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */

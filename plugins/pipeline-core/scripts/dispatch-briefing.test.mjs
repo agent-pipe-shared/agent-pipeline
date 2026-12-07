@@ -4826,3 +4826,90 @@ test("AGY17-6: admittedShellShapesBlock includes the compact Windows/POSIX shell
   assert.equal(lines[shapesIndex + 1], expectedRule);
 });
 
+test("C81B-W2 (a): refuses DBG-PATH-DIRECTORY-PREFIX when a non-existent directory prefix and a child file appear in the same write scope", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const result = runDispatchBriefing(argvOf(fx, {}, ["--path", "tests", "--path", "tests/core.test.mjs"]), depsOf(fx));
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.code, "DBG-PATH-DIRECTORY-PREFIX");
+  assert.match(result.message, /"tests"/u);
+  assert.match(result.message, /"tests\/core\.test\.mjs"/u);
+  assert.match(result.message, /paths/u);
+  assert.match(result.message, /newFiles/u);
+});
+
+test("C81B-W2 (b): refuses trailing-slash directory prefix 'app/' as DBG-PATH-INVALID naming exact file paths", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const result = runDispatchBriefing(argvOf(fx, {}, ["--path", "app/"]), depsOf(fx));
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.code, "DBG-PATH-INVALID");
+  assert.match(result.message, /"app\/"/u);
+  assert.match(result.message, /exact file paths/u);
+  assert.match(result.message, /paths/u);
+  assert.match(result.message, /newFiles/u);
+});
+
+test("C81B-W2 (c+d): rebinding a directory-scoped queue row to exact files emits DBG-QUEUE-DIRECTORY-SCOPE-REFINED and passes runAttestedRequest", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { runAttestedRequest } = await import("./dispatch-record-write.mjs");
+  const fx = makeFixture();
+  const put = (rel, text = "x") => { mkdirSync(dirname(join(fx.root, rel)), { recursive: true }); writeFileSync(join(fx.root, rel), text); };
+  put("app/start.html", "<html></html>\n");
+  put("tests/e2e/einkauf.spec.mjs", "export {};\n");
+  put("package.json", "{}\n");
+  const queueRow = () => ({
+    id: "ALF-T1",
+    state: "ready",
+    writeScope: ["app", "tests", "package.json", CHECK],
+    delivery: { itemId: "pipeline.sample-slug" },
+  });
+  const baseArgs = ["--root", fx.root, "--dispatch-id", "ALF-T1", "--item", "sample-slug",
+    "--agent-type", "goldfish-implementor", "--model-id", "claude-sonnet-5-5",
+    "--check", CHECK, "--spec", fx.specRel];
+  const rebuilt = runDispatchBriefing(
+    ["binding", ...baseArgs, "--path", "app/start.html", "--path", "tests/e2e/einkauf.spec.mjs", "--path", "package.json"],
+    depsOf(fx, { queueRow }),
+  );
+  assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
+  const warn = rebuilt.warnings.find((entry) => entry.code === "DBG-QUEUE-DIRECTORY-SCOPE-REFINED");
+  assert.ok(warn, `expected DBG-QUEUE-DIRECTORY-SCOPE-REFINED warning, got ${JSON.stringify(rebuilt.warnings)}`);
+  assert.deepEqual([...warn.directories].sort(), ["app", "tests"]);
+
+  const outOfDir = runDispatchBriefing(
+    ["binding", ...baseArgs, "--path", "app/start.html", "--path", "tests/e2e/einkauf.spec.mjs", "--path", "package.json", "--path", "other/outside.mjs"],
+    depsOf(fx, { queueRow }),
+  );
+  assert.equal(outOfDir.ok, false);
+  assert.equal(outOfDir.code, "DBG-QUEUE-ROW-DRIFT");
+
+  const droppedFile = runDispatchBriefing(
+    ["binding", ...baseArgs, "--path", "app/start.html", "--path", "tests/e2e/einkauf.spec.mjs"],
+    depsOf(fx, { queueRow }),
+  );
+  assert.equal(droppedFile.ok, false);
+  assert.equal(droppedFile.code, "DBG-QUEUE-ROW-DRIFT");
+
+  // (d) End-to-end Claude Run 20 regression: regenerated briefing accepted by runAttestedRequest
+  const deliveryCommit = "3".repeat(40);
+  const changed = ["app/start.html", "tests/e2e/einkauf.spec.mjs", "package.json", CHECK].sort();
+  put("scratch/briefing.md", rebuilt.skeleton);
+  put("scratch/handback.txt", "Delivered exact files under app/ and tests/.\n");
+  put("evidence/ALF-T1-red-evidence.txt", "command: node --test test.mjs\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected missing behaviour\n--- stderr ---\n");
+  put("scratch/attested-request.json", JSON.stringify({
+    schema: "pipeline.dispatch-attested-request.v1",
+    briefingPath: "scratch/briefing.md",
+    handbackPath: "scratch/handback.txt",
+    commits: [deliveryCommit],
+  }));
+  const receipt = runAttestedRequest({ repoRoot: fx.root, attestedRequestPath: "scratch/attested-request.json" }, {
+    readCommitMessage: () => "feat(c81b): deliver exact files\n\nDispatch: ALF-T1 (goldfish)\nAI-Assisted: true\n",
+    readParents: (commit) => (commit === deliveryCommit ? [COMMIT] : []),
+    readChangedPaths: () => changed,
+    isAncestor: () => true,
+  });
+  assert.equal(receipt.taskId, "ALF-T1");
+  assert.equal(receipt.target, "evidence/dispatch-record-ALF-T1.json");
+});
+
+

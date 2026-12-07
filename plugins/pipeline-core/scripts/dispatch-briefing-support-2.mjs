@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { readSpecAddenda } from "../lib/spec-addendum.mjs";
 import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
 import { rulesetIdFromObservation } from "../lib/critic-packet-checkout.mjs";
-import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteEffort, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
+import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteEffort, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isDirectoryScopeRefinement, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
 
 // C66 TM: the bound comes from the host-commit finalizer, loaded only when a build reaches the registry-lock wait: the public --help path reads no
 // private state and must not load that module graph (the audit in dispatch-briefing.test.mjs pins it). An unloadable module means the short wait, as before.
@@ -269,7 +269,12 @@ export function generateDispatchBinding(options, deps = {}) {
   if (maintenance && documentPath !== null) refuse("DBG-MAINTENANCE-DOCUMENT", "a document check proves a document exists, never that a red check turned green; a maintenance binding names a .test file, command:<id> or verify:configured");
   const checkFile = documentPath ?? check;
   for (const path of [...(calibrationBound ? [] : [checkFile]), ...options.paths]) {
-    if (!validRepoPath(path)) refuse("DBG-PATH-INVALID", `path ${JSON.stringify(path)} must be repository-relative without .., ., .git or backslash segments`);
+    if (!validRepoPath(path)) {
+      if (typeof path === "string" && path.endsWith("/")) {
+        refuse("DBG-PATH-INVALID", `path ${JSON.stringify(path)} ends with "/" (a directory prefix); a write scope holds exact file paths, never directories; repair: list each exact file the dispatch edits or creates in "paths" (and "newFiles" for created files)`);
+      }
+      refuse("DBG-PATH-INVALID", `path ${JSON.stringify(path)} must be repository-relative without .., ., .git or backslash segments`);
+    }
   }
   if (options.reconNote !== undefined && !isReconNotePath(options.reconNote)) {
     refuse("DBG-PATH-INVALID", `recon note ${JSON.stringify(options.reconNote)} must be a repository-relative file path under ${RECON_NOTE_PREFIXES.join(" or ")} without .., ., .git or backslash segments`);
@@ -300,6 +305,12 @@ export function generateDispatchBinding(options, deps = {}) {
     expandedPaths.push(...listed);
   }
   const allowedPaths = [...new Set([...(calibrationBound ? [] : [checkFile]), ...expandedPaths])].sort();
+  for (const dir of allowedPaths) {
+    const child = allowedPaths.find((candidate) => candidate.startsWith(`${dir}/`));
+    if (child !== undefined) {
+      refuse("DBG-PATH-DIRECTORY-PREFIX", `write scope includes both ${JSON.stringify(dir)} (a directory prefix) and ${JSON.stringify(child)} under it; a write scope holds exact file paths, never directories; repair: remove ${JSON.stringify(dir)} and list each exact file in "paths" (and "newFiles" for created files)`);
+    }
+  }
   if (allowedPaths.length > MAX_ALLOWED_PATHS) refuse("DBG-SCOPE-TOO-MANY-PATHS", `the write scope holds ${allowedPaths.length} exact files and the native host admits at most ${MAX_ALLOWED_PATHS}${directoryExpansions.length === 0 ? "" : ` (directories expanded: ${directoryExpansions.map((entry) => `${entry.path} -> ${entry.files.length}`).join(", ")})`}; split the work into several dispatches, each with its own exact files`);
   // C67 TC2 (ADR-0124): declared generated paths (from a briefing package) are checked against the FINAL write scope (a directory is expanded, a module scope derived).
   const generatedPaths = options.generatedPaths;
@@ -353,8 +364,17 @@ export function generateDispatchBinding(options, deps = {}) {
     if (row.delivery?.itemId !== itemId) soft("DBG-QUEUE-ROW-DRIFT", `slice ${dispatchId} belongs to item ${row.delivery?.itemId} in the governed queue, not ${itemId}; choose a new --dispatch-id`);
     const scope = [...(row.writeScope ?? [])].sort();
     if (JSON.stringify(scope) !== JSON.stringify(allowedPaths)) {
-      const checks = scope.filter((path) => /\.test\.(?:mjs|cjs|js)$/u.test(path));
-      soft("DBG-QUEUE-ROW-DRIFT", `slice ${dispatchId} has the write scope ${scope.join(", ")} in the governed queue; this call gives ${allowedPaths.join(", ")}. Rebind with exactly that scope: --check ${commandId !== null || checks.includes(check) ? check : checks[0] ?? "<one .test file of it>"} (or --check command:<registered id> for a repository without a unit-test runner) and one --path for each other path, or choose a new --dispatch-id (slice-queue.mjs cancel ${dispatchId} --reason "<why>" --class <${CANCEL_CLASSES.join("|")}> first when it still holds a successor; pick the class that says why it ends: ${CANCEL_CLASSES.map((name) => `${name} = ${CANCEL_CLASS_HELP[name]}`).join("; ")})`);
+      const refined = isDirectoryScopeRefinement(root, scope, allowedPaths);
+      if (refined.refined) {
+        warnings.push({
+          code: "DBG-QUEUE-DIRECTORY-SCOPE-REFINED",
+          directories: refined.directories,
+          message: `slice ${dispatchId} refines directory scope(s) ${refined.directories.join(", ")} in the governed queue to exact files (${allowedPaths.join(", ")})`,
+        });
+      } else {
+        const checks = scope.filter((path) => /\.test\.(?:mjs|cjs|js)$/u.test(path));
+        soft("DBG-QUEUE-ROW-DRIFT", `slice ${dispatchId} has the write scope ${scope.join(", ")} in the governed queue; this call gives ${allowedPaths.join(", ")}. Rebind with exactly that scope: --check ${commandId !== null || checks.includes(check) ? check : checks[0] ?? "<one .test file of it>"} (or --check command:<registered id> for a repository without a unit-test runner) and one --path for each other path, or choose a new --dispatch-id (slice-queue.mjs cancel ${dispatchId} --reason "<why>" --class <${CANCEL_CLASSES.join("|")}> first when it still holds a successor; pick the class that says why it ends: ${CANCEL_CLASSES.map((name) => `${name} = ${CANCEL_CLASS_HELP[name]}`).join("; ")})`);
+      }
     }
   }
 

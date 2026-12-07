@@ -28,11 +28,11 @@ import { fileURLToPath } from "node:url";
 import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
 import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
 import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
-import { DERIVED_DELIVERY_LABEL, deriveCommitIntegratedSlices, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+import { DERIVED_DELIVERY_LABEL, deriveCommitIntegratedSlices, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, isDirectoryScopeRefinement, isExistingRepoDirectory, retireIntegratedNativePending, scopeEntryCoversPath } from "./native-goldfish-host-state-part-3.mjs";
 
 export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, hostCommitLanded, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
 export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
-export { DERIVED_DELIVERY_LABEL, NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+export { DERIVED_DELIVERY_LABEL, NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, isDirectoryScopeRefinement, isExistingRepoDirectory, scopeEntryCoversPath } from "./native-goldfish-host-state-part-3.mjs";
 
 // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
 // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
@@ -59,7 +59,7 @@ function heldDependencyRefusal(held, slices, { queueNotWritten = false, readines
  * (inspectGovernedItemAdmission) both run this, so the two can never disagree. Answers `{ item }` or `{ refusal }`. `observeReadiness` reads the dependency
  * readiness; with `unobserved: "skip"` (the read-only, advisory caller) a readiness that cannot be observed is not judged, the host judges it at launch.
  */
-function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness, unobserved = "refuse", queueNotWritten = false }) {
+function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness, unobserved = "refuse", queueNotWritten = false, root = null }) {
   const item = slices.find(row => row.id === named.sliceId);
   if (!item || item.state !== "ready") return { refusal: { ...fail("NGHS-ITEM-NOT-READY"), reason: itemNotReadyReason(named, item) } };
   if ((item.delivery.criterionLocator || isMaintenanceDelivery(item.delivery)) && !binding.itemDelivery) return { refusal: fail("NGHS-ITEM-ORIGINAL-BRIEFING-REQUIRED") };
@@ -73,20 +73,21 @@ function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness
   if (item.delivery.baseCommit !== binding.candidateCommit) return { refusal: fail("NGHS-ITEM-BASE-MISMATCH") };
   // Native adapters currently carry literal file paths. A glob/prefix queue
   // requires a separately admitted concrete path amendment; do not guess it.
-  if (!binding.allowedPaths.every(path => item.writeScope.includes(path))) return { refusal: fail("NGHS-ITEM-SCOPE-UNBOUND") };
+  if (!binding.allowedPaths.every(path => item.writeScope.includes(path) || (typeof root === "string" && scopeEntryCoversPath(root, item.writeScope, path)))) return { refusal: fail("NGHS-ITEM-SCOPE-UNBOUND") };
   return { item };
 }
 
 /** True when the queue preparation rewrites `existing` for this binding (a legacy row, a legacy-shaped row of the same criterion, or a never-started ready row of the same binding and scope) instead of comparing it. */
-function itemRowRebinds(existing, itemDelivery, writeScope) {
+function itemRowRebinds(existing, itemDelivery, writeScope, root = null) {
   if (existing?.delivery?.status === "unbound-legacy") return true;
   const maintenance = isMaintenanceDelivery(itemDelivery), locator = maintenance ? null : itemDelivery.criterionLocator;
   const sameScope = nativeManagedDigest(existing.writeScope) === nativeManagedDigest(writeScope);
+  const refinedScope = !sameScope && typeof root === "string" && isDirectoryScopeRefinement(root, existing.writeScope, writeScope).refined;
   const legacy = !maintenance && !existing.delivery?.criterionLocator && !isMaintenanceDelivery(existing.delivery)
     && existing.delivery.itemId === itemDelivery.itemId && nativeManagedDigest(existing.delivery.criteria) === nativeManagedDigest([locator.criterionId]) && sameScope;
   // A never-dispatched `ready` slice with the identical item, criterion (or maintenance check) and write scope rebinds to the current candidate.
   const ready = existing.state === "ready" && existing.delivery?.itemId === itemDelivery.itemId
-    && itemDeliveryBindingKey(existing.delivery) === itemDeliveryBindingKey(itemDelivery) && sameScope;
+    && itemDeliveryBindingKey(existing.delivery) === itemDeliveryBindingKey(itemDelivery) && (sameScope || refinedScope);
   return legacy || ready;
 }
 
@@ -112,7 +113,7 @@ export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, wr
     if (governed.status !== "required") return notJudged(governed.code);
     const raw = structuredClone(governed.queue), existing = raw.slices.find(row => row.id === itemDelivery.sliceId);
     let slices = governed.normalized.slices, projected = false;
-    if (!existing || itemRowRebinds(existing, itemDelivery, writeScope)) {
+    if (!existing || itemRowRebinds(existing, itemDelivery, writeScope, physical)) {
       const maintenance = isMaintenanceDelivery(itemDelivery);
       placeItemRow(raw, existing, { itemDelivery, writeScope, candidate, source: null,
         delivery: maintenance ? { itemId: itemDelivery.itemId, baseCommit: candidate.commit, maintenance: { ...itemDelivery.maintenance }, checks: itemDelivery.checks }
@@ -121,7 +122,7 @@ export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, wr
       slices = raw.slices.map(row => ({ ...row, dependsOn: row.dependsOn ?? [] })); projected = true;
     }
     const checked = governedItemAdmissionRefusal({ named: { sliceId: itemDelivery.sliceId }, slices, binding: { itemDelivery, candidateCommit: candidate.commit, allowedPaths: writeScope },
-      observeReadiness: () => observeGovernedItemIntegrationReadiness({ root: physical, lockFree: true }), unobserved: "skip", queueNotWritten: projected });
+      observeReadiness: () => observeGovernedItemIntegrationReadiness({ root: physical, lockFree: true }), unobserved: "skip", queueNotWritten: projected, root: physical });
     if (!checked.refusal) return { status: "clear" };
     const { ok: _ok, ...refusal } = checked.refusal;
     return { status: "refused", ...refusal };
@@ -250,7 +251,7 @@ function prepareNativeGoldfishHostStateOnce({ root, runner, input, subagentStopC
   let delivery;
   if (deliveryQueue.status === "required") {
     // C71-Q: these item checks are run by governedItemAdmissionRefusal, the one implementation the read-only pre-dispatch check (inspectGovernedItemAdmission) calls too.
-    const admitted = governedItemAdmissionRefusal({ named: parseDispatchSlice(fields.prompt), slices: deliveryQueue.normalized.slices, binding,
+    const admitted = governedItemAdmissionRefusal({ named: parseDispatchSlice(fields.prompt), slices: deliveryQueue.normalized.slices, binding, root: root ?? input.cwd ?? process.cwd(),
       observeReadiness: () => { checkpoint("integration-readiness"); return observeGovernedItemIntegrationReadiness({ root: root ?? input.cwd ?? process.cwd(), admissionDeadline, publishRetry: dependencies.publishRetry }); } });
     if (admitted.refusal) return admitted.refusal;
     const item = admitted.item;
@@ -566,7 +567,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
         :{itemId:itemDelivery.itemId,criteria:[locator.criterionId],baseCommit:candidate.commit,
           criterionLocator:locator,checks:itemDelivery.checks,approvalSha256:approval.approvalSha256};
       const sameBinding=row=>itemDeliveryBindingKey(row?.delivery)===bindingKey;
-      if(existing&&!itemRowRebinds(existing,itemDelivery,writeScope)){
+      if(existing&&!itemRowRebinds(existing,itemDelivery,writeScope,physical)){
         if(nativeManagedDigest(existing.delivery)!==nativeManagedDigest(delivery)||nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)){
           // PF-47: nothing was written; name the queue row the binding must match instead of a generic authority fault.
           const differs=[existing.state!=='ready'?`state ${existing.state}`:null,nativeManagedDigest(existing.writeScope)!==nativeManagedDigest(writeScope)?'write scope':null,

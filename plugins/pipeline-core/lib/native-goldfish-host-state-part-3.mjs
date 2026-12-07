@@ -7,7 +7,7 @@ import { planSettledPending } from "./settled-pending-plan.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { mkdirSync, realpathSync, renameSync, lstatSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
 import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
 import { createAgyFamilyDispatchAuthorityProducerPort } from "./agy-session-dispatch.mjs";
@@ -296,4 +296,38 @@ export function retireIntegratedNativePending({repository,owner,boundary,operati
     putBack();
     return kept(`the retirement was not completed (${String(error?.reason??error?.message??error).slice(0,160)}); files moved so far were put back`);
   }
+}
+
+/** True only when `rel` is a repository-relative existing non-symlink directory inside `root`. */
+export function isExistingRepoDirectory(root, rel) {
+  if (typeof root !== "string" || typeof rel !== "string" || rel === "" || rel.startsWith("/") || rel.includes("\\")) return false;
+  try {
+    const target = resolve(root, rel);
+    const within = relative(root, target);
+    if (!within || within.startsWith("..")) return false;
+    const info = lstatSync(target);
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** True when `path` is literally in `queueScope` or lies beneath an existing non-symlink directory entry in `queueScope`. */
+export function scopeEntryCoversPath(root, queueScope, path) {
+  if (!Array.isArray(queueScope) || typeof path !== "string") return false;
+  return queueScope.includes(path) || queueScope.some((entry) => typeof entry === "string" && path.startsWith(`${entry}/`) && isExistingRepoDirectory(root, entry));
+}
+
+/** True when `allowedPaths` refines every existing directory entry in `queueScope` to exact file(s) under it while preserving all non-directory entries and adding nothing outside. */
+export function isDirectoryScopeRefinement(root, queueScope, allowedPaths) {
+  const no = { refined: false, directories: [] };
+  if (typeof root !== "string" || !Array.isArray(queueScope) || !Array.isArray(allowedPaths) || queueScope.length === 0 || allowedPaths.length === 0) return no;
+  const directories = queueScope.filter((entry) => typeof entry === "string" && isExistingRepoDirectory(root, entry));
+  if (directories.length === 0) return no;
+  if (!directories.every((dir) => !allowedPaths.includes(dir))) return no;
+  const files = queueScope.filter((entry) => !directories.includes(entry));
+  if (!files.every((file) => allowedPaths.includes(file))) return no;
+  if (!allowedPaths.every((path) => typeof path === "string" && (files.includes(path) || directories.some((dir) => path.startsWith(`${dir}/`))))) return no;
+  if (!directories.every((dir) => allowedPaths.some((path) => path.startsWith(`${dir}/`)))) return no;
+  return { refined: true, directories };
 }

@@ -115,7 +115,7 @@ export const { resolveProjectAuthorityPaths, resolveAuthorityArtifactPath } = cl
 
 export const { readConsumerVerifyConfiguration } = cliHelp ? {} : await import("../lib/consumer-verify.mjs");
 
-export const { observeGovernedItemIntegrationReadiness, resolveGovernedItemQueue, staleApprovalRepair } = cliHelp ? {} : await import("../lib/native-goldfish-host-state.mjs");
+export const { isDirectoryScopeRefinement, observeGovernedItemIntegrationReadiness, resolveGovernedItemQueue, staleApprovalRepair } = cliHelp ? {} : await import("../lib/native-goldfish-host-state.mjs");
 
 export const { observeCurrentPlanApprovalForCalibration } = cliHelp ? {} : await import("./pipeline-state.mjs");
 
