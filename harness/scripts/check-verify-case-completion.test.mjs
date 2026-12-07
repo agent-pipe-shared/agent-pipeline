@@ -276,7 +276,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["project-onboarding-temp-root-tests","plugins/pipeline-core/lib/project-onboarding-temp-root.test.mjs","top-level-assertions",20],
     ["public-handover-duty-tests","plugins/pipeline-core/lib/public-handover-duty.test.mjs","top-level-assertions",72],
     ["publication-guard-candidate-tests","plugins/pipeline-core/scripts/publication-guard-candidate.test.mjs","top-level-assertions",21],
-    ["publication-review-requirement-tests","plugins/pipeline-core/lib/publication-review-requirement.test.mjs","top-level-assertions",11],
+    ["publication-review-requirement-tests","plugins/pipeline-core/lib/publication-review-requirement.test.mjs","top-level-assertions",19], // C81B-W1 (QG-04: extension only, measured with the unchanged classifier): 11->19
     ["runtime-handover-projection-tests","plugins/pipeline-core/lib/runtime-handover-projection.test.mjs","top-level-assertions",8],
     ["runtime-handover-projection-win-path-tests","plugins/pipeline-core/lib/runtime-handover-projection.win-path.test.mjs","top-level-assertions",2],
     ["runtime-handover-writer-tests","plugins/pipeline-core/scripts/runtime-handover-writer.test.mjs","top-level-assertions",14],
