@@ -402,7 +402,7 @@ const mainAttestation = mainPublicationAttempt ? attestedMainPublication(pushBin
 // and Security records added to the audit bundle) is not covered by the approval of the commit it follows, so for exactly that commit the boundary above is not the deciding
 // check; `authorizeAuditProofFollowUp` admits it, on any branch, only when its diff adds nothing but that bundle's proofs/ files. It does NOT allow the push: every later check
 // (publication mode, deploy adapters, the manifest gate) still runs, and the block after the consumer release tag decides. Any other commit meets the boundary exactly as before.
-const auditFollowUp = pushBinding.ok && typeof pushBinding.destination === "string" && pushBinding.destination.startsWith("refs/heads/") && !(mainPublicationAttempt && mainAttestation.authorized) && isConsumerReleaseProject(pushBinding.projectDir)
+const auditFollowUp = pushBinding.ok && typeof pushBinding.destination === "string" && pushBinding.destination.startsWith("refs/heads/") && !(mainPublicationAttempt && mainAttestation.authorized)
   ? authorizeAuditProofFollowUp({ projectDir: pushBinding.projectDir, anchorDir: fallbackProjectDir(procCtx), commit: resolveSourceCommit(pushBinding, procCtx), remote: pushBinding.remote, destination: pushBinding.destination })
   : null;
 

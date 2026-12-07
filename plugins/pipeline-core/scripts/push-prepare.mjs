@@ -33,7 +33,7 @@ import { requiresPublicationReview } from "../lib/publication-review-requirement
 import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
 import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
-import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -780,8 +780,8 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   if (chain !== null) report.chain = chain;
   // The step after the push: it asks the remote what it holds and records that privately, so the tracked handover's "not done by the close" is no longer the last word. No commit.
   report.afterPush = { command: ["node", fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", dir, "--remote", remote, "--destination", destination], why: "right after the push: records what the remote really holds, needs no commit. A Stop hook tries the same at the end of the turn; running both adds no second line",
-    // PO tile 2026-11-10: the proof of this push and the final Verify and Security records reach the repository in one follow-up commit, with no further signature.
-    ...(isConsumerReleaseProject(dir) ? { followUp: { command: ["node", fileURLToPath(new URL("./audit-proof-followup.mjs", import.meta.url)), "--root", dir, "--remote", remote, "--destination", destination], why: "after the readback: prepares the one evidence commit of this push and prints its commit steps and push; a release prints its own follow-up instead" } } : {}) };
+    // PO tile 2026-11-10 (widened by PO 2A): the proof of this push and the final Verify and Security records reach the repository in one follow-up commit, with no further signature.
+    ...(!slim ? { followUp: { command: ["node", fileURLToPath(new URL("./audit-proof-followup.mjs", import.meta.url)), "--root", dir, "--remote", remote, "--destination", destination], why: "after the readback: prepares the one evidence commit of this push and prints its commit steps and push; a release prints its own follow-up instead" } } : {}) };
   // Slim profile pushes the exact checked-out branch; the default profile keeps HEAD.
   const sourceRef = slim ? checkpointSourceRef() : "HEAD";
   const profileNote = slim
@@ -790,6 +790,10 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const withProfileNote = (lines) => (slim ? { ...lines, profileNote } : lines);
 
   if (!report.ready) return { ok: true, report, lines: null };
+
+  const afterPushFollowUpCommand = report.afterPush?.followUp
+    ? renderHumanCopySafeCommand({ label: "agent after-push follow-up", executable: report.afterPush.followUp.command[0], argv: report.afterPush.followUp.command.slice(1) })
+    : null;
 
   if (chatMode) {
     const approveCommand = renderHumanCopySafeCommand({
@@ -812,6 +816,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
         authorize: [],
         approvePush: approveCommand.text.split("\n"),
         gitPush: gitPushCommand.text,
+        ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
       }),
     };
   }
@@ -918,6 +923,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       ],
       approvePush: approveCommand.text.split("\n"),
       gitPush: gitPushCommand.text,
+      ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
       // C72 W2-CL (C28): the preparation ends with the signing command and its exact wait as one pair (the same copy-safe renderings, within the 72-column bound).
       signAndWait: awaitFields === null ? null : [
         "Signing command and its exact wait, as one pair:",
@@ -939,6 +945,7 @@ export function printReport(result, io = {}) {
     if (result.lines.awaitProof) writeError(`${result.lines.awaitProof}\n\n`);
     writeError(`${result.lines.approvePush.join("\n")}\n\n`);
     writeError(`${result.lines.gitPush}\n`);
+    if (result.lines.afterPushFollowUp) writeError(`\n${result.lines.afterPushFollowUp}\n`);
     if (result.lines.signAndWait) writeError(`\n${result.lines.signAndWait}\n`);
     if (result.lines.profileNote) writeError(`${result.lines.profileNote}\n`);
   }

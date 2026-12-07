@@ -514,14 +514,16 @@ async function evaluateOneCommit({ projectRoot, evidenceProjectRoot, commit, rem
   // PO tile 2026-11-10 (consumer projects only): the evidence-only follow-up commit and the release tag publish nothing that was not approved, and the push a release includes
   // needs no push approval of its own. Decided before the checkpoint lane, by the guard's own predicates. Only the follow-up and the tag end here; the included push still meets the Verify and Security checks below.
   let releaseIncludedPush = false;
-  if (typeof remoteRef === "string" && isConsumerReleaseProject(projectRoot)) {
+  if (typeof remoteRef === "string" && (remoteRef.startsWith("refs/heads/") || (RELEASE_TAG_REF.test(remoteRef) && isConsumerReleaseProject(projectRoot)))) {
     const peeled = git(["-C", projectRoot, "rev-parse", "--verify", "--quiet", commit + "^{commit}"], projectRoot);
     const target = peeled.status === 0 ? peeled.stdout.trim() : commit;
     if (remoteRef.startsWith("refs/heads/")) {
       const followUp = authorizeAuditProofFollowUp({ projectDir: projectRoot, anchorDir: projectRoot, commit: target, remote, destination: remoteRef });
       if (followUp.ok === true) return { hardBlock: null, failures: [], securityFailures: [], pushGateMode, securityGateMode, skipped: true, note: "evidence-only follow-up commit of an approved push" };
-      releaseIncludedPush = authorizeReleaseIncludedPush({ projectDir: projectRoot, anchorDir: projectRoot, commit: target, remote, destination: remoteRef }).ok === true;
-    } else if (RELEASE_TAG_REF.test(remoteRef)) {
+      if (isConsumerReleaseProject(projectRoot)) {
+        releaseIncludedPush = authorizeReleaseIncludedPush({ projectDir: projectRoot, anchorDir: projectRoot, commit: target, remote, destination: remoteRef }).ok === true;
+      }
+    } else if (RELEASE_TAG_REF.test(remoteRef) && isConsumerReleaseProject(projectRoot)) {
       const onMain = git(["-C", projectRoot, "merge-base", "--is-ancestor", target, "refs/remotes/" + remote + "/main"], projectRoot);
       if (onMain.status === 0 && authorizeRecordedReleaseTag({ projectDir: projectRoot, anchorDir: projectRoot, tagRef: remoteRef, commit: target }).ok === true) {
         return { hardBlock: null, failures: [], securityFailures: [], pushGateMode, securityGateMode, skipped: true, note: "release tag of a recorded release approval" };

@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
-import { isConsumerReleaseProject, readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { rebuildRunAuditManifestsAfterPush, resolveAuditStore } from "../lib/run-audit-manifest.mjs";
@@ -49,7 +49,6 @@ export function rebuildManifestsAfterFollowUp({ root, head, store = null }) {
 
 export function runAuditProofFollowUp({ root: rootInput, remote, destination, auditStore = null }) {
   const root = realpathSync(resolve(rootInput));
-  if (!isConsumerReleaseProject(root)) return { status: "not-applicable", reason: "only a consumer project carries a follow-up" };
   if (!/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination ?? "") || !/^[A-Za-z0-9._-]{1,64}$/u.test(remote ?? "")) return { status: "usage", reason: USAGE };
   const git = (args) => { const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 10_000 }); return result.status === 0 ? String(result.stdout).trim() : null; };
   const head = git(["rev-parse", "HEAD"]);

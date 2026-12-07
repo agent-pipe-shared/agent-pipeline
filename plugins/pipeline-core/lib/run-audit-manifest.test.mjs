@@ -472,3 +472,30 @@ test("GF17-7: buildFeatureAuditIndex returns a compact deterministic feature aud
   assert.deepEqual(index, bundleMod.buildFeatureAuditIndex(manifest));
   assert.equal(bundleMod.buildFeatureAuditIndex(null), null);
 });
+
+test("C81-W7-2A: audit-proof-followup.mjs no longer returns not-applicable for non-consumer feature repos", async () => {
+  const followUp = await import("../scripts/audit-proof-followup.mjs");
+  const { root } = await bundleFixture();
+  try {
+    mkdirSync(join(root, "plugins", "pipeline-core"), { recursive: true });
+    writeFileSync(join(root, "plugins", "pipeline-core", "plugin.json"), JSON.stringify({ name: "pipeline-core" }));
+    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    assert.equal(git("init", "-q", "-b", "main").status, 0);
+    assert.equal(git("config", "user.name", "Fixture").status, 0);
+    assert.equal(git("config", "user.email", "fixture@example.invalid").status, 0);
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-q", "-m", "init").status, 0);
+    const head = git("rev-parse", "HEAD").stdout.trim();
+
+    const unpublished = followUp.runAuditProofFollowUp({ root, remote: "origin", destination: "refs/heads/main" });
+    assert.notEqual(unpublished.status, "not-applicable", JSON.stringify(unpublished));
+    assert.equal(unpublished.status, "not-published");
+
+    assert.equal(git("update-ref", "refs/remotes/origin/main", head).status, 0);
+    const noApproval = followUp.runAuditProofFollowUp({ root, remote: "origin", destination: "refs/heads/main" });
+    assert.notEqual(noApproval.status, "not-applicable", JSON.stringify(noApproval));
+    assert.equal(noApproval.status, "no-push-approval");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

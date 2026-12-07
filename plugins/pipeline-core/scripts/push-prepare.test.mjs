@@ -2544,3 +2544,52 @@ test("C81-9: PUSH-GH-ACCOUNT-NOTICE includes gh auth switch poCommand and hint o
     assert.doesNotMatch(unavailableNotice.message, /gh auth switch/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C81-W7-2A: non-slim push-prepare emits report.afterPush.followUp for non-consumer repos and printReport prints audit-proof-followup.mjs in stderr", () => {
+  const nonConsumerDir = mkdtempSync(join(SCRATCH, "push-prepare-nonconsumer-"));
+  try {
+    mkdirSync(join(nonConsumerDir, "plugins", "pipeline-core"), { recursive: true });
+    writeFileSync(join(nonConsumerDir, "plugins", "pipeline-core", "plugin.json"), JSON.stringify({ name: "pipeline-core" }));
+    const deps = readyDeps({ dir: nonConsumerDir, loadManifestSafe: blockingSecurity });
+
+    // 1. Signature mode (non-slim): followUp in report and afterPushFollowUp in lines + stderr after gitPush
+    const sig = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps);
+    assert.equal(sig.ok, true);
+    assert.equal(sig.report.ready, true);
+    assert.ok(sig.report.afterPush?.followUp?.command?.some((part) => part.includes("audit-proof-followup.mjs")),
+      `expected afterPush.followUp in non-consumer signature report: ${JSON.stringify(sig.report.afterPush)}`);
+    assert.equal(typeof sig.lines.afterPushFollowUp, "string");
+    assert.match(sig.lines.afterPushFollowUp, /audit-proof-followup\.mjs/u);
+    let sigStderr = "";
+    printReport(sig, { write: () => {}, writeError: (text) => { sigStderr += text; } });
+    assert.match(sigStderr, /audit-proof-followup\.mjs/u);
+    assert.ok(sigStderr.indexOf("audit-proof-followup.mjs") > sigStderr.indexOf("Step: agent push"), "afterPushFollowUp prints after gitPush");
+    assert.equal(sigStderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, sigStderr);
+
+    // 2. Chat mode (non-slim): followUp in report and afterPushFollowUp in lines + stderr
+    const chat = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({ dir: nonConsumerDir, readHumanApprovalMode: () => ({ mode: "chat", source: "pipeline.user.yaml", key: "gates.human_approval", scope: "global" }) }),
+    );
+    assert.equal(chat.ok, true);
+    assert.equal(chat.report.ready, true);
+    assert.ok(chat.report.afterPush?.followUp?.command?.some((part) => part.includes("audit-proof-followup.mjs")));
+    assert.equal(typeof chat.lines.afterPushFollowUp, "string");
+    let chatStderr = "";
+    printReport(chat, { write: () => {}, writeError: (text) => { chatStderr += text; } });
+    assert.match(chatStderr, /audit-proof-followup\.mjs/u);
+    assert.equal(chatStderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, chatStderr);
+
+    // 3. Slim --checkpoint profile: no followUp emitted or printed
+    const slim = pushPrepareReport(CHECKPOINT_ARGV, deps, slimOptions);
+    assert.equal(slim.ok, true);
+    assert.equal(slim.report.ready, true);
+    assert.equal(slim.report.afterPush?.followUp, undefined);
+    assert.equal(slim.lines.afterPushFollowUp, undefined);
+    let slimStderr = "";
+    printReport(slim, { write: () => {}, writeError: (text) => { slimStderr += text; } });
+    assert.doesNotMatch(slimStderr, /audit-proof-followup\.mjs/u);
+  } finally {
+    rmSync(nonConsumerDir, { recursive: true, force: true });
+  }
+});
