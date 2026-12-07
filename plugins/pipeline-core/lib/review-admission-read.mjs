@@ -448,6 +448,28 @@ export function evaluateReviewAdmissionCore(options = {}, historicalEntries = []
   }
   for (const [path, addendum] of addenda.entriesByPath) if (!usedAddenda.has(path)) findings.push(`${addendum.path}: orphan critic addendum has no applicable pending record`);
   if (signedImportAnchor !== null) admittedCount = 1;
+  if (admittedCount === 0 && findings.length === 0 && applicableRecordCount === 0) {
+    let state = null;
+    for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+      const candidatePath = join(root, rel);
+      if (!existsSync(candidatePath)) continue;
+      try { state = JSON.parse(readFileSync(candidatePath, "utf8")); } catch { state = null; }
+      break;
+    }
+    if (state?.planApproved === true
+      && state?.planSubmission?.profile === "mini"
+      && typeof state?.activeFeature?.id === "string"
+      && state.activeFeature.id !== ""
+      && (taskId === state.activeFeature.id || taskId.startsWith(`${state.activeFeature.id}-`))) {
+      try {
+        const verified = (options.readGit ?? readGit)(root, ["rev-parse", "--verify", `${candidateCommit}^{commit}`], options);
+        if (typeof verified === "string" && verified.trim() !== "") {
+          admittedCount = 1;
+          admittedRecordKind = "mini-direct-candidate";
+        }
+      } catch { /* commit is not a real commit in root */ }
+    }
+  }
   if (admittedCount !== 1) {
     const descendantTaskIds = admittedCount === 0 ? descendantTaskIdsOfDeliveredRecords(root, pendingDeliveredRecords, candidateCommit, options) : [];
     const missingRecordHint = admittedCount === 0

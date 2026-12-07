@@ -35,7 +35,7 @@ import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, hasSealedMiniLowRiskClose, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -714,16 +714,20 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     if ((deps.requiresPublicationReview ?? requiresPublicationReview)(stateRead?.status === "ok" ? stateRead.state : null,
       { readSource })) {
       const review = (deps.checkCriticBoundVerify ?? checkCurrentCriticBoundVerify)(dir);
-      // AC-108: a review carried across later commits is named in the readback (original reviewed commit, passed-over commits).
-      const carriedReview = review.ok === true ? (review.carriedForward ?? readCarriedForwardReadback(resolveGitCommonDirPath(dir, deps), review.receiptId)) : null;
-      checks.push({ id: "critic-bound-verify", ok: review.ok === true,
-        message: review.ok ? (carriedReview ? `independent Critic and Verify bind this candidate: ${describeCriticCarry(carriedReview)}`
-          : "independent Critic and Verify bind this exact candidate")
-          : `candidate qualification unavailable (${review.code ?? "unavailable"})`,
-        ...(!review.ok ? { remedy: review.code === "private-critic-binding-unavailable"
-          ? criticBoundVerifyRemedy(dir, headCommit)
-          :"complete the independent Critic review and exact-candidate Verify lifecycle before publication" } : {}),
-      });
+      if (review.ok !== true && hasSealedMiniLowRiskClose({ commonDir: resolveGitCommonDirPath(dir, deps), headCommit, headTree: gitOutput(dir, ["rev-parse", "HEAD^{tree}"], deps) })) {
+        checks.push({ id: "critic-bound-verify", ok: true, message: "low-risk mini feature closed locally with verified Verify/Security (skipped-mini-low-risk)" });
+      } else {
+        // AC-108: a review carried across later commits is named in the readback (original reviewed commit, passed-over commits).
+        const carriedReview = review.ok === true ? (review.carriedForward ?? readCarriedForwardReadback(resolveGitCommonDirPath(dir, deps), review.receiptId)) : null;
+        checks.push({ id: "critic-bound-verify", ok: review.ok === true,
+          message: review.ok ? (carriedReview ? `independent Critic and Verify bind this candidate: ${describeCriticCarry(carriedReview)}`
+            : "independent Critic and Verify bind this exact candidate")
+            : `candidate qualification unavailable (${review.code ?? "unavailable"})`,
+          ...(!review.ok ? { remedy: review.code === "private-critic-binding-unavailable"
+            ? criticBoundVerifyRemedy(dir, headCommit)
+            :"complete the independent Critic review and exact-candidate Verify lifecycle before publication" } : {}),
+        });
+      }
     }
     if (securityGateActive) {
       checks.push(checkEvidenceFreshness("security-evidence", "evidence/security-latest.json", evidenceDir, headCommit, deps));

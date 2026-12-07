@@ -1495,3 +1495,44 @@ test("D216A the coverage script re-exports every symbol it moved to lib/review-a
     assert.equal(typeof script[name], "function", `${name} stays in the write-capable script`);
   }
 });
+
+test("C81B-W1: approved mini feature with zero dispatch records admits mini-direct-candidate while feature/unrelated fail", () => {
+  const repo = courseRepository();
+  const statePath = join(repo.root, "project", "pipeline-state.json");
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({
+    schema: "pipeline.state.v0",
+    planApproved: true,
+    planSubmission: { profile: "mini" },
+    activeFeature: { id: "mini-gf" },
+  }));
+
+  const admittedRound = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf-critic-r1", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(admittedRound.ok, true, admittedRound.readFindings.join("\n"));
+  assert.equal(admittedRound.admittedCount, 1);
+  assert.equal(admittedRound.admittedRecordKind, "mini-direct-candidate");
+
+  const admittedExact = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(admittedExact.ok, true, admittedExact.readFindings.join("\n"));
+  assert.equal(admittedExact.admittedRecordKind, "mini-direct-candidate");
+
+  const unrelatedTask = evaluateReviewAdmission({ root: repo.root, taskId: "other-task-r1", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(unrelatedTask.ok, false);
+  assert.equal(unrelatedTask.admittedCount, 0);
+  assert.match(unrelatedTask.readFindings.join("\n"), /found 0/u);
+
+  const missingCommit = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf-critic-r1", candidateCommit: "f".repeat(40), readChangedPaths: () => [] });
+  assert.equal(missingCommit.ok, false);
+  assert.equal(missingCommit.admittedCount, 0);
+
+  writeFileSync(statePath, JSON.stringify({
+    schema: "pipeline.state.v0",
+    planApproved: true,
+    planSubmission: { profile: "feature" },
+    activeFeature: { id: "mini-gf" },
+  }));
+  const featureProfile = evaluateReviewAdmission({ root: repo.root, taskId: "mini-gf-critic-r1", candidateCommit: repo.head, readChangedPaths: () => [] });
+  assert.equal(featureProfile.ok, false);
+  assert.equal(featureProfile.admittedCount, 0);
+  assert.match(featureProfile.readFindings.join("\n"), /found 0/u);
+});

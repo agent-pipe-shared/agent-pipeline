@@ -2,7 +2,7 @@
 // Guard module "push-prepare-cli-support" (layer 0), split out of push-prepare.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
@@ -245,4 +245,38 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
     return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
   }
   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
+}
+
+export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree } = {}) {
+  if (typeof commonDir !== "string" || commonDir === ""
+    || typeof headCommit !== "string" || headCommit === ""
+    || typeof headTree !== "string" || headTree === "") return false;
+  const closeRoot = join(commonDir, "agent-pipeline", "publication-close");
+  let lifecycles;
+  try {
+    lifecycles = readdirSync(closeRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()
+      .slice(0, 256);
+  } catch {
+    return false;
+  }
+  for (const lifecycle of lifecycles) {
+    const lifecycleDir = join(closeRoot, lifecycle);
+    const fv = readJson(join(lifecycleDir, "evidence", "final-verification.json"), {});
+    if (fv?.schema !== "pipeline.close-final-verification.v1"
+      || fv.candidateOid !== headCommit
+      || fv.candidateTree !== headTree
+      || fv.verifyStatus !== "green"
+      || fv.securityStatus !== "green"
+      || fv.criticStatus !== "skipped-mini-low-risk") continue;
+    const coord = readJson(join(lifecycleDir, "coordinator.json"), {});
+    if (coord?.candidateOid === headCommit
+      && coord?.candidateTree === headTree
+      && (coord?.phase === "closed-local" || coord?.phase === "delivered")) {
+      return true;
+    }
+  }
+  return false;
 }

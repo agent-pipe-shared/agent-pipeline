@@ -7,6 +7,7 @@ import { validateRigorHistory } from "./rigor-lifecycle.mjs";
 import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
 import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
 import { featureRangeChangedPaths } from "./close-acceptance-record.mjs";
+import { initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 
 const RANK = Object.freeze({ mini: 0, feature: 1, epic: 2 });
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -75,6 +76,33 @@ export function requiresPublicationReview(state, options) {
   return resolvePublicationReviewRequirement(state, options).required;
 }
 
+function unmodifiedPipelineArchitecturePaths(rootDir, featureId) {
+  const excluded = new Set();
+  if (typeof rootDir !== "string" || rootDir === "") return excluded;
+  try {
+    const receipt = JSON.parse(readFileSync(join(rootDir, "architecture", "design-materialization.json"), "utf8"));
+    if (receipt?.schema === "pipeline.architecture-design-materialization.v1"
+      && typeof featureId === "string" && featureId !== "" && receipt.featureId === featureId
+      && Array.isArray(receipt.targets)) {
+      excluded.add("architecture/design-materialization.json");
+      excluded.add("project/architecture-decisions.compiled.json");
+      for (const target of receipt.targets) {
+        if (typeof target?.path !== "string" || typeof target?.sha256 !== "string") continue;
+        if (target.path.split("/").some((part) => part === "" || part === "." || part === "..") || /[\\:\x00-\x1f]/u.test(target.path)) continue;
+        try {
+          if (sha256(readFileSync(join(rootDir, target.path))) === target.sha256) excluded.add(target.path);
+        } catch { /* missing target stays unexcluded */ }
+      }
+    }
+  } catch { /* missing or invalid materialization receipt */ }
+  for (const seed of [...initialGreenfieldMapTargets("fresh"), ...initialGreenfieldDecisionRecordTargets("fresh")]) {
+    try {
+      if (readFileSync(join(rootDir, seed.path), "utf8") === seed.bytes) excluded.add(seed.path);
+    } catch { /* missing seed stays unexcluded */ }
+  }
+  return excluded;
+}
+
 /**
  * Assess whether an active `mini` feature may close without a Critic packet.
  * Reads feature-range changed paths and calibration riskZones/criticalZones.
@@ -91,7 +119,9 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
     };
   }
   const id = featureId ?? state?.activeFeature?.id ?? null;
-  const changedPaths = id ? (featureRangeChangedPaths({ rootDir, featureId: id, runGit }) ?? []) : [];
+  const rawChangedPaths = id ? (featureRangeChangedPaths({ rootDir, featureId: id, runGit }) ?? []) : [];
+  const excluded = unmodifiedPipelineArchitecturePaths(rootDir, id);
+  const changedPaths = rawChangedPaths.filter((p) => !excluded.has(p));
   let zoneTouched = Boolean(criticalZonesTouched) || state?.continuity?.criticalZonesTouched === true;
   if (!zoneTouched && typeof rootDir === "string" && rootDir !== "") {
     try {

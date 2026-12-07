@@ -942,6 +942,7 @@ export function handleStateVerb_8(sCtx) {
           }
           console.log(`Exact PO request: ${miniPersisted.path}.`);
           console.log("Next: run 'approve-plan --by <name>' once the PO has confirmed 'approved' in chat (mini profile uses chat start; 1 Ed25519 signature stays at Close+Push).");
+          console.log("After the PO confirms 'approved' in chat, the agent runs approve-plan --by <name> directly (do not hand a terminal copy-paste line to the PO).");
           console.log("The request is pending only; it does not approve the plan or unlock implementation.");
         } else {
           console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');

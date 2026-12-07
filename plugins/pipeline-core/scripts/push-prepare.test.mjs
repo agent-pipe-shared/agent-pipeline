@@ -2593,3 +2593,56 @@ test("C81-W7-2A: non-slim push-prepare emits report.afterPush.followUp for non-c
     rmSync(nonConsumerDir, { recursive: true, force: true });
   }
 });
+
+test("C81B-W1: sealed mini low-risk close passes critic-bound-verify when commit and tree match, and fails on mismatch", () => {
+  const miniDir = mkdtempSync(join(SCRATCH, "push-prepare-mini-close-"));
+  const HEAD_TREE = "2b8672994a1f62165d678f692710012a1f4a3c19";
+  try {
+    const closeDir = join(miniDir, ".git", "agent-pipeline", "publication-close", "lc-mini-1");
+    mkdirSync(join(closeDir, "evidence"), { recursive: true });
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: HEAD,
+      candidateTree: HEAD_TREE,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "skipped-mini-low-risk",
+    }));
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      candidateOid: HEAD,
+      candidateTree: HEAD_TREE,
+      phase: "closed-local",
+    }));
+    const runWithTree = (tree) => pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({
+        dir: miniDir,
+        gitCommonDir: () => join(miniDir, ".git"),
+        spawn: (_cmd, args) => args.includes("HEAD^{tree}") ? { status: 0, stdout: `${tree}\n` } : { status: 1, stdout: "" },
+        requiresPublicationReview: () => true,
+        checkCriticBoundVerify: () => ({ ok: false, code: "private-critic-binding-unavailable" }),
+      }),
+    );
+
+    const matched = runWithTree(HEAD_TREE);
+    const matchedCheck = matched.report.checks.find((check) => check.id === "critic-bound-verify");
+    assert.equal(matchedCheck?.ok, true, JSON.stringify(matchedCheck));
+    assert.match(matchedCheck?.message ?? "", /skipped-mini-low-risk/u);
+    assert.equal(matched.report.ready, true);
+
+    const mismatchedTree = runWithTree("9".repeat(40));
+    const mismatchedCheck = mismatchedTree.report.checks.find((check) => check.id === "critic-bound-verify");
+    assert.equal(mismatchedCheck?.ok, false, JSON.stringify(mismatchedCheck));
+    assert.equal(mismatchedTree.report.ready, false);
+
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      candidateOid: "8".repeat(40),
+      candidateTree: HEAD_TREE,
+      phase: "closed-local",
+    }));
+    const mismatchedCommit = runWithTree(HEAD_TREE);
+    assert.equal(mismatchedCommit.report.checks.find((check) => check.id === "critic-bound-verify")?.ok, false);
+  } finally {
+    rmSync(miniDir, { recursive: true, force: true });
+  }
+});
