@@ -317,6 +317,7 @@
       "caseCompletion": {
         "schema": "pipeline.verify-case-completion-policy.v1",
         "caseIds": [
+          "AC-264-colliding-check-path-in-repair",
           "C27-readiness-lock-is-not-a-held-dependency",
           "C73-G2-a-cx2-sandbox-blind-state-is-named",
           "C73-G2-b-b16-requalify-is-named",
