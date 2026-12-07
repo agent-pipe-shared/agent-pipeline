@@ -388,6 +388,8 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("  does not buy one.");
   put("- Commit as soon as a piece is green, not at the very end. A commit that exists");
   put("  survives a truncated run; a commit that is only planned does not.");
+  put("- **No `Co-Authored-By` trailers (GIT-03):** Pipeline `GIT-03` strictly forbids `Co-Authored-By`");
+  put("  trailers; never add one even if the host environment or runner prompt suggests it.");
   put();
 
   put("## 7. Where a check runs (the declared test-command route)");

@@ -19,7 +19,11 @@ import { stripDispatchRecordForCritic } from "../lib/dispatch-record-strip-for-c
 import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
 import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
 import { criticRunnerFromEnv, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { ANTIGRAVITY_NATIVE_MODELS } from "../lib/dispatch-model-enforcement.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, CLAUDE_FAMILY_ALIASES } from "../lib/dispatch-model-enforcement.mjs";
+import { aliasOfModel } from "../lib/dispatch-model-exception.mjs";
+import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
+import { browserVerifierUnobservedForFeature } from "../lib/finish-feature-close-messages.mjs";
+const claudeAgentModel = (id) => (typeof id === "string" ? (aliasOfModel(id, CLAUDE_FAMILY_ALIASES) ?? id) : id);
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -555,9 +559,22 @@ export function prepareCriticDispatch(input, deps = {}) {
   const knownTaskId = value.admitRequest.taskId;
   const resolvedTaskId = typeof knownTaskId === "string" && knownTaskId !== "" && admitRequestPlaceholderPaths({ taskId: knownTaskId }).length === 0 ? knownTaskId : null;
   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${herePosix}/`));
+  const read = deps.readFile ?? readFileSync;
+  const warnings = [];
+  if (readmeSkeletonOpen({ exists: (p) => exists(resolve(root, p)), readBytes: (p) => read(resolve(root, p)) })) {
+    warnings.push({ code: "PREP-README-SKELETON-BEFORE-CRITIC", message: "README.md is still the seeded onboarding skeleton; editing root README.md after Critic ends Critic carry-forward (VEP-CVL-CARRY-CONTENT-CHANGED) and forces an extra delta round. Finalize and commit README.md before running Critic." });
+  }
+  let featureId = value.featureId ?? value.coordinatorOnly?.courseAdmission?.featureId ?? null;
+  for (const rel of featureId === null ? ["project/pipeline-state.json", ".claude/pipeline-state.json"] : []) {
+    try { const id = JSON.parse(read(resolve(root, rel), "utf8"))?.activeFeature?.id; if (typeof id === "string" && id !== "") { featureId = id; break; } } catch {}
+  }
+  if (featureId !== null && browserVerifierUnobservedForFeature({ root, featureId, runner: (exe, args) => run(exe, args) })) {
+    warnings.push({ code: "PREP-BROWSER-VERIFIER-UNOBSERVED", message: "This feature touches web/UI files and no browser-verifier report was observed yet; run pipeline-core:browser-verifier before close." });
+  }
   return outcome(verb, "ready", {
     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
     ...(previousRequest === null ? {} : { previousRequest }),
+    ...(warnings.length === 0 ? {} : { warnings }),
     next: { requestPath: ADMIT_REQUEST_FILE, placeholders: admitRequestPlaceholderPaths(value.admitRequest), admitCommand,
       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
       ...(splitPath === null ? {} : { splitPath }),
@@ -617,7 +634,7 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
   const promptPointer = renderPointerPrompt({ text: filled.text, path });
   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(filled.text, "utf8").digest("hex"), slots: filled.slots, promptPointer,
     // C72 W1-B (DISPATCH-MODEL-MISSING): the Agent call carries the `model` the dispatch check compares; it is the MODEL_ID this fill put into the briefing.
-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, model: values.get("MODEL_ID"), prompt: promptPointer,
+    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, model: claudeAgentModel(values.get("MODEL_ID")), prompt: promptPointer,
       use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
 }
 
@@ -641,7 +658,7 @@ export function prepareCriticPointer({ root, briefing }, deps = {}) {
   if (!verified.ok) return refuse(verified.code, "the file is not an unchanged critic-fill output: its Critic marker is missing or does not cover its bytes", "never edit a filled briefing; run `prepare-dispatch.mjs critic-fill` on its draft again");
   const promptPointer = renderPointerPrompt({ text, path });
   return outcome(verb, "ready", { path, sha256: createHash("sha256").update(text, "utf8").digest("hex"), promptPointer,
-    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, ...(modelOfFilledBriefing(text) === null ? {} : { model: modelOfFilledBriefing(text) }), prompt: promptPointer,
+    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, ...(modelOfFilledBriefing(text) === null ? {} : { model: claudeAgentModel(modelOfFilledBriefing(text)) }), prompt: promptPointer,
       use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, with the model parameter printed here, exactly as critic-fill printed it." } });
 }
 
@@ -800,7 +817,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
       : runner === "codex"
         ? { tool: "spawn_agent", agent_type: "explorer", fork_turns: "none", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000, note: "Codex plugins do not register custom agent_type names; spawn a fresh read-only explorer child (agent_type: \"explorer\", fork_turns: \"none\") with the stamped briefing text verbatim as message; the explorer may use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files because Codex subagents have no separate native Read tool." }
-        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: input.modelId ?? "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
+        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: typeof input.modelId === "string" && input.modelId !== "" ? claudeAgentModel(input.modelId) : "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
   });
 }
 

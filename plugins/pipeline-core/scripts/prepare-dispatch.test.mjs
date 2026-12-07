@@ -1388,9 +1388,9 @@ test("C72 W1-B: the ready Critic preparation prints a rerun that carries the res
 
 test("C72 W1-B: every Agent call the preparation prints for a Claude Critic carries the model the dispatch check compares (DISPATCH-MODEL-MISSING)", () => {
   const { result, written } = fillRun(draftFor());
-  assert.equal(result.next.model, "claude-opus-4-1", "critic-fill: the MODEL_ID it filled");
+  assert.equal(result.next.model, "opus", "critic-fill: the family alias of the MODEL_ID it filled");
   const again = prepareFill.prepareCriticPointer({ root: ROOT, briefing: result.path }, { readFile: () => written[0][1] });
-  assert.equal(again.next.model, "claude-opus-4-1", "critic-pointer: the model the filled briefing names");
+  assert.equal(again.next.model, "opus", "critic-pointer: the family alias of the model the filled briefing names");
 });
 
 // --- C72 W5-A (C57 rest; AC-264 closest accepted criterion): one concept, one name. prepare-dispatch prints `--feature`, the approval scripts print `--feature-id`; each script keeps its printed name and reads the other
@@ -1951,4 +1951,89 @@ test("C81-W1-ADR: prepare-dispatch design-review auto-attaches bound companions 
   assert.match(briefingText, /COMPANIONS: .*specs\/feat-x\/prospective-architecture\.json/u);
   assert.match(briefingText, /docs\/adr\/draft-local-cache\.md/u);
   assert.match(briefingText, /specs\/feat-x\/prospective-chat-selection-local-cache\.json/u);
+});
+
+test("C81-11: Claude Agent calls emit model family aliases (claude-sonnet-5-5 -> sonnet) on critic-fill, critic-pointer, and design-review", (t) => {
+  const { result, written } = fillRun(draftFor(), ["MODEL_ID=claude-sonnet-5-5", "EFFORT=xhigh"]);
+  assert.equal(result.status, "ready");
+  assert.equal(result.next.model, "sonnet");
+  const ptr = prepareFill.prepareCriticPointer({ root: ROOT, briefing: result.path }, { readFile: () => written[0][1] });
+  assert.equal(ptr.status, "ready");
+  assert.equal(ptr.next.model, "sonnet");
+
+  const repo = mkdtempSync(join(tmpdir(), "prep-dr-alias-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+
+  const drWithModel = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(drWithModel.status, "ready", JSON.stringify(drWithModel));
+  assert.equal(drWithModel.next.model, "sonnet");
+
+  const drNoModel = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(drNoModel.status, "ready", JSON.stringify(drNoModel));
+  assert.match(drNoModel.next.model, /^<the concrete model id/u);
+});
+
+test("C81-12: prepareCriticDispatch emits advisory warnings for skeleton README.md and unobserved browser-verifier on UI features", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-critic-warn-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "project"), { recursive: true });
+  writeFileSync(join(repo, "README.md"), "# App\n\n## Run\nNot filled yet.\n");
+  writeFileSync(join(repo, "project/pipeline-state.json"), `${JSON.stringify({ activeFeature: { id: "feat-ui" } })}\n`);
+
+  const preflightUi = { ...PACKET_READY, featureId: "feat-ui" };
+  const runCmd = (exe, argv) => {
+    if (exe !== "git") {
+      if (basename(argv[0]) === "critic-dispatch-preflight.mjs") return ok(preflightUi);
+      return no({ code: "UNEXPECTED" });
+    }
+    if (argv.includes("--name-only")) return { status: 0, stdout: "src/index.html\nsrc/app.js\n", stderr: "" };
+    if (argv[0] === "log" && argv.includes("--reverse")) return { status: 0, stdout: `${BASE}\n`, stderr: "" };
+    if (argv[0] === "log" && argv.includes("-1")) return { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" };
+    if (argv[0] === "rev-parse" && argv.includes("--quiet")) return { status: 0, stdout: `${"0".repeat(40)}\n`, stderr: "" };
+    if (argv[0] === "rev-list") return REV_LIST;
+    return { status: 1, stdout: "", stderr: "" };
+  };
+
+  const warned = prepareCriticDispatch(
+    { root: repo, spec: "specs/feat-ui/spec.md", base: BASE, candidate: CANDIDATE, evidence: ["specs/feat-ui/evidence/suite.json"] },
+    { runCommand: runCmd, readTemplate: () => TEMPLATE },
+  );
+  assert.equal(warned.status, "ready", JSON.stringify(warned));
+  assert.deepEqual(warned.warnings.map((w) => w.code), [
+    "PREP-README-SKELETON-BEFORE-CRITIC",
+    "PREP-BROWSER-VERIFIER-UNOBSERVED",
+  ]);
+  assert.match(warned.warnings[0].message, /VEP-CVL-CARRY-CONTENT-CHANGED/u);
+  assert.match(warned.warnings[1].message, /pipeline-core:browser-verifier/u);
+
+  // Also test state fallback when preflight does not carry featureId.
+  const stateFallback = prepareCriticDispatch(
+    { root: repo, spec: "specs/feat-ui/spec.md", base: BASE, candidate: CANDIDATE, evidence: ["specs/feat-ui/evidence/suite.json"] },
+    { runCommand: (exe, argv) => (exe !== "git" && basename(argv[0]) === "critic-dispatch-preflight.mjs" ? ok(PACKET_READY) : runCmd(exe, argv)), readTemplate: () => TEMPLATE },
+  );
+  assert.equal(stateFallback.status, "ready");
+  assert.deepEqual(stateFallback.warnings.map((w) => w.code), [
+    "PREP-README-SKELETON-BEFORE-CRITIC",
+    "PREP-BROWSER-VERIFIER-UNOBSERVED",
+  ]);
+
+  // Once README.md is filled and browser-verifier report exists, warnings disappear.
+  writeFileSync(join(repo, "README.md"), "# App\n\n## Run\nnpm start\n");
+  mkdirSync(join(repo, "specs/feat-ui/evidence"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-ui/evidence/browser-verifier-report.md"), "# Passed\n");
+  const clean = prepareCriticDispatch(
+    { root: repo, spec: "specs/feat-ui/spec.md", base: BASE, candidate: CANDIDATE, evidence: ["specs/feat-ui/evidence/suite.json"] },
+    { runCommand: runCmd, readTemplate: () => TEMPLATE },
+  );
+  assert.equal(clean.status, "ready");
+  assert.equal(clean.warnings, undefined);
 });

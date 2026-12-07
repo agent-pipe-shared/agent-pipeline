@@ -285,3 +285,10 @@ does not dispatch reviewers or waive ordinary authoring/provenance obligations.
 The approval binding must be rebuilt after material source or review drift;
 an older receipt or approval request is not current evidence. Keep historical
 approval evidence intact and use typed migration hints for retired machinery.
+
+### Local/offline web-app design checklist
+
+- Request durable browser storage via `navigator.storage.persist()` where user data is persisted locally.
+- Require undo or explicit confirmation before destructive deletes.
+- Document in `README.md` that clearing browser data deletes local state and that `file://` origins isolate storage separately from `http://localhost`.
+- Finalize `README.md` before Critic Round 1 (avoids ending carry-forward) and run `pipeline-core:browser-verifier` for web/UI features before close.

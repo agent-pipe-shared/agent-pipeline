@@ -237,6 +237,8 @@ deliberately carries no static copy of that; a second copy is the drift.
   does not buy one.
 - Commit as soon as a piece is green, not at the very end. A commit that exists
   survives a truncated run; a commit that is only planned does not.
+- **No `Co-Authored-By` trailers (GIT-03):** Pipeline `GIT-03` strictly forbids `Co-Authored-By`
+  trailers; never add one even if the host environment or runner prompt suggests it.
 
 ## 7. Where a check runs (the declared test-command route)
 
