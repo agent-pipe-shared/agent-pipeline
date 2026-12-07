@@ -612,7 +612,14 @@ function childFormProblem(entry, verdict) {
   // C66 CD1 (3): a child that failed ONLY because no stripped authorship projection was among its evidence judged nothing about the code: the briefing is the defect, so it is the same repairable
   // packet-level case as a briefing violation (same cause, so the merge script names no resume), not a lost round. A finding of severity blocker or major keeps the child a FAIL.
   if (projectionOnlyUnverifiable(verdict)) return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not verifiable only because the stripped authorship projections were absent from its evidence`, `the briefing handed no stripped dispatch record; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
+  if (withheldPartialReview(verdict)) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} withheld its review without reviewing the code`, `${fresh} (its return replaces this unusable one), or merge only the usable children with --partial so entry ${entry.id} is recorded in unreviewedEntries and enters the next delta round`);
   return null;
+}
+const WITHHELD_REVIEW = /\b(?:pass\/fail withheld|partial review|no review performed|nothing was reviewed|bootstrap (?:failure|preflight exited))\b/iu;
+/** True only when a child failed with zero findings and trajectory "not verifiable" because its review was withheld/unperformed; real failing reviews stay valid FAIL children. */
+function withheldPartialReview(verdict) {
+  return verdict.pass === false && verdict.findings.length === 0 && verdict.trajectory_verdict === "not verifiable"
+    && WITHHELD_REVIEW.test(verdict.trajectory_evidence);
 }
 const PROJECTION_TOPIC = /\b(?:stripped|authorship|dispatch[ _-]?list)\b/iu;
 const ABSENCE = /\b(?:absent|missing|none|without|never|no stripped|not (?:among|present|provided|available|verifiable|verified|run|produced|in))\b/iu;

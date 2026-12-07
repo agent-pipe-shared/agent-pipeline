@@ -917,3 +917,59 @@ test("MAC18-8: mergeSplitVerdicts deduplicates a cross-scope finding when every 
   assert.deepEqual(bothCovered.crossScopeDeduplicated[0].ownerEntryIds, ["b", "c"]);
 });
 
+test("C84-W2-P1-2: withheld zero-finding split Critic children are CSM-CHILD-INVALID (unreviewed under --partial), while real failing reviews remain usable", () => {
+  const split = {
+    ...cd1Split(),
+    changedFileCount: 4,
+    entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("c", ["src/c.mjs"]), cd1Entry("d", ["src/d.mjs"])],
+  };
+  const withheld = (id) => cd1Verdict(id, {
+    pass: false,
+    findings: [],
+    trajectory_verdict: "not verifiable",
+    trajectory_evidence: `scope:${id} pass/fail withheld — partial review. Bootstrap preflight exited 2; nothing was reviewed`,
+  });
+  const realFinding = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
+  const reviewedA = cd1Verdict("a", { pass: false, findings: [realFinding] });
+  const children = [
+    { entryId: "a", verdict: reviewedA },
+    { entryId: "b", verdict: withheld("b") },
+    { entryId: "c", verdict: withheld("c") },
+    { entryId: "d", verdict: withheld("d") },
+  ];
+
+  // (b) splitChildUnusable returns CSM-CHILD-INVALID for a withheld zero-finding child
+  assert.equal(splitLib.splitChildUnusable(split, "b", withheld("b")), "CSM-CHILD-INVALID");
+
+  // (a) mergeSplitVerdicts refuses a split with withheld children with CSM-CHILD-INVALID
+  const refused = splitLib.mergeSplitVerdicts(split, children);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "CSM-CHILD-INVALID");
+
+  // (c) mergeSplitVerdicts(..., { partial: true }) succeeds and records all 3 withheld entries in unreviewed while keeping a's findings
+  const partialMerged = splitLib.mergeSplitVerdicts(split, children, null, { partial: true });
+  assert.equal(partialMerged.ok, true, JSON.stringify(partialMerged));
+  assert.deepEqual(partialMerged.unreviewed, [
+    { entryId: "b", paths: ["src/b.mjs"] },
+    { entryId: "c", paths: ["src/c.mjs"] },
+    { entryId: "d", paths: ["src/d.mjs"] },
+  ]);
+  assert.deepEqual(partialMerged.verdict.findings, [realFinding]);
+  assert.equal(partialMerged.verdict.pass, false);
+
+  // (d) a child with pass: false, trajectory_verdict: "not verifiable", and >= 1 real finding is STILL usable
+  const failingWithFinding = cd1Verdict("a", {
+    pass: false,
+    findings: [realFinding],
+    trajectory_verdict: "not verifiable",
+    trajectory_evidence: "scope:a pass/fail withheld — partial review. Bootstrap preflight exited 2; nothing was reviewed",
+  });
+  assert.equal(splitLib.splitChildUnusable(split, "a", failingWithFinding), null);
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", {
+    pass: false,
+    findings: [],
+    trajectory_verdict: "consistent",
+    trajectory_evidence: "scope:a pass/fail withheld",
+  })), null);
+});
+

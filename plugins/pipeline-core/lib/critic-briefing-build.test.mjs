@@ -611,3 +611,34 @@ test("C74 W1 B27 the paths-only contamination rules admit the plugin-view row", 
   const envelope = viewRender("antigravity", { pluginViewId: "e".repeat(64) });
   assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: envelope, transport: "antigravity" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), []);
 });
+
+test("C84-W2-P1-3: renderCriticBriefings replaces all literal <plugin-root> placeholders with the resolved plugin root and respects pluginRoot override", () => {
+  const defaultRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const renderedDefault = renderCriticBriefings({
+    preflight: k2Preflight(),
+    templateText: TEMPLATE,
+    commits: [BASE, HEAD],
+    runner: "claude",
+    root: null,
+    projectName: "p",
+  }).briefings[0].text;
+  assert.equal(renderedDefault.includes("<plugin-root>"), false, "default render leaves zero literal <plugin-root>");
+  assert.ok(renderedDefault.includes(`${defaultRoot}/skills/critic-review/references/critic-protocol.md`), "protocol path uses resolved default plugin root");
+  assert.ok(renderedDefault.includes(`node ${defaultRoot}/scripts/pipeline-start-preflight.mjs --role critic`), "preflight command uses resolved default plugin root");
+  assert.ok(renderedDefault.includes(`node ${defaultRoot}/scripts/critic-correction-input-bindings.mjs derive`), "bindings command uses resolved default plugin root");
+
+  const renderedCustom = renderCriticBriefings({
+    preflight: k2Preflight(),
+    templateText: TEMPLATE,
+    commits: [BASE, HEAD],
+    runner: "codex",
+    root: null,
+    projectName: "p",
+    pluginRoot: "/custom/plugin/root/",
+  }).briefings[0].text;
+  assert.equal(renderedCustom.includes("<plugin-root>"), false, "override render leaves zero literal <plugin-root>");
+  assert.ok(renderedCustom.includes("/custom/plugin/root/skills/critic-review/references/critic-protocol.md"));
+  assert.ok(renderedCustom.includes("node /custom/plugin/root/scripts/pipeline-start-preflight.mjs --role critic"));
+  assert.ok(renderedCustom.includes("node /custom/plugin/root/scripts/critic-correction-input-bindings.mjs derive"));
+  assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: renderedCustom, transport: "codex" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), []);
+});

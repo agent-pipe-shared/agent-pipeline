@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { criticToolBudget, diffChangedLines, isSeamsEntry } from "./critic-split.mjs";
 import { GRAMMAR_CARD } from "./grammar-denials-core.mjs";
 import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
@@ -26,6 +27,7 @@ import { rulesetIdFromObservation } from "./critic-packet-checkout.mjs";
 import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
 
 export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
+const DEFAULT_PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\\/gu, "/").replace(/\/+$/u, "");
 export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
 const AGY_CRITIC_ENVELOPE_STAMP_LINE = /^<!-- pipeline-agy-critic-envelope:v1 sha256=([a-f0-9]{64}) -->$/u;
 const envelopeCanonicalText = (text) => String(text ?? "")
@@ -205,7 +207,7 @@ const ordinalOf = (preflight) => {
  * - projectName: the project name for the confirmation line
  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
  */
-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined }) {
+export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {}, pluginViewId = undefined, pluginRoot = DEFAULT_PLUGIN_ROOT }) {
   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
   // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
@@ -225,7 +227,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
     const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
     const rendered = runner === "antigravity"
       ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
+      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs, pluginRoot });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
@@ -266,7 +268,7 @@ function budgetCapForPaths({ root, facts, entry, paths }) {
   return criticToolBudget(paths.length, { diffLines, isSeams });
 }
 
-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
+function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null, pluginRoot = DEFAULT_PLUGIN_ROOT }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
@@ -332,6 +334,8 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     return values[name];
   });
   if (rationale !== null) text = text.replace(/^(- Batch scope \(MP-07\): .*)$/mu, `$1\n- ${rationale}`);
+  const resolvedPluginRoot = String(pluginRoot ?? DEFAULT_PLUGIN_ROOT).replace(/\\/gu, "/").replace(/\/+$/u, "");
+  text = text.replace(/<plugin-root>/gu, () => resolvedPluginRoot);
   if (/\{\{/u.test(text)) refuse("CBB-TEMPLATE-PLACEHOLDER", "an unfilled placeholder is left in the briefing");
   return { entryId: entry?.id ?? null, text, placeholders };
 }
