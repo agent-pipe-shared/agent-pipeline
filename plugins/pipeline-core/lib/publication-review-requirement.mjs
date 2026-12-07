@@ -14,10 +14,13 @@ import { BASELINE_BOUNDARY_POLICY_PATH, baselineBoundaryPolicy, parseArchitectur
 const RANK = Object.freeze({ mini: 0, feature: 1, epic: 2 });
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const COMMIT_SHA = /^[0-9a-f]{40}$/u;
-const GREENFIELD_UNAVAILABLE_RIGOR_TRIGGERS = new Set([
+const REPORT_ONLY_NON_RISK_RIGOR_TRIGGERS = new Set([
   "UNAVAILABLE_OR_UNKNOWN_INPUT:architectureProfile",
   "UNAVAILABLE_OR_UNKNOWN_INPUT:fitnessOutcomes",
   "UNAVAILABLE_OR_UNKNOWN_INPUT:interruptionLineage",
+  "PLANNED_SURFACE_EXCEEDS_THRESHOLD",
+  "SURFACE_EXPANSION",
+  "DIFF_SIZE_EXCEEDED_THRESHOLD",
 ]);
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -55,7 +58,7 @@ function isVerifiedMiniPackage(value, featureId, state, read) {
   } catch { return false; }
 }
 
-function isGreenfieldUnavailableOnlyRigor(featureRows, submitted) {
+function isReportOnlyNonRiskRigor(featureRows, submitted) {
   if (submitted !== "mini" || !Array.isArray(featureRows) || featureRows.length === 0) return false;
   const escalatedRows = featureRows.filter((row) => RANK[row.body?.observation?.retainedProfile] >= 1);
   return escalatedRows.length > 0 && escalatedRows.every((row) => {
@@ -65,7 +68,7 @@ function isGreenfieldUnavailableOnlyRigor(featureRows, submitted) {
       && observation?.promotionAuthority === "unavailable-no-threshold-promotion-granted"
       && Array.isArray(triggers)
       && triggers.length > 0
-      && triggers.every((trigger) => GREENFIELD_UNAVAILABLE_RIGOR_TRIGGERS.has(trigger));
+      && triggers.every((trigger) => REPORT_ONLY_NON_RISK_RIGOR_TRIGGERS.has(trigger));
   });
 }
 
@@ -102,7 +105,7 @@ export function resolvePublicationReviewRequirement(state, { rootDir, readSource
   const submitted = state.planSubmission?.profile;
   if (submitted === undefined && retained === undefined) return { required: true, code: "REVIEW-PROFILE-UNAVAILABLE" };
   if (submitted !== undefined && !Object.hasOwn(RANK, submitted)) return { required: true, code: "REVIEW-PROFILE-INVALID" };
-  if (retained !== undefined && RANK[retained] >= 1 && !isGreenfieldUnavailableOnlyRigor(featureRows, submitted)) {
+  if (retained !== undefined && RANK[retained] >= 1 && !isReportOnlyNonRiskRigor(featureRows, submitted)) {
     return { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" };
   }
   if (submitted === undefined) return { required: true, code: "REVIEW-APPROVAL-UNAVAILABLE" };

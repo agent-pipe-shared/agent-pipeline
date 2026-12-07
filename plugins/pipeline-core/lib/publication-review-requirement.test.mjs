@@ -379,15 +379,22 @@ test("tampered mini-plan-approval record or unverified lifecycle.json still retu
   assert.deepEqual(resolve(state, buildMiniLifecycleReadSource(state, { rigor: 2 })), { required: true, code: "REVIEW-PACKAGE-REQUIRED" });
 });
 
-function buildGreenfieldRigorRow({ protectedTouches = false, contractDeltas = false } = {}) {
+function buildGreenfieldRigorRow({
+  protectedTouches = false,
+  contractDeltas = false,
+  plannedPaths = ["src/app.mjs"],
+  actualPaths = [],
+  diffStats = { files: 0, lines: 0 },
+  reversibility = "high",
+} = {}) {
   const candidate = { commit: "1".repeat(40), tree: "2".repeat(40) };
   const inputs = normalizeInputs({
-    plannedPaths: { value: ["src/app.mjs"], status: "available", sourceContract: "pipeline.architecture-planning-surface.v1" },
-    actualPaths: { value: [], status: "available", sourceContract: "git.working-tree" },
+    plannedPaths: { value: plannedPaths, status: "available", sourceContract: "pipeline.architecture-planning-surface.v1" },
+    actualPaths: { value: actualPaths, status: "available", sourceContract: "git.working-tree" },
     protectedTouches: { value: protectedTouches, status: "available", sourceContract: "pipeline.protected-baseline.v1" },
     contractDeltas: { value: contractDeltas, status: "available", sourceContract: "pipeline.contract-freeze.v1" },
-    reversibility: { value: "high", status: "available", sourceContract: "pipeline.reversibility-assessment.v1" },
-    diffStats: { value: { files: 0, lines: 0 }, status: "available", sourceContract: "git.diff-stat" },
+    reversibility: { value: reversibility, status: "available", sourceContract: "pipeline.reversibility-assessment.v1" },
+    diffStats: { value: diffStats, status: "available", sourceContract: "git.diff-stat" },
     selectedProfile: { value: "mini", status: "available", sourceContract: "pipeline.state.v0:selectedProfile" },
     protectedIdentity: { value: { baselineRevision: 1, baselineDigest: "a".repeat(64), mergedDigest: "b".repeat(64) }, status: "available", sourceContract: "pipeline.protected-baseline.v1" },
     architectureProfile: { value: null, status: "unavailable", sourceContract: "pipeline.architecture-profile.v1" },
@@ -422,5 +429,25 @@ test("mini with rigorHistory carrying a real risk trigger still returns REVIEW-R
   assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [contractRow] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
 });
 
-if (cases.length !== 16) throw new Error("publication review case count drift");
+test("mini with report-only rigorHistory carrying non-risk threshold/expansion triggers skips Critic unless real risk trigger is present", () => {
+  const plannedPaths = Array.from({ length: 18 }, (_, index) => `src/module-${index + 1}.mjs`);
+  const nonRiskInput = {
+    plannedPaths,
+    actualPaths: ["project/resume-hint.json"],
+    diffStats: { files: 18, lines: 500 },
+  };
+  const row = buildGreenfieldRigorRow(nonRiskInput);
+  assert.deepEqual(
+    ["PLANNED_SURFACE_EXCEEDS_THRESHOLD", "SURFACE_EXPANSION", "DIFF_SIZE_EXCEEDED_THRESHOLD"]
+      .every((trigger) => row.body.observation.derivation.escalationTriggers.includes(trigger)),
+    true,
+  );
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [row] }, source), { required: false, code: "REVIEW-LOW-RIGOR" });
+  const mediumReversibilityRow = buildGreenfieldRigorRow({ ...nonRiskInput, reversibility: "medium" });
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [mediumReversibilityRow] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
+  const protectedTouchRow = buildGreenfieldRigorRow({ ...nonRiskInput, protectedTouches: true });
+  assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [protectedTouchRow] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
+});
+
+if (cases.length !== 17) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
