@@ -167,8 +167,26 @@ test("the staging markers name what is still draft, per document, and agree with
   }
 });
 
-// QG-04: 6 -> 7 (AGY18-P1-5 escaped pipes in acceptance table cells).
-if (completionCases.length !== 7) throw new Error("case completion count drift: expected 7, got " + completionCases.length);
+test("C81-W6: readiness-reviewer blocks unrecorded significant decisions and ADR docs make --selection optional", () => {
+  const reviewer = readFileSync(new URL("../agents/readiness-reviewer.md", import.meta.url), "utf8");
+  const questionsSection = reviewer.slice(reviewer.indexOf("- **Question:**"), reviewer.indexOf("Say **ready**"));
+  assert.doesNotMatch(questionsSection, /a missing ADR/iu);
+  assert.match(reviewer, /Blocking finding:[\s\S]*?(?:accepted ADR|bound ADR proposal)/iu);
+  assert.match(reviewer, /Decisions to record:[\s\S]*?Blocking finding[\s\S]*?DESIGN-REVIEW-/u);
+  assert.match(reviewer, /bind-adr-proposals\.mjs[^\n]*--carrier[^\n]*--draft/u);
+  assert.match(reviewer, /\[--selection|<po-selection\.json>[^\n]*optional/iu);
+
+  const skill = readFileSync(new URL("../skills/architecture-decision/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /bind-adr-proposals\.mjs[^\n]*\[--selection <po-selection>\.json\]/u);
+  assert.match(skill, /greenfield[\s\S]*?(?:MUST|must) author ADR drafts[\s\S]*?create-adr\.mjs[\s\S]*?bind-adr-proposals\.mjs/iu);
+
+  const happy = readFileSync(new URL("../skills/pipeline-start/references/happy-path.md", import.meta.url), "utf8");
+  assert.match(happy, /bind-adr-proposals\.mjs[^\n]*\[--selection <po-selection\.json>\]/u);
+  assert.match(happy, /greenfield[\s\S]*?create-adr\.mjs[\s\S]*?bind-adr-proposals\.mjs/iu);
+});
+
+// QG-04: 7 -> 8 (C81-W6 readiness-reviewer blocking ADR check & optional --selection docs).
+if (completionCases.length !== 8) throw new Error("case completion count drift: expected 8, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

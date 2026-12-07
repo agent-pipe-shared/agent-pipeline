@@ -34,11 +34,8 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    returned text as the report with `design-review-receipt.mjs export-report --repo <root> --out <report>` (the host-observed reviewer model,
    D247); then `design-review-receipt.mjs create` with `--repo --feature --report --prd --spec --out`. Owner: `references/design-course.md`.
    Never write a receipt or a report of the review by hand.
-   Before the design is promoted, call the `architecture-decision` skill once for each of the design's decisions to record (title, trigger and ADR path in the module
-   `adrReferences`); the readiness review asks about a missing one and the close readback lists which named paths exist. Neither blocks.
-   Before the design review, `create-adr.mjs --root <root> --from-design` creates one proposal for every module `adrReferences` path with no draft and no accepted record yet (titles from the slugs; `submit-plan` prints the same list as a notice).
-   A decision the PO must accept with this design is a proposal first: `create-adr.mjs --root <root> --slug <slug> --title <title>` writes it (`--refresh` after a Markdown edit), then
-   `bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> --selection <po-selection.json> --draft <slug>` binds it into the carrier and prints every companion path the receipt must carry. Run both before the receipt.
+   Before the design is promoted, call the `architecture-decision` skill for the design's decisions to record (title, trigger and ADR path in module `adrReferences`).
+   For every greenfield `feature`/`epic` design with significant architectural decisions, the agent MUST author ADR drafts with `create-adr.mjs` (`--from-design` or `--slug <slug> --title <title>`, fill & `--refresh`) and bind them with `bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> [--selection <po-selection.json>] --draft <slug>` (without `--selection` when no pre-design PO selection file exists) BEFORE readiness review and `submit-plan`; `readiness-reviewer` raises a blocking finding for unrecorded significant decisions. Pass every printed companion to `design-review-receipt.mjs create` so `present-plan` links them beside PRD & Spec and the single design approval (`signature` or `chat`) accepts them for `materialize-architecture`.
 3. `pipeline-state.mjs submit-plan --by <name> --profile <epic|feature|mini>` (agent). A blocked planning fitness names its blocking classes; a class 9
    (profile drift) block is a repository state and names the adoption renewal.
    **The design review (step 2) comes before this step (C75 G, GW-12):** for an `epic` or `feature`, `submit-plan` refuses `PLAN-SUBMIT-REVIEW-MISSING` while no

@@ -86,7 +86,7 @@ node <plugin-root>/scripts/create-adr.mjs --root "$PWD" --slug <slug> --title "<
   the Markdown carries no status line.
 - Check one sidecar with `node <plugin-root>/scripts/architecture-baseline.mjs --validate docs/adr/draft-<slug>.json` (both sidecar
   schemas ship in the plugin; the digest is compared with the sibling Markdown). `submit-plan` runs the same structural check.
-- Bind the proposals to the common design approval with the one sanctioned step, before the design review; never hand-build the
+- For every greenfield `feature`/`epic` design with significant architectural decisions, the agent MUST author ADR drafts with `create-adr.mjs` and bind them to the common design approval with `bind-adr-proposals.mjs` (without `--selection` when no pre-design PO selection file exists) BEFORE readiness review and `submit-plan`, so `present-plan` links them beside PRD & Spec and the single design approval (`signature` or `chat`) accepts them for `materialize-architecture`. Never hand-build the
   manifest, the chat selections or the `pipeline-design-decision-bindings` block, and do not treat `status: "accepted"` as that proof:
   ```bash
   node <plugin-root>/scripts/bind-adr-proposals.mjs --root "$PWD" --feature <feature-id> --carrier <design-companion>.md [--selection <po-selection>.json] --draft <slug> [--draft <slug>...]

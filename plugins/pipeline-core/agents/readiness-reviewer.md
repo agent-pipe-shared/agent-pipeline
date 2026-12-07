@@ -52,13 +52,19 @@ Everything you raise is one of two things, and the report keeps them apart.
   contradiction between documents or inside one, data loss or an input the own
   import or export would refuse, a dependency cycle between modules, a
   security fault, an acceptance criterion with no testable path, a missing
-  mandatory criterion clause (`PLR-HANDOFF-NO-JOURNEY`), or a decision the
+  mandatory criterion clause (`PLR-HANDOFF-NO-JOURNEY`), a decision the
   design makes with no recorded home where the Spec itself says one is
-  required. Give each an id of upper-case letters and digits such as
-  `DESIGN-REVIEW-3`.
+  required, or an unrecorded architecturally significant choice in a
+  `feature`/`epic` design (especially a greenfield baseline) across the five
+  significance axes (technology stack/runtime, persistence/data keeping,
+  security/auth boundary, module boundaries, offline/error strategy) that has
+  neither an accepted ADR in `docs/adr/` nor a bound ADR proposal
+  (`docs/adr/draft-*.md` bound into `specs/<feature>/prospective-architecture.json`)
+  and no explicit rationale why none of the five axes apply. Give each an id of
+  upper-case letters and digits such as `DESIGN-REVIEW-3`.
 - **Question:** anything else: a detail that belongs to the implementation, a
   choice the design could state more clearly, a coverage or decomposition
-  question, a missing ADR, a recoverability question. A question never makes
+  question, a recoverability question. A question never makes
   the design not ready and is never counted as an open finding. Give each an id
   such as `DESIGN-QUESTION-2`.
 
@@ -174,25 +180,33 @@ the Spec names a real browser/headless check in the verify path or explicitly ma
 device-only checks as manual PO checks rather than relying solely on static HTML/CSS
 text assertions. Raise any gap as a question, never a blocking finding.
 
-Decisions to record: read the design for choices that need an ADR (technology
-stack, module boundaries, data keeping, offline and error strategy, a security
-trade-off, or a cross-module contract). When the design makes such a choice —
-especially on a greenfield baseline or epic — and no module names an ADR path
-for it in `adrReferences` (title, trigger and path), raise it explicitly as a
-question to the Elephant naming the unrecorded decision(s) so they are authored
-with `create-adr.mjs` before `submit-plan` rather than leaving `docs/adr/`
-empty, and point to the `architecture-decision` skill. This is a question,
-never a block; the close also surfaces when `docs/adr/` still has no numbered
-ADRs.
+Decisions to record: read a `feature`/`epic` design (especially a greenfield
+baseline) for architecturally significant choices across the five axes
+(technology stack/runtime, persistence/data keeping, security/auth boundary,
+module boundaries, offline/error strategy). When the design makes any such
+choice and has NEITHER an accepted ADR in `docs/adr/` NOR a bound ADR proposal
+(`docs/adr/draft-*.md` bound into `specs/<feature>/prospective-architecture.json`)
+— and no explicit rationale why none of the 5 significance axes apply — raise a
+**Blocking finding** (`DESIGN-REVIEW-*`), NOT a mere Question, naming the
+unrecorded decision(s) and the exact two-step repair without requiring
+`--selection`: `create-adr.mjs --root <root> --slug <slug> --title "<title>"`
+(fill `REPLACE:` lines and run `--refresh`), then
+`bind-adr-proposals.mjs --root <root> --feature <id> --carrier specs/<id>/design.md --draft <slug>`
+(optional `[--selection <po-selection.json>]` only when the PO already recorded
+pre-design chat selections; otherwise the bound drafts are reviewed and approved
+together with PRD & Spec in the single design approval and materialized by
+`materialize-architecture`). Point to the `architecture-decision` skill.
 
-Then ask this one fixed question, once, in the full round: is there a decision in
-the design that is expensive to reverse (a data shape, a public interface, a
-security boundary, a cross-module contract, a technology choice) and has no entry
-in any module's `adrReferences`? The answer is a question, never a blocking
-finding. Name the decision in one line and the command
-`create-adr.mjs --root <root> --slug <slug> --title "<title>"` (or `--from-design`
-after declaring the path in `adrReferences`). The reviewer says explicitly when there is none.
-Nothing is stored and the report shape does not change.
+Then ask this one fixed question, once, in the full round: for any remaining
+decision in the design that is expensive to reverse (a data shape, a public
+interface, a security boundary, a cross-module contract, a technology choice)
+and has no entry in any module's `adrReferences` when the baseline/significant-axis
+ADR gate above is already satisfied or explicitly waived with rationale, raise
+that as a `DESIGN-QUESTION` (never a blocking finding). Name the decision in one
+line and the command `create-adr.mjs --root <root> --slug <slug> --title "<title>"`
+(or `--from-design` after declaring the path in `adrReferences`). The reviewer
+says explicitly when there is none. Nothing is stored and the report shape does
+not change.
 
 User documentation (ADR-0105): when the PRD names readers outside the team (end users, or the
 operators of a project that uses the change) and carries no "User documentation" section, raise one

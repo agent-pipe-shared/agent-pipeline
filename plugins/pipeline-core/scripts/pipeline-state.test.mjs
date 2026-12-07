@@ -1776,6 +1776,43 @@ for (const scenario of ["missing-head", "malformed-criterion", "missing-source",
   assert.ok(!accepted.lines.some((line) => line.includes("--from-design")), `an accepted record of the slug is not listed: ${accepted.lines.join(" ")}`);
 }
 
+// C81-W6 (C81-15): greenfield submit-plan warns (non-blocking) with ADR-GREENFIELD-UNRECORDED when neither an accepted ADR nor a bound ADR proposal exists.
+{
+  const greenfieldRun = (featureId, prepare = () => {}) => {
+    const { root, deps } = planAuthorityFixture({ featureId, planPath: `specs/${featureId}/prd_${featureId}.md`, specPath: `specs/${featureId}/spec.md` });
+    prepare(root);
+    const design = { repositoryKind: "greenfield", modules: [{ id: "app", adrReferences: [] }] };
+    const withDesign = { ...deps, architectureDesignDraft: () => ({ ok: true, required: true, status: "draft", design }) };
+    return { root, ...capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], withDesign)) };
+  };
+  const unrecorded = greenfieldRun("c81-w6-unrecorded");
+  assert.equal(unrecorded.result, 0, `ADR-GREENFIELD-UNRECORDED is a non-blocking warning: ${unrecorded.lines.join(" ")}`);
+  const warnText = unrecorded.lines.join("\n");
+  assert.match(warnText, /Warning: submit-plan: ADR-GREENFIELD-UNRECORDED/u, warnText);
+  assert.ok(warnText.includes("create-adr.mjs") && warnText.includes("bind-adr-proposals.mjs"), warnText);
+  assert.ok(!warnText.includes("--selection"), `2-step repair warning must not require --selection: ${warnText}`);
+
+  const withAccepted = greenfieldRun("c81-w6-accepted", (root) => {
+    mkdirSync(join(root, "docs", "adr"), { recursive: true });
+    const body = "# Runtime\n";
+    writeFileSync(join(root, "docs", "adr", "0001-runtime.md"), body);
+    writeFileSync(join(root, "docs", "adr", "0001-runtime.json"), `${JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0001-runtime",
+      title: "Runtime", status: "accepted", digest: sha256Hex(body), scope: "project", date: "2026-12-07" })}\n`);
+  });
+  assert.equal(withAccepted.result, 0);
+  assert.ok(!withAccepted.lines.some((line) => line.includes("ADR-GREENFIELD-UNRECORDED")), withAccepted.lines.join("\n"));
+
+  const withBound = greenfieldRun("c81-w6-bound", (root) => {
+    mkdirSync(join(root, "specs", "c81-w6-bound"), { recursive: true });
+    writeFileSync(join(root, "specs", "c81-w6-bound", "prospective-architecture.json"), `${JSON.stringify({
+      schema: "pipeline.architecture-prospective-materialization.v1",
+      decisions: [{ id: "0001-runtime", proposedMarkdown: { path: "docs/adr/draft-runtime.md", sha256: "a".repeat(64) } }],
+    })}\n`);
+  });
+  assert.equal(withBound.result, 0);
+  assert.ok(!withBound.lines.some((line) => line.includes("ADR-GREENFIELD-UNRECORDED")), withBound.lines.join("\n"));
+}
+
 // D165-S4 (AC-127): submit-plan refuses a brownfield architecture hurdle BEFORE
 // the PO signs, instead of letting set-phase implementation refuse it later.
 {

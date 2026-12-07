@@ -2,7 +2,7 @@
 // Guard module "pipeline-state-c34-14" (layer 13), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
 import { runbookLine } from "../lib/runbook-link.mjs";
@@ -258,6 +258,16 @@ export function handleStateVerb_5(sCtx) {
           }
           // AC-112 (candidate 31, L4 stage 2): a declared ADR path with neither a draft nor an accepted record gets a NON-BLOCKING notice; exit code and every refusal stay as they are.
           try { const adrHint = adrDraftHintText({ rootDir: dir, modules: submitDesignDraft.design?.modules, createAdrScript: scripts("create-adr.mjs") }); if (adrHint !== null) console.error(adrHint); } catch { /* a notice never changes the outcome */ }
+          if (submitDesignDraft.design?.repositoryKind === "greenfield") {
+            const hasAcceptedAdr = (() => { try { return readdirSync(join(dir, "docs", "adr")).some((n) => /^\d{4}-.+\.json$/u.test(n) && JSON.parse(readFileSync(join(dir, "docs", "adr", n), "utf8"))?.status === "accepted"); } catch { return false; } })();
+            const hasBoundAdr = adrDrafts.some((entry) => entry.state === "bound") || featureDirs.some((fDir) => { try { const m = JSON.parse(readFileSync(join(dir, fDir, "prospective-architecture.json"), "utf8")); return Array.isArray(m?.decisions) && m.decisions.length > 0; } catch { return false; } });
+            if (!hasAcceptedAdr && !hasBoundAdr) {
+              const featureFolder = featureDirs[0] ?? `specs/${base.activeFeature.id}`;
+              console.error(`Warning: submit-plan: ADR-GREENFIELD-UNRECORDED — greenfield design has no accepted ADR in docs/adr/ and no bound ADR proposals in ${featureFolder}/prospective-architecture.json. `
+                + `Create & bind ADRs before design approval: node ${scripts("create-adr.mjs")} --root ${dir} --slug <slug> --title "<title>" (fill & --refresh), `
+                + `then node ${scripts("bind-adr-proposals.mjs")} --root ${dir} --feature ${base.activeFeature.id} --carrier ${featureFolder}/design.md --draft <slug>.`);
+            }
+          }
         }
       }
       // D165 D4: when no design package applies, a brownfield architecture hurdle
