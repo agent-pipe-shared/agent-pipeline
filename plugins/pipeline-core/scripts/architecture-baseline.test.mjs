@@ -1008,7 +1008,7 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", () 
         assert.ok(fs.readFileSync(path.join(root, "specs", "design.md")).equals(carrier), "and the carrier is untouched");
       };
       refuse([...base, "--selection", "specs/po-selection.json"], /specs\/po-selection\.json[\s\S]*attributedTo[\s\S]*selections/u);
-      refuse(base, /--selection/u);
+      refuse(base, /REPLACE:[\s\S]*--refresh/u);
       fs.writeFileSync(path.join(root, "specs", "po-selection.json"), `${JSON.stringify(SELECTION)}\n`);
       refuse([...base, "--selection", "specs/po-selection.json"], /REPLACE:[\s\S]*--refresh/u);
       fs.writeFileSync(path.join(root, "docs", "adr", "draft-store.md"), filled("Use a store"));
@@ -1022,6 +1022,7 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", () 
         assert.match(out.stderr, /specs\/po-selection\.json/u);
         assert.equal(tree(), refreshedTree);
       }
+      assert.equal(run(BIND, ...base).status, 0, "optional --selection binds a refreshed draft");
     });
   });
 });

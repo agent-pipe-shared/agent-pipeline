@@ -225,7 +225,7 @@ export function handleStateVerb_5(sCtx) {
         // because only an accepted record is read as a decision. Where a design package applies, an unbound proposal is refused here, before the PO
         // signs. A proposal already materialized (accepted record exists), bound in this feature's folder or discarded with a reason does not count,
         // so a consumer project's earlier approvals and bound ADRs stay valid. Codex greenfield: a module cited the draft path as an accepted ADR.
-        if (submitDesignDraft.required === true) {
+        if (["epic", "feature"].includes(profileName) && submitDesignDraft.required === true) {
           const featureDirs = [...new Set([authority.value.planPath, authority.value.specPath].filter((value) => typeof value === "string")
             .map((value) => posixPath.dirname(value.replace(/\\/gu, "/"))))];
           const adrDrafts = (deps.adrDraftBindings ?? inspectAdrDraftBindings)({ rootDir: dir, featureDirs });

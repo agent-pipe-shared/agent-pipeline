@@ -21,7 +21,7 @@ function canonical(value) {
 
 // Static finished inputs: no onboarding, acknowledgement or approval is applied.
 // Only disposable fixture Git history records the policy needed by its real reader.
-function finishedFixture(mode) {
+function finishedFixture(mode, profile = mode === "signature" ? "feature" : "mini") {
   const scratch = join(repo, "scratch");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "bootstrap-mode-"));
@@ -46,7 +46,7 @@ function finishedFixture(mode) {
   const checkpoint = {
     schema: "pipeline.onboarding-intake-checkpoint.v1", root, revision: 4,
     createdAt: at, updatedAt: at, consent: { granted: true, at },
-    values: { gitAuthor: null, language: "en", profile: "mini" },
+    values: { gitAuthor: null, language: "en", profile },
     materialInput: [], designQuestions: [{ question: "What should planning offer?", answer: "The configured ceremony.", answeredAt: at }],
     transactionState: "generated",
     generated: { designInputSha256: digest(designInput), prdSha256: digest(prd), specSha256: digest(spec), generatedAt: at },
