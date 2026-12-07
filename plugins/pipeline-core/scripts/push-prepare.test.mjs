@@ -950,7 +950,7 @@ test("pushPrepareReport: all preconditions met -> ready:true, all three commands
   assert.ok(result.lines.authorize.length > 0);
   assert.ok(result.lines.approvePush.length > 0);
   const humanText = [result.lines.authorize.join("\n"), result.lines.approvePush.join("\n"), result.lines.gitPush].join("\n");
-  assert.match(humanText, /Step: human authorize-critical\nPOSIX:/u);
+  assert.match(humanText, /Step: human authorize-critical(?:, option A: WSL terminal)?\nPOSIX:/u);
   assert.match(humanText, /authorizes only this prepared remote push/u);
   assert.match(humanText, /configured approval directory is resolved automatically/u);
   assert.match(humanText, /Step: agent approve-push\nPOSIX:/u);

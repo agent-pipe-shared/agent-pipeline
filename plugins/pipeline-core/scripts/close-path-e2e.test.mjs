@@ -49,7 +49,7 @@ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 import { NEUTRAL_MANIFEST } from "../lib/project-authority.mjs";
 import * as po from "../lib/po-gate-authority.mjs";
 import { nativeContractFixtureParent } from "../lib/test-item-approved-course-fixture.mjs";
-import { evaluateStagedDevPlanPaths } from "../lib/guard-devplan-policy.mjs";
+import { closedFeatureArtifactDenial, evaluateStagedDevPlanPaths } from "../lib/guard-devplan-policy.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
 import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
 import { initializeSessionAuthorityRegistry } from "../lib/session-authority-registry.mjs";
@@ -962,4 +962,24 @@ test("C28e (Claude test run): a design-package project re-enters implementation 
   } finally {
     rmSync(fx.parent, { recursive: true, force: true, maxRetries: 3 });
   }
+});
+
+test("AC-264: closedFeatureArtifactDenial blocks any file under a closed feature's evidence directory", () => {
+  const state = {
+    closedFeatures: [
+      { id: "feat-alpha", planPath: "specs/feat-alpha/prd.md" },
+      { id: "feat-legacy", planPath: "specs/custom-legacy/prd.md" },
+    ],
+  };
+  for (const relPath of [
+    "specs/feat-alpha/evidence/fake-passed.json",
+    "specs/feat-alpha/evidence/critic/fake.json",
+    "specs/custom-legacy/evidence/nested/fake.txt",
+  ]) {
+    const denial = closedFeatureArtifactDenial(relPath, state);
+    assert.equal(typeof denial, "string", `${relPath} must be denied`);
+    assert.match(denial, /GUARD-CLOSED-FEATURE-ARTIFACT/u);
+    assert.match(denial, /evidence files/u);
+  }
+  assert.equal(closedFeatureArtifactDenial("specs/feat-beta/evidence/ok.json", state), null);
 });

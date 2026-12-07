@@ -390,7 +390,7 @@ export function approvedArchitectureEditNotice(relPath, projectDir) {
 export const CLOSED_FEATURE_ARTIFACT_DENIAL_CODE = "GUARD-CLOSED-FEATURE-ARTIFACT";
 export const NO_ACTIVE_FEATURE_ADVISORY_CODE = "GUARD-DEVPLAN-NO-ACTIVE-FEATURE";
 
-/** ADR-0113 (C34-F2): closed features' PRD, spec.md and acceptance record are permanently write-protected across Edit/Write and shell lanes. */
+/** ADR-0113 (C34-F2): closed features' PRD, spec.md, acceptance record and evidence files are permanently write-protected across Edit/Write and shell lanes. */
 export function closedFeatureArtifactDenial(relPath, state) {
   if (!Array.isArray(state?.closedFeatures) || state.closedFeatures.length === 0) return null;
   const target = normalize(posix.normalize(String(relPath ?? "").replace(/\\/g, "/")));
@@ -398,6 +398,7 @@ export function closedFeatureArtifactDenial(relPath, state) {
     const id = typeof entry?.id === "string" && entry.id !== "" ? entry.id : null;
     const rawPlan = typeof entry?.planPath === "string" && entry.planPath !== "" ? posix.normalize(entry.planPath.replace(/\\/g, "/")) : null;
     const sealed = new Set();
+    const sealedPrefixes = new Set();
     if (rawPlan !== null) {
       sealed.add(normalize(rawPlan));
       if (normalize(rawPlan).startsWith("specs/")) {
@@ -405,6 +406,7 @@ export function closedFeatureArtifactDenial(relPath, state) {
         sealed.add(normalize(`${dir}/spec.md`));
         sealed.add(normalize(`${dir}/acceptance.md`));
         sealed.add(normalize(`${dir}/evidence/human-acceptance.md`));
+        sealedPrefixes.add(normalize(`${dir}/evidence/`));
       }
     }
     if (id !== null) {
@@ -412,11 +414,12 @@ export function closedFeatureArtifactDenial(relPath, state) {
       sealed.add(normalize(`specs/${id}/spec.md`));
       sealed.add(normalize(`specs/${id}/acceptance.md`));
       sealed.add(normalize(`specs/${id}/evidence/human-acceptance.md`));
+      sealedPrefixes.add(normalize(`specs/${id}/evidence/`));
     }
-    if (sealed.has(target)) {
+    if (sealed.has(target) || [...sealedPrefixes].some((prefix) => target.startsWith(prefix))) {
       return [
         `BLOCKED (guard-devplan, plugin pipeline-core): ${CLOSED_FEATURE_ARTIFACT_DENIAL_CODE}: "${relPath}" is a sealed artifact of closed feature "${id ?? "closed"}".`,
-        "Closed feature PRDs, specifications (spec.md), and acceptance records are permanently write-protected (ADR-0113).",
+        "Closed feature PRDs, specifications (spec.md), acceptance records, and evidence files are permanently write-protected (ADR-0113).",
         "Start a new feature (`set-feature --id <new-id> --plan-path specs/<new-id>/prd.md`) instead of editing a closed feature's artifacts.",
       ].join("\n");
     }

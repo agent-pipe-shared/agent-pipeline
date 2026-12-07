@@ -48,7 +48,18 @@ test("the renderer refuses an unknown shell or path style by name", () => {
 
 test("a step without a Windows path is byte-identical to the shared copy-safe rendering", () => {
   const input = { label: "agent push", executable: "git", argv: ["push", "origin", "HEAD:refs/heads/feat/x"] };
-  assert.deepEqual(renderHumanStep(input), renderHumanCopySafeCommand(input));
+  assert.deepEqual(renderHumanStep({ ...input, env: {} }), renderHumanCopySafeCommand(input));
+});
+
+test("AC-264: renderHumanStep emits WSL terminal + Windows PowerShell wsl.exe blocks on WSL linux and preserves plain output when non-WSL", () => {
+  const input = { label: "human authorize-critical", executable: "node", argv: ["/home/user/plugin/scripts/po-human-approval.mjs", "authorize-critical", "--repo-root", "/home/user/repo"] };
+  const wsl = renderHumanStep({ ...input, hostPlatform: "linux", env: { WSL_DISTRO_NAME: "Ubuntu" } });
+  assert.match(wsl.text, /Step: human authorize-critical, option A: WSL terminal\nPOSIX:/u);
+  assert.match(wsl.text, /Step: human authorize-critical, option B: Windows PowerShell\nPowerShell:/u);
+  assert.match(wsl.text, /wsl\.exe/u);
+  assert.match(wsl.text, /Ubuntu/u);
+  const plain = renderHumanStep({ ...input, hostPlatform: "linux", env: {} });
+  assert.deepEqual(plain, renderHumanCopySafeCommand(input));
 });
 
 test("a step with Windows paths keeps its heading, PowerShell and cmd blocks and fixes only the POSIX block", () => {

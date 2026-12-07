@@ -13,7 +13,7 @@
  * (`--repo-root`, `--directory`): a command that compares a path flag byte-for-byte against the path it printed (`approve-push --proof-request`,
  * pipeline-state.mjs localMirrorScratchArtifacts) must keep the path exactly as built. Quoting and bounding stay the one definition in copy-safe-command.mjs.
  */
-import { boundedCopySafeCommand, renderHumanCopySafeCommand } from "./copy-safe-command.mjs";
+import { boundedCopySafeCommand, renderHumanCopySafeCommand, renderPoTerminalCommand } from "./copy-safe-command.mjs";
 
 const DRIVE_PATH = /^[A-Za-z]:\\/u;
 const UNC_PATH = /^\\\\[^\\/]/u;
@@ -70,9 +70,16 @@ export function renderHumanCommand({ executable, argv, shell, pathStyle } = {}) 
  * The shared `renderHumanCopySafeCommand` result for a step whose reader's shell is unknown (both blocks are printed), with its POSIX
  * block shown in posix path style. Byte-identical to the shared rendering when no path needs reshaping.
  */
-export function renderHumanStep({ label, executable, argv } = {}) {
+export function renderHumanStep({ label, executable, argv, hostPlatform, platform, env } = {}) {
+  if (posixPathArgv(argv) === argv && toForwardSlashes(executable) === executable) {
+    const resolvedPlatform = hostPlatform ?? platform ?? process.platform;
+    const resolvedEnv = env ?? process.env;
+    if (resolvedPlatform === "linux" && typeof resolvedEnv?.WSL_DISTRO_NAME === "string" && resolvedEnv.WSL_DISTRO_NAME.trim() !== "") {
+      return renderPoTerminalCommand({ label, executable, argv, hostPlatform: resolvedPlatform, env: resolvedEnv });
+    }
+    return renderHumanCopySafeCommand({ label, executable, argv });
+  }
   const original = renderHumanCopySafeCommand({ label, executable, argv });
-  if (posixPathArgv(argv) === argv && toForwardSlashes(executable) === executable) return original;
   const posix = renderHumanCopySafeCommand({ label, executable: toForwardSlashes(executable), argv: posixPathArgv(argv), platform: "posix" });
   const copyCommand = { ...original.copyCommand, posix: renderHumanCommand({ executable, argv, shell: "bash" }) };
   return { ...original, copyCommand, text: `${posix.text}${original.text.slice(original.text.indexOf("\nPowerShell:\n"))}` };
