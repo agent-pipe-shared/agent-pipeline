@@ -429,7 +429,9 @@
           "NGHSZ02",
           "NGHSZ03",
           "NGHSZ04",
-          "NGHSZ05"
+          "NGHSZ05",
+          "NGHSZ10",
+          "NGHSZ11"
         ],
         "maxBytes": 65536
       }
@@ -4294,6 +4296,23 @@
         "maxBytes": 16384
       },
       "previousPolicySha256": "e768bebb8a26a9495da73f538f58fe0b6150f44a2723fca81e24ce3ff035f256"
+    },
+    {
+      "name": "publication-review-requirement-tests",
+      "file": "plugins/pipeline-core/lib/publication-review-requirement.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "PRR001",
+          "PRR002",
+          "PRR003",
+          "PRR004",
+          "PRR005",
+          "PRR006"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "52d96cf3058878a0ee425cefa8709d4ada51a708a122bc5da55c60f2b5b36fa6"
     }
   ]
 }
