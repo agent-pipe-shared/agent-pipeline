@@ -25,7 +25,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +53,11 @@ import { closedFeatureArtifactDenial, evaluateStagedDevPlanPaths } from "../lib/
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
 import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
 import { initializeSessionAuthorityRegistry } from "../lib/session-authority-registry.mjs";
+import { sanctionedModelRoleBootstrapArgs } from "../lib/guard/command-catalogue-core.mjs";
+import { evaluateLifecycleReadyGuard } from "../lib/guard/evaluate.mjs";
 import { sanctionedPipelineStateArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
+import { ProjectOnboardingReadyError } from "../lib/project-onboarding-ready-gate.mjs";
+import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier } from "../lib/codex-onboarding-runtime.mjs";
 
 const SCRIPTS = fileURLToPath(new URL(".", import.meta.url));
 const script = (name) => join(SCRIPTS, name);
@@ -1020,6 +1024,184 @@ test("AC-264: sanctionedPipelineStateArgs admits order-free approve-plan flags a
     ]) {
       assert.equal(sanctionedPipelineStateArgs(argv, root), false, `expected refuse: ${argv.join(" ")}`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("AC-264 C86-W4: sanctionedModelRoleBootstrapArgs admits optional trailing --non-interactive and refuses misplaced or duplicate forms", () => {
+  const root = "/tmp/c86-w4-model-role-root";
+  for (const argv of [
+    ["--repo-root", root, "--runner", "antigravity"],
+    ["--repo-root", root, "--runner", "antigravity", "--non-interactive"],
+    ["--repo-root", root, "--runner", "claude", "--non-interactive"],
+    ["--repo-root", root, "--runner", "codex", "--non-interactive"],
+    ["--repo-root", root, "--runner", "antigravity", "--host-session-id", "sess-1234"],
+    ["--repo-root", root, "--runner", "antigravity", "--host-session-id", "sess-1234", "--non-interactive"],
+  ]) {
+    assert.equal(sanctionedModelRoleBootstrapArgs(argv, root), true, `expected admit: ${argv.join(" ")}`);
+  }
+
+  for (const argv of [
+    ["--repo-root", root, "--runner", "antigravity", "--non-interactive", "--non-interactive"],
+    ["--repo-root", root, "--runner", "antigravity", "--host-session-id", "sess-1234", "--non-interactive", "--non-interactive"],
+    ["--repo-root", root, "--runner", "antigravity", "--non-interactive", "--host-session-id", "sess-1234"],
+    ["--non-interactive", "--repo-root", root, "--runner", "antigravity"],
+    ["--repo-root", "--non-interactive", "--runner", "antigravity"],
+    ["--repo-root", root, "--runner", "antigravity", "--host-session-id", "--non-interactive"],
+    ["--repo-root", root, "--runner", "antigravity", "--host-session-id", "--non-interactive", "--non-interactive"],
+    ["--repo-root", root, "--runner", "bogus", "--non-interactive"],
+    ["--repo-root", "/tmp/other-root", "--runner", "antigravity", "--non-interactive"],
+  ]) {
+    assert.equal(sanctionedModelRoleBootstrapArgs(argv, root), false, `expected refuse: ${argv.join(" ")}`);
+  }
+});
+
+test("AC-264 C86-W4: read-only architecture-boundary-check.mjs is admitted during bootstrap-binding-required while writers and foreign roots stay refused", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c86-w4-bbr-")));
+  const project = join(base, "project");
+  const foreign = join(base, "foreign");
+  const home = join(base, "home");
+  const common = join(base, "common");
+  try {
+    for (const dir of [join(project, ".claude"), join(project, "specs", "f"), foreign, home, common]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(join(project, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeFileSync(join(project, "specs", "f", "prd.md"), "# PRD\n");
+    const dependencies = {
+      projectDir: project,
+      homedirFn: () => home,
+      resolveGitCommonDirFn: () => common,
+      observeGovernanceScopeFn: () => ({ requiresEnforcement: true }),
+      resolveRebaseAuthorityFn: () => null,
+      inspectProjectOnboardingV3Fn: () => ({ status: "ready", lifecycleStatus: "bootstrap-binding-required" }),
+      requireProjectOnboardingReadyFn: () => {
+        throw new ProjectOnboardingReadyError("PORG-NOT-READY", "synthetic bootstrap-binding-required", {
+          intent: "session",
+          lifecycleStatus: "bootstrap-binding-required",
+        });
+      },
+      consumeHumanGuardOverrideFn: () => ({ status: "absent" }),
+      recordHumanGuardDenialFn: () => ({ status: "unavailable" }),
+      readHumanApprovalModeFn: () => ({ mode: "signature" }),
+    };
+    const boundaryCheck = script("architecture-boundary-check.mjs");
+    for (const command of [
+      `node ${boundaryCheck} --root ${project} --preview-prd specs/f/prd.md`,
+      `node ${boundaryCheck} --root ${project}`,
+      `node ${boundaryCheck} --root ${project} --json`,
+    ]) {
+      assert.deepEqual(
+        evaluateLifecycleReadyGuard({ tool_name: "Bash", cwd: project, tool_input: { command } }, dependencies),
+        { exitCode: 0, stderr: "" },
+        `expected admit: ${command}`,
+      );
+    }
+    for (const command of [
+      `node ${boundaryCheck} --root ${project} --write-policy`,
+      `node ${boundaryCheck} --root ${project} --record-contract-bypass-baseline`,
+      `node ${boundaryCheck} --root ${foreign} --preview-prd specs/f/prd.md`,
+      `node ${boundaryCheck} --root ${project} --preview-prd ../outside.md`,
+    ]) {
+      const res = evaluateLifecycleReadyGuard({ tool_name: "Bash", cwd: project, tool_input: { command } }, dependencies);
+      assert.equal(res.exitCode, 2, `expected refuse: ${command}\n${res.stderr}`);
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("AC-264 C86-W4: antigravity-pretool-guard emits exactly one Human override available for this exact action block when editing pipeline.user.yaml", () => {
+  const root = mkdtempSync(join(tmpdir(), "c86-w4-agy-dedup-"));
+  const home = join(root, "fixture-home");
+  mkdirSync(home, { recursive: true });
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+  const onboardingScript = script("project-onboarding-v3.mjs");
+  const adapter = join(SCRIPTS, "..", "hooks", "antigravity-pretool-guard.mjs");
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [onboardingScript, ...args], { cwd: root, env, encoding: "utf8", shell: false });
+    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    return JSON.parse(result.stdout);
+  };
+  const follow = (result, name) => {
+    assert.equal(result.nextAction?.argv?.[1], name, JSON.stringify(result));
+    return invoke(...result.nextAction.argv.slice(1));
+  };
+  const collect = (result, values, material = null) => {
+    assert.equal(result.nextAction?.kind, "collect-input", JSON.stringify(result));
+    const argv = result.nextAction.applyAction.argv.map((value) => values[value] ?? value);
+    const index = argv.indexOf("--text-file");
+    if (material !== null && index >= 0) {
+      const path = join(root, argv[index + 1]);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, material);
+    }
+    return invoke(...argv.slice(1));
+  };
+  try {
+    follow(invoke("plan", "--root", root, "--runner", "antigravity"), "apply-portable-seed");
+    const initialized = spawnSync(process.execPath, [script("onboarding-init.mjs"), "--root", root, "--runner", "antigravity", "--git-author-name", "Test Fixture", "--git-author-email", "fixture@example.invalid", "--human-approval", "chat", "--advisor-export-consent", "declined", "--language", "en"], { cwd: root, env, encoding: "utf8", shell: false });
+    assert.equal(initialized.status, 0, `${initialized.stderr}\n${initialized.stdout}`);
+    for (const args of [["config", "user.name", "Test Fixture"], ["config", "user.email", "fixture@example.invalid"], ["add", "pipeline.user.yaml"], ["commit", "-m", "test fixture policy", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]]) {
+      const gitRes = spawnSync("git", args, { cwd: root, encoding: "utf8", shell: false });
+      assert.equal(gitRes.status, 0, gitRes.stderr);
+    }
+    const barrier = readRestartBarrier({ rootDir: root });
+    if (barrier.status === "present") {
+      const issued = issueLaunchTicket({ rootDir: root, barrierSha256: barrier.rawSha256 });
+      consumeRuntimeReadback({ rootDir: root, ticketId: issued.ticketId, token: issued.token, receipt: { schema: "pipeline.codex-project-runtime-readback.v1", barrierSha256: barrier.rawSha256, repositoryFingerprint: barrier.barrier.repositoryFingerprint, sourceSha256: barrier.barrier.sourceSha256, runtimeTargetsSha256: barrier.barrier.runtimeTargetsSha256, readerGenerationSha256: sha256("test-agy-readback"), effectiveConfigSha256: sha256("test-agy-config"), validatedAgentsSha256: sha256("test-agy-agents"), ticketId: issued.ticketId, observedAtEpochMs: Date.now() } });
+    }
+    collect(invoke("inspect", "--root", root, "--runner", "antigravity"), { "<PO_INTAKE_GIT_AUTHOR_NAME>": "Test Fixture", "<PO_INTAKE_GIT_AUTHOR_EMAIL>": "fixture@example.invalid", "<PO_INTAKE_LANGUAGE>": "en", "<PO_INTAKE_PROFILE>": "mini" }, "AGY test fixture material.\n");
+    collect(invoke("inspect", "--root", root, "--runner", "antigravity"), { "<PO_INTAKE_DESIGN_ANSWERS_JSON>": JSON.stringify([{ question: "Scope?", answer: "AGY fixture." }]) });
+    const generated = follow(invoke("inspect", "--root", root, "--runner", "antigravity"), "intake-generate-plan");
+    invoke("intake-generate-apply", "--root", root, "--plan-sha256", generated.planSha256, "--activate", "--runner", "antigravity");
+    const prdFile = join(root, generated.targets.prd.path);
+    const language = readFileSync(prdFile, "utf8").match(/^<!-- po-language: ([a-z]{2}) -->/u)[1];
+    writeFileSync(join(root, generated.targets.spec.path), "# Completed AGY fixture specification\n\n## Acceptance criteria\n- AC-01: WHEN the AGY adapter fixture is acknowledged, the system SHALL bind its exact final document bytes.\n");
+    writeFileSync(prdFile, `<!-- po-language: ${language} -->\n<!-- technical-spec-sha256: ${generated.targets.spec.afterSha256} -->\n# Completed AGY fixture design\n\n## Goal\nExercise override deduplication.\n\n## Scope\nFixture only.\n\n## Acceptance\nObservable outcome.\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(ARCHITECTURE)}\n\`\`\`\n`);
+    const markerPlan = invoke("intake-spec-marker-plan", "--root", root, "--runner", "antigravity");
+    invoke("intake-spec-marker-apply", "--root", root, "--plan-sha256", markerPlan.planSha256, "--activate", "--runner", "antigravity");
+    follow(invoke("inspect", "--root", root, "--runner", "antigravity"), "bootstrap-acknowledge-chat-apply");
+    const bind = follow(invoke("inspect", "--root", root, "--runner", "antigravity"), "bootstrap-bind-plan");
+    follow(bind, "bootstrap-bind-apply");
+    const permissionsDrift = invoke("inspect", "--root", root, "--runner", "antigravity");
+    if (permissionsDrift.status === "projection-drift") {
+      const permissionsApplied = spawnSync(permissionsDrift.nextAction.executable, permissionsDrift.nextAction.argv, { cwd: root, env, encoding: "utf8", shell: false });
+      assert.equal(permissionsApplied.status, 0, `${permissionsApplied.stderr}\n${permissionsApplied.stdout}`);
+    }
+    const inputPath = join(root, "hook-input.json");
+    writeFileSync(inputPath, JSON.stringify({
+      workspacePaths: [root],
+      toolCall: {
+        name: "replace_file_content",
+        args: { TargetFile: join(root, "pipeline.user.yaml"), TargetContent: "chat", ReplacementContent: "signature" },
+      },
+    }));
+    const inputFd = openSync(inputPath, "r");
+    let hookRes;
+    try {
+      hookRes = spawnSync(process.execPath, [adapter], {
+        cwd: root,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+        encoding: "utf8",
+        stdio: [inputFd, "pipe", "pipe"],
+        timeout: 8_000,
+      });
+    } finally {
+      closeSync(inputFd);
+    }
+    const res = hookRes.status === 2
+      ? { decision: "deny", reason: hookRes.stderr }
+      : (() => {
+        assert.equal(hookRes.status, 0, `${hookRes.stdout}\n${hookRes.stderr}`);
+        return JSON.parse(hookRes.stdout.trim());
+      })();
+    assert.equal(res.decision, "deny", JSON.stringify(res));
+    assert.match(res.reason, /guard-gate-strength|Rule ID: GS-1\b/u);
+    const actionMatches = res.reason.match(/Human override available for this exact action/gu) ?? [];
+    assert.equal(actionMatches.length, 1, `expected exactly 1 Antigravity override block, got ${actionMatches.length}:\n${res.reason}`);
+    assert.doesNotMatch(res.reason, /Human override available for this exact edit/u, `duplicate child override footer leaked:\n${res.reason}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

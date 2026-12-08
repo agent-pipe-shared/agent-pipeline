@@ -28,6 +28,7 @@ import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, is
 import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
 import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+import { isReadOnlyArchitectureBoundaryCheckCommand } from "./devplan-shell-lane.mjs";
 
 // C73 R1 (S2 follow-up 5): a bare `git config <key>` (with or without `-C <dir>`) is not a read in the grammar -- hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins its refusal --
 // and the refusal named nothing to run instead. The sentence names the read that IS admitted, only for exactly one plain dotted key and only after the grammar admitted that spelling. Prose only; it grants nothing.
@@ -341,6 +342,14 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
       && toolName === "Bash"
       && isAuthorIdentityConfigCommand((input.tool_input.command ?? input.tool_input.CommandLine), root);
     if (bootstrapBindingAuthorIdentity) return verdict(0);
+    // AC-264 (C86-W4): read-only architecture-boundary-check.mjs (--preview-prd / plain check) is admitted during bootstrap-binding-required so staging PRD boundary checks work before bind.
+    const bootstrapBindingBoundaryCheck = error instanceof ProjectOnboardingReadyError
+      && error.code === "PORG-NOT-READY"
+      && error.intent === "session"
+      && error.lifecycleStatus === "bootstrap-binding-required"
+      && toolName === "Bash"
+      && isReadOnlyArchitectureBoundaryCheckCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies);
+    if (bootstrapBindingBoundaryCheck) return verdict(0);
     // ALFRED-W0-4 (backlog 2026-10-04-approved-lifecycle-state-refuses-its-own-recovery-and-backlog-writes):
     // an invalid OBSERVATION says nothing about the lifecycle, so it must not strand a session
     // that only wants to record a defect, a decision or a scratch note. Never keyed on a typed

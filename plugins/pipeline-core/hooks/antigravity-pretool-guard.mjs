@@ -936,7 +936,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
         }),
       ].join("\n");
     }
-    deny(`${denials.map((entry) => entry.reason).join("\n")}${overrideGuidance}`);
+    const stripChildOverrideFooter = (reason) => String(reason ?? "").replace(/\n+(?:Human override available|Pipeline Author Repair is available)[\s\S]*$/u, "").trimEnd();
+    deny(`${denials.map((entry) => (overrideGuidance !== "" ? stripChildOverrideFooter(entry.reason) : entry.reason)).join("\n")}${overrideGuidance}`);
   }
 
   if (warnings.length > 0) process.stderr.write(`${warnings.join("\n")}\n`);

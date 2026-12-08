@@ -290,14 +290,22 @@ const PLUGIN_SCRIPTS_DIR = join(PLUGIN_ROOT, "scripts");
 const BOUNDARY_PRD_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u;
 const SLICE_MODULE_ID_LIST = /^[a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*$/u;
 const isRepoRelativeMarkdown = (value) => BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..");
-function isReadOnlyDesignScriptRun(invocation, root, options = {}) {
+function isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options = {}) {
   const name = relativeUnderRoot(invocation.script, PLUGIN_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
-  if (name === "architecture-boundary-check.mjs") {
-    return matchFlagSpec(invocation.args, {
-      optional: { "--json": true },
-      optionalValue: { "--root": (value) => value === root, "--preview-prd": isRepoRelativeMarkdown },
-    });
-  }
+  if (name !== "architecture-boundary-check.mjs") return false;
+  return matchFlagSpec(invocation.args, {
+    optional: { "--json": true },
+    optionalValue: { "--root": (value) => value === root, "--preview-prd": isRepoRelativeMarkdown },
+  });
+}
+export function isReadOnlyArchitectureBoundaryCheckCommand(command, root, options = {}) {
+  if (typeof command !== "string" || command === "") return false;
+  const invocation = resolveSanctionedScriptInvocation(command, root, options);
+  return invocation !== null && isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options);
+}
+function isReadOnlyDesignScriptRun(invocation, root, options = {}) {
+  if (isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options)) return true;
+  const name = relativeUnderRoot(invocation.script, PLUGIN_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
   if (name === "module-slice-proposal.mjs") {
     return matchFlagSpec(invocation.args, {
       requiredValue: { "--prd": isRepoRelativeMarkdown },

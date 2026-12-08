@@ -457,12 +457,16 @@ export function sanctionedDispatchRecoveryArgs(args, root) {
 }
 
 // K152 (G7): scripts/model-role-bootstrap.mjs mirrors its own parser (model-role-bootstrap.mjs main): exactly
-// `--repo-root <this root> --runner <runner>` and, with the runner's native session, a final `--host-session-id <id>`.
+// `--repo-root <this root> --runner <runner>` and, with the runner's native session, a final `--host-session-id <id>`,
+// optionally followed by `--non-interactive`.
 export function sanctionedModelRoleBootstrapArgs(args, root) {
-  if (args.length !== 4 && args.length !== 6) return false;
-  if (args[0] !== "--repo-root" || args[1] !== root || args[2] !== "--runner") return false;
-  if (!["codex", "claude", "antigravity"].includes(args[3])) return false;
-  return args.length === 4 || (args[4] === "--host-session-id" && NATIVE_SESSION_ID.test(args[5]));
+  if (!Array.isArray(args)) return false;
+  const nonInteractive = args.at(-1) === "--non-interactive";
+  const core = nonInteractive ? args.slice(0, -1) : args;
+  if (core.length !== 4 && core.length !== 6) return false;
+  if (core[0] !== "--repo-root" || core[1] !== root || core[2] !== "--runner") return false;
+  if (!["codex", "claude", "antigravity"].includes(core[3])) return false;
+  return core.length === 4 || (core[4] === "--host-session-id" && NATIVE_SESSION_ID.test(core[5]));
 }
 
 // K152 (G7): scripts/antigravity-native-dispatch-prepare.mjs accepts exactly `prepare --root <root> --request <json>`
