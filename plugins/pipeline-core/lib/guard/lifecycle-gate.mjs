@@ -28,7 +28,7 @@ import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, is
 import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
 import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
-import { isReadOnlyArchitectureBoundaryCheckCommand } from "./devplan-shell-lane.mjs";
+import { isReadOnlyArchitectureBoundaryCheckCommand } from "./command-catalogue-core.mjs";
 
 // C73 R1 (S2 follow-up 5): a bare `git config <key>` (with or without `-C <dir>`) is not a read in the grammar -- hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins its refusal --
 // and the refusal named nothing to run instead. The sentence names the read that IS admitted, only for exactly one plain dotted key and only after the grammar admitted that spelling. Prose only; it grants nothing.

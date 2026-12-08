@@ -1039,6 +1039,8 @@ repository digest resolver imported by `scripts/push-init.mjs`). All four import
 builtins and existing kernel modules, so no maintenance window can alter PO-exception verification,
 carry-forward eligibility, or push-remote scan binding.
 
+Candidate 86 closes two leaf kernel-closure modules (GMWKC01): `plugins/pipeline-core/lib/critic-verdict-diagnose.mjs` (imported by `hooks/guard-dispatch-budget.mjs` and `lib/critic-source-return.mjs` for Critic verdict extraction/validation) and `plugins/pipeline-core/lib/design-review-briefing-verify.mjs` (imported by `lib/dispatch-policy.mjs` and `lib/design-review-briefing.mjs` for generator-stamped readiness-reviewer briefing verification).
+
 ## Threats and controls
 
 | Threat | Control |

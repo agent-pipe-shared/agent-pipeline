@@ -7,8 +7,10 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 
 import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
 import { isCredentialReadTarget, isHostCredentialLocation, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
-import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
+import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PLUGIN_ROOT, VALID_RUNNERS } from "./constants.mjs";
+import { relativeUnderRoot } from "../path-spelling.mjs";
 import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
+import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
 
 const DESIGN_COURSE_SOURCES = ["input", "prd", "spec", "design", "traceability"];
 
@@ -825,4 +827,24 @@ export function sanctionedSecurityScanTriageFileArgs(args, root) {
   if (flags === null || !flags.values.has("--record-triage-file") || (flags.values.has("--root") && flags.values.get("--root") !== root)) return false;
   const file = flags.values.get("--record-triage-file");
   return C73_REL_PATH(file) && file.startsWith("scratch/") && file.endsWith(".json");
+}
+
+const ARCH_BOUNDARY_SCRIPTS_DIR = join(PLUGIN_ROOT, "scripts");
+const ARCH_BOUNDARY_PRD_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u;
+const isArchBoundaryMarkdown = (value) => ARCH_BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..");
+
+/** AC-264 (C86-W4): read-only `architecture-boundary-check.mjs` (`--preview-prd` / plain check / `--json`), in layer 11 so both `devplan-shell-lane` and `lifecycle-gate` (layer 15) import strictly downward. */
+export function isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options = {}) {
+  const name = relativeUnderRoot(invocation.script, ARCH_BOUNDARY_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
+  if (name !== "architecture-boundary-check.mjs") return false;
+  return matchFlagSpec(invocation.args, {
+    optional: { "--json": true },
+    optionalValue: { "--root": (value) => value === root, "--preview-prd": isArchBoundaryMarkdown },
+  });
+}
+
+export function isReadOnlyArchitectureBoundaryCheckCommand(command, root, options = {}) {
+  if (typeof command !== "string" || command === "") return false;
+  const invocation = resolveSanctionedScriptInvocation(command, root, options);
+  return invocation !== null && isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options);
 }

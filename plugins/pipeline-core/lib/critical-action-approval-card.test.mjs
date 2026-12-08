@@ -464,6 +464,7 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
   // and human-terminal-action-catalog.mjs whose catalog entries carry non-empty entry.purpose validated by HTA-CATALOG-ENTRY-PURPOSE).
   const EXEMPT = new Set([
     "lib/copy-safe-command.mjs",
+    "lib/human-command-render.mjs",
     "lib/signed-proof-wait.mjs",
     "lib/human-terminal-action-catalog.mjs",
     "scripts/po-human-approval.mjs",

@@ -642,4 +642,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   // Candidate 75 (AK2 kernel-closure repair, GMWKC01): the audit store resolver push-init reads, and the machine plane it reads through. Importer in brackets.
   "plugins/pipeline-core/lib/audit-store-resolve.mjs", // push-init.mjs
   "plugins/pipeline-core/lib/machine-plane.mjs", // audit-store-resolve.mjs
+  // Candidate 86 (GMWKC01 kernel-closure repair): dependency-minimal leaf modules imported by guard-dispatch-budget, dispatch-policy, critic-source-return, and design-review-briefing.
+  "plugins/pipeline-core/lib/critic-verdict-diagnose.mjs", // guard-dispatch-budget.mjs, critic-source-return.mjs
+  "plugins/pipeline-core/lib/design-review-briefing-verify.mjs", // dispatch-policy.mjs, design-review-briefing.mjs
 ]);
