@@ -20,7 +20,15 @@ const fresh = (label) => mkdtempSync(join(tmpdir(), `onboarding-init-intake-auth
 const dispose = (path) => rmSync(path, { recursive: true, force: true });
 const inputNames = (action) => (action?.inputs ?? []).map((input) => input?.name);
 const environment = (home) => {
-  const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home, CODEX_THREAD_ID: "ambient-codex-fixture" };
+  const env = {
+    ...process.env,
+    PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home,
+    HOME: home,
+    USERPROFILE: home,
+    GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    CODEX_THREAD_ID: "ambient-codex-fixture",
+  };
   for (const key of ["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT", "CODEX_SESSION_ID"]) delete env[key];
   return env;
 };

@@ -38,7 +38,15 @@ for (const runner of RUNNERS) {
 }
 
 function envFor(home, runner) {
-  const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home, PATH: [stubs, process.env.PATH].filter(Boolean).join(delimiter) };
+  const env = {
+    ...process.env,
+    PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home,
+    HOME: home,
+    USERPROFILE: home,
+    GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    PATH: [stubs, process.env.PATH].filter(Boolean).join(delimiter),
+  };
   for (const key of ["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT", "CODEX_SESSION_ID", "CODEX_THREAD_ID"]) delete env[key];
   if (runner === "claude") env.CODEX_THREAD_ID = "ambient-codex-fixture"; else env.CLAUDECODE = "1";
   return env;

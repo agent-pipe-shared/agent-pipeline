@@ -128,8 +128,17 @@ function dispose(path) {
 // operator's real one. A single fresh, empty home (no `.agent-pipeline/machine.json`, no
 // signing key) makes every one of them resolve the same "never been asked" onboarding path
 // regardless of which machine or PO key state the suite happens to run under.
+const isolatedHomeEnv = (home, extra = {}) => ({
+  ...process.env,
+  PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home,
+  HOME: home,
+  USERPROFILE: home,
+  GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+  GIT_CONFIG_NOSYSTEM: "1",
+  ...extra,
+});
 const FIXTURE_HOME = freshHome();
-const FIXTURE_ENV = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: FIXTURE_HOME };
+const FIXTURE_ENV = isolatedHomeEnv(FIXTURE_HOME);
 after(() => dispose(FIXTURE_HOME));
 
 // NVA-CF-BL17-ONBOARDINIT (backlog: 2026-08-28-a-verify-gate-suite-reads-real-machine-
@@ -168,7 +177,7 @@ writeFileSync(
     updatedAt: new Date().toISOString(),
   }, null, 2)}\n`,
 );
-const FIXTURE_ENV_WITH_KEY = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: FIXTURE_HOME_WITH_KEY };
+const FIXTURE_ENV_WITH_KEY = isolatedHomeEnv(FIXTURE_HOME_WITH_KEY);
 after(() => dispose(FIXTURE_HOME_WITH_KEY));
 
 // NVA-GF-GREENFIELD-3RUNNERDRIVER-1: one explicit runner x machine-key matrix replaces
@@ -253,6 +262,12 @@ const STUBBED_RUNNER_PATH = [RUNNER_STUB_DIR, process.env.PATH]
 
 function withConflictingAmbientRunner(env, runner) {
   const conflicted = { ...env, PATH: STUBBED_RUNNER_PATH };
+  if (typeof env?.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE === "string" && env.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE.length > 0) {
+    conflicted.HOME = env.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
+    conflicted.USERPROFILE = env.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
+    conflicted.GIT_CONFIG_GLOBAL = join(env.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE, ".gitconfig");
+    conflicted.GIT_CONFIG_NOSYSTEM = "1";
+  }
   for (const key of ["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT", "CODEX_SESSION_ID", "CODEX_THREAD_ID"]) delete conflicted[key];
   if (runner === "claude") conflicted.CODEX_THREAD_ID = "ambient-codex-fixture";
   else conflicted.CLAUDECODE = "1";
@@ -1115,7 +1130,7 @@ test("a failed separate signature-anchor action preserves the completed initial 
   const root = freshRoot();
   const home = freshHome();
   try {
-    const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+    const env = isolatedHomeEnv(home);
     const first = driveOnboardingInit({ rootDir: root, runner: "claude", env });
     assert.equal(first.outcome, "pending-asks");
     assert.equal(first.pendingAsks.length, 1);
@@ -1184,7 +1199,7 @@ test("new-key bootstrap omits an existing-key operand, requires durable pointer 
     const seeded = driveOnboardingInit({
       rootDir: root,
       runner: "codex",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home },
+      env: isolatedHomeEnv(home),
     });
     // G15 / D210 (restates: Codex's first stop was a separate consent collect-input): it is now the one merged pending ask.
     assert.equal(seeded.outcome, "pending-asks");
@@ -1215,7 +1230,7 @@ test("new-key bootstrap omits an existing-key operand, requires durable pointer 
       directory: destination,
       humanName: "New Key PO",
       existingKey: "none",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home },
+      env: isolatedHomeEnv(home),
       runSetup,
     });
     assert.deepEqual(applied, { ok: true, code: "TRUST-ANCHOR-BOOTSTRAP-COMPLETE", mode: "new" });
@@ -1227,7 +1242,7 @@ test("new-key bootstrap omits an existing-key operand, requires durable pointer 
       directory: destination,
       humanName: "New Key PO",
       existingKey: "none",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home },
+      env: isolatedHomeEnv(home),
       runSetup,
     });
     assert.deepEqual(replay, {
@@ -1247,7 +1262,7 @@ test("new-key bootstrap omits an existing-key operand, requires durable pointer 
       directory: destination,
       humanName: "New Key PO",
       existingKey: "none",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home },
+      env: isolatedHomeEnv(home),
       runSetup,
     });
     assert.equal(conflict.code, "TRUST-ANCHOR-REPOSITORY-CONFLICT");
@@ -1282,7 +1297,7 @@ test("setup --existing-key on a passphrase-protected key with no terminal fails 
     ], {
       encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], detached: true, windowsHide: true,
       timeout: 30000, killSignal: "SIGKILL",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home, HOME: home, USERPROFILE: home },
+      env: isolatedHomeEnv(home),
     });
     assert.equal(result.error, undefined, `the setup child must not hang: ${result.error?.message}`);
     assert.equal(result.signal, null);
@@ -1321,7 +1336,7 @@ test("setup --existing-key on a passphrase-protected key with no terminal leaves
     ], {
       encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], detached: true, windowsHide: true,
       timeout: 30000, killSignal: "SIGKILL",
-      env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home, HOME: home, USERPROFILE: home },
+      env: isolatedHomeEnv(home),
     });
     assert.equal(result.error, undefined, `the setup child must not hang: ${result.error?.message}`);
     assert.equal(result.signal, null);
@@ -1373,7 +1388,7 @@ test("signature anchor reuses a key already at the canonical directory path with
   const home = freshHome();
   const directory = join(home, "existing-po-authority");
   const source = join(home, "source-private.pem");
-  const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+  const env = isolatedHomeEnv(home);
   try {
     assert.equal(driveOnboardingInit({ rootDir: root, runner: "claude", env }).outcome, "pending-asks");
     // TR-S1-T3f (Ruling 132): the import step runs in-process so the passphrase-protected key can be
@@ -1475,7 +1490,7 @@ function checkRollbackCell(selectedCell) {
     const home = freshHome();
     const destination = join(home, `authority-${failure.name}`);
     try {
-      const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+      const env = isolatedHomeEnv(home);
       // G15 / D210 (restates: Codex's first stop was a separate consent collect-input): now the one merged pending ask.
       assert.equal(driveOnboardingInit({ rootDir: root, runner: "codex", env }).outcome, "pending-asks");
       const policyPath = join(root, "project", "critical-human-proof.json");
@@ -1549,7 +1564,7 @@ test("a new-key post-setup failure replays the same public action from its bound
   const root = freshRoot();
   const home = freshHome();
   const destination = join(home, "recoverable-new-authority");
-  const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+  const env = isolatedHomeEnv(home);
   try {
     assert.equal(driveOnboardingInit({ rootDir: root, runner: "antigravity", env }).outcome, "runner-restart-required");
     assert.equal(driveOnboardingInit({ rootDir: root, runner: "antigravity", env }).outcome, "pending-asks");
@@ -1619,7 +1634,7 @@ test("new-key recovery refuses malformed or foreign authority receipts before se
     const root = freshRoot();
     const home = freshHome();
     const destination = join(home, variant);
-    const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+    const env = isolatedHomeEnv(home);
     try {
       assert.equal(driveOnboardingInit({ rootDir: root, runner: "claude", env }).outcome, "pending-asks");
       mkdirSync(destination, { recursive: true });
@@ -1691,7 +1706,7 @@ test("driveOnboardingInit: stops at the first published ask (pendingAsks or coll
 test("driveOnboardingInit: executes a run of consecutive command actions before it has to stop", () => {
   const root = freshRoot();
   try {
-    const result = driveOnboardingInit({ rootDir: root, runner: "claude" });
+    const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV });
     // A fresh, empty repository needs several plan/apply steps (portable seed, runtime
     // init, ...) before the first genuine human question -- this exercises the CHAIN, not
     // just a single hop.
@@ -2557,7 +2572,7 @@ test("C28-ONBOARDING-QUESTIONS: a spawn that is refused before it starts (EPERM,
 test("C28-ONBOARDING-QUESTIONS: the first round lists every field it needs with its default, so one answer completes it", () => {
   const root = freshRoot();
   try {
-    const result = driveOnboardingInit({ rootDir: root, runner: "claude" });
+    const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV });
     const ask = result.pendingAsks.find((entry) => entry.inputs?.some((input) => input.name === "humanApprovalMode"));
     assert.ok(ask, "the first-answer round is published");
     const names = ask.inputs.map((input) => input.name);
@@ -2602,12 +2617,12 @@ const firstRoundAsk = (result) => result.pendingAsks.find((entry) => entry.input
 test("C28-ONBOARDING-QUESTIONS: a recorded first consent that names the Advisor export removes the separate Advisor question from the first round", () => {
   const root = freshRoot();
   try {
-    const before = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude" }));
+    const before = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV }));
     assert.ok(before.inputs.some((input) => input.name === "advisorExportConsent"), "without a record the question is still asked (nothing is approved unasked)");
     assert.ok(before.applyAction.argv.includes("<approved|declined>"));
     consentRecordFile(root, { schema: "pipeline.onboarding-consent-mark.v2", sessionId: "onboarding", answer: "yes", recordedAt: "2026-11-11T10:00:00.000Z",
       scope: ["install", "advisor-export"], notCovered: ["push"], quote: "ja" });
-    const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude" }));
+    const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV }));
     assert.equal(ask.inputs.some((input) => input.name === "advisorExportConsent"), false, "not asked a second time");
     assert.equal(ask.fieldsAtOnce.some((field) => field.name === "advisorExportConsent"), false);
     const flagAt = ask.applyAction.argv.indexOf("--advisor-export-consent");
@@ -2634,9 +2649,9 @@ test("C28-ONBOARDING-QUESTIONS: a v1 record, an older v2 record without the Advi
   ]) {
     const root = freshRoot();
     try {
-      driveOnboardingInit({ rootDir: root, runner: "claude" });
+      driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV });
       consentRecordFile(root, body);
-      const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude" }));
+      const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env: FIXTURE_ENV }));
       assert.ok(ask.inputs.some((input) => input.name === "advisorExportConsent"), name);
       assert.ok(ask.applyAction.argv.includes("<approved|declined>"), name);
       assert.equal(ask.reviewedDefaults.advisorExportConsent.value, "declined", name);
@@ -2654,7 +2669,7 @@ test("C30J-J23: the first round asks 'is a remote push planned later?' once, wit
   const home = freshHome();
   const root = freshRoot();
   try {
-    const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }));
+    const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env: isolatedHomeEnv(home) }));
     assert.ok(ask, "the first-answer round is published");
     assert.equal(countOf(ask.guidance, REMOTE_PUSH_QUESTION), 1, "the question appears exactly once per ask");
     assert.match(ask.guidance, /Recommended:/u, "one-line recommendation");
@@ -2672,7 +2687,7 @@ test("C30J-J23: the ask's argv, inputs and fields stay exactly what they were; t
     for (const runner of ["claude", "codex"]) {
       const root = freshRoot();
       try {
-        const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner, env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }));
+        const ask = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner, env: isolatedHomeEnv(home) }));
         assert.deepEqual(ask.applyAction.argv.filter((part) => part.startsWith("--")), ASK_FLAGS_BEFORE_J23, `${runner}: the argv flags are unchanged`);
         assert.deepEqual(ask.fieldsAtOnce.map((field) => field.name), ask.inputs.map((input) => input.name), `${runner}: fields mirror inputs`);
         assert.equal(ask.inputs.some((input) => /remote|push.?planned/iu.test(input.name)), false, `${runner}: no input for the question`);
@@ -2688,7 +2703,7 @@ test("C30J-J23: a rerun (reload in the middle) renders the same ask byte for byt
   const home = freshHome();
   const root = freshRoot();
   try {
-    const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+    const env = isolatedHomeEnv(home);
     const first = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env }));
     const second = firstRoundAsk(driveOnboardingInit({ rootDir: root, runner: "claude", env }));
     assert.equal(countOf(second.guidance, REMOTE_PUSH_QUESTION), 1);
