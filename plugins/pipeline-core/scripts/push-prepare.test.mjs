@@ -2801,6 +2801,7 @@ test("C85-W2: push-prepare notices and authorize-critical --kind push surface ag
           "--feature-id", "c85-w2", "--plan", "specs/c85-w2/plan.md", "--spec", "specs/c85-w2/spec.md",
           "--kind", "push", "--subject-sha256", "b".repeat(64), "--expires-at", "2099-01-01T00:00:00.000Z",
         ], {
+          isTTY: true,
           observeCandidate: () => ({ commit: "c".repeat(40), tree: "d".repeat(40) }),
           resolveHumanFacingLanguageFn: () => language,
           spawn: (cmd, args) => {
