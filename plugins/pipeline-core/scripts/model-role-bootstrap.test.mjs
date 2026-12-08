@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import nodeTest from "node:test";
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -644,4 +644,106 @@ nodeTest("MAC18-5: non-interactive or non-prompting paths keep working unchanged
   });
   assert.equal(second.code, "MODEL-ROLE-BOOTSTRAP-REUSED");
   assert.equal(modelRoleBootstrapExitCode(second), 0);
+});
+
+nodeTest("AC-264: --non-interactive flag is accepted on basic and --host-session-id forms and prevents stdin prompting when isTTY is true", async () => {
+  await assert.rejects(() => modelRoleBootstrap.main([]), /\[--non-interactive\]/u);
+  await assert.rejects(() => modelRoleBootstrap.main(["--non-interactive", "--repo-root", "/repo", "--runner", "codex"]), /Usage: model-role-bootstrap\.mjs/u);
+  await assert.rejects(() => modelRoleBootstrap.main(["--repo-root", "/repo", "--runner", "codex", "--non-interactive", "--non-interactive"]), /Usage: model-role-bootstrap\.mjs/u);
+
+  // Basic form with --non-interactive and isTTY: true never calls question.
+  const fCodex = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
+  const codexStdout = [];
+  const codexExit = await modelRoleBootstrap.main(
+    ["--repo-root", "/repo", "--runner", "codex", "--non-interactive"],
+    {
+      isTTY: true,
+      env: { CODEX_THREAD_ID: "observed-session-42" },
+      bootstrapOptions: fCodex.input,
+      question: async () => { throw new Error("must not prompt stdin when --non-interactive is set"); },
+      stdout: { write: (text) => codexStdout.push(text) },
+      stderr: { write: () => {} },
+    },
+  );
+  assert.equal(codexExit, 0);
+  const codexParsed = JSON.parse(codexStdout.join(""));
+  assert.equal(codexParsed.status, "confirmation-required");
+  assert.equal(codexParsed.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED");
+  assert.equal(codexParsed.attendedAction?.kind, "command");
+
+  // --host-session-id form (Antigravity) with --non-interactive and isTTY: true never calls question.
+  const agyBase = mkdtempSync(join(tmpdir(), "mrb-agy-noninteractive-"));
+  try {
+    const version = JSON.parse(readFileSync(fileURLToPath(new URL("../plugin.json", import.meta.url)), "utf8")).version;
+    const sessionDir = join(agyBase, ".git", "agent-pipeline", "run", "session-agy-ni-1");
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "requires-bootstrap.lock"), JSON.stringify({ locked: true, version }));
+
+    const fAgy = fixture({ rootDir: agyBase, runner: "antigravity", env: {}, hostHookSessionId: "agy-ni-1" });
+    const agyStdout = [];
+    const agyExit = await modelRoleBootstrap.main(
+      ["--repo-root", agyBase, "--runner", "antigravity", "--host-session-id", "agy-ni-1", "--non-interactive"],
+      {
+        isTTY: true,
+        env: {},
+        bootstrapOptions: fAgy.input,
+        question: async () => { throw new Error("must not prompt stdin on Antigravity --non-interactive"); },
+        stdout: { write: (text) => agyStdout.push(text) },
+        stderr: { write: () => {} },
+      },
+    );
+    assert.equal(agyExit, 0);
+    const agyParsed = JSON.parse(agyStdout.join(""));
+    assert.equal(agyParsed.status, "confirmation-required");
+    assert.equal(agyParsed.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED");
+    assert.equal(agyParsed.attendedAction?.kind, "command");
+    assert.equal(agyParsed.attendedAction?.sessionId, "agy-ni-1");
+  } finally { rmSync(agyBase, { recursive: true, force: true }); }
+
+  // Without --non-interactive or agent env vars and with isTTY: true, interactive prompting remains intact.
+  const fInteractive = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
+  let askedCount = 0;
+  const interactiveStdout = [];
+  const interactiveExit = await modelRoleBootstrap.main(
+    ["--repo-root", "/repo", "--runner", "codex"],
+    {
+      isTTY: true,
+      env: { CODEX_THREAD_ID: "observed-session-42" },
+      bootstrapOptions: fInteractive.input,
+      question: async (prompt) => { askedCount += 1; return prompt.match(/[a-f0-9]{64}/u)[0]; },
+      stdout: { write: (text) => interactiveStdout.push(text) },
+      stderr: { write: () => {} },
+    },
+  );
+  assert.equal(askedCount, 1);
+  assert.equal(interactiveExit, 0);
+  assert.equal(JSON.parse(interactiveStdout.join("")).code, "MODEL-ROLE-BOOTSTRAP-READY");
+});
+
+nodeTest("AC-264: PIPELINE_NON_INTERACTIVE=1, ANTIGRAVITY_AGENT=1, and CI env vars prevent stdin prompting when isTTY is true", async () => {
+  for (const extraEnv of [
+    { PIPELINE_NON_INTERACTIVE: "1" },
+    { ANTIGRAVITY_AGENT: "1" },
+    { CI: "true" },
+    { CI: "1" },
+  ]) {
+    const f = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
+    const stdoutLines = [];
+    const exitCode = await modelRoleBootstrap.main(
+      ["--repo-root", "/repo", "--runner", "codex"],
+      {
+        isTTY: true,
+        env: { CODEX_THREAD_ID: "observed-session-42", ...extraEnv },
+        bootstrapOptions: f.input,
+        question: async () => { throw new Error(`must not prompt stdin when ${JSON.stringify(extraEnv)} is set`); },
+        stdout: { write: (text) => stdoutLines.push(text) },
+        stderr: { write: () => {} },
+      },
+    );
+    assert.equal(exitCode, 0, JSON.stringify(extraEnv));
+    const parsed = JSON.parse(stdoutLines.join(""));
+    assert.equal(parsed.status, "confirmation-required", JSON.stringify(extraEnv));
+    assert.equal(parsed.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", JSON.stringify(extraEnv));
+    assert.equal(parsed.attendedAction?.kind, "command", JSON.stringify(extraEnv));
+  }
 });

@@ -403,13 +403,15 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const stderrStream = dependencies.stderr ?? process.stderr;
   const stdinStream = dependencies.stdin ?? process.stdin;
   const env = dependencies.env ?? process.env;
-  const basic = args.length === 4 && args[0] === "--repo-root" && args[2] === "--runner"
-    && ["codex", "claude"].includes(args[3]);
-  const transferred = args.length === 6 && args[0] === "--repo-root" && args[2] === "--runner"
-    && ["codex", "claude", "antigravity"].includes(args[3]) && args[4] === "--host-session-id";
-  const agy = transferred && args[3] === "antigravity";
+  const hasNonInteractiveFlag = args.at(-1) === "--non-interactive";
+  const coreArgs = hasNonInteractiveFlag ? args.slice(0, -1) : args;
+  const basic = coreArgs.length === 4 && coreArgs[0] === "--repo-root" && coreArgs[2] === "--runner"
+    && ["codex", "claude"].includes(coreArgs[3]);
+  const transferred = coreArgs.length === 6 && coreArgs[0] === "--repo-root" && coreArgs[2] === "--runner"
+    && ["codex", "claude", "antigravity"].includes(coreArgs[3]) && coreArgs[4] === "--host-session-id";
+  const agy = transferred && coreArgs[3] === "antigravity";
   if (!basic && !transferred) {
-    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]. Exit codes: exit 0 = ready, already recorded, or informational (a stop that leaves the V3 routing authoritative: policy required, confirmation pending, no commit yet, an unavailable catalogue); exit 1 = a stop that forbids the legacy fallback (an active model-family bootstrap that failed), or this usage error");
+    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook] [--non-interactive]. Exit codes: exit 0 = ready, already recorded, or informational (a stop that leaves the V3 routing authoritative: policy required, confirmation pending, no commit yet, an unavailable catalogue); exit 1 = a stop that forbids the legacy fallback (an active model-family bootstrap that failed), or this usage error");
   }
   if (agy) {
     let source;
@@ -420,24 +422,32 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
       return modelRoleBootstrapExitCode(diagnostic);
     }
-    const hook = observeAgyModelRoleHookSession({ rootDir: args[1], sessionId: args[5] });
+    const hook = observeAgyModelRoleHookSession({ rootDir: coreArgs[1], sessionId: coreArgs[5] });
     if (!hook.ok) {
       const diagnostic = modelRoleBootstrapCliResult(hook);
       stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
       return modelRoleBootstrapExitCode(diagnostic);
     }
   }
+  const nonInteractiveOpt = hasNonInteractiveFlag
+    || env.PIPELINE_NON_INTERACTIVE === "1"
+    || env.ANTIGRAVITY_AGENT === "1"
+    || env.CI === "true"
+    || env.CI === "1";
+  const forceNonInteractive = nonInteractiveOpt && dependencies.interactive !== true;
   // C75 R-5: the TTY check uses the file descriptors, so a non-TTY run (a pipe held open by the host) never touches or waits on stdin.
-  const tty = typeof dependencies.isTTY === "function"
-    ? Boolean(dependencies.isTTY())
-    : typeof dependencies.isTTY === "boolean"
-      ? dependencies.isTTY
-      : (isatty(0) && isatty(1));
-  const interactive = dependencies.interactive ?? tty;
+  const tty = forceNonInteractive
+    ? false
+    : typeof dependencies.isTTY === "function"
+      ? Boolean(dependencies.isTTY())
+      : typeof dependencies.isTTY === "boolean"
+        ? dependencies.isTTY
+        : (isatty(0) && isatty(1));
+  const interactive = forceNonInteractive ? false : (dependencies.interactive ?? tty);
   let result;
   try {
-    result = await runModelRoleBootstrapTransport({ rootDir: args[1], runner: args[3], env,
-      hostHookSessionId: transferred ? args[5] : null, interactive, isTTY: tty,
+    result = await runModelRoleBootstrapTransport({ rootDir: coreArgs[1], runner: coreArgs[3], env,
+      hostHookSessionId: transferred ? coreArgs[5] : null, interactive, isTTY: tty,
       write: (text) => stderrStream.write(text),
       question: dependencies.question ?? createModelRoleBootstrapQuestion({
         interactive, isTTY: tty, input: interactive ? stdinStream : undefined, output: stdoutStream,

@@ -2,9 +2,11 @@
 
 For a new Antigravity session, run the installed script as a plain `node` call
 (the same spelling on every platform; on Windows never wrap it in `& "node"`):
-`node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <absolute-repo> --runner antigravity --host-session-id <id-from-this-session's-native-hook>`.
-The CLI checks the exact fresh hook lock and plugin version first. Never
-substitute another runner's observation or demand its bootstrap.
+`node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <absolute-repo> --runner antigravity --host-session-id <id-from-this-session's-native-hook> --non-interactive`.
+Passing `--non-interactive` prevents hanging on a PTY-backed agent shell while
+keeping the human attended-terminal confirmation intact. The CLI checks the exact
+fresh hook lock and plugin version first. Never substitute another runner's
+observation or demand its bootstrap.
 
 A first or changed mapping needs the displayed digest confirmed by the human
 in an attended terminal; an already confirmed unchanged mapping is reused.
