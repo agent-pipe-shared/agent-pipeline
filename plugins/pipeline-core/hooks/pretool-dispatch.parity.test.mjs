@@ -900,7 +900,7 @@ const sourceFactsSorted = (text) => {
 };
 const admissionNormalize = (text) => sourceFactsSorted(text.replace(/member-[0-9a-f]{32}/gu, "member-<id>").replace(/"(?:dev|ino)":\s*"\d+"/gu, "\"<n>\":\"0\"")
   .replace(/"ownerNonce":\s*"[A-Za-z0-9_-]+"/gu, "\"ownerNonce\":\"<nonce>\"").replace(/"(?:mtimeMs|createdAtMs|expiresAtMs)":\s*\d+/gu, "\"<n>\":0")
-  .replace(/("producerRef":\s*\{[^}]*"size":)\s*\d+/gu, "$10"));
+  .replace(/"size":\s*\d+/gu, "\"size\":0"));
 const goldfishInput = () => ({ subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: goldfish.pointer });
 
 for (const tool of ["Task", "Agent"]) {
