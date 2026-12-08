@@ -11,7 +11,7 @@
 // Pure functions over parsed records: no read, no write, no path, no message text in the result (counts, times and refusal codes only).
 
 // The rule's name, its text and the refusal-form regexes live in usage-ledger-core.mjs (a maintenance-window kernel-closure module that must import nothing new); this module imports them and is imported only by scripts.
-import { COUNTING_IDLE_GAP_MS, COUNTING_RULE, HOOK_DENIAL_RE, TYPED_REFUSAL_RE, isTimelineObject as isObj, timelineProofWaitMs as proofWaitPayloadMs } from "./usage-ledger-core.mjs";
+import { COUNTING_IDLE_GAP_MS, COUNTING_RULE, TYPED_REFUSAL_RE, hookDenialCode, isTimelineObject as isObj, timelineProofWaitMs as proofWaitPayloadMs } from "./usage-ledger-core.mjs";
 
 const toMs = (stamp) => {
   const ms = typeof stamp === "string" ? Date.parse(stamp) : NaN;
@@ -31,8 +31,8 @@ function textOf(content) {
 const LOOSE_HOOK_DENIAL_RE = /\bBLOCKED\s+([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/;
 
 export function classifyResult(text, loose) {
-  const guard = HOOK_DENIAL_RE.exec(text) ?? (loose ? LOOSE_HOOK_DENIAL_RE.exec(text) : null);
-  if (guard) return { kind: "guard", code: guard[1] };
+  const guard = hookDenialCode(text) ?? (loose ? LOOSE_HOOK_DENIAL_RE.exec(text)?.[1] ?? null : null);
+  if (guard !== null) return { kind: "guard", code: guard };
   const typed = TYPED_REFUSAL_RE.exec(text);
   return typed ? { kind: "script", code: typed[1] } : null;
 }

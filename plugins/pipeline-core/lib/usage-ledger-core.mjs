@@ -95,13 +95,29 @@ function timelineResultText(content) {
 // ({"status": "refused" | "blocked", ..., "code": "<CODE>"}) name the code exactly. Only without either form does a Claude
 // error result fall back to its first code; a Codex output without either form is not counted, because its text also carries
 // success and warning codes (measured on a real rollout: GHCR-COMMITTED, DBG-BUDGET-UNENFORCED were counted as refusals).
-export const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/;
+export const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b/;
+
+const HARDENING_BOOTSTRAP_RE = /BLOCKED \(Hardening Layer\):\s*Mandatory Session Bootstrap\b/u;
+const HOOK_HEADER_BODY_RE = /BLOCKED \(([^)\n]*)\):([\s\S]{0,300})/u;
+const HOOK_RULE_CODE_RE = /\b(?:Rule ID|Codes?):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b/u;
+const HOOK_SCOPED_CODE_RE = /\b((?:GIT-\d{2}|GG|GS|TP|GUARD)-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b/u;
+
+export function hookDenialCode(text) {
+  if (typeof text !== "string" || text === "") return null;
+  if (HARDENING_BOOTSTRAP_RE.test(text)) return "MANDATORY-SESSION-BOOTSTRAP";
+  const immediate = HOOK_DENIAL_RE.exec(text);
+  if (immediate) return immediate[1];
+  const header = HOOK_HEADER_BODY_RE.exec(text);
+  if (!header) return null;
+  const rule = HOOK_RULE_CODE_RE.exec(header[2]) ?? HOOK_SCOPED_CODE_RE.exec(header[2]) ?? HOOK_SCOPED_CODE_RE.exec(header[1]);
+  return rule ? rule[1] : null;
+}
 
 export const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/;
 
 function timelineRefusal(text, requireMarker) {
-  const exact = HOOK_DENIAL_RE.exec(text) ?? TYPED_REFUSAL_RE.exec(text);
-  if (exact) return exact[1];
+  const exact = hookDenialCode(text) ?? TYPED_REFUSAL_RE.exec(text)?.[1] ?? null;
+  if (exact !== null) return exact;
   if (requireMarker) return null;
   const match = REFUSAL_CODE_RE.exec(text);
   return match ? match[0] : null;

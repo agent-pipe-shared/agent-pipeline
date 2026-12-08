@@ -2132,3 +2132,45 @@ test("MAC18-10 --run (antigravity): a single-session run without recorded child 
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+test("C86-W2 (antigravity): countingFacts and --timeline count Hardening Layer bootstrap and git-guard Rule ID refusals consistently and ignore prose", async () => {
+  const { countingFacts, classifyResult } = await import("../lib/usage-counting-rule.mjs");
+  const records = [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: runStamp("10:00:00"), content: "go" },
+    agyStep(1, runStamp("10:00:02"), "PLANNER_RESPONSE", {
+      input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium",
+      tool_calls: [{ name: "run_command" }, { name: "run_command" }, { name: "run_command" }, { name: "read_file" }],
+    }),
+    agyStep(2, runStamp("10:00:03"), "GENERIC", { error: "PreToolUse:Bash hook error: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: refused" }),
+    agyStep(3, runStamp("10:00:04"), "GENERIC", { error: "BLOCKED (git-guard, plugin pipeline-core): missing dispatch trailer\nRule ID: GIT-03-DISPATCH-MISSING" }),
+    agyStep(4, runStamp("10:00:05"), "GENERIC", { error: "BLOCKED (Hardening Layer): Mandatory Session Bootstrap. You must execute 'pipeline-start' before performing any implementation work in this session." }),
+    agyStep(5, runStamp("10:00:06"), "GENERIC", { content: "prose mentioning GIT-03-DISPATCH-MISSING, GG-17, Rule ID: GS-10, and Mandatory Session Bootstrap" }),
+  ];
+  const facts = countingFacts("antigravity", records);
+  assert.equal(facts.toolCalls, 4);
+  assert.equal(facts.guardRefusals, 3);
+  assert.equal(facts.scriptStops, 0);
+  assert.deepEqual(facts.refusalsByCode, {
+    "GIT-03-DISPATCH-MISSING": 1,
+    "GUARD-LIFECYCLE-NOT-READY": 1,
+    "MANDATORY-SESSION-BOOTSTRAP": 1,
+  });
+  assert.deepEqual(classifyResult("BLOCKED (git-guard, plugin pipeline-core): force push\nRule ID: GG-17", false), { kind: "guard", code: "GG-17" });
+  assert.deepEqual(classifyResult("BLOCKED (guard-gate-strength, plugin pipeline-core): protected\nRule ID: GS-10", false), { kind: "guard", code: "GS-10" });
+  assert.deepEqual(classifyResult("BLOCKED (git-guard GIT-01, plugin pipeline-core): invalid type.\nCodes: GIT-01-UNKNOWN-TYPE.", false), { kind: "guard", code: "GIT-01-UNKNOWN-TYPE" });
+  assert.equal(classifyResult("prose mentioning Rule ID: GG-17 and Mandatory Session Bootstrap", false), null);
+  const fx = runFixture();
+  try {
+    const file = join(fx.base, "agy-c86-w2.jsonl");
+    runWrite(file, records);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.deepEqual([timeline.totals.toolCalls, timeline.totals.guardRefusals, timeline.totals.scriptStops], [4, 3, 0]);
+    assert.deepEqual(timeline.refusals, {
+      "GIT-03-DISPATCH-MISSING": 1,
+      "GUARD-LIFECYCLE-NOT-READY": 1,
+      "MANDATORY-SESSION-BOOTSTRAP": 1,
+    });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});

@@ -70,7 +70,7 @@ function parseJsonLinesCounted(bytes) {
 
 function recordTimestampMs(record) {
   if (record === null || typeof record !== "object") return null;
-  for (const candidate of [record.timestamp, record.payload?.timestamp]) {
+  for (const candidate of [record.timestamp, record.payload?.timestamp, record.created_at]) {
     if (typeof candidate !== "string" || !ISO_TIMESTAMP.test(candidate)) continue;
     const ms = Date.parse(candidate);
     if (Number.isFinite(ms)) return ms;

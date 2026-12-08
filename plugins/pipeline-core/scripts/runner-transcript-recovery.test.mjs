@@ -881,3 +881,39 @@ test("AGY18-P0-2: listAntigravityBrain matches Windows drive-letter case, forwar
     assert.deepEqual(res.conversations.map((c) => c.conversationId).sort(), ids.slice(0, 3).sort());
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test("C86-W2 auditDigest (Antigravity): parses step records (created_at, USER_INPUT, PLANNER_RESPONSE tool_calls, GENERIC refusals) and ignores prose", async () => {
+  const { auditDigest } = await import("../lib/runner-transcript-recovery-cli-support.mjs");
+  const records = [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-09-01T10:00:00.000Z", content: "go" },
+    { step_index: 1, source: "SYSTEM", type: "USER_INPUT", created_at: "2026-09-01T10:00:01.000Z", content: "hook" },
+    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2026-09-01T10:00:02.000Z", tool_calls: [{ name: "run_command" }, { name: "read_file" }, { name: "bad tool name" }] },
+    { step_index: 3, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:03.000Z", error: "PreToolUse:Bash hook error: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: refused" },
+    { step_index: 4, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:04.000Z", error: "BLOCKED (git-guard, plugin pipeline-core): missing dispatch trailer\nRule ID: GIT-03-DISPATCH-MISSING" },
+    { step_index: 5, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:05.000Z", error: "BLOCKED (Hardening Layer): Mandatory Session Bootstrap. You must execute 'pipeline-start' before performing any implementation work in this session." },
+    { step_index: 6, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:06.000Z", content: "prose mentioning GIT-03-DISPATCH-MISSING, GG-17, Rule ID: GS-10, and Mandatory Session Bootstrap without header" },
+    { step_index: 7, source: "SYSTEM", type: "SYSTEM_MESSAGE", created_at: "2026-09-01T10:00:07.000Z", content: "done" },
+    { step_index: 8, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:08.000Z", error: "BLOCKED (git-guard, plugin pipeline-core): force push forbidden\nRule ID: GG-17" },
+    { step_index: 9, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:09.000Z", error: "BLOCKED (git-guard GIT-01, plugin pipeline-core): unknown commit type.\nCodes: GIT-01-UNKNOWN-TYPE." },
+    { step_index: 10, source: "MODEL", type: "GENERIC", created_at: "2026-09-01T10:00:10.000Z", error: "BLOCKED (guard-gate-strength, plugin pipeline-core): protected file\nRule ID: GS-10" },
+  ];
+  const digest = auditDigest("antigravity", records, { fromLine: 1, maxLines: 50 });
+  assert.equal(digest.summary.toolCallCount, 3);
+  assert.deepEqual(digest.summary.toolsByName, { run_command: 1, read_file: 1, other: 1 });
+  assert.deepEqual(digest.summary.refusalsByCode, {
+    "GG-17": 1,
+    "GIT-01-UNKNOWN-TYPE": 1,
+    "GIT-03-DISPATCH-MISSING": 1,
+    "GS-10": 1,
+    "GUARD-LIFECYCLE-NOT-READY": 1,
+    "MANDATORY-SESSION-BOOTSTRAP": 1,
+  });
+  assert.deepEqual(digest.records[0], { record: 1, kind: "user_input", role: "user", at: "2026-09-01T10:00:00.000Z" });
+  assert.deepEqual(digest.records[1], { record: 2, kind: "user_input", role: "system", at: "2026-09-01T10:00:01.000Z" });
+  assert.deepEqual(digest.records[2], { record: 3, kind: "planner_response", role: "assistant", at: "2026-09-01T10:00:02.000Z", tools: ["run_command", "read_file", "other"] });
+  assert.deepEqual(digest.records[3], { record: 4, kind: "tool_result", role: "tool", at: "2026-09-01T10:00:03.000Z", refusals: ["GUARD-LIFECYCLE-NOT-READY"] });
+  assert.deepEqual(digest.records[4], { record: 5, kind: "tool_result", role: "tool", at: "2026-09-01T10:00:04.000Z", refusals: ["GIT-03-DISPATCH-MISSING"] });
+  assert.deepEqual(digest.records[5], { record: 6, kind: "tool_result", role: "tool", at: "2026-09-01T10:00:05.000Z", refusals: ["MANDATORY-SESSION-BOOTSTRAP"] });
+  assert.deepEqual(digest.records[6], { record: 7, kind: "tool_result", role: "tool", at: "2026-09-01T10:00:06.000Z" });
+  assert.deepEqual(digest.records[7], { record: 8, kind: "system_message", role: null, at: "2026-09-01T10:00:07.000Z" });
+});

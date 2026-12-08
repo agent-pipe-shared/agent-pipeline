@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
 import { repositoryPathIdentityOrSelf, windowsNotationCandidate } from "./repository-path-identity.mjs";
+import { hookDenialCode } from "./usage-ledger-core.mjs";
 
 export const SCHEMA = "pipeline.runner-transcript-recovery.v1";
 
@@ -626,10 +627,8 @@ const AUDIT_LABEL = /^[a-z][a-z0-9_.-]{0,47}$/u;
 
 const AUDIT_TOOL = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/u;
 
-// The same two exact forms usage-ledger-core counts as a refusal (the guard's "BLOCKED (<hook>): <CODE>" and a script's typed {"status": refused|blocked|unavailable, "code"|"reason": <CODE>}).
+// The same two exact forms usage-ledger-core counts as a refusal (guard denials via hookDenialCode and a script's typed {"status": refused|blocked|unavailable, "code"|"reason": <CODE>}).
 // A code anywhere else in a result (prose, a loaded document, a success note) is never counted, so a code-shaped word of a message cannot reach the digest.
-const AUDIT_HOOK_DENIAL = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/u;
-
 const AUDIT_TYPED_REFUSAL = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked|unavailable)\\?"[\s\S]{0,400}?\\?"(?:code|reason)\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/u;
 
 const auditIsObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -643,12 +642,12 @@ function auditResultText(content) {
 }
 
 function auditRefusalCode(text) {
-  const found = AUDIT_HOOK_DENIAL.exec(text) ?? AUDIT_TYPED_REFUSAL.exec(text);
-  return found === null || found[1].length > 80 ? null : found[1];
+  const found = hookDenialCode(text) ?? AUDIT_TYPED_REFUSAL.exec(text)?.[1] ?? null;
+  return found === null || found.length > 80 ? null : found;
 }
 
 function auditTime(row) {
-  for (const candidate of [row?.timestamp, row?.payload?.timestamp]) {
+  for (const candidate of [row?.timestamp, row?.payload?.timestamp, row?.created_at]) {
     if (typeof candidate !== "string" || !ISO_TIMESTAMP.test(candidate)) continue;
     const ms = Date.parse(candidate);
     if (Number.isFinite(ms)) return new Date(ms).toISOString();
@@ -660,6 +659,26 @@ function auditTime(row) {
 function auditRow(runner, row, record) {
   const entry = { record, kind: "other", role: null, at: auditTime(row), tools: [], refusals: [], sidechain: false };
   if (!auditIsObject(row)) return entry;
+  if ((runner === ANTIGRAVITY_RUNNER || Number.isInteger(row.step_index)) && typeof row.type === "string") {
+    if (row.type === "USER_INPUT") {
+      entry.kind = "user_input";
+      entry.role = row.source === "USER_EXPLICIT" ? "user" : "system";
+    } else if (row.type === "PLANNER_RESPONSE") {
+      entry.kind = "planner_response";
+      entry.role = "assistant";
+      for (const call of Array.isArray(row.tool_calls) ? row.tool_calls : []) {
+        if (auditIsObject(call)) entry.tools.push(typeof call.name === "string" && AUDIT_TOOL.test(call.name) ? call.name : "other");
+      }
+    } else if (row.type === "GENERIC") {
+      entry.kind = "tool_result";
+      entry.role = "tool";
+      const code = auditRefusalCode([row.error, row.content].filter((value) => typeof value === "string").join("\n"));
+      if (code !== null) entry.refusals.push(code);
+    } else {
+      entry.kind = auditLabel(row.type.toLowerCase());
+    }
+    return entry;
+  }
   if (runner === CLAUDE_RUNNER) {
     entry.kind = auditLabel(row.type);
     entry.role = auditIsObject(row.message) && typeof row.message.role === "string" ? auditLabel(row.message.role) : null;
