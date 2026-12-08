@@ -49,7 +49,9 @@ function isDirectoryArgument(raw, dir) {
   if (raw === "" || GLOB_RE.test(raw)) return false;
   if (raw.endsWith("/") || raw.endsWith("\\")) return true;
   if (typeof dir !== "string" || dir === "") return false;
-  try { return lstatSync(resolve(dir, raw)).isDirectory(); } catch { return false; }
+  try { return lstatSync(resolve(dir, raw)).isDirectory(); } catch (err) {
+    return err?.code === "ENOENT" && !UNDECIDABLE_SHELL_RE.test(raw) && !/\.[^/\\]+$/u.test(raw);
+  }
 }
 
 /** The first directory argument of a `node --test ...` word list, or null (not that form, or no directory argument). */
@@ -100,11 +102,8 @@ export function verifyCommandConfigurationProblem(command, dir) {
   if (singleArg) {
     const rawTarget = singleArg[1];
     const hasTrailingSlash = rawTarget.endsWith("/") || rawTarget.endsWith("\\");
-    let isExistingDir = false;
-    if (!hasTrailingSlash && typeof dir === "string" && dir !== "") {
-      try { isExistingDir = lstatSync(resolve(dir, rawTarget)).isDirectory(); } catch { isExistingDir = false; }
-    }
-    if (hasTrailingSlash || isExistingDir) return directoryRefusal(command, rawTarget);
+    const isDirTarget = !hasTrailingSlash && !rawTarget.startsWith("-") && typeof dir === "string" && dir !== "" && !UNDECIDABLE_SHELL_RE.test(rawTarget) && isDirectoryArgument(rawTarget, dir);
+    if (hasTrailingSlash || isDirTarget) return directoryRefusal(command, rawTarget);
   }
   const tokens = words(command);
   const rawDirectory = nodeTestDirectory(tokens, dir);

@@ -5105,5 +5105,23 @@ test("C81B-W1-1 (AC-111): architecture/map/overview.html and backlog/*.html do n
   } finally { rmSync(backlogHtml.root, { recursive: true, force: true }); }
 });
 
+test("C86-W1 (AC-264): ONESHOT-BROWSER-VERIFY-UNACCOUNTED fails fast before invoking verify-evidence-producer and restores held close outputs", () => {
+  const uiMissing = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(uiMissing, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    writeFileSync(join(uiMissing.root, "specs/feature-abc/evidence/verify-candidate.json"), "{}\n");
+    mkdirSync(join(uiMissing.root, "specs/feature-abc/evidence/critic"), { recursive: true });
+    writeFileSync(join(uiMissing.root, "specs/feature-abc/evidence/critic/round-1.json"), "{\"round\":1}\n");
+    const res = oneShotClose(uiMissing.input, { runCommand: uiMissing.runner });
+    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
+    assert.equal(res.stage, "acceptance");
+    assert.equal(res.stop.code, "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+    assert.equal(uiMissing.calls.includes("verify-evidence-producer.mjs"), false, "verify-evidence-producer must not be invoked");
+    assert.equal(res.stages?.includes("verify-candidate") ?? false, false, "stages must not contain verify-candidate");
+    assert.equal(res.stages?.includes("verify-candidate-reused") ?? false, false, "stages must not contain verify-candidate-reused");
+    assert.equal(readFileSync(join(uiMissing.root, "specs/feature-abc/evidence/critic/round-1.json"), "utf8"), "{\"round\":1}\n");
+  } finally { rmSync(uiMissing.root, { recursive: true, force: true }); }
+});
+
 
 

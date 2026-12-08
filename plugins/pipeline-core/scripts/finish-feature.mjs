@@ -691,6 +691,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
           }
         }
       }
+      const browserStop = accepted === null && humanDecline === null ? browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand: `${rerun(again)}${named}` }) : null;
+      if (browserStop !== null) { putBackOutputs(root, heldOutputs); return stopResult("acceptance", browserStop.code, browserStop.reason, browserStop.repair); }
       if (requalify) stages.push("requalify-candidate");
       if (discardConsumedUntrackedResumeHint(root, { runGit: (args) => runner("git", args), ...(deps.anyConsumptionReceiptFn === undefined ? {} : { anyConsumptionReceiptFn: deps.anyConsumptionReceiptFn }) })) stages.push("discard-consumed-resume-hint");
       // C66 WP-9 (S7 A/B, S6 B): ONE candidate Verify per candidate inside a close. The private Critic/Verify receipt of the packet is the anchor, never the file in the work tree; the earlier evidence is kept only when every check below holds,
@@ -727,8 +729,6 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
         `nothing is signed or recorded, and no acceptance is offered before this. ${triageLimit === null ? "" : `${triageLimit}. `}Record a receipt for each open finding (it never unblocks a blocking finding; one --record-triage call takes several ids with one decision and reason), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\n${fixCode}\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
       // C73 S5a: the report-only gaps (briefed test-first without RED, stage-0 without a test, README skeleton) stay a hint, never a gate, and are named where the human decides: one `signing accepts:` line.
-      const browserStop = accepted === null && humanDecline === null ? browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand: `${rerun(again)}${named}` }) : null;
-      if (browserStop !== null) return stopResult("acceptance", browserStop.code, browserStop.reason, browserStop.repair);
       const gaps = accepted === null ? closeQualityGaps({ root, featureId, runner }) : null; const gapSentence = (gaps === null ? "" : ` Report-only quality gaps, ${gaps.line}.`) + (accepted === null && signatureMode ? proposedFindingsStopSentence(root) : ""); const gapKey = gaps === null ? {} : { qualityGaps: gaps.items };
       if (accepted === null && signatureMode) {
         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.

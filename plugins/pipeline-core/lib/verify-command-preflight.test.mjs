@@ -3,7 +3,7 @@
  * verify-command-preflight.test.mjs -- C70 O (intake G3, AC-264): every route that records a verify command runs one shared check, and the
  * check sees the multi-path, flag-prefixed and package-script forms of `node --test <directory>` (Node 24: "Cannot find module").
  *
- * Case ids (the suite's case-completion row): VCP-01 .. VCP-10.
+ * Case ids (the suite's case-completion row): VCP-01 .. VCP-11.
  * Run: node --test plugins/pipeline-core/lib/verify-command-preflight.test.mjs
  */
 import assert from "node:assert/strict";
@@ -117,8 +117,9 @@ test("VCP-05 package-script forms that are fine or undecidable pass unchanged", 
 test("VCP-06 every other form passes unchanged (the preflight never refuses what it cannot decide)", () => {
   const root = fixture();
   try {
+    // Restated under QG-04 (C86): nonexistent extensionless targets (like "ghost-dir") are now refused in VCP-11; nonexistent files WITH an extension ("tests/future.test.mjs") still pass.
     for (const command of ["pytest tests", "go test ./...", "cargo test", "make test", "node --test tests && echo ok", "node --test tests | cat", "node --test $DIR",
-      "node --test `ls`", "node --test tests; true", "node --test tests > out.txt", "node scripts/run-tests.mjs tests", "node --test ghost-dir", "node --test ghost-dir other-ghost", ""]) {
+      "node --test `ls`", "node --test tests; true", "node --test tests > out.txt", "node scripts/run-tests.mjs tests", "node --test tests/future.test.mjs", ""]) {
       assert.equal(verifyCommandConfigurationProblem(command, root), null, JSON.stringify(command));
     }
     // A flag the check does not know, written without `=`, may take the next word as its value: that word is never read as a path.
@@ -189,4 +190,25 @@ test("VCP-10 the first-route state writer no longer carries its own copy of the 
   assert.ok(/from "\.\.\/lib\/verify-command-preflight\.mjs"/u.test(source), "the writer imports the shared preflight");
   assert.ok(!/NODE_TEST_SINGLE_ARG_RE/u.test(source), "the old single-argument pattern is gone");
   assert.equal([...source.matchAll(/verifyCommandConfigurationProblem\(/gu)].length, 2, "the set-phase route and the configure-verify route");
+});
+
+test("VCP-11 (AC-264, C86): greenfield dir without tests/ refuses extensionless directory-like targets while passing extensions, globs, variables, and existing plain files", () => {
+  const root = mkdtempSync(join(tmpdir(), "vcp-greenfield-"));
+  try {
+    writeFileSync(join(root, "plain-file"), "");
+    writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "gf", scripts: { test: "node --test tests" } }, null, 2)}\n`);
+    for (const cmd of ["node --test tests", "node --test src/tests", "node --test ghost-dir", "node --test ghost-dir other-ghost"]) {
+      const problem = verifyCommandConfigurationProblem(cmd, root);
+      assert.ok(problem !== null, `${cmd} must be refused`);
+      assert.match(problem, /Cannot find module/u);
+      assert.match(problem, /Node 24/u);
+    }
+    const npmProblem = verifyCommandConfigurationProblem("npm test", root);
+    assert.ok(npmProblem !== null, "npm test must be refused");
+    assert.match(npmProblem, /Cannot find module/u);
+    assert.match(npmProblem, /Node 24/u);
+    for (const okCmd of ["node --test", 'node --test "tests/**/*.test.mjs"', "node --test tests/future.test.mjs", "node --test $DIR", "node --test plain-file"]) {
+      assert.equal(verifyCommandConfigurationProblem(okCmd, root), null, okCmd);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
