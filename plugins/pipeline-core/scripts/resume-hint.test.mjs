@@ -494,3 +494,16 @@ test("C35 P1-4: pre-git capture stages cardDigest under scratch and Codex Sessio
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C91-4b: capture verifyGateNote includes --session-id in consume guidance and git-dangerous-policy.mjs strips <PROJECT_*> placeholders", () => {
+  const root = freshRoot("c91-4b-session-id-hint");
+  const cardFile = join(root, "card.json");
+  writeFileSync(cardFile, JSON.stringify(VALID_CARD), "utf8");
+  const result = run(["capture", "--root", root, "--card-file", cardFile]);
+  assert.equal(result.status, 0, result.stderr);
+  const captured = JSON.parse(result.stdout);
+  assert.match(captured.verifyGateNote, /--session-id/u, "printed consume guidance must name --session-id");
+
+  const policyText = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "git-dangerous-policy.mjs"), "utf8");
+  assert.doesNotMatch(policyText, /<PROJECT_|AssetPack[AB]/u, "git-dangerous-policy.mjs must contain zero <PROJECT_*> or AssetPack placeholders");
+});

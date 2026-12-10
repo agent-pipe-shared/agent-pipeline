@@ -84,70 +84,69 @@ export const UNION_BLOCKERS = [
     // --force prefix also catches --force-with-lease / --force-if-includes.
     re: /\bgit\s+push\b[^|&;]*(--force|\s-f\b)/,
     why: "Force-push rewrites remote history (main may be production or shared state). For a new remote branch, push normally without --force-with-lease: git push <remote> <sha>:refs/heads/<branch>.",
-    origin: "common core (<PROJECT_A>+<PROJECT_B>+<PROJECT_C>)",
+    origin: "git-guard core policy",
   },
   {
     id: "GG-02",
     re: /\bgit\s+push\b[^|&;]*\s\+\S+/,
     why: "A +refspec is a hidden force-push (remote history rewrite).",
-    origin: "<PROJECT_A>+<PROJECT_C>",
+    origin: "git-guard core policy",
   },
   {
     id: "GG-03",
     // --delete/-d …main|master, or :refspec deletion/overwrite of main|master.
     re: /\bgit\s+push\b[^|&;]*(\s(--delete|-d)\s[^|&;]*\b(main|master)\b|:\s*(refs\/heads\/)?(main|master)\b)/,
     why: "Deleting or directly overwriting main/master on the remote.",
-    origin: "common core; -d short flag from <PROJECT_B>, master from <PROJECT_B>+<PROJECT_C>",
+    origin: "git-guard core policy (-d/--delete/refspec targeting main|master)",
   },
   {
     id: "GG-04",
-    // [hardened] bare `:archive/…` refspec added to <PROJECT_A>'s original two forms.
+    // [hardened] bare `:archive/…` refspec added alongside --delete forms.
     re: /\bgit\s+push\b[^|&;]*(--delete[^|&;]*\barchive\/|:\s*(refs\/tags\/)?archive\/)/,
-    why: "archive/ tags are the <PROJECT_A> branch archive — remote deletion only deliberately, by hand.",
-    origin: "<PROJECT_A> (archive-tag protection)",
+    why: "archive/ tags are branch archive records — remote deletion only deliberately, by hand.",
+    origin: "git-guard core policy (archive-tag protection)",
   },
   {
     id: "GG-05",
     re: /\bgit\s+tag\s+(-d|--delete)\b[^|&;]*\barchive\//,
-    why: "archive/ tags are the <PROJECT_A> branch archive — local deletion only deliberately, by hand.",
-    origin: "<PROJECT_A> (archive-tag protection)",
+    why: "archive/ tags are branch archive records — local deletion only deliberately, by hand.",
+    origin: "git-guard core policy (archive-tag protection)",
   },
   {
     id: "GG-06",
     // Input is lowercased, so -D is matched as -d. `--?delete` also catches the
     // inert single-dash word form `-delete` (not a real git flag; git exits 129
-    // on it) — restoring string parity with the <PROJECT_C> legacy guard is cheap
-    // and was its only remaining gap.
+    // on it) — restoring string parity with legacy guards is cheap.
     re: /\bgit\s+branch\s+(--?delete|-d{1,2})\b[^|&;]*\b(main|master)\b/,
     why: "Deleting the local main/master branch.",
-    origin: "<PROJECT_B>+<PROJECT_C>",
+    origin: "git-guard core policy",
   },
   {
     id: "GG-07",
     // [hardened] flags allowed between reset and --hard (e.g. `git reset -q --hard`).
     re: /\bgit\s+reset\s+[^|&;]*--hard\b/,
     why: "reset --hard discards local work irrecoverably (use git restore/stash instead).",
-    origin: "common core (<PROJECT_A>+<PROJECT_B>+<PROJECT_C>)",
+    origin: "git-guard core policy",
   },
   {
     id: "GG-08",
-    // -{1,2} covers -f/-fd/-xdf AND --force (<PROJECT_A> caught --force; <PROJECT_B>'s pattern missed it).
+    // -{1,2} covers -f/-fd/-xdf AND --force.
     re: /\bgit\s+clean\b[^|&;]*\s-{1,2}[a-z]*f/,
-    why: "git clean with force deletes untracked files — local notes (<PROJECT_A>) and the untracked <PROJECT_C> content packs (AssetPackA/AssetPackB/…).",
-    origin: "common core; content-pack rationale from <PROJECT_C>",
+    why: "git clean with force deletes untracked files — local notes and untracked content or asset directories.",
+    origin: "git-guard core policy",
   },
   {
     id: "GG-09",
     // [hardened] end-of-segment anchor instead of end-of-string only.
     re: /\bgit\s+(checkout|restore)\b[^|&;]*--\s+(\.|\*)\s*($|[|&;])/,
     why: "Blanket discard of ALL working-tree changes (checkout/restore -- . or -- *).",
-    origin: "<PROJECT_B> (checkout -- ./-- *) + <PROJECT_C> (restore)",
+    origin: "git-guard core policy (checkout/restore -- . or *)",
   },
   {
     id: "GG-10",
     re: /\bgit\s+(checkout|restore)\s+(\.|\*)\s*($|[|&;])/,
     why: "Bare `git checkout .` / `git restore .` discards all working-tree changes.",
-    origin: "<PROJECT_C> (checkout .) + <PROJECT_B> (bare-dot form); restore-dot combined",
+    origin: "git-guard core policy (bare checkout/restore . or *)",
   },
   {
     id: "GG-21",
@@ -167,7 +166,7 @@ export const UNION_BLOCKERS = [
     // stagingMatcher; every other target stays blocked.
     re: stagingMatcher(/\bgit\s+add\b[^|&;]*(\.env|(?<![a-zA-Z0-9_])secrets\.yaml\b|id_ed25519\b|id_rsa\b|\.pem\b|\.key\b)/),
     why: "Staging secrets/state (.env*, secrets.yaml, SSH keys, .pem/.key) — these never belong in a repo. D17 admission: env templates (.env.example, .env.sample, .env.template, .env.<x>.example) and any path under a tests/fixtures/ directory may be staged; every other .env* file stays blocked, and secrets.yaml, SSH keys, .pem and .key stay blocked even under tests/fixtures/. secrets.yaml uses a negative-lookbehind boundary so fakesecrets.yaml (a real, intentional CI fixture) does not match by substring coincidence (GG-11, backlog item two-guards-block-an-unrelated-file-via-substring-name-matching).",
-    origin: ".env: all three · secrets.yaml: <PROJECT_B> · SSH keys/.pem/.key: <PROJECT_C>",
+    origin: "git-guard core policy (.env, secrets.yaml, SSH keys, .pem/.key)",
   },
   {
     id: "GG-23",
@@ -185,8 +184,8 @@ export const UNION_BLOCKERS = [
     // safe per guard philosophy.
     // Machine-specific repo paths are NOT here — re-add per project via guard-config.
     re: /\brm\s+(?:[^|&;]*\s)?-{1,2}[a-z]*r[a-z]*\b[^|&;]*(\.git\b|(?<=\s)\/config\b)|\brm\s+[^|&;]*(\.git\b|(?<=\s)\/config\b)[^|&;]*\s-{1,2}[a-z]*r[a-z]*\b/,
-    why: "Recursive rm targeting .git (repo history) or /config (<PROJECT_B> runtime config).",
-    origin: "<PROJECT_B> (.git, /config) + <PROJECT_C> (.git); repo-path variants → guard-config",
+    why: "Recursive rm targeting .git (repo history) or /config (runtime config).",
+    origin: "git-guard core policy (.git, /config); repo-path variants → guard-config",
   },
   {
     id: "GG-13",
@@ -198,7 +197,7 @@ export const UNION_BLOCKERS = [
     // not a protection contract).
     re: /\bremove-item\b(?=[^|&;]*\s-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\b)[^|&;]*(\.git\b|\.storage\b|secrets\.yaml\b)/,
     why: "Recursive Remove-Item targeting .git, .storage or secrets.yaml.",
-    origin: "<PROJECT_B> (.git/.storage/secrets.yaml) + <PROJECT_C> (.git); repo-path variants → guard-config",
+    origin: "git-guard core policy (.git/.storage/secrets.yaml); repo-path variants → guard-config",
   },
   {
     id: "GG-17",

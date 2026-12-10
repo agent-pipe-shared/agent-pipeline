@@ -2295,3 +2295,36 @@ test("C90-5b: runner-own-session-audit refusalCounts counts both GG-21 and multi
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("C91-4a: non-guard tool error result carrying CM1-W-2026 is not counted as a refusal code while Pipeline/Guard codes stay counted", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "go"),
+    claudeAssistant("2026-08-19T10:00:05.000Z", "m1", { input_tokens: 1, output_tokens: 1 }, [
+      toolUse("tu_prod", "Bash", { command: "npm test" }),
+      toolUse("tu_guard", "Bash", { command: "ls" }),
+      toolUse("tu_gg", "Bash", { command: "git reset --hard" }),
+      toolUse("tu_git", "Bash", { command: "git commit -m wip" }),
+      toolUse("tu_one", "Bash", { command: "node finish.mjs" }),
+      toolUse("tu_hgo", "Bash", { command: "node override.mjs" }),
+    ]),
+    claudeUser("2026-08-19T10:00:06.000Z", [
+      toolResult("tu_prod", "Error: module build failed with CM1-W-2026 in widget", { is_error: true }),
+      toolResult("tu_guard", "GUARD-PARSE-UNSUPPORTED: unsupported shell operator", { is_error: true }),
+      toolResult("tu_gg", "GG-21: recursive delete blocked", { is_error: true }),
+      toolResult("tu_git", "GIT-03-MARKER-MISSING: missing trailer", { is_error: true }),
+      toolResult("tu_one", "ONESHOT-VERIFY-RED: verify suite failed", { is_error: true }),
+      toolResult("tu_hgo", "HGO-REQUEST-MISSING: request file missing", { is_error: true }),
+    ]),
+    claudeAssistant("2026-08-19T10:00:10.000Z", "m2", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(Object.hasOwn(data.refusals, "CM1-W-2026"), false, "consumer code CM1-W-2026 must not be counted in refusals");
+    assert.deepEqual(
+      data.toolResults.refusalCodes.map((entry) => entry.name).sort(),
+      ["GG-21", "GIT-03-MARKER-MISSING", "GUARD-PARSE-UNSUPPORTED", "HGO-REQUEST-MISSING", "ONESHOT-VERIFY-RED"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

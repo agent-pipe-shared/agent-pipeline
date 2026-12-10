@@ -188,7 +188,7 @@ function main() {
     ...result, cardDigest,
     verifyGateNote:
       "a freshly captured Resume-Hint card remains pending without failing resume-consumption-check; after a later " +
-      "bootstrap begins delivery, it must run `resume-hint.mjs consume` or the card must be " +
+      "bootstrap begins delivery, it must run `resume-hint.mjs consume` (`resume-hint.mjs consume --session-id <session-id> --root <project>`, e.g. `--session-id onboarding`) or the card must be " +
       "honestly disposed with `resume-hint.mjs discard`",
   };
   if (consumeCard) {

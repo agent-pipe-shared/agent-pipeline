@@ -205,7 +205,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   let notice = null; // C73 S4c: set once the command line is valid; every later outcome of this driver carries it
   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields, ...(notice === null ? {} : { convergenceNotice: notice }) });
   // C73 S4b (4): a lone --help (or -h) prints the usage and runs nothing.
-  if (Array.isArray(argv) && argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return result({ status: "help", step: "arguments", exitCode: 0, detail: `usage: ${USAGE}`, next: [] });
+  if (Array.isArray(argv) && argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return result({ status: "help", step: "arguments", exitCode: 0, detail: `usage: ${USAGE}; input shape (--input): ${DELTA_INPUT_SHAPE}`, inputShape: DELTA_INPUT_SHAPE, next: [`delta input shape (--input): ${DELTA_INPUT_SHAPE}`] });
   const args = parseArgv(argv ?? []);
   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
@@ -320,7 +320,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   let values;
   try { values = JSON.parse(d.readText(input)); } catch { values = null; }
   if (values === null || typeof values !== "object" || Array.isArray(values)) {
-    return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], next: [`repair ${input}`] });
+    return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], example: DELTA_INPUT_SHAPE, next: [`repair ${input} using the expected shape (complete minimal example: ${DELTA_INPUT_SHAPE})`] });
   }
   // C73 S4b (4): the input file is validated whole, so one run names every shape problem together with the judgment fields that are still open (the verb reads the same rules one run at a time).
   const mapOf = values.pathInvariantMap;
@@ -380,7 +380,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     const code = request?.code ?? "CDR-DELTA-REQUEST";
     if (code === "FPR-DELTA-INVARIANT-UNKNOWN") {
       const missing = unique(request.missingPaths);
-      return stop("invariant-ids", { code, missing, detail: String(request.reason ?? "").slice(0, 600), next: [`add an invariant id for each of these paths to pathInvariantMap in ${input}, each as "<path>": ["<id>"] (letters, digits, dot, underscore, hyphen); this driver never invents one: ${missing.join(", ")}`, "then run this command again"] });
+      return stop("invariant-ids", { code, missing, example: DELTA_INPUT_SHAPE, detail: String(request.reason ?? "").slice(0, 600), next: [`add an invariant id for each of these paths to pathInvariantMap in ${input}, each as "<path>": ["<id>"] (letters, digits, dot, underscore, hyphen; example: ${DELTA_INPUT_SHAPE}); this driver never invents one: ${missing.join(", ")}`, "then run this command again"] });
     }
     if (code === "FPR-DELTA-FULL-ROUND-UNCONFIRMED") {
       return stop("full-round-unconfirmed", { code, detail: String(request.reason ?? "").slice(0, 600), next: [`impactAmbiguous is true in ${input}: the next round is a FULL round and the value cannot be taken back`, "if that is meant, run this command again with --confirm-full-round; otherwise set impactAmbiguous to false in the input"] });

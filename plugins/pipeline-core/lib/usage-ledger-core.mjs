@@ -57,8 +57,8 @@ const TIMELINE_SCHEMA = "pipeline.usage-timeline.v1";
 
 export const TIMELINE_MAX_BYTES = 512 * 1024 * 1024;
 
-// A refusal code: upper-case words joined by hyphens, each starting with a letter (so UTF-8 or SHA-256 never match).
-export const REFUSAL_CODE_RE = /\b[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+\b/;
+// A Pipeline/Guard refusal code: known prefixes joined by hyphens, guarded against matching after an internal hyphen (so consumer codes like CM1-W-2026 never match).
+export const REFUSAL_CODE_RE = /(?<![A-Z0-9-])(?:GUARD|GIT|GG|GS|TP|PB|HGO|PO|ONESHOT|CDR|FPR|SCF|BEP|TRIAGE|CRITICAL|CODEX|AGY|MANDATORY|DISPATCH|PLAN|CLOSE|VERIFY|SBOM|AB|PBE|CCA|CSM|NGHS|NGHF|NGHR|DBG|PREP|CVCT|FCA|PCI|OSV|CDP|CCI|CDI|CRL|CGB|RH|RE|PS|CAC|SEC|CAPTURE|PCR|E[0-9]+|W[0-9]+|AC)(?:-[A-Z0-9]+)+\b/;
 
 export const isTimelineObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
