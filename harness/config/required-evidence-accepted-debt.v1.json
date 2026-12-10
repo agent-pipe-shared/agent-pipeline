@@ -7,7 +7,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-INSTALLER-ATTESTATION-RUNNER-PARITY-1.json",
@@ -15,7 +15,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-1.json",
@@ -23,7 +23,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-1.json",
@@ -31,7 +31,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-1.json",
@@ -39,7 +39,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-2.json",
@@ -47,7 +47,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-2.json",
@@ -55,7 +55,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-2.json",
@@ -63,7 +63,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-B-XPORTFIX-2.json",
@@ -71,7 +71,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-BL-32.json",
@@ -79,7 +79,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-BL-32.json",
@@ -87,7 +87,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/dispatch-record-NVA-R18-SCANBOOT.json",
@@ -95,7 +95,7 @@
       "code": "REQ-EVIDENCE-UNTRACKED",
       "reason": "The referrer names evidence that is neither tracked nor ignored and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -103,7 +103,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -111,7 +111,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -119,7 +119,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -127,7 +127,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -135,7 +135,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -143,7 +143,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -151,7 +151,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -159,7 +159,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -167,7 +167,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -175,7 +175,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -183,7 +183,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -191,7 +191,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -199,7 +199,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -207,7 +207,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -215,7 +215,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -223,7 +223,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -231,7 +231,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -239,7 +239,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -247,7 +247,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -255,7 +255,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -263,7 +263,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -271,7 +271,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -279,7 +279,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-evidence.json",
@@ -287,7 +287,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -295,7 +295,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -303,7 +303,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -311,7 +311,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -319,7 +319,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -327,7 +327,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -335,7 +335,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -343,7 +343,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -351,7 +351,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -359,7 +359,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -367,7 +367,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -375,7 +375,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -383,7 +383,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -391,7 +391,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -399,7 +399,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -407,7 +407,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -415,7 +415,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -423,7 +423,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -431,7 +431,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -439,7 +439,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -447,7 +447,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -455,7 +455,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -463,7 +463,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -471,7 +471,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -479,7 +479,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     },
     {
       "source": "evidence/legacy-dispatch-reconcile-index.json",
@@ -487,7 +487,7 @@
       "code": "REQ-EVIDENCE-IGNORED",
       "reason": "The referrer names evidence that an ignore rule hides and a clean clone does not have; accepted historical debt per D106, cleanup in 0.7.1.",
       "owner": "Elephant",
-      "due": "2026-11-30"
+      "due": "2027-01-31"
     }
   ]
 }

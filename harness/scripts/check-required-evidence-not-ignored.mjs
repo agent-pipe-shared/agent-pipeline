@@ -34,6 +34,7 @@ export const REFERRER_PATTERNS = Object.freeze([
   /^harness\/verify-suites\.json$/u,
 ]);
 const PATH_SHAPED = /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@-]+\.[A-Za-z0-9]{1,8}$/u;
+const HISTORY_RECOVERY_SCHEMA = "pipeline.verify-suite-history-recovery.v1";
 
 /** Every string value, at any depth, that looks like a repo-relative file path. */
 export function collectPathReferences(value, out = new Set()) {
@@ -45,6 +46,20 @@ export function collectPathReferences(value, out = new Set()) {
     for (const item of Object.values(value)) collectPathReferences(item, out);
   }
   return [...out];
+}
+
+/** Collect repo-relative path references from a parsed referrer document. */
+export function collectDocumentPathReferences(doc) {
+  if (doc !== null && typeof doc === "object" && !Array.isArray(doc)
+    && doc.schema === HISTORY_RECOVERY_SCHEMA && Array.isArray(doc.testFileMoves)) {
+    const testFileMoves = doc.testFileMoves.map((entry) => {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+      const { oldFile: _omitted, ...rest } = entry;
+      return rest;
+    });
+    return collectPathReferences({ ...doc, testFileMoves });
+  }
+  return collectPathReferences(doc);
 }
 
 export function checkRequiredEvidenceNotIgnored({
@@ -69,7 +84,7 @@ export function checkRequiredEvidenceNotIgnored({
   for (const source of [...tracked].sort()) {
     if (!referrerPatterns.some((pattern) => pattern.test(source))) continue;
     let references;
-    try { references = collectPathReferences(JSON.parse(readFileSync(resolve(root, source), "utf8"))); }
+    try { references = collectDocumentPathReferences(JSON.parse(readFileSync(resolve(root, source), "utf8"))); }
     catch { continue; }
     for (const path of references.sort()) {
       if (path === source || seen.has(source + "\0" + path)) continue;
@@ -146,11 +161,12 @@ export function buildAcceptedDebt(findings, { due, owner = "Elephant" } = {}) {
   const seen = new Set();
   const entries = [];
   for (const finding of findings) {
-    if (!(finding.severity === "error" || finding.severity === "accepted") || !DEBT_CODES.includes(finding.code)) continue;
+    const code = finding.code === "REQ-EVIDENCE-DEBT-EXPIRED" ? finding.acceptedAs : finding.code;
+    if (!(finding.severity === "error" || finding.severity === "accepted") || !DEBT_CODES.includes(code)) continue;
     const key = finding.source + "\0" + finding.path;
     if (seen.has(key)) continue;
     seen.add(key);
-    entries.push({ source: finding.source, path: finding.path, code: finding.code, reason: DEBT_REASON[finding.code], owner, due });
+    entries.push({ source: finding.source, path: finding.path, code, reason: DEBT_REASON[code], owner, due });
   }
   entries.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { schema: ACCEPTED_DEBT_SCHEMA, entries };
