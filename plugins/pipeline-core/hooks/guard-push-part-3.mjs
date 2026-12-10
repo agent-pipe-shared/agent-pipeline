@@ -345,7 +345,8 @@ try {
       const pushWaiver = criticalProofWaiverFor(fallbackProjectDir(pCtx.procCtx), "push");
       // C70 X (T1 S2): a recorded approval that selects the accepted-candidate follow-up is decided by authorizeRecordedPush below (signature over A, then the closed predicate for the
       // pushed commit). The selector admits nothing by itself: where that call is not reached (a waived push, a gate other than "required") the exact-commit rule stands.
-      const followUpDeferred = pCtx.gate.approval === "required" && !pushWaiver.waived && isMergedFollowUpRecord(approval);
+      const approvalRequired = pCtx.gate.approval !== "standing-approved";
+      const followUpDeferred = approvalRequired && !pushWaiver.waived && isMergedFollowUpRecord(approval);
       if (!forCommit || (forCommit !== pCtx.srcCommit && !followUpDeferred)) {
         pFailures.push(
           `Push approval missing or stale: state.pushApproval.lastApproved.forCommit=${JSON.stringify(
@@ -450,13 +451,13 @@ try {
       // a nested repository would do it. Same root cause as the anchor (T6 F1); the fix
       // belongs in both places or in neither.
       const globalChatPush = isTrustedGlobalChatWaiver(pushWaiver, "push");
-      if (pCtx.gate.approval === "required" && globalChatPush
+      if (approvalRequired && globalChatPush
         && !globalChatPushApprovalBound(approval, { commit: pCtx.srcCommit }, pCtx.pBind)) {
         pFailures.push(
           "Push approval is not chat-attributed-unattested for this exact commit, remote and destination ref.",
         );
       }
-      if (pCtx.gate.approval === "required" && !pushWaiver.waived) {
+      if (approvalRequired && !pushWaiver.waived) {
         // ADR-0056 §6. This branch used to refuse EVERY agent-issued push and point at the
         // fixed publication executor. That was safe and unusable: publication is a release
         // path, and an ordinary feature branch needs to be pushable without one, so
@@ -551,7 +552,7 @@ try {
             }
           }
         }
-      } else if (pCtx.gate.approval === "required" && approval?.criticalProofWaiver?.kind !== "push") {
+      } else if (approvalRequired && approval?.criticalProofWaiver?.kind !== "push") {
         // Waived by policy, but the recorded approval does not say so: it was recorded
         // under a different policy than the one in force now. Re-approve deliberately.
         pFailures.push(

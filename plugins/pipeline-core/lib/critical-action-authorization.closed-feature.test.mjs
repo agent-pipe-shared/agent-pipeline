@@ -631,6 +631,32 @@ try {
     assert.ok(refused.includes("not externally attested") && /ACCEPTED-FOLLOWUP-[A-Z-]+: .*exact-commit rule applies/u.test(refused), refused);
   });
 
+  check("MG12b (C91-G3) greenfield manifest without gates.push.approval treats push approval as required and admits merged delivery tip", () => {
+    const ctx = mergedRepo();
+    const { root } = ctx;
+    const governance = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-hoststate") });
+    governance.observe({ rootDir: root });
+    const enrollment = governance.planDecision({ rootDir: root, decision: "enroll", by: "disposable-guard-fixture" });
+    assert.equal(governance.applyDecision(enrollment, { activate: true, planSha256: enrollment.planSha256 }).requiresEnforcement, true);
+    // Exact greenfield manifest shape: gates.push has mode: blocking, type: human and omits approval (defaults to required).
+    putFile(root, "project/pipeline.yaml", "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n");
+    putFile(root, "project/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...noPushState() }));
+    store(root, { ...mergedRecord(ctx, { expiresAt: new Date(Date.now() + 36e5).toISOString(), remote: "origin", destination: DEST_A }), approvedAt: stamp(0) });
+    const guard = (destination) => spawnSync(process.execPath, [fileURLToPath(new URL("../hooks/guard-push.mjs", import.meta.url))], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: `git push origin HEAD:${destination}` } }),
+      encoding: "utf8", cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, timeout: 30000,
+    }).stderr ?? "";
+    const complaints = (stderr) => ["bound to a different remote or destination", "Push approval missing or stale", "not externally attested"].filter((needle) => stderr.includes(needle));
+    const admitted = guard(DEST_A);
+    assert.ok(admitted.includes("Push-Gate check failed"), admitted);
+    assert.deepEqual(complaints(admitted), [], `greenfield merged-feature push must not raise stale approval: ${admitted}`);
+    assert.deepEqual(complaints(guard(DEST_B)), ["bound to a different remote or destination", "not externally attested"], "wrong destination stays refused");
+    putFile(root, "src/app.mjs", "export const a = 4;\n");
+    commitAll(root, "source change after the close");
+    const refused = guard(DEST_A);
+    assert.ok(refused.includes("not externally attested") && /ACCEPTED-FOLLOWUP-[A-Z-]+: .*exact-commit rule applies/u.test(refused), refused);
+  });
+
   check("MG11 the evidence-only follow-up after the delivery push accepts a parent that is the recorded delivery tip", () => {
     const ctx = mergedRepo();
     const bundle = `audit-bundles/${MF}/${ctx.A}`;
