@@ -490,6 +490,37 @@ test("C72 W4-S3 C25: any other ignored path stays refused: look-alike names, oth
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C91-7a: an ignored Critic addendum with criticEvidence commits both the addendum JSON and its hash-verified companion atomically, leaving unrelated ignored files untouched; missing or mismatched untracked companion refuses", () => {
+  const f = addendumRepo();
+  try {
+    const companionPath = "evidence/critic-disposition-evidence-PAIR-1.md";
+    const companionText = "# Critic Disposition Evidence\n\nApproved.\n";
+    const companionSha = createHash("sha256").update(companionText).digest("hex");
+    f.put(companionPath, companionText);
+    f.put("evidence/unrelated-note.txt", "keep ignored\n");
+    f.put("evidence/dispatch-critic-addendum-PAIR-1.json", f.addendum("PAIR-1", {
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "PAIR-1", candidateCommit: "a".repeat(40), path: companionPath, sha256: companionSha },
+    }));
+    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+    assert.deepEqual(dry.addenda, [companionPath, "evidence/dispatch-critic-addendum-PAIR-1.json"]);
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.deepEqual(done.addenda, [companionPath, "evidence/dispatch-critic-addendum-PAIR-1.json"]);
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n").sort(), [companionPath, "evidence/dispatch-critic-addendum-PAIR-1.json"]);
+    assert.deepEqual(f.ignoredNow(), ["evidence/unrelated-note.txt"]);
+    const missingPath = "evidence/critic-disposition-evidence-PAIR-2.md";
+    f.put("evidence/dispatch-critic-addendum-PAIR-2.json", f.addendum("PAIR-2", {
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "PAIR-2", candidateCommit: "b".repeat(40), path: missingPath, sha256: "c".repeat(64) },
+    }));
+    const refusedMissing = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(refusedMissing.status, "refused", JSON.stringify(refusedMissing));
+    f.put(missingPath, "wrong bytes\n");
+    const refusedMismatch = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(refusedMismatch.status, "refused", JSON.stringify(refusedMismatch));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 // C75 F (R-9, AC-264 closest accepted criterion; PRD and Spec unchanged): the Critic round's own lineage record is content-addressed
 // (specs/<feature>/evidence/critic-lineage-<sha256 of the record>.json); exactly that shape, with the matching digest, is the Pipeline's own file.
 const lineageRecord = (extra = {}) => ({ schema: "pipeline.critic-review-lineage.v2", reviewId: "r-1", ...extra });

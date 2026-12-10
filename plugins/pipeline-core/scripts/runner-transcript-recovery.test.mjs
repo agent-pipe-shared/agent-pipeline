@@ -980,3 +980,20 @@ test("C89-2b: antigravityListing scans both antigravity-cli/brain and antigravit
   });
 });
 
+test("C91-7b: a Codex parent session with function_call spawn_agent records and 0 matching child rollout files reports unknownChildren >= 1, incompleteReasons including child-segment-not-found, and completeness partial", () => {
+  withExportFixture(({ project, codexHome }) => {
+    const parentId = "1a1a1a1a-1111-4222-8333-444444444444";
+    codexSegment(codexHome, `rollout-2026-09-01T10-00-00-${parentId}.jsonl`, {
+      cwd: project, sessionId: parentId, metaTimestamp: stamp("10:00:00"),
+      records: [{ timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "call-1", arguments: "{}" } },
+        { timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id: "call-1", output: "spawn failed" } },
+        { timestamp: stamp("10:00:04"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "call-2", arguments: "{}" } }],
+    });
+    const result = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: parentId, env: { CODEX_HOME: codexHome } });
+    assert.equal(result.status, "available");
+    assert.equal(result.unknownChildren, 2);
+    assert.ok(result.incompleteReasons.includes("child-segment-not-found"), JSON.stringify(result.incompleteReasons));
+    assert.equal(result.completeness, "partial");
+  });
+});
+

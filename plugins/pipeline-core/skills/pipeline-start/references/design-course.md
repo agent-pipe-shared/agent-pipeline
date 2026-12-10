@@ -248,6 +248,7 @@ was needed; capability evidence is not an Advisor answer.
    shell with an executable check) to land before parallel module fan-out. It is
    not a separate human PO approval gate unless the project's Spec explicitly
    declares one, and creates no extra signature or confirmation detour.
+   For buildable deliverables (standalone HTML, ZIP archives, or binaries), record in the Spec/delivery contract whether the built output is committed and distributed or generated on demand.
    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
    --slug <slug> --title "<title>"` (or `--from-design` after declaring the

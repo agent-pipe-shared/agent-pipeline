@@ -529,24 +529,6 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
   // C29 (C1): a child the parent spawned (its spawn result names the agent id) that the bounded candidate list does not hold is
   // looked up by name; one that still has no authenticated session file is counted as unknown, never left out silently.
   const spawnedIds = new Set();
-  for (const row of records) {
-    const payload = row?.type === "response_item" && isObject(row.payload) && row.payload.type === "function_call_output" ? row.payload : null;
-    const value = payload === null ? null : payloadValue(payload.output);
-    if (isObject(value) && typeof value.agent_id === "string") spawnedIds.add(value.agent_id);
-  }
-  // Per path, not per id: a child whose newer segment is listed may still have an older one beyond the bound.
-  const listed = new Set((found?.candidates ?? []).map((candidate) => candidate.filePath));
-  const located = [...spawnedIds].flatMap((id) => namedFor(found?.nameIndex ?? null, id)).filter((filePath) => !listed.has(filePath))
-    .map((filePath) => candidateMetadata(filePath, projectIdentity)).filter((candidate) => candidate !== null);
-  const candidates = [...(found?.candidates ?? []), ...located];
-  const spawned = candidates.filter((candidate) => candidate.spawn?.parentId === sessionId && candidate.sessionId !== sessionId);
-  // Same split as audit-current (C1a): a missing child whose session file exists by name but does not authenticate for this
-  // project worked elsewhere (outsideChildren); one with no file at all is unknown.
-  const missing = [...spawnedIds].filter((id) => !spawned.some((candidate) => candidate.sessionId === id));
-  const outsideChildren = missing.filter((id) => namedFor(found?.nameIndex ?? null, id).length > 0).length;
-  const unknownChildren = missing.length - outsideChildren;
-  const byChild = new Map();
-  for (const candidate of spawned) byChild.set(candidate.sessionId, [...(byChild.get(candidate.sessionId) ?? []), candidate]);
   const spawnCalls = new Map();
   const spawnOutputs = new Map();
   records.forEach((row, index) => {
@@ -556,9 +538,23 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
     if (payload.type === "function_call_output") {
       const value = payloadValue(payload.output);
       const agentId = isObject(value) && typeof value.agent_id === "string" ? value.agent_id : null;
-      if (agentId !== null && !spawnOutputs.has(agentId)) spawnOutputs.set(agentId, { index, callId: payload.call_id });
+      if (agentId !== null) { spawnedIds.add(agentId); if (!spawnOutputs.has(agentId)) spawnOutputs.set(agentId, { index, callId: payload.call_id }); }
     }
   });
+  // Per path, not per id: a child whose newer segment is listed may still have an older one beyond the bound.
+  const listed = new Set((found?.candidates ?? []).map((candidate) => candidate.filePath));
+  const located = [...spawnedIds].flatMap((id) => namedFor(found?.nameIndex ?? null, id)).filter((filePath) => !listed.has(filePath))
+    .map((filePath) => candidateMetadata(filePath, projectIdentity)).filter((candidate) => candidate !== null);
+  const candidates = [...(found?.candidates ?? []), ...located];
+  const spawned = candidates.filter((candidate) => candidate.spawn?.parentId === sessionId && candidate.sessionId !== sessionId);
+  const byChild = new Map();
+  for (const candidate of spawned) byChild.set(candidate.sessionId, [...(byChild.get(candidate.sessionId) ?? []), candidate]);
+  // Same split as audit-current (C1a): a missing child whose session file exists by name but does not authenticate for this
+  // project worked elsewhere (outsideChildren); one with no file at all or an unlinked spawn_agent call is unknown.
+  const missing = [...spawnedIds].filter((id) => !spawned.some((candidate) => candidate.sessionId === id));
+  const outsideChildren = missing.filter((id) => namedFor(found?.nameIndex ?? null, id).length > 0).length;
+  const observedMissing = Math.max(0, spawnCalls.size - byChild.size - outsideChildren);
+  const unknownChildren = Math.max(missing.length - outsideChildren, observedMissing);
   const spanOf = (childId) => {
     const output = spawnOutputs.get(childId);
     if (output === undefined) return { start: null, end: null };

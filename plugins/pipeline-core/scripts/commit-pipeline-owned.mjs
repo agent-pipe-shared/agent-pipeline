@@ -23,7 +23,7 @@ import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
 import { classifyDirtyTree, deletedMovedDrafts, movedDraftTarget, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
-import { ignoredWriterOutputs } from "../lib/writer-commit-capability.mjs";
+import { ignoredAddendumWithCompanions } from "../lib/writer-commit-capability.mjs";
 import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "../lib/protected-test-paths.mjs";
 import { sha256Canonical } from "../lib/review-economy.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
@@ -223,10 +223,18 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
     return { status: "refused", code: "CPO-MANIFEST-EVIDENCE", reason: repair === undefined ? `${evidence.refusal} Restore or re-register that evidence first (register-feature-package.mjs), then rerun this command.` : `${evidence.refusal} ${repair}`, owned, missing: evidence.missing, ...(repair === undefined ? {} : { repair }) };
   }
   const carried = evidence.carried.filter((path) => !owned.includes(path));
-  const rest = untouched.filter((path) => !carried.includes(path));
-  // C72 W4-S3 (C25): the ignored files of the closed writer-output list (Critic addenda), which no status listing shows; only the closed shapes are listed, and only they are forced in.
+  // C72 W4-S3 (C25) + C91-7 (X2): the ignored files of the closed writer-output list (Critic addenda) plus each addendum's hash-verified criticEvidence companion, staged atomically with add -f.
   const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "evidence"]);
-  const addenda = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string" ? ignoredWriterOutputs(root, ignored.stdout.split("\0").filter(Boolean)) : [];
+  const isTrackedInHead = (path) => isSuccessfulSpawn(git(["cat-file", "-e", `HEAD:${path}`]));
+  const addendumResult = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string"
+    ? ignoredAddendumWithCompanions(root, ignored.stdout.split("\0").filter(Boolean), { isTrackedInHead })
+    : { paths: [], missing: [] };
+  if (addendumResult.missing.length) {
+    const missingPaths = addendumResult.missing.map((entry) => entry.companion ?? entry.addendum);
+    return { status: "refused", code: "CPO-ADDENDUM-EVIDENCE", reason: `Critic addendum references missing or mismatched untracked evidence (${missingPaths.join(", ")}). Restore the matching evidence file before committing.`, owned, missing: missingPaths };
+  }
+  const addenda = addendumResult.paths;
+  const rest = untouched.filter((path) => !carried.includes(path) && !addenda.includes(path));
   const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}), ...(materialized.length ? { materialized } : {}) };
   if (!owned.length && !addenda.length && !materialized.length) return { status: "nothing-to-commit", owned: [], ...left };
   const staged = [...owned, ...carried];

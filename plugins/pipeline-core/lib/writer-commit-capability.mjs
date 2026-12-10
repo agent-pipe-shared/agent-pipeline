@@ -81,6 +81,33 @@ export function ignoredWriterOutputs(root, listed) {
   }
   return found;
 }
+/** C91-7 (X2): like `ignoredWriterOutputs`, plus each addendum's hash-verified `criticEvidence.path` companion so the pair commits atomically; missing or mismatched untracked companions are returned in `missing`. */
+export function ignoredAddendumWithCompanions(root, listed, { isTrackedInHead = () => false } = {}) {
+  const paths = [];
+  const missing = [];
+  for (const path of ignoredWriterOutputs(root, listed)) {
+    let value;
+    try { value = JSON.parse(readFileSync(resolve(root, path), "utf8")); } catch { continue; }
+    if (value?.criticEvidence === undefined) { paths.push(path); continue; }
+    const companion = value.criticEvidence;
+    const companionPath = typeof companion?.path === "string" ? companion.path : null;
+    const validPath = companionPath !== null && !isAbsolute(companionPath) && !companionPath.split("/").includes("..")
+      && /^(?:evidence|backlog\/evidence)\//u.test(companionPath)
+      && relative(root, resolve(root, companionPath)).replace(/\\/gu, "/") === companionPath;
+    if (!validPath || !SHA256.test(companion?.sha256 ?? "")) { missing.push({ addendum: path, companion: companionPath, reason: "invalid-companion-ref" }); continue; }
+    if (isTrackedInHead(companionPath)) { paths.push(path); continue; }
+    try {
+      const cFile = resolve(root, companionPath);
+      const cStat = lstatSync(cFile);
+      if (!cStat.isFile() || cStat.isSymbolicLink() || cStat.size > MAX_IGNORED_OUTPUT_BYTES || sha256Of(readFileSync(cFile)) !== companion.sha256) {
+        missing.push({ addendum: path, companion: companionPath, reason: "missing-or-mismatched" });
+        continue;
+      }
+      paths.push(path, companionPath);
+    } catch { missing.push({ addendum: path, companion: companionPath, reason: "missing-or-mismatched" }); }
+  }
+  return { paths: [...new Set(paths)].sort(), missing };
+}
 
 /** The exact commit that publishes `paths`, as the next step a writer prints. */
 export function writerCommitSteps(paths, message, dispatch = "stage-0 (elephant)") {
