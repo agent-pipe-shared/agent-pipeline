@@ -451,7 +451,11 @@ export function buildCriticSplit({ root, result }) {
       if (cited.size > 0 && reviewable.every((path) => cited.has(path))) return null;
     }
   }
-  const effectiveFiles = reviewable.reduce((sum, path) => sum + (isCriticCompactPath(path) ? CRITIC_DOC_FILE_WEIGHT : 1), 0);
+  const compactCount = reviewable.filter((path) => isCriticCompactPath(path)).length;
+  const effectiveReviewable = compactCount * 2 >= reviewable.length
+    ? reviewable.reduce((sum, path) => sum + (isCriticCompactPath(path) ? CRITIC_DOC_FILE_WEIGHT : 1), 0)
+    : reviewable.length;
+  const effectiveFiles = (remaining.length - reviewable.length) + effectiveReviewable;
   // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `effectiveFiles <= 18`
   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
   // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
