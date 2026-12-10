@@ -13,6 +13,7 @@ import { tmpdir as hostTmpdir } from "node:os";
 import { readPipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
 import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+import { nonInteractiveLsRemoteEnv } from "../lib/push-prepare-core.mjs";
 import { fileURLToPath } from "node:url";
 import { planLegacyContinuityAdoption, applyLegacyContinuityAdoption, LEGACY_CONTINUITY_ADOPTION as LEGACY_ADOPTION, validateContinuityState } from "../lib/continuity-state.mjs";
 import { validatePoGateProfileForRepository } from "../lib/po-gate-authority.mjs";
@@ -506,7 +507,7 @@ function exactLegacyRequest(request) {
 function legacyGitObservation(dir, deps = {}) {
   if (deps.legacyGitObservation) return deps.legacyGitObservation(dir);
   const runGit = (args) => {
-    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: args[0] === "ls-remote" ? 30_000 : 5_000 });
+    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: args[0] === "ls-remote" ? 30_000 : 5_000, ...(args[0] === "ls-remote" ? { env: nonInteractiveLsRemoteEnv(process.env) } : {}) });
     return isSuccessfulSpawn(r) ? r.stdout.trim() : null;
   };
   const tagObject = runGit(["rev-parse", "v0.4.6^{tag}"]);

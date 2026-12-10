@@ -17,11 +17,41 @@
  * `--target-sha256` is the push-destination identity digest push-init printed; a push URL that no longer resolves to it is refused (PRB-TARGET-MISMATCH) before the remote is asked. The result's `target` says which check ran.
  * Output: ONE JSON line. Exit 0 confirmed, local-ahead (no candidate named) or a readable inspect; 1 refused, differs or a named candidate not on the remote; 2 usage. It never pushes, fetches or changes a ref.
  */
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { PUBLICATION_READBACK_RECORD_SCHEMA, RESULT_SCHEMA, inspectPublicationReadback, recordPublicationReadback } from "../lib/publication-readback-core.mjs";
+import { PUBLICATION_READBACK_RECORD_SCHEMA, RESULT_SCHEMA, inspectPublicationReadback, recordPublicationReadback as recordPublicationReadbackCore } from "../lib/publication-readback-core.mjs";
+import { nonInteractiveLsRemoteEnv } from "../lib/push-prepare-core.mjs";
 
-export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, recordPublicationReadback };
+const STALE_PUSH_HANDOVER_RE = /\*{0,2}Push:\*{0,2}\s*not done\b/iu;
+
+function readHandoverRefreshHint(root) {
+  try {
+    const statePath = join(root, "docs", "state.md");
+    if (!existsSync(statePath)) return null;
+    const text = readFileSync(statePath, "utf8");
+    if (!STALE_PUSH_HANDOVER_RE.test(text)) return null;
+    const pipelineState = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+    return {
+      stale: true,
+      path: "docs/state.md",
+      command: [process.execPath, pipelineState, "update-public-handover"],
+      nextStep: "docs/state.md still says `Push: not done`; run `pipeline-state.mjs update-public-handover` (or update docs/state.md in a follow-up handover commit) to refresh it.",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function recordPublicationReadback(input, deps = {}) {
+  const recorded = recordPublicationReadbackCore(input, deps);
+  if (recorded.exitCode !== 0 || recorded.result?.status !== "confirmed") return recorded;
+  const handoverRefresh = readHandoverRefreshHint(input.root);
+  return handoverRefresh === null ? recorded : { ...recorded, result: { ...recorded.result, handoverRefresh } };
+}
+
+export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, nonInteractiveLsRemoteEnv };
 const DESTINATION = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
 const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>] [--audit-store <absolute directory outside the repository>] | publication-readback.mjs inspect --root <project-root>";
 

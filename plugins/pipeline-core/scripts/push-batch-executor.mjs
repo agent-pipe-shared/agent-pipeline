@@ -10,6 +10,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readLocalRepositoryFingerprint } from "../lib/governance-event-store.mjs";
 import { validateGovernanceExportOutbox } from "../lib/governance-export-outbox.mjs";
 import { executePushBatch } from "../lib/push-batch-execution.mjs";
+import { nonInteractiveLsRemoteEnv } from "../lib/push-prepare-core.mjs";
 
 const SHA = /^[a-f0-9]{64}$/u;
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -32,7 +33,11 @@ function jsonExternal(root, path, label) {
   if (!isAbsolute(path) || !isOutsideRepository(root, resolve(path))) fail("PBE-EXTERNAL", `${label} must be outside the repository`);
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { fail("PBE-EXTERNAL", `${label} is unavailable or invalid JSON`); }
 }
-function git(root, args) { try { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", GIT_ASKPASS: "", SSH_ASKPASS: "" } }).trim(); } catch { fail("PBE-GIT", "required Git observation or operation failed"); } }
+function git(root, args) {
+  const baseEnv = { ...process.env, GCM_INTERACTIVE: "Never", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+  const env = args[0] === "ls-remote" ? nonInteractiveLsRemoteEnv(baseEnv) : { ...baseEnv, GIT_TERMINAL_PROMPT: "0" };
+  try { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30_000, env }).trim(); } catch { fail("PBE-GIT", "required Git observation or operation failed"); }
+}
 function remoteCommit(root, remote, ref) { const lines = git(root, ["ls-remote", "--refs", remote, ref]).split(/\r?\n/u).filter(Boolean); if (lines.length === 0) return null; if (lines.length !== 1) fail("PBE-REMOTE", "remote observation is ambiguous"); const [commit, observedRef, extra] = lines[0].split(/\s+/u); if (extra !== undefined || !OID.test(commit ?? "") || observedRef !== ref) fail("PBE-REMOTE", "remote observation is malformed"); return commit; }
 function observe(root, subject, fingerprint) {
   const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]); const tree = git(root, ["rev-parse", "--verify", "HEAD^{tree}"]);

@@ -2823,3 +2823,48 @@ test("C85-W2: push-prepare notices and authorize-critical --kind push surface ag
     rmSync(extDir, { recursive: true, force: true });
   }
 });
+
+test("C91-3a: rendered authorize-critical, approve-push, and buildPushChain commands carry process.execPath instead of bare node", async () => {
+  const { buildPushChain } = await import("../lib/push-prepare-core.mjs");
+  const unwrapPosixCmd = (text) => {
+    const start = text.indexOf("POSIX:\n");
+    const slice = start >= 0 ? text.slice(start + "POSIX:\n".length) : text;
+    const end = slice.indexOf('\neval "$CMD"');
+    const block = end >= 0 ? slice.slice(0, end) : slice;
+    return block.replace(/^CMD=/u, "").replace(/'\nCMD=\$\{CMD\}'/gu, "").replace(/^'/u, "").replace(/'$/u, "");
+  };
+  const expectedExec = process.execPath.replaceAll("\\", "/");
+
+  const sig = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps());
+  assert.equal(sig.ok, true);
+  assert.equal(sig.report.ready, true);
+  const authCmd = unwrapPosixCmd(sig.lines.authorize.join("\n"));
+  const approveCmd = unwrapPosixCmd(sig.lines.approvePush.join("\n"));
+  assert.ok(authCmd.includes(expectedExec), `expected process.execPath (${expectedExec}) in authorize-critical: ${authCmd}`);
+  assert.doesNotMatch(authCmd, /^'?node\b/u);
+  assert.ok(approveCmd.includes(expectedExec), `expected process.execPath (${expectedExec}) in approve-push: ${approveCmd}`);
+  assert.doesNotMatch(approveCmd, /^'?node\b/u);
+
+  const chat = pushPrepareReport(
+    ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+    readyDeps({ readHumanApprovalMode: () => ({ mode: "chat", source: "pipeline.user.yaml", key: "gates.human_approval", scope: "global" }) }),
+  );
+  assert.equal(chat.ok, true);
+  const chatApproveCmd = unwrapPosixCmd(chat.lines.approvePush.join("\n"));
+  assert.ok(chatApproveCmd.includes(expectedExec), `expected process.execPath (${expectedExec}) in chat approve-push: ${chatApproveCmd}`);
+  assert.doesNotMatch(chatApproveCmd, /^'?node\b/u);
+
+  const chain = buildPushChain({
+    threatModel: true,
+    threatModelPath: "project/push-threat-model.md",
+    pipelineState: "/plugin/scripts/pipeline-state.mjs",
+    pushInit: { argv: ["/plugin/scripts/push-init.mjs", "--root", "/repo"] },
+    approvePush: { argv: ["/plugin/scripts/pipeline-state.mjs", "approve-push"] },
+    gitPush: { executable: "git", argv: ["push", "origin", "HEAD:refs/heads/main"] },
+  });
+  const byId = Object.fromEntries(chain.steps.map((step) => [step.id, step]));
+  for (const id of ["push-threat-model-materialize", "push-init", "approve-push"]) {
+    assert.ok(byId[id].command.includes(process.execPath), `expected process.execPath in chain step ${id}: ${byId[id].command}`);
+    assert.doesNotMatch(byId[id].command, /^node\s/u);
+  }
+});

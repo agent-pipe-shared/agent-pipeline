@@ -39,6 +39,13 @@ export function readActiveGhAccount(deps = {}) {
   } catch { return null; }
 }
 
+/** Env for non-interactive `git ls-remote`: disables terminal prompts and defaults SSH to BatchMode=yes so missing keys fail fast instead of hanging on a passphrase prompt. */
+export function nonInteractiveLsRemoteEnv(baseEnv = process.env, { hasSshOption = false } = {}) {
+  const env = { ...(baseEnv ?? {}), GIT_TERMINAL_PROMPT: "0" };
+  if (!hasSshOption && !env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  return env;
+}
+
 /**
  * D161: the commit the remote holds at `destination`, or `null` for anything short of one
  * unambiguous answer. A bounded, read-only `git ls-remote`; it never fetches and never writes a
@@ -63,7 +70,7 @@ export function remoteCommit(dir, remote, destination, deps = {}) {
   }
   try {
     const result = spawn("git", ["-C", dir, ...sshOption, "ls-remote", "--", remote, destination],
-      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: nonInteractiveLsRemoteEnv(process.env, { hasSshOption: sshOption.length > 0 }) });
     if (result?.status !== 0 || typeof result.stdout !== "string") return null;
     const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))
       .filter((fields) => fields.length === 2 && fields[1] === destination);
@@ -86,7 +93,7 @@ export function isDocsOnlyPath(path) {
 
 const PUSH_CHAIN_SCHEMA = "pipeline.push-chain.v1";
 const THREAT_MODEL_ANSWERS_FILE = "scratch/push-threat-answers.json";
-const nodeCommand = ({ executable = "node", argv }) => boundedCopySafeCommand({ executable, argv }).command;
+const nodeCommand = ({ executable = process.execPath, argv }) => boundedCopySafeCommand({ executable, argv }).command;
 
 /**
  * C72b C1 (C28; AC-264 is the closest existing accepted criterion): what is missing before the signature, as ONE ordered chain of agent steps ending in the PO's one signature.

@@ -785,9 +785,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
   if (chain !== null) report.chain = chain;
   // The step after the push: it asks the remote what it holds and records that privately, so the tracked handover's "not done by the close" is no longer the last word. No commit.
-  report.afterPush = { command: ["node", fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", dir, "--remote", remote, "--destination", destination], why: "right after the push: records what the remote really holds, needs no commit. A Stop hook tries the same at the end of the turn; running both adds no second line",
+  report.afterPush = { command: [process.execPath, fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", dir, "--remote", remote, "--destination", destination], why: "right after the push: records what the remote really holds, needs no commit. A Stop hook tries the same at the end of the turn; running both adds no second line",
     // PO tile 2026-11-10 (widened by PO 2A): the proof of this push and the final Verify and Security records reach the repository in one follow-up commit, with no further signature.
-    ...(!slim ? { followUp: { command: ["node", fileURLToPath(new URL("./audit-proof-followup.mjs", import.meta.url)), "--root", dir, "--remote", remote, "--destination", destination], why: "after the readback: prepares the one evidence commit of this push and prints its commit steps and push; a release prints its own follow-up instead" } } : {}) };
+    ...(!slim ? { followUp: { command: [process.execPath, fileURLToPath(new URL("./audit-proof-followup.mjs", import.meta.url)), "--root", dir, "--remote", remote, "--destination", destination], why: "after the readback: prepares the one evidence commit of this push and prints its commit steps and push; a release prints its own follow-up instead" } } : {}) };
   // Slim profile pushes the exact checked-out branch; the default profile keeps HEAD.
   const sourceRef = slim ? checkpointSourceRef() : "HEAD";
   const profileNote = slim
@@ -804,7 +804,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   if (chatMode) {
     const approveCommand = renderHumanCopySafeCommand({
       label: "agent approve-push",
-      executable: "node",
+      executable: process.execPath,
       argv: [
         PIPELINE_STATE_SCRIPT_PATH, "approve-push",
         "--by", by, "--remote", remote, "--destination", destination,
@@ -878,7 +878,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   });
   const authorizeCommand = renderHumanStep({
     label: "human authorize-critical",
-    executable: authorize.executable,
+    executable: authorize.executable === "node" ? process.execPath : authorize.executable,
     argv: authorize.argv,
   });
 
@@ -891,7 +891,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   // approve-push compares the three proof paths byte-for-byte with the mirror paths (pipeline-state.mjs localMirrorScratchArtifacts): printed exactly as built, never reshaped.
   const approveCommand = renderHumanCopySafeCommand({
     label: "agent approve-push",
-    executable: "node",
+    executable: process.execPath,
     argv: approveArgv,
   });
   const gitPushCommand = renderHumanCopySafeCommand({

@@ -232,3 +232,66 @@ test("GF16-38: publication-readback record emits AUDIT-MANIFEST-EXPORT-NOT-CONFI
     assert.equal(parsed.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
   } finally { rmSync(emptyHome, { recursive: true, force: true }); }
 }));
+
+test("C91-3b: ls-remote uses non-interactive BatchMode=yes/GIT_TERMINAL_PROMPT=0 env helper and verified readback flags stale Push: not done in docs/state.md", async () => {
+  const mod = await import("./publication-readback.mjs");
+  assert.equal(typeof mod.nonInteractiveLsRemoteEnv, "function", "publication-readback.mjs must export nonInteractiveLsRemoteEnv");
+
+  const defaultEnv = mod.nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" });
+  assert.equal(defaultEnv.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(defaultEnv.GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+
+  const preservedEnv = mod.nonInteractiveLsRemoteEnv({ PATH: "/usr/bin", GIT_SSH_COMMAND: "ssh -i /custom" });
+  assert.equal(preservedEnv.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(preservedEnv.GIT_SSH_COMMAND, "ssh -i /custom");
+
+  const withSshOption = mod.nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { hasSshOption: true });
+  assert.equal(withSshOption.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(withSshOption.GIT_SSH_COMMAND, undefined);
+
+  const savedGitSsh = process.env.GIT_SSH_COMMAND;
+  delete process.env.GIT_SSH_COMMAND;
+  try {
+    fixture((context) => {
+      const seenEnvs = [];
+      const fakeHome = mkdtempSync(join(tmpdir(), "c91-3b-home-"));
+      try {
+        const lsRemoteSpawn = (_cmd, _args, opts) => {
+          seenEnvs.push(opts?.env);
+          return { status: 0, stdout: `${context.head}\t${DESTINATION}\n`, stderr: "" };
+        };
+        const noDoc = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => fakeHome });
+        assert.equal(noDoc.exitCode, 0);
+        assert.equal(seenEnvs[0]?.GIT_TERMINAL_PROMPT, "0");
+        assert.equal(seenEnvs[0]?.GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+        assert.equal(Object.hasOwn(noDoc.result, "handoverRefresh"), false);
+
+        const statePath = join(context.root, "docs", "state.md");
+        mkdirSync(join(context.root, "docs"), { recursive: true });
+        const staleContent = "# State\n\n**Push:** not done by the close. Publication and push are separate human-gated steps.\n";
+        writeFileSync(statePath, staleContent);
+        const staleReadback = record(context);
+        assert.equal(staleReadback.exitCode, 0);
+        assert.equal(staleReadback.result.status, "confirmed");
+        assert.equal(staleReadback.result.handoverRefresh?.path, "docs/state.md");
+        assert.match(staleReadback.result.handoverRefresh?.nextStep ?? "", /pipeline-state\.mjs update-public-handover/u);
+        assert.equal(readFileSync(statePath, "utf8"), staleContent, "readback must never mutate docs/state.md");
+
+        writeFileSync(statePath, "# State\n\n**Push:** confirmed.\n");
+        const freshReadback = record(context);
+        assert.equal(freshReadback.exitCode, 0);
+        assert.equal(Object.hasOwn(freshReadback.result, "handoverRefresh"), false);
+
+        writeFileSync(statePath, staleContent);
+        context.commit("ahead.txt");
+        const aheadReadback = record(context);
+        assert.equal(aheadReadback.exitCode, 0);
+        assert.equal(aheadReadback.result.status, "local-ahead");
+        assert.equal(Object.hasOwn(aheadReadback.result, "handoverRefresh"), false);
+      } finally { rmSync(fakeHome, { recursive: true, force: true }); }
+    });
+  } finally {
+    if (savedGitSsh === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = savedGitSsh;
+  }
+});
