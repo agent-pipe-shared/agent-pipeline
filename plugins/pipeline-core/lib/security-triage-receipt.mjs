@@ -8,8 +8,8 @@
 // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
 // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
 export const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
@@ -19,6 +19,8 @@ export const TRIAGE_REQUIRED_TOOLS = Object.freeze(["semgrep", "trivy", "osv-sca
 export const TRIAGE_REQUIRED_SEVERITIES = Object.freeze(["medium", "high", "critical"]);
 const EVIDENCE_PATH = "evidence/security-latest.json";
 const ID_RE = /^sf-[0-9a-f]{16}$/u;
+const FINGERPRINT_RE = /^(?:sfc-[0-9a-f]{16})$/u;
+const MAX_FINGERPRINT_FILE_BYTES = 1024 * 1024;
 const MAX_REASON = 2000;
 
 class TriageError extends Error {
@@ -29,6 +31,44 @@ class TriageError extends Error {
 export function securityFindingId(finding) {
   const parts = [finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/"), finding?.line ?? ""].map(String);
   return `sf-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
+}
+
+const normalizeCodeLine = (line) => line.trim().replace(/\s+/gu, " ");
+
+/**
+ * Line-shift resilient content fingerprint for one finding (`sfc-<16 hex>`), or `null` when `root`, `finding.path`, or positive integer `finding.line`
+ * is missing, unreadable, out of bounds, an empty trimmed line, larger than 1 MiB, or escapes `root`. Uses normalized line text plus 1-based occurrence index.
+ */
+export function securityFindingContentFingerprint(root, finding) {
+  if (typeof root !== "string" || root === "" || !finding || typeof finding !== "object") return null;
+  if (typeof finding.path !== "string" || finding.path === "" || finding.path.includes("\0")) return null;
+  if (!Number.isInteger(finding.line) || finding.line < 1) return null;
+  const normPath = finding.path.replaceAll("\\", "/");
+  if (isAbsolute(finding.path) || normPath.startsWith("/") || /^[A-Za-z]:/u.test(normPath)) return null;
+  const resolvedRoot = resolve(root);
+  const target = resolve(resolvedRoot, normPath);
+  const rel = relative(resolvedRoot, target);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+  let text;
+  try {
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.size > MAX_FINGERPRINT_FILE_BYTES) return null;
+    const realRoot = realpathSync(resolvedRoot);
+    const realTarget = realpathSync(target);
+    const realRel = relative(realRoot, realTarget);
+    if (realRel === "" || realRel.startsWith("..") || isAbsolute(realRel)) return null;
+    text = readFileSync(realTarget, "utf8");
+  } catch { return null; }
+  const lines = text.split(/\r?\n/u);
+  if (finding.line > lines.length) return null;
+  const targetLine = normalizeCodeLine(lines[finding.line - 1]);
+  if (targetLine === "") return null;
+  let occurrenceIndex = 0;
+  for (let index = 0; index < finding.line; index += 1) {
+    if (normalizeCodeLine(lines[index]) === targetLine) occurrenceIndex += 1;
+  }
+  const parts = [finding?.tool, finding?.rule, normPath, targetLine, occurrenceIndex].map(String);
+  return `sfc-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
 }
 
 /**
@@ -97,11 +137,32 @@ function readDecisions(root) {
   return byKey;
 }
 const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
-  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt)) && validDecidedBy(entry.decidedBy);
+  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt)) && validDecidedBy(entry.decidedBy)
+  && (entry.contentFingerprint === undefined || (typeof entry.contentFingerprint === "string" && FINGERPRINT_RE.test(entry.contentFingerprint)));
 /** True for a dismissal whose lifetime bound has passed at `now`; a fixed row and a row without a bound never are. */
 const dismissalExpired = (entry, now) => entry.decision === "accepted-with-reason" && typeof entry.expiresAt === "string" && Date.parse(entry.expiresAt) <= now.getTime();
-/** The LATEST valid receipt of each finding: the file only appends, so the last row is the standing decision. */
-const latestReceipts = (root) => { const latest = new Map(); for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry); return latest; };
+/** The LATEST valid receipt per findingId and per contentFingerprint: the file only appends, so the last row is the standing decision. */
+function latestReceiptIndex(root) {
+  const byId = new Map();
+  const byFingerprint = new Map();
+  for (const entry of readTriageReceipts(root).receipts) {
+    byId.set(entry.findingId, entry);
+    if (entry.contentFingerprint) byFingerprint.set(entry.contentFingerprint, entry);
+  }
+  return { byId, byFingerprint };
+}
+/** Matches a standing non-expired receipt for `finding` by findingId first, then by contentFingerprint. */
+function matchStandingReceipt(root, finding, { byId, byFingerprint }, now) {
+  const id = securityFindingId(finding);
+  if (byId.has(id)) {
+    const entry = byId.get(id);
+    return dismissalExpired(entry, now) ? null : entry;
+  }
+  const fingerprint = securityFindingContentFingerprint(root, finding);
+  if (fingerprint === null) return null;
+  const fallback = byFingerprint.get(fingerprint);
+  return fallback !== undefined && !dismissalExpired(fallback, now) ? fallback : null;
+}
 
 /** The valid receipts of the project; anything outside the closed shape (unreadable, another schema, a bad entry) is dropped and counted in `dropped`. */
 export function readTriageReceipts(root) {
@@ -114,18 +175,29 @@ export function readTriageReceipts(root) {
 
 /** The findings that need a receipt and have none, or whose latest receipt is a dismissal that has expired (C73 G10a). */
 export function untriagedFindings(root, now = new Date()) {
-  const triaged = new Set([...latestReceipts(root)].filter(([, entry]) => !dismissalExpired(entry, now)).map(([findingId]) => findingId));
-  return requiredInEvidence(root).map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
+  const index = latestReceiptIndex(root);
+  return requiredInEvidence(root)
+    .filter((finding) => matchStandingReceipt(root, finding, index, now) === null)
+    .map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null }));
 }
 
 /** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
 export function triageReceiptRows(root, now = new Date()) {
-  const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
+  const required = requiredInEvidence(root);
+  const standing = readTriageReceipts(root).receipts.filter((candidate) => !dismissalExpired(candidate, now));
+  const standingIds = new Set(standing.map((entry) => entry.findingId));
+  const byId = new Map(required.map((finding) => [securityFindingId(finding), finding]));
+  const byFingerprint = new Map();
+  for (const finding of byId.values()) {
+    if (standingIds.has(securityFindingId(finding))) continue;
+    const fp = securityFindingContentFingerprint(root, finding);
+    if (fp !== null) byFingerprint.set(fp, finding);
+  }
   // C73 G7d: the dismissals of one tool, rule and file are ONE row, like the acceptance text (G13): the count, rule, file, the distinct reasons and the digest of the sorted ids; a single dismissal, a fixed
   // receipt and a receipt whose finding left the scan stay their own row. Every id stays in the receipt file.
   const rows = []; const groups = new Map();
-  for (const entry of readTriageReceipts(root).receipts.filter((candidate) => !dismissalExpired(candidate, now))) {
-    const finding = byId.get(entry.findingId) ?? null;
+  for (const entry of standing) {
+    const finding = byId.get(entry.findingId) ?? (entry.contentFingerprint ? byFingerprint.get(entry.contentFingerprint) : undefined) ?? null;
     const base = { findingId: entry.findingId, rule: finding?.rule ?? null, path: finding?.path ?? null, decision: entry.decision, reason: entry.reason };
     const key = finding !== null && entry.decision === "accepted-with-reason" ? groupKeyOf(finding) : null;
     if (key === null) { rows.push(base); continue; }
@@ -161,16 +233,24 @@ export function dismissalCheckLines(root, now = new Date()) {
  * Without readable scan evidence the rule and file are unknown, so each dismissal is its own group.
  */
 function dismissalGroups(root, now) {
-  const latest = latestReceipts(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
+  const index = latestReceiptIndex(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
   // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
   // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
-  let byId = null;
-  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) byId = new Map(document.findings.map((finding) => [securityFindingId(finding), finding])); } catch { byId = null; }
+  let findings = null;
+  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) findings = document.findings; } catch { findings = null; }
   const groups = new Map();
-  for (const entry of latest.values()) {
-    if (entry.decision !== "accepted-with-reason" || dismissalExpired(entry, now) || (byId !== null && !byId.has(entry.findingId))) continue;
-    const finding = byId?.get(entry.findingId) ?? null;
-    const key = finding === null ? entry.findingId : groupKeyOf(finding);
+  if (findings === null) {
+    for (const entry of index.byId.values()) {
+      if (entry.decision !== "accepted-with-reason" || dismissalExpired(entry, now)) continue;
+      groups.set(entry.findingId, { finding: null, members: [entry] });
+    }
+    return groups;
+  }
+  const byScanId = new Map(findings.map((finding) => [securityFindingId(finding), finding]));
+  for (const finding of byScanId.values()) {
+    const entry = matchStandingReceipt(root, finding, index, now);
+    if (entry === null || entry.decision !== "accepted-with-reason") continue;
+    const key = groupKeyOf(finding);
     if (!groups.has(key)) groups.set(key, { finding, members: [] });
     groups.get(key).members.push(entry);
   }
@@ -251,10 +331,21 @@ export function recordTriageList({ root, entries, now = new Date() }) {
   for (const entry of entries) if (!ID_RE.test(entry.id ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(entry.id).slice(0, 40)}).`);
   const seen = new Set();
   for (const { id } of entries) { if (seen.has(id)) throw new TriageError("TRIAGE-FINDING-ID", `${id} appears twice in the list; one finding takes one decision and reason per call.`); seen.add(id); }
-  const known = requiredInEvidence(root).map(securityFindingId);
-  for (const { id } of entries) if (!known.includes(id)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${id} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+  const required = requiredInEvidence(root);
+  const byId = new Map(required.map((finding) => [securityFindingId(finding), finding]));
+  for (const { id } of entries) if (!byId.has(id)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${id} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${byId.size === 0 ? "none does" : `known: ${[...byId.keys()].join(", ")}`}); nothing was recorded.`);
   const expiresAt = (decision) => (decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null); // C73 G10a: a dismissal carries its lifetime bound
-  const receipts = entries.map(({ id, decision, reason }) => ({ findingId: id, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision), decidedBy: { by: "agent-proposal" } }) })); // C75 AB: a dismissal is the agent's proposal until the acceptance decides it
+  const receipts = entries.map(({ id, decision, reason }) => {
+    const fingerprint = securityFindingContentFingerprint(root, byId.get(id));
+    return {
+      findingId: id,
+      ...(fingerprint === null ? {} : { contentFingerprint: fingerprint }),
+      decision,
+      reason: reason.trim(),
+      recordedAt: now.toISOString(),
+      ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision), decidedBy: { by: "agent-proposal" } }),
+    };
+  }); // C75 AB: a dismissal is the agent's proposal until the acceptance decides it
   appendReceipts(root, receipts);
   return receipts;
 }

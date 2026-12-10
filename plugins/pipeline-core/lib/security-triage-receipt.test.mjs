@@ -248,3 +248,132 @@ test("C75 AB: a receipt of the old shape (no decider) reads unrecorded and is li
   assert.deepEqual(proposed(root), [], "an expired dismissal and one whose finding left the scan are no standing dismissal");
 });
 const sfOf = (n) => lib.securityFindingId({ tool: "semgrep", rule: `gone-${n}`, path: "src/gone.js", line: n });
+
+// ---- C90-1 (AC-264): line-shift resilient normalized code-line contentFingerprint ----
+function projectWithSource(t, files, findings) {
+  const root = projectOf(t, findings);
+  for (const [relPath, content] of Object.entries(files)) {
+    const full = join(root, relPath);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return root;
+}
+
+test("C90-1a: recordTriageReceipt writes contentFingerprint when source line exists; legacy and malformed receipts behave cleanly", (t) => {
+  const source = ["const a = 1;", "const b = 2;", "el.innerHTML = input;", "const c = 3;"].join("\n");
+  const finding = domFinding("src/a.js", 3);
+  const root = projectWithSource(t, { "src/a.js": source }, [finding]);
+  const written = lib.recordTriageReceipt({ root, findingId: lib.securityFindingId(finding), decision: "accepted-with-reason", reason: "escaped input", now: T0 });
+  assert.match(written.contentFingerprint ?? "", /^sfc-[0-9a-f]{16}$/u);
+  const fp = lib.securityFindingContentFingerprint(root, finding);
+  assert.equal(written.contentFingerprint, fp);
+
+  // Whitespace normalization produces identical fingerprint; missing/invalid/escaped inputs return null
+  const wsRoot = projectWithSource(t, { "src/a.js": ["const a = 1;", "const b = 2;", "  el.innerHTML   =   input;  ", "const c = 3;"].join("\n") }, [finding]);
+  assert.equal(lib.securityFindingContentFingerprint(wsRoot, finding), fp);
+  assert.equal(lib.securityFindingContentFingerprint("", finding), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, path: "" }), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, line: 0 }), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, line: 1.5 }), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, line: 99 }), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, path: "../outside.js" }), null);
+  assert.equal(lib.securityFindingContentFingerprint(root, { ...finding, path: "/etc/passwd" }), null);
+  const emptyLineRoot = projectWithSource(t, { "src/blank.js": "const a = 1;\n   \t  \nconst b = 2;\n" }, []);
+  assert.equal(lib.securityFindingContentFingerprint(emptyLineRoot, domFinding("src/blank.js", 2)), null);
+
+  // Legacy receipts without contentFingerprint remain valid; malformed contentFingerprint is dropped
+  const legacyId = lib.securityFindingId(FINDINGS[0]);
+  const badFpId = lib.securityFindingId(FINDINGS[1]);
+  writeRows(root, [
+    row(legacyId, "fixed"),
+    row(badFpId, "fixed", { contentFingerprint: "sfc-not-hex" }),
+  ]);
+  const read = lib.readTriageReceipts(root);
+  assert.equal(read.dropped, 1);
+  assert.equal(read.receipts.length, 1);
+  assert.equal(read.receipts[0].findingId, legacyId);
+});
+
+test("C90-1b: inserting 10 lines above shifts findingId, yet untriagedFindings, dismissalCheckLines, and triageReceiptRows still recognize the standing receipt without double-counting", (t) => {
+  const initialLines = ["// header 1", "// header 2", "// header 3", "// header 4", "el.innerHTML = userInput;", "// footer"];
+  const findingBefore = domFinding("src/view.js", 5);
+  const idBefore = lib.securityFindingId(findingBefore);
+  const root = projectWithSource(t, { "src/view.js": initialLines.join("\n") }, [findingBefore]);
+  lib.recordTriageReceipt({ root, findingId: idBefore, decision: "accepted-with-reason", reason: "sanitized upstream", now: T0 });
+
+  // Shift line 5 -> line 15 by inserting 10 lines above
+  const inserted = Array.from({ length: 10 }, (_, idx) => `const pad${idx} = ${idx};`);
+  const shiftedLines = [...inserted, ...initialLines];
+  const findingAfter = domFinding("src/view.js", 15);
+  const idAfter = lib.securityFindingId(findingAfter);
+  assert.notEqual(idAfter, idBefore, "line shift produces a new findingId");
+  writeFileSync(join(root, "src/view.js"), shiftedLines.join("\n"));
+  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [findingAfter], execution: null }));
+
+  assert.deepEqual(lib.untriagedFindings(root, T0), [], "shifted finding remains triaged");
+  const checkLines = lib.dismissalCheckLines(root, T0);
+  assert.equal(checkLines.length, 1, "standing dismissal stays active");
+  assert.ok(checkLines[0].includes("sanitized upstream"), checkLines[0]);
+  const rows = lib.triageReceiptRows(root, T0);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].rule, RULE);
+  assert.equal(rows[0].path, "src/view.js");
+
+  // Recording a new receipt for the shifted id must not double-count in dismissalCheckLines or triageReceiptRows
+  lib.recordTriageReceipt({ root, findingId: idAfter, decision: "accepted-with-reason", reason: "re-confirmed at line 15", now: T0 });
+  const afterSecondLines = lib.dismissalCheckLines(root, T0);
+  assert.equal(afterSecondLines.length, 1);
+  assert.ok(afterSecondLines[0].includes(idAfter) && !afterSecondLines[0].includes("2 accepted-with-reason"), afterSecondLines[0]);
+  const afterSecondRows = lib.triageReceiptRows(root, T0);
+  const matchedRows = afterSecondRows.filter((r) => r.rule === RULE && r.path === "src/view.js");
+  assert.equal(matchedRows.length, 1);
+  assert.equal(matchedRows[0].count, undefined, "must not aggregate old and new id for the same shifted finding");
+});
+
+test("C90-1c: editing the flagged line re-triggers triage, and occurrenceIndex distinguishes identical lines in one file", (t) => {
+  // Part 1: editing the flagged line's normalized code invalidates contentFingerprint and re-triggers triage
+  const editLines = ["const init = 1;", "el.innerHTML = payload;", "const done = 2;"];
+  const single = domFinding("src/edit.js", 2);
+  const editRoot = projectWithSource(t, { "src/edit.js": editLines.join("\n") }, [single]);
+  lib.recordTriageReceipt({ root: editRoot, findingId: lib.securityFindingId(single), decision: "accepted-with-reason", reason: "escaped", now: T0 });
+  const editShifted = ["// pad 1", "// pad 2", ...editLines];
+  const singleShifted = domFinding("src/edit.js", 4);
+  writeFileSync(join(editRoot, "src/edit.js"), editShifted.join("\n"));
+  writeFileSync(join(editRoot, "evidence", "security-latest.json"), JSON.stringify({ findings: [singleShifted], execution: null }));
+  assert.deepEqual(lib.untriagedFindings(editRoot, T0), []);
+  editShifted[3] = "el.innerHTML = sanitize(payload);";
+  writeFileSync(join(editRoot, "src/edit.js"), editShifted.join("\n"));
+  assert.deepEqual(lib.untriagedFindings(editRoot, T0).map((f) => f.id), [lib.securityFindingId(singleShifted)], "editing the flagged line invalidates contentFingerprint and re-triggers triage");
+  assert.deepEqual(lib.dismissalCheckLines(editRoot, T0), [], "edited line no longer matches standing dismissal");
+
+  // Part 2: occurrenceIndex distinguishes 1st vs 2nd identical normalized line in the same file
+  const lines = [
+    "const first = 1;",
+    "el.innerHTML = payload;",
+    "const middle = 2;",
+    "  el.innerHTML   =   payload;  ",
+    "const last = 3;",
+  ];
+  const f1 = domFinding("src/dup.js", 2);
+  const f2 = domFinding("src/dup.js", 4);
+  const root = projectWithSource(t, { "src/dup.js": lines.join("\n") }, [f1, f2]);
+  const fp1 = lib.securityFindingContentFingerprint(root, f1);
+  const fp2 = lib.securityFindingContentFingerprint(root, f2);
+  assert.match(fp1 ?? "", /^sfc-[0-9a-f]{16}$/u);
+  assert.match(fp2 ?? "", /^sfc-[0-9a-f]{16}$/u);
+  assert.notEqual(fp1, fp2, "1st vs 2nd occurrence of identical normalized text have distinct fingerprints");
+
+  // Triage only the 1st occurrence; 2nd occurrence stays open
+  lib.recordTriageReceipt({ root, findingId: lib.securityFindingId(f1), decision: "accepted-with-reason", reason: "first sink safe", now: T0 });
+  assert.deepEqual(lib.untriagedFindings(root, T0).map((f) => f.id), [lib.securityFindingId(f2)]);
+
+  // Insert unrelated lines above both: line numbers shift, 1st stays triaged and 2nd stays open
+  const shifted = ["// extra 1", "// extra 2", ...lines];
+  const f1Shifted = domFinding("src/dup.js", 4);
+  const f2Shifted = domFinding("src/dup.js", 6);
+  assert.equal(lib.securityFindingContentFingerprint(projectWithSource(t, { "src/dup.js": shifted.join("\n") }, [f1Shifted, f2Shifted]), f1Shifted), fp1);
+  writeFileSync(join(root, "src/dup.js"), shifted.join("\n"));
+  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [f1Shifted, f2Shifted], execution: null }));
+  assert.deepEqual(lib.untriagedFindings(root, T0).map((f) => f.id), [lib.securityFindingId(f2Shifted)]);
+});
