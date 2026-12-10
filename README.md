@@ -117,7 +117,9 @@ You match the effort to the stakes with three settings:
 - **Governance mode per rule set:** advisory or enforcing; see
   [Bring your own rules](#bring-your-own-rules).
 - **Work profile per topic:** epic, feature or mini; see
-  [Pipeline Flow](PIPELINE_FLOW.md#start-here-one-change-one-honest-route).
+  [Pipeline Flow](PIPELINE_FLOW.md#start-here-one-change-one-honest-route) and
+  the
+  [work profiles comparison](docs/usage.md#work-profiles-mini-feature-and-epic).
   Model and effort per phase and runner are set in `pipeline.user.yaml`. Every
   project has its own copy, created when the project is onboarded; the
   [approval settings](docs/usage.md#choose-the-human-approval-strength-deliberately)
@@ -298,7 +300,9 @@ Mit drei Einstellungen passt du den Aufwand an die Tragweite an:
 - **Governance-Modus pro Regelwerk:** advisory oder enforcing; siehe
   [Eigene Regeln mitbringen](#bring-your-own-rules).
 - **Arbeitsprofil pro Thema:** Epic, Feature oder Mini; siehe
-  [Pipeline Flow](PIPELINE_FLOW.de.md). Modell und Effort je Phase und Runner
+  [Pipeline Flow](PIPELINE_FLOW.de.md) und den
+  [Profilvergleich](docs/usage.md#work-profiles-mini-feature-and-epic). Modell
+  und Effort je Phase und Runner
   stehen in `pipeline.user.yaml`. Jedes Projekt hat seine eigene Kopie, die beim
   Onboarding angelegt wird; auch die
   [Freigabe-Einstellungen](docs/usage.md#choose-the-human-approval-strength-deliberately)

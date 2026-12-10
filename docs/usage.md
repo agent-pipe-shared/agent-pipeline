@@ -30,7 +30,8 @@ You are asked for a few things: project and author details, answers about what
 the project is, the approval strength (`signature` or `chat`, see
 [below](#choose-the-human-approval-strength-deliberately)), and, where the
 chosen profile requires it, a plan decision. The agent proposes the profile of
-a task (`epic`, `feature` or `mini`) from its shape, and you confirm it.
+a task (`epic`, `feature` or `mini`) from its shape (see
+[work profiles](#work-profiles-mini-feature-and-epic)), and you confirm it.
 
 Onboarding also creates the project's own `pipeline.user.yaml`, seeded with the
 approval strength you chose. Every project has its own copy. Never paste the
@@ -85,6 +86,42 @@ In `chat` mode, approving a push from a plain shell instead of the agent session
 is refused and records nothing; the refusal names the repair. An agent cannot
 raise the strength by editing `pipeline.user.yaml`. A human allows that one edit
 with a signed one-time override that uses the same key.
+
+## Work profiles: mini, feature, and epic
+
+In the `0.7.0` line. The PO selects `mini`, `feature`, or `epic` based on scope
+and stakes:
+
+- **`mini` stays consistent end to end** through close, push, and consumer
+  release: a low-risk `mini` close seals `skipped-mini-low-risk`, which
+  `push-prepare`, `guard-push`, and `release-preflight-cli.mjs` honor
+  (including across post-close push-setup commits such as `repositoryMode`
+  promotion or `project/push-threat-model.md`). Touching architecture,
+  guardrails, security, or calibrated critical zones still triggers an
+  independent Critic review (bound via `mini-direct-<featureId>` when
+  implemented directly without Goldfish slices).
+- **Direct implementation vs. slicing in `mini`:** direct Elephant
+  implementation is the default (no line or file cap), while optional Goldfish
+  slicing and dispatch remain permitted whenever splitting a task is helpful.
+
+| Phase | Function / gate | `mini` | `feature` | `epic` |
+| --- | --- | --- | --- | --- |
+| Onboarding | Governance consent, git hooks, toolchain/scanner checks, calibration, `pipeline.user.yaml`, scaffold commit | Full | Full | Full |
+| Design & planning | PRD & Spec | Compact required (no fixed line/file cap) | Full structured PRD & Spec | Full structured PRD & Spec |
+| Design & planning | Architecture map & boundary policy | Minimal single-module baseline (non-blocking `MINI-MULTI-MODULE-ADVISORY` if >1 module) | Full module map & fitness model | Full module map & fitness model |
+| Design & planning | `readiness-reviewer` & optional `consult-advisor` | Skipped | Required `readiness-reviewer` (+ optional consented Advisor) | Required `readiness-reviewer` (+ optional consented Advisor) |
+| Design & planning | ADR drafts & companion binding | Optional | Required for architecture/design decisions | Full ADR chain |
+| Plan approval | `signature` / `chat` mode | 1 single-turn Ed25519 design-approval signature (`mini-plan-approval`; chat confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) |
+| Implementation | Who writes code (`EL-01` / Stage-0 cap) | Elephant directly by default (`M1`, no line/file cap; optional Goldfish slicing/dispatch permitted) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) |
+| Implementation | Slice queue, `prepare-dispatch`, `wave-check`, overlap guard | Optional (only if Elephant chooses to slice) | Active | Full multi-wave queue & dependencies |
+| Implementation | Test-first (RED->GREEN), guardrails, Spec addenda | Full | Full | Full |
+| Verify & Security | Calibrated Verify + Security scan (`gitleaks`, `semgrep`, `osv-scanner`, `trivy`, `license-check`) | Always mandatory | Always mandatory | Always mandatory |
+| Verify & Security | Web/UI `browser-verifier` (or explicit `--open-check`) | Active when web/UI product files change | Active when web/UI product files change | Active when web/UI product files change |
+| Independent Critic | Review & binding | Skipped for low-risk (`skipped-mini-low-risk`); mandatory on architecture/guardrails/security/critical zones (direct via `mini-direct-<id>`) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds; plus `critic-high-risk` on critical zones) |
+| Feature close | `finish-feature.mjs` (SBOM, audit bundle, quality-gap readback, PO acceptance) | Active (low-risk `mini` seals `skipped-mini-low-risk`) | Active | Active |
+| Push | `push-init`, `push-prepare`, `guard-push`, `pre-push` hook, threat model | Consistent end to end (`skipped-mini-low-risk` honored across post-close push-setup commits) | Consistent end to end (`audit-proof-followup`) | Consistent end to end (`audit-proof-followup`) |
+| Consumer release | `release-preflight-cli.mjs`, `VERSION`, `RELEASE-NOTES.md`, tag `v<VERSION>` | Consistent end to end (inherits `skipped-mini-low-risk` from `push-prepare`; 1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) |
+| Summary | Typical PO signatures (`signature` mode) | 2 (design + close/push or release) | 2-3 | 2-3+ |
 
 ## From an idea to the implementation phase
 
