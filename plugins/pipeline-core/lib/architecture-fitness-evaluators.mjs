@@ -169,13 +169,12 @@ function moduleDeclaringSurface(path, inventory) {
 // no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
 const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
 
-// C87-W4: Pipeline-generated metadata, audit, evidence, backlog, .claude, and root VCS/scanner ignore dotfiles belong to no product module.
-const PIPELINE_METADATA_PATH = /^(?:audit-bundles\/|evidence\/|backlog\/|\.claude\/|specs\/[^/]+\/evidence\/|\.(?:gitignore|gitattributes|gitleaksignore)$)/u;
+// C87-W4 / C91-5b: Pipeline-generated metadata, audit, evidence, telemetry, governance, .claude/.codex/.agent-pipeline, and root VCS/scanner ignore dotfiles belong to no product module.
+const PIPELINE_METADATA_PATH = /^(?:audit-bundles\/|evidence\/|telemetry\/|backlog\/|architecture\/|docs\/contracts\/|\.(?:claude|codex|agent-pipeline)\/|specs\/[^/]+\/evidence\/|\.(?:gitignore|gitattributes|gitleaksignore)$)/u;
 
 // C75 O1 T-AG8 (PO tile): a specs/ file a Pipeline writer produces is Pipeline-owned in class 1. Derived from the writers, not a glob: the record-only set already holds lifecycle.json,
-// result.md and everything under evidence/; the one other non-prose file the Pipeline writes there is the Critic review unit (lib/feature-package-registration-support.mjs, criticReviewUnitPath).
-// Kept here, not in lib/record-only-paths.mjs: that set also decides what a push may carry, which this tile does not widen. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
-const PIPELINE_WRITTEN_SPECS_PATH = /^specs\/[^/]+\/design\/critic-review-unit\.json$/u;
+// result.md and everything under evidence/; the other non-prose files Pipeline writers produce there are the Critic review unit, slice-queue, and release-lifecycle. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
+const PIPELINE_WRITTEN_SPECS_PATH = /^specs\/[^/]+\/(?:design\/critic-review-unit|(?:slice-queue|release-lifecycle))\.json$/u;
 
 // C75 N2 T-AG8: the design review receipts scripts/design-review-receipt.mjs writes (flag wx) go to a --out path the caller names, so no fixed name exists to derive; the writer's own schema stamp
 // decides, read from the file (at most the receipt's size bound). A .json under specs/<feature>/ with another schema, an unreadable or oversized one stays counted. lifecycle.json is already a
@@ -319,6 +318,49 @@ export function evaluateContractPresenceFreshness({ rootDir, inventory }) {
   };
 }
 
+const CLASS3_SCRIPT_EXTS = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]);
+const CLASS3_MARKUP_EXTS = new Set([".html", ".htm"]);
+const CLASS3_SCRIPT_SRC = /<script\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/giu;
+const CLASS3_SKIP_DIRS = new Set([".git", "node_modules", ".claude", ".codex", ".agent-pipeline", "specs", "audit-bundles", "evidence", "backlog", "architecture"]);
+
+function extractHtmlScriptSources(text) {
+  const found = [];
+  for (const match of text.replace(/<!--[\s\S]*?-->/gu, "").matchAll(CLASS3_SCRIPT_SRC)) {
+    const raw = (match[1] ?? match[2] ?? "").trim().split(/[?#]/u)[0];
+    if (raw !== "" && !raw.startsWith("/") && !/^[a-z][a-z0-9+.-]*:/iu.test(raw)) found.push(raw);
+  }
+  return found;
+}
+
+function discoverOwnedSourceFiles(rootDir, inventory) {
+  const modules = Array.isArray(inventory) ? inventory : (inventory?.modules || []);
+  const found = new Set();
+  const isSource = (name) => CLASS3_SCRIPT_EXTS.has(path.extname(name)) || CLASS3_MARKUP_EXTS.has(path.extname(name));
+  const walk = (absDir, relDir) => {
+    let entries;
+    try { entries = fs.readdirSync(absDir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (CLASS3_SKIP_DIRS.has(entry.name)) continue;
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(absDir, entry.name), rel);
+      else if (entry.isFile() && isSource(entry.name) && resolveModuleForPath(rel, modules)) found.add(rel);
+    }
+  };
+  for (const mod of modules) {
+    for (const pattern of mod.ownedPaths || []) {
+      const base = String(pattern).replace(/\\/g, "/").replace(/\/\*\*?$/, "");
+      if (!base || base.includes("*")) { walk(rootDir, ""); return [...found].sort(); }
+      const abs = path.join(rootDir, base);
+      try {
+        const st = fs.statSync(abs);
+        if (st.isDirectory()) walk(abs, base);
+        else if (st.isFile() && isSource(base)) found.add(base);
+      } catch { /* missing path skipped */ }
+    }
+  }
+  return [...found].sort();
+}
+
 /**
  * Class 3: Dependency Direction & Cycles
  */
@@ -329,7 +371,7 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
   // Check language coverage
   const nonJsFiles = candidatePaths.filter((p) => {
     const ext = path.extname(p);
-    return ext && ![".js", ".mjs", ".cjs", ".json", ".md"].includes(ext);
+    return ext && !CLASS3_SCRIPT_EXTS.has(ext) && !CLASS3_MARKUP_EXTS.has(ext) && ![".json", ".md"].includes(ext);
   });
 
   if (nonJsFiles.length > 0 && candidatePaths.every((p) => nonJsFiles.includes(p))) {
@@ -343,27 +385,37 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
     };
   }
 
-  // Check direct file imports
-  for (const filePath of files) {
+  // Check direct file imports (when files are given) and track edge/module coverage
+  const checkViolations = files.length > 0;
+  const scanFiles = files.length > 0 ? files : (candidatePaths.length > 0 ? candidatePaths : (modules.length >= 2 ? discoverOwnedSourceFiles(rootDir, inventory) : []));
+  const touchedModules = new Set();
+  let analyzedEdges = 0;
+
+  for (const filePath of scanFiles) {
     const fullPath = path.isAbsolute(filePath) ? filePath : path.join(rootDir, filePath);
-    if (!fs.existsSync(fullPath)) continue;
+    let stat;
+    try { stat = fs.statSync(fullPath); } catch { continue; }
+    if (!stat.isFile()) continue;
     const ext = path.extname(filePath);
-    if (![".js", ".mjs", ".cjs"].includes(ext)) continue;
+    const isScript = CLASS3_SCRIPT_EXTS.has(ext);
+    const isMarkup = CLASS3_MARKUP_EXTS.has(ext);
+    if (!isScript && !isMarkup) continue;
 
     const relCallerPath = path.isAbsolute(filePath) ? path.relative(rootDir, fullPath).replace(/\\/g, "/") : filePath;
     const callerMod = resolveModuleForPath(relCallerPath, inventory);
     if (!callerMod) continue;
+    touchedModules.add(callerMod.id);
 
     const content = fs.readFileSync(fullPath, "utf8");
-    const imports = extractJsImports(content);
-
-    for (const spec of imports) {
-      if (spec.startsWith("./") || spec.startsWith("../")) {
-        const resolvedTarget = path.resolve(path.dirname(fullPath), spec);
-        const relTarget = path.relative(rootDir, resolvedTarget).replace(/\\/g, "/");
-        const targetMod = resolveModuleForPath(relTarget, inventory);
-
-        if (targetMod && targetMod.id !== callerMod.id) {
+    const specs = isScript ? extractJsImports(content) : extractHtmlScriptSources(content);
+    for (const spec of specs) {
+      if (isScript && !spec.startsWith("./") && !spec.startsWith("../")) continue;
+      const resolvedTarget = path.resolve(path.dirname(fullPath), spec);
+      const relTarget = path.relative(rootDir, resolvedTarget).replace(/\\/g, "/");
+      const targetMod = resolveModuleForPath(relTarget, inventory);
+      if (targetMod) {
+        analyzedEdges += 1;
+        if (checkViolations && isScript && targetMod.id !== callerMod.id) {
           const allowed = callerMod.allowedDependencies || [];
           if (!allowed.includes(targetMod.id)) {
             violations.push({
@@ -376,6 +428,7 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
         }
       }
     }
+    if (!checkViolations && analyzedEdges > 0) break;
   }
 
   // Check cycle detection across module allowedDependencies graph
@@ -428,6 +481,17 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
       details: `${violations.length} dependency direction or cycle violation(s) detected`,
       violations,
       evidence: { violations }
+    };
+  }
+
+  if (touchedModules.size >= 2 && analyzedEdges === 0) {
+    return {
+      classId: 3,
+      propertyId: "dependency-direction-cycles",
+      outcome: OUTCOME_UNAVAILABLE,
+      details: `0 import/script edges analyzed across ${touchedModules.size} governed modules; global/runtime coupling is not statically verifiable`,
+      violations: [],
+      evidence: { modulesChecked: modules.map((m) => m.id), touchedModules: [...touchedModules].sort(), analyzedEdges: 0 }
     };
   }
 

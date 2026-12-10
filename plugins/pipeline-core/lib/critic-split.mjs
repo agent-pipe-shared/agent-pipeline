@@ -70,11 +70,19 @@ export const DELTA_MICRO_TOUCH_MAX_LINES = 25;
 export const DELTA_MICRO_TOUCH_FILE_WEIGHT = 0.25;
 // PO Decision 2A: pure Markdown docs, contracts, and architecture maps weigh 0.5x during split packing without relaxing SPLIT_MAX_CHANGED_FILES for product code.
 export const CRITIC_DOC_LINE_WEIGHT = 0.5;
+export const CRITIC_DOC_FILE_WEIGHT = 0.5;
 const CRITIC_NON_DOC_CODE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|sh|ps1|py)$/iu;
+const CRITIC_CONFIG_OR_CONTRACT_EXT = /\.(?:ya?ml|toml)$/iu;
+const CRITIC_GOVERNED_JSON_PATH = /^(?:architecture|project|schemas|specs|docs\/contracts)\/.*\.json$/iu;
 export function isCriticDocPath(path) {
   if (typeof path !== "string" || path === "") return false;
   const norm = path.replace(/\\/gu, "/");
   return !CRITIC_NON_DOC_CODE_EXT.test(norm) && (/\.md$/iu.test(norm) || /^(?:docs|architecture\/map)\//u.test(norm));
+}
+export function isCriticCompactPath(path) {
+  if (typeof path !== "string" || path === "") return false;
+  const norm = path.replace(/\\/gu, "/");
+  return isCriticDocPath(norm) || CRITIC_CONFIG_OR_CONTRACT_EXT.test(norm) || CRITIC_GOVERNED_JSON_PATH.test(norm);
 }
 /** The one overload rule every cut and every packing step uses. */
 export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
@@ -427,11 +435,14 @@ export function buildCriticSplit({ root, result }) {
   const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
   const weigh = (items) => items.reduce((sum, path) => {
     const raw = lines.get(path) ?? 0;
-    return sum + (isCriticDocPath(path) ? Math.ceil(raw * CRITIC_DOC_LINE_WEIGHT) : raw);
+    return sum + (isCriticCompactPath(path) ? Math.ceil(raw * CRITIC_DOC_LINE_WEIGHT) : raw);
   }, 0);
   const totalLines = weigh(reviewable);
   if (isDelta) {
-    const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
+    const effectiveFiles = reviewable.reduce((sum, path) => {
+      if ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES) return sum + DELTA_MICRO_TOUCH_FILE_WEIGHT;
+      return sum + (isCriticCompactPath(path) ? CRITIC_DOC_FILE_WEIGHT : 1);
+    }, 0);
     if (effectiveFiles <= SPLIT_MAX_CHANGED_FILES && totalLines <= SPLIT_MAX_PART_LINES) return null;
     // C66 CD1 (4): the reviewer count follows the diff. A correction confined to the paths the prior round's findings cite needs one Critic over it, however many modules those paths belong to;
     // the file-count bound of one Critic still applies (a larger set is cut as before).
@@ -440,10 +451,11 @@ export function buildCriticSplit({ root, result }) {
       if (cited.size > 0 && reviewable.every((path) => cited.has(path))) return null;
     }
   }
-  // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
+  const effectiveFiles = reviewable.reduce((sum, path) => sum + (isCriticCompactPath(path) ? CRITIC_DOC_FILE_WEIGHT : 1), 0);
+  // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `effectiveFiles <= 18`
   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
   // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
-  if (!isDelta && remaining.length <= SPLIT_MAX_CHANGED_FILES) {
+  if (!isDelta && effectiveFiles <= SPLIT_MAX_CHANGED_FILES) {
     const heavyFullRound = totalLines > SPLIT_MAX_PART_LINES
       && ((plan.status === "approved" && groups.length >= 2) || remaining.length >= SPLIT_HEAVY_PART_FILES);
     if (!heavyFullRound) return null;
@@ -460,7 +472,7 @@ export function buildCriticSplit({ root, result }) {
   });
   const maxCombinedLines = !isDelta && groups.length >= 2 && totalLines > SPLIT_MAX_PART_LINES ? SPLIT_MAX_PART_LINES : Infinity;
   const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh, { maxCombinedLines });
-  if (parts.length < 2 && remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
+  if (parts.length < 2 && effectiveFiles <= SPLIT_MAX_CHANGED_FILES) return null;
   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
   // A delta round reviews the correction diff only (its verdict is confined to the changed hunks), so it gets no cross-cutting pass.
   const seams = !isDelta && parts.length >= 2 && !parts.some((part) => part.id === SPLIT_SEAMS_ENTRY_ID) ? seamPaths(root, candidate, parts) : [];

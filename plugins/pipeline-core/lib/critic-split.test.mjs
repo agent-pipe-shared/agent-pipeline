@@ -973,3 +973,21 @@ test("C84-W2-P1-2: withheld zero-finding split Critic children are CSM-CHILD-INV
   })), null);
 });
 
+test("C91-5c doc/contract/config-heavy feature diffs pack compactly without violating existing split bounds", () => {
+  assert.equal(splitLib.CRITIC_DOC_FILE_WEIGHT, 0.5);
+  const docNames = ["specs/feat/spec.md", "specs/feat/prd.md", "docs/guide.md", "docs/arch.md", "docs/contracts/api.yaml",
+    "docs/contracts/events.json", "architecture/map/index.md", "architecture/map/app.md", "architecture/fitness-model.json",
+    "architecture/boundary-policy.json", "project/pipeline.json", "config/pipeline.yaml", "config/pipeline.user.yml",
+    "schemas/app.json", "config/settings.toml", "docs/notes.md"];
+  const mixedFx = rangeFixture({ ...many(6, 30, "src/app"), ...Object.fromEntries(docNames.map((p) => [p, 30])) });
+  try {
+    assert.equal(buildCriticSplit({ root: mixedFx.root, result: mixedFx.result }), null, "22-file doc/contract/config-heavy diff packs into 1 Critic");
+  } finally { rmSync(mixedFx.root, { recursive: true, force: true }); }
+  const codeFx = rangeFixture(many(22, 30, "src/app"));
+  try {
+    const codeSplit = buildCriticSplit({ root: codeFx.root, result: codeFx.result });
+    assert.ok(codeSplit !== null && codeSplit.entries.length === 2, "22 code files keep the 18-file split bound");
+    assert.deepEqual(codeSplit.entries.map((entry) => entry.paths.length), [SPLIT_MAX_CHANGED_FILES, 4]);
+  } finally { rmSync(codeFx.root, { recursive: true, force: true }); }
+});
+

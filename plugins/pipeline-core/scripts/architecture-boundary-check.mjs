@@ -162,6 +162,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   const reaches = []; // C33-AFB: one { file, module, target, targetModule } per relative import of an ALLOWED dependency, for the contract-bypass report; only recorded here, read in `contractBypassReport`
   const globalAccesses = []; // C71-E: one { file, module, root, property, write } per member access of a shared global object
   const mirrored = new Map(); // stem -> Set of module ids owning a non-test source file of that stem
+  let analyzedEdges = 0;
   for (const file of sources) {
     if (isTestFile(file)) continue;
     const owners = owningModules(file, modules);
@@ -208,6 +209,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
         continue;
       }
       const targetOwners = owningModules(target, modules);
+      if (targetOwners.length === 1) analyzedEdges += 1;
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
@@ -232,6 +234,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
       if (target.startsWith("../") || isGeneratedArtifact(target)) continue;
       const targetOwners = owningModules(target, modules);
+      if (targetOwners.length === 1) analyzedEdges += 1;
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
@@ -241,7 +244,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     }
   }
   const excludedSources = listed.filter((file) => extensions.has(path.extname(file)) && excluded(file)).length;
-  return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals: sharedGlobalReport(globalAccesses) };
+  return { sources, violations: violations.sort(order), usage, edges, analyzedEdges, reaches, rows, excluded, excludedSources, sharedGlobals: sharedGlobalReport(globalAccesses) };
 }
 
 // C71-E / C85-W1 (AC-264): a browser app can couple its modules through a property of a shared global object, which no import shows. Detection is static and bounded: `root.name` of the four
@@ -678,7 +681,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
   const extensions = new Set(sourceExtensions);
-  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned, admittedModulePairs(policy, root, deps.activeDesign));
+  const { sources, violations: observed, usage, edges, analyzedEdges, reaches, rows, excluded, excludedSources, sharedGlobals } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned, admittedModulePairs(policy, root, deps.activeDesign));
 
   const { violations, excepted, used } = applyAcceptedExceptions(observed, policy);
   // C68-D10 step B (AC-239): the per-module ratchet over the contract-bypass report below. A project that recorded no baseline is not checked; growth, or a baseline edited by hand, is a finding on the baseline file
@@ -701,9 +704,11 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const unconfirmedOpen = sharedGlobals.length > 0
     ? [{ classId: "unconfirmed-boundary-edge", open: sharedGlobals.length, detail: `${plural(sharedGlobals.length, "unverified shared-global coupling edge", "unverified shared-global coupling edges")} not covered by static import checks` }]
     : [];
+  const zeroEdges = usage.size >= 2 && analyzedEdges === 0;
   return {
     ...base,
     status,
+    ...(zeroEdges ? { edgeCoverage: "zero-edges-unverified" } : {}),
     ...(sharedGlobals.length ? { sharedGlobals, openItems: unconfirmedEdgeOpenItems(sharedGlobals) } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
@@ -876,6 +881,10 @@ export function runConsumerVerifyCheck(check) {
   for (const line of contextSummaryLines(result.measurement?.context, "")) console.error(line);
   for (const line of result.errors ?? []) console.error(line);
   for (const line of sharedGlobalLines(result, "")) console.error(line);
+  if (result.edgeCoverage === "zero-edges-unverified") {
+    const activeModules = result.measurement.modules.filter((m) => m.sourceFiles > 0).length;
+    console.error(`warning: 0 import/script edges analyzed across ${activeModules} modules; global/runtime wiring was NOT verified`);
+  }
   if (result.reason && result.status !== "not-applicable") console.error(result.reason);
   const code = exitCodeForBoundaryCheck(result);
   if (code !== 0) {
@@ -955,6 +964,9 @@ function runCli(argv) {
       ...contextSummaryLines(contextReportOrNull(path.resolve(rootDir), result._measured), "  "),
     ];
     for (const line of text) process.stdout.write(`${line}\n`);
+    if (result.edgeCoverage === "zero-edges-unverified") {
+      process.stdout.write(`  warning: 0 import/script edges analyzed across ${result._measured.usage.size} modules; global/runtime wiring was NOT verified\n`);
+    }
     process.stdout.write(`  ${BOUNDARY_COVERAGE}\n`);
   }
   return exitCodeForBoundaryCheck(result);

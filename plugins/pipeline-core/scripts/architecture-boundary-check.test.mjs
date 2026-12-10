@@ -2852,3 +2852,38 @@ test("C85W1-03 measureArchitecture preserves unconfirmed-boundary-edge in verdic
   assert.equal(combined.status, "unverified");
   assert.deepEqual(combined.verdict.reportOnlyOpen.map((entry) => entry.classId), ["unconfirmed-boundary-edge", "size-budget", "context-cost"]);
 });
+
+test("C91-5a multi-module repo with 0 analyzable edges reports edgeCoverage zero-edges-unverified and warns explicitly while preserving Not seen", () => {
+  const zeroRoot = fixture({
+    modules: { app: ["src/app/**"], lib: ["src/lib/**"], ui: ["src/ui/**"] },
+    deps: { app: ["lib"], ui: ["app"] },
+    files: {
+      "src/app/main.js": "function initApp() { return 1; }\n",
+      "src/lib/store.js": "function createStore() { return {}; }\n",
+      "src/ui/view.js": "function renderView() { return null; }\n",
+    },
+  });
+  const result = checkArchitectureBoundaries({ rootDir: zeroRoot });
+  assert.equal(result.status, "pass");
+  assert.equal(exitCodeForBoundaryCheck(result), 0);
+  assert.equal(result.edgeCoverage, "zero-edges-unverified");
+  const run = spawnSync(process.execPath, [SCRIPT, "--root", zeroRoot], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /0 import\/script edges analyzed across 3 modules; global\/runtime wiring was NOT verified/u);
+  assert.match(run.stdout, /Not seen: runtime or browser globals/u);
+
+  const edgeRoot = fixture({
+    files: {
+      "src/app/main.mjs": 'import "../lib/store.mjs";\n',
+      "src/lib/store.mjs": "export const s = 1;\n",
+    },
+  });
+  assert.equal(checkArchitectureBoundaries({ rootDir: edgeRoot }).edgeCoverage, undefined);
+
+  const singleRoot = fixture({
+    modules: { app: ["src/app/**"] },
+    deps: {},
+    files: { "src/app/main.js": "function initApp() { return 1; }\n" },
+  });
+  assert.equal(checkArchitectureBoundaries({ rootDir: singleRoot }).edgeCoverage, undefined);
+});

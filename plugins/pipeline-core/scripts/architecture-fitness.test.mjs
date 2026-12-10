@@ -1317,3 +1317,73 @@ describe("Class 6 and a module declared kind documentation (D9, part 4)", () => 
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe("C91-5b Class 1 governance lane exclusions and Class 3 zero-edge multi-module honesty", () => {
+  it("C91-5b Class 1 ignores Pipeline governance/metadata paths while preserving product path checks", () => {
+    const declared = [{ id: "app", ownedPaths: ["src/**"], verificationEntryPoints: [], publicContracts: [] }];
+    const governancePaths = [
+      "project/security-triage-receipts.json",
+      "specs/f/spec.md",
+      "specs/f/lifecycle.json",
+      "specs/f/slice-queue.json",
+      "specs/f/release-lifecycle.json",
+      "specs/f/evidence/verify.json",
+      "audit-bundles/f/bundle.json",
+      "telemetry/costs.md",
+      "telemetry/costs.json",
+      "architecture/adoption-state.json",
+      "architecture/boundary-policy.json",
+      "architecture/map/overview.html",
+      "docs/contracts/api.json",
+      ".codex/config.toml",
+      ".agent-pipeline/state.json",
+      "src/a.js",
+    ];
+    const res = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: governancePaths });
+    assert.equal(res.outcome, OUTCOME_PASS, JSON.stringify(res.violations));
+    assert.deepEqual(res.evidence.candidatePaths, ["src/a.js"]);
+  });
+
+  it("C91-5b Class 3 reports unavailable with global-wiring note when >= 2 governed modules have source files and 0 import/script edges", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-zero-edges-"));
+    try {
+      fs.mkdirSync(path.join(rootDir, "architecture/map"), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, "src/app"), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, "src/lib"), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, "architecture/map/index.md"), "# Map\n");
+      const concept = (id, owned, deps) => `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id}\nnonResponsibilities: []\nownedPaths:\n  - ${owned}\npublicContracts: []\nallowedDependencies:${deps.length ? `\n${deps.map((d) => `  - ${d}`).join("\n")}` : " []"}\nauthorityEffects: []\nverificationEntryPoints: []\nadrReferences: []\n---\n`;
+      fs.writeFileSync(path.join(rootDir, "architecture/map/app.md"), concept("app", "src/app/**", ["lib"]));
+      fs.writeFileSync(path.join(rootDir, "architecture/map/lib.md"), concept("lib", "src/lib/**", []));
+      fs.writeFileSync(path.join(rootDir, "src/app/ui.js"), "function render() { return 1; }\n");
+      fs.writeFileSync(path.join(rootDir, "src/lib/store.js"), "function getState() { return {}; }\n");
+
+      const modules = [
+        { id: "app", ownedPaths: ["src/app/**"], allowedDependencies: ["lib"] },
+        { id: "lib", ownedPaths: ["src/lib/**"], allowedDependencies: [] },
+      ];
+      const direct = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory: modules,
+        files: ["src/app/ui.js", "src/lib/store.js"],
+      });
+      assert.equal(direct.outcome, OUTCOME_UNAVAILABLE);
+      assert.match(direct.details, /0 import\/script edges analyzed across 2 governed modules/u);
+      assert.match(direct.details, /global\/runtime coupling is not statically verifiable/u);
+
+      const full = evaluateArchitectureFitness({ rootDir });
+      const class3 = full.outcomes.find((o) => o.classId === 3);
+      assert.equal(class3.outcome, OUTCOME_UNAVAILABLE);
+      assert.match(class3.details, /0 import\/script edges analyzed across 2 governed modules/u);
+
+      fs.writeFileSync(path.join(rootDir, "src/app/ui.js"), 'import "../lib/store.js";\n');
+      const withEdge = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory: modules,
+        files: ["src/app/ui.js", "src/lib/store.js"],
+      });
+      assert.equal(withEdge.outcome, OUTCOME_PASS);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});
