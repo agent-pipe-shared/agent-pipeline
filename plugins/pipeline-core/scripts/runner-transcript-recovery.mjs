@@ -13,7 +13,7 @@ import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mj
 import { fileURLToPath } from "node:url";
 import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
 import { countingFacts } from "../lib/usage-counting-rule.mjs";
-import { antigravityBrainRoot, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
+import { antigravityBrainRoots, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
 import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
@@ -720,7 +720,10 @@ function antigravityListing(options) {
   const home = typeof options.homedirFn === "function" ? options.homedirFn()
     : typeof options.env?.HOME === "string" && options.env.HOME !== "" ? options.env.HOME
       : typeof options.env?.USERPROFILE === "string" && options.env.USERPROFILE !== "" ? options.env.USERPROFILE : homedir();
-  const listed = listAntigravityBrain({ brainRoot: options.antigravityBrainRoot ?? antigravityBrainRoot(home), projectRoots: [root, options.rootDir] });
+  const brainInput = typeof options.antigravityBrainRoot === "string" && options.antigravityBrainRoot !== ""
+    ? { brainRoot: options.antigravityBrainRoot }
+    : { brainRoots: antigravityBrainRoots(home) };
+  const listed = listAntigravityBrain({ ...brainInput, projectRoots: [root, options.rootDir] });
   if (listed.status !== "available") return { unavailable: unavailable(ANTIGRAVITY_RUNNER, listed.reason) };
   if (listed.conversations.length === 0) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "no-project-matching-transcript") };
   return { ...listed, conversations: [...listed.conversations].sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1)) };

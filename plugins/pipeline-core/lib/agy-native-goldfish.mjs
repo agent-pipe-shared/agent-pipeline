@@ -173,61 +173,111 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
 const BRAIN_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const BRAIN_EXAMINED_CAP = 400;
 const BRAIN_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
+const antigravityBrainCandidates = (home) => [
+  join(home, ".gemini", "antigravity-cli", "brain"),
+  join(home, ".gemini", "antigravity", "brain"),
+];
+
 export function antigravityBrainRoot(home, deps = {}) {
   const exists = deps.existsSync ?? existsSync;
-  const candidates = [
-    join(home, ".gemini", "antigravity-cli", "brain"),
-    join(home, ".gemini", "antigravity", "brain"),
-  ];
+  const candidates = antigravityBrainCandidates(home);
   return candidates.find((candidate) => exists(candidate)) ?? candidates[0];
 }
 
-/** `{ status: "unavailable", reason }` (the brain directory cannot be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
-export function listAntigravityBrain({ brainRoot, projectRoots }) {
-  let names;
-  try { names = readdirSync(brainRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory() && BRAIN_CONVERSATION_ID.test(entry.name)).map((entry) => entry.name); }
-  catch { return { status: "unavailable", reason: "antigravity-brain-not-listable" }; }
-  const physical = [];
-  for (const id of names) {
-    const filePath = join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
-    try {
-      const stat = lstatSync(filePath);
-      if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= BRAIN_TRANSCRIPT_MAX_BYTES) physical.push({ conversationId: id, filePath, mtimeMs: stat.mtimeMs });
-    } catch { /* no transcript for this conversation */ }
+export function antigravityBrainRoots(home, deps = {}) {
+  const exists = deps.existsSync ?? existsSync;
+  const candidates = antigravityBrainCandidates(home);
+  const existing = candidates.filter((candidate) => exists(candidate));
+  return existing.length > 0 ? existing : [candidates[0]];
+}
+
+function expandRootVariants(root) {
+  const isWindowsDrive = /^[A-Za-z]:[\\/]/u.test(root);
+  const variants = [root];
+  if (isWindowsDrive) {
+    const rest = root.slice(2);
+    const slashes = [rest.replace(/\//gu, "\\"), rest.replace(/\\/gu, "/")];
+    const fwd = slashes[1];
+    const encodedFwd = encodeURI(fwd);
+    const drives = [root[0].toUpperCase(), root[0].toLowerCase()];
+    for (const drive of drives) {
+      for (const tail of slashes) variants.push(`${drive}:${tail}`);
+      variants.push(`${drive}%3A${fwd}`, `${drive}%3a${fwd}`);
+      if (encodedFwd !== fwd) variants.push(`${drive}:${encodedFwd}`, `${drive}%3A${encodedFwd}`, `${drive}%3a${encodedFwd}`);
+    }
   }
+  return {
+    caseInsensitive: isWindowsDrive,
+    needles: variants.flatMap((variant) => [variant, JSON.stringify(variant).slice(1, -1)]),
+  };
+}
+
+/** `{ status: "unavailable", reason }` (no brain directory can be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
+export function listAntigravityBrain({ brainRoot, brainRoots, projectRoots }) {
+  const rawRoots = [
+    ...(Array.isArray(brainRoots) ? brainRoots : []),
+    ...(typeof brainRoot === "string" && brainRoot !== "" ? [brainRoot] : []),
+  ];
+  const roots = [...new Set(rawRoots.filter((entry) => typeof entry === "string" && entry !== ""))];
+  let listableRoots = 0;
+  const physical = [];
+  for (const root of roots) {
+    let names;
+    try {
+      names = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && BRAIN_CONVERSATION_ID.test(entry.name)).map((entry) => entry.name);
+      listableRoots += 1;
+    } catch { continue; }
+    for (const id of names) {
+      const filePath = join(root, id, ".system_generated", "logs", "transcript.jsonl");
+      try {
+        const stat = lstatSync(filePath);
+        if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= BRAIN_TRANSCRIPT_MAX_BYTES) {
+          physical.push({ conversationId: id, filePath, mtimeMs: stat.mtimeMs, brainRoot: root });
+        }
+      } catch { /* no transcript for this conversation */ }
+    }
+  }
+  if (listableRoots === 0) return { status: "unavailable", reason: "antigravity-brain-not-listable" };
   physical.sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1));
   const examined = physical.slice(0, BRAIN_EXAMINED_CAP);
-  const expandRootVariants = (root) => {
-    const variants = [root];
-    if (/^[A-Za-z]:[\\/]/u.test(root)) {
-      const rest = root.slice(2);
-      const drives = [root[0].toUpperCase(), root[0].toLowerCase()];
-      const slashes = [rest.replace(/\//gu, "\\"), rest.replace(/\\/gu, "/")];
-      for (const drive of drives) {
-        for (const tail of slashes) variants.push(`${drive}:${tail}`);
-      }
-    }
-    return variants.flatMap((variant) => [variant, JSON.stringify(variant).slice(1, -1)]);
-  };
-  const needles = [...new Set(projectRoots.filter((root) => typeof root === "string" && root !== "").flatMap(expandRootVariants))];
+  const exactNeedles = new Set();
+  const lowerNeedles = new Set();
+  for (const root of projectRoots) {
+    if (typeof root !== "string" || root === "") continue;
+    const expanded = expandRootVariants(root);
+    const target = expanded.caseInsensitive ? lowerNeedles : exactNeedles;
+    for (const needle of expanded.needles) target.add(expanded.caseInsensitive ? needle.toLowerCase() : needle);
+  }
+  const exactList = [...exactNeedles];
+  const lowerList = [...lowerNeedles];
   const mine = new Map();
   for (const entry of examined) {
+    if (mine.has(entry.conversationId)) continue;
     let text;
     try { text = readFileSync(entry.filePath, "utf8"); } catch { continue; }
-    if (needles.some((needle) => text.includes(needle))) mine.set(entry.conversationId, { ...entry, role: { child: false, agentType: null } });
+    const matched = exactList.some((needle) => text.includes(needle))
+      || (lowerList.length > 0 && (() => { const lower = text.toLowerCase(); return lowerList.some((needle) => lower.includes(needle)); })());
+    if (matched) mine.set(entry.conversationId, { ...entry, role: { child: false, agentType: null } });
   }
-  for (const parentId of [...mine.keys()]) {
-    const directory = subagentDirectory(brainRoot, parentId);
+  for (const [parentId, parentEntry] of [...mine.entries()]) {
+    const directory = subagentDirectory(parentEntry.brainRoot, parentId);
     let files = [];
     try { files = readdirSync(directory); } catch { /* no subagent descriptors */ }
     for (const name of files) {
       const childId = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
-      const entry = BRAIN_CONVERSATION_ID.test(childId) ? examined.find((candidate) => candidate.conversationId === childId) : undefined;
+      const entry = BRAIN_CONVERSATION_ID.test(childId)
+        ? examined.find((candidate) => candidate.conversationId === childId && candidate.brainRoot === parentEntry.brainRoot)
+          ?? examined.find((candidate) => candidate.conversationId === childId)
+        : undefined;
       const descriptor = entry === undefined ? null : readDescriptor(join(directory, name), childId);
       if (descriptor !== null) mine.set(childId, { ...entry, role: { child: true, agentType: descriptor.typeName } });
     }
   }
-  return { status: "available", conversations: [...mine.values()], boundReached: physical.length > examined.length };
+  return {
+    status: "available",
+    conversations: [...mine.values()].map(({ brainRoot: _brainRoot, ...conversation }) => conversation),
+    boundReached: physical.length > examined.length,
+  };
 }
 
 /** Tracked files with uncommitted changes (staged or not) in a git working tree; [] when git cannot say, since this is a hygiene check. */

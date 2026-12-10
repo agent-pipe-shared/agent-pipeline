@@ -917,3 +917,66 @@ test("C86-W2 auditDigest (Antigravity): parses step records (created_at, USER_IN
   assert.deepEqual(digest.records[6], { record: 7, kind: "tool_result", role: "tool", at: "2026-09-01T10:00:06.000Z" });
   assert.deepEqual(digest.records[7], { record: 8, kind: "system_message", role: null, at: "2026-09-01T10:00:07.000Z" });
 });
+
+test("C89-2a: listAntigravityBrain matches Windows URI-encoded drive colons, space encoding, and differing directory casing while keeping POSIX exact", async () => {
+  const { listAntigravityBrain } = await import("../lib/agy-native-goldfish.mjs");
+  const base = mkdtempSync(join(tmpdir(), "c89-2a-winuri-"));
+  try {
+    const ids = [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+      "33333333-3333-4333-8333-333333333333",
+      "44444444-4444-4444-8444-444444444444",
+      "55555555-5555-4555-8555-555555555555",
+      "66666666-6666-4666-8666-666666666666",
+    ];
+    const lines = [
+      JSON.stringify({ uri: "file:///d%3A/Dev/TabletApp_agy_070_27/src/app.ts" }),
+      JSON.stringify({ uri: "file:///D%3a/Dev/TabletApp_agy_070_27/README.md" }),
+      JSON.stringify({ cwd: "d:\\dev\\tabletapp_agy_070_27" }),
+      JSON.stringify({ cwd: "C:\\Other\\TabletApp_agy_070_27" }),
+      JSON.stringify({ uri: "file:///D%3A/Dev/My%20App/index.js" }),
+      JSON.stringify({ cwd: "/home/User/Repo" }),
+    ];
+    for (let i = 0; i < ids.length; i += 1) {
+      const logs = join(base, ids[i], ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), `${lines[i]}\n`);
+    }
+    const win = listAntigravityBrain({ brainRoot: base, projectRoots: ["D:\\Dev\\TabletApp_agy_070_27"] });
+    assert.equal(win.status, "available");
+    assert.deepEqual(win.conversations.map((c) => c.conversationId).sort(), ids.slice(0, 3).sort());
+    const spaced = listAntigravityBrain({ brainRoot: base, projectRoots: ["D:\\Dev\\My App"] });
+    assert.deepEqual(spaced.conversations.map((c) => c.conversationId), [ids[4]]);
+    assert.deepEqual(listAntigravityBrain({ brainRoot: base, projectRoots: ["/home/user/repo"] }).conversations, []);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("C89-2b: antigravityListing scans both antigravity-cli/brain and antigravity/brain and binds subagents under their owning brain root", async () => {
+  const { antigravityBrainRoots } = await import("../lib/agy-native-goldfish.mjs");
+  withExportFixture(({ fixture, project, foreign }) => {
+    const home = join(fixture, "dual-agy-home");
+    const cliBrain = join(home, ".gemini", "antigravity-cli", "brain");
+    const legacyBrain = join(home, ".gemini", "antigravity", "brain");
+    const writeConv = (brain, id, rows) => {
+      const logs = join(brain, id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    };
+    writeConv(cliBrain, AGY_FOREIGN, agyStepRows(foreign, true));
+    writeConv(legacyBrain, AGY_MAIN, agyStepRows(project, true));
+    writeConv(legacyBrain, AGY_CHILD, agyStepRows(project, false));
+    const subagents = join(legacyBrain, AGY_MAIN, ".system_generated", "subagents");
+    mkdirSync(subagents, { recursive: true });
+    writeFileSync(join(subagents, `${AGY_CHILD}.json`), JSON.stringify({ conversationId: AGY_CHILD, subagentDescriptor: { typeName: "pipeline-core:critic", role: "reviewer" }, state: "DONE", spawnStepIndex: 1 }));
+    assert.deepEqual(antigravityBrainRoots(home), [cliBrain, legacyBrain]);
+    const env = { HOME: home, USERPROFILE: home };
+    const listed = auditRun(["--root", project, "--runner", "antigravity"], env);
+    assert.equal(listed.status, "available", JSON.stringify(listed));
+    assert.deepEqual(listed.sessions.map((entry) => entry.sessionId).sort(), [AGY_MAIN, AGY_CHILD].sort());
+    const child = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_CHILD], env);
+    assert.equal(child.status, "available", JSON.stringify(child));
+    assert.deepEqual(child.summary.sessionRole, { child: true, agentType: "critic" });
+  });
+});
+
