@@ -27,7 +27,10 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
    - A runner or machine with no headless browser (package missing, no Chromium, launch fails) is a **typed unavailable** result: write the report
      with the line `Browser check: UNAVAILABLE (<the preflight state>)` and stop. Never describe an unavailable check as passed, and never fall
      back to reading the HTML and calling that a browser check.
-2. **Open the product** headless, or over `file://` for a static build. Read the entry path from the briefing; do not start a server the product
+2. **Open the product** headless using the built-in read-only smoke probe: run
+   `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> [--entry <file>] [--viewports 390x844,1024x768]`
+   (read-only; no inline `node -e` and no `scratch/*.mjs` write needed — it starts a bounded loopback static server and stops it automatically).
+   If the product ships its own Playwright/browser suite or uses `file://`, read the entry path from the briefing; do not start a server the product
    does not ship, and do not install anything.
 3. **Check, from the Spec's own text:**
    - the **console**: errors and unhandled rejections on load and during the paths below;

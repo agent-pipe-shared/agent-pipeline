@@ -12,10 +12,10 @@
  * non-zero degraded result: an ordinary CI step must not silently turn it
  * into a successful browser-E2E claim.
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFile, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFile, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
@@ -23,6 +23,9 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 
 export const BROWSER_EVIDENCE_PREFLIGHT_SCHEMA = "pipeline.browser-evidence-preflight.v1";
 export const BROWSER_EVIDENCE_CLASSES = Object.freeze(["static", "offline-behaviour", "browser-e2e"]);
+const DEFAULT_VIEWPORTS = Object.freeze([{ width: 390, height: 844 }, { width: 1024, height: 768 }]);
+const VIEWPORT_RE = /^\d{2,4}x\d{2,4}$/u;
+const MAX_VIEWPORTS = 8;
 
 const PLAYWRIGHT_PROBE = String.raw`
 const fs = require("node:fs");
@@ -248,6 +251,292 @@ export function detectUndeclaredPlaywrightImports(rootDir) {
 /** GF16-39: Machine-generated unavailable browser-verifier report. */
 export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
 
+const PLAYWRIGHT_SMOKE_PROBE = String.raw`
+void (async () => {
+  const targetUrl = process.argv[1];
+  let viewports = [];
+  try { viewports = JSON.parse(process.argv[2] || "[]"); } catch { viewports = []; }
+  let playwright = null;
+  for (const packageName of ["@playwright/test", "playwright"]) {
+    try { playwright = require(packageName); break; }
+    catch (error) { if (!error || error.code !== "MODULE_NOT_FOUND") throw error; }
+  }
+  if (!playwright || typeof playwright.chromium?.launch !== "function") {
+    process.stdout.write(JSON.stringify({ ok: false, error: "playwright-unavailable", results: [] }));
+    return;
+  }
+  let browser = null;
+  try {
+    browser = await playwright.chromium.launch({ headless: true, timeout: 10000 });
+    const results = [];
+    for (const vp of viewports) {
+      const consoleErrors = [];
+      const pageErrors = [];
+      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+      try {
+        const page = await context.newPage();
+        page.on("console", (msg) => {
+          if (msg.type() === "error") consoleErrors.push(String(msg.text()).slice(0, 500));
+        });
+        page.on("pageerror", (err) => {
+          pageErrors.push(String(err?.message ?? err).slice(0, 500));
+        });
+        try {
+          const response = await page.goto(targetUrl, { waitUntil: "load", timeout: 15000 });
+          if (response && response.status() >= 400 && consoleErrors.length === 0) {
+            consoleErrors.push("HTTP " + response.status() + " loading " + targetUrl);
+          }
+          await page.waitForTimeout(200);
+        } catch (navError) {
+          pageErrors.push(String(navError?.message ?? navError).slice(0, 500));
+        }
+        const metrics = await page.evaluate(() => {
+          const doc = document.documentElement;
+          const body = document.body;
+          const horizontalOverflow = Boolean(doc && doc.scrollWidth > window.innerWidth);
+          const title = String(document.title || "");
+          const bodyTextLength = body && typeof body.innerText === "string" ? body.innerText.trim().length : 0;
+          const selector = 'a, button, input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])';
+          const smallInteractiveTargets = [];
+          for (const el of document.querySelectorAll(selector)) {
+            const style = window.getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden") continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            if (rect.width < 44 || rect.height < 44) {
+              smallInteractiveTargets.push({
+                tag: el.tagName.toLowerCase(),
+                text: String(el.innerText || el.getAttribute("aria-label") || el.getAttribute("name") || "").trim().slice(0, 80),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              });
+              if (smallInteractiveTargets.length >= 25) break;
+            }
+          }
+          return { horizontalOverflow, smallInteractiveTargets, title, bodyTextLength };
+        });
+        results.push({
+          viewport: vp.width + "x" + vp.height,
+          width: vp.width,
+          height: vp.height,
+          consoleErrors,
+          pageErrors,
+          horizontalOverflow: metrics.horizontalOverflow,
+          smallInteractiveTargets: metrics.smallInteractiveTargets,
+          title: metrics.title,
+          bodyTextLength: metrics.bodyTextLength,
+        });
+      } finally {
+        await context.close();
+      }
+    }
+    process.stdout.write(JSON.stringify({ ok: true, results }));
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(error?.message ?? error).slice(0, 500), results: [] }));
+  } finally {
+    if (browser) { try { await browser.close(); } catch {} }
+  }
+})();
+`;
+
+function parseViewports(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const parts = raw.split(",");
+  if (parts.length < 1 || parts.length > MAX_VIEWPORTS) return null;
+  const parsed = [];
+  for (const part of parts) {
+    if (!VIEWPORT_RE.test(part)) return null;
+    const [wStr, hStr] = part.split("x");
+    const width = Number(wStr);
+    const height = Number(hStr);
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
+    parsed.push({ width, height });
+  }
+  return parsed;
+}
+
+function normalizeViewports(viewports) {
+  if (viewports === undefined || viewports === null) return DEFAULT_VIEWPORTS.map((vp) => ({ ...vp }));
+  if (typeof viewports === "string") return parseViewports(viewports);
+  if (!Array.isArray(viewports) || viewports.length < 1 || viewports.length > MAX_VIEWPORTS) return null;
+  const normalized = [];
+  for (const item of viewports) {
+    if (typeof item === "string") {
+      if (!VIEWPORT_RE.test(item)) return null;
+      const [wStr, hStr] = item.split("x");
+      const width = Number(wStr);
+      const height = Number(hStr);
+      if (width <= 0 || height <= 0) return null;
+      normalized.push({ width, height });
+    } else if (item && typeof item === "object" && Number.isInteger(item.width) && Number.isInteger(item.height) && item.width >= 1 && item.width <= 9999 && item.height >= 1 && item.height <= 9999) {
+      normalized.push({ width: item.width, height: item.height });
+    } else {
+      return null;
+    }
+  }
+  return normalized;
+}
+
+function isPathWithin(baseDir, targetDir) {
+  const rel = relative(baseDir, targetDir);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function resolveSmokeDirectory(rootDir, smokeDir) {
+  if (typeof rootDir !== "string" || rootDir.trim() === "" || typeof smokeDir !== "string" || smokeDir.trim() === "" || smokeDir.includes("\0")) {
+    return { ok: false, error: unavailable("BEP-INPUT-INVALID", "rootDir and smokeDir must be non-empty paths", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  const resolvedRoot = resolve(rootDir);
+  if (!existsSync(resolvedRoot)) {
+    return { ok: false, error: unavailable("BEP-INPUT-INVALID", "root directory does not exist", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  const physicalRoot = realpathSync(resolvedRoot);
+  const candidateSmoke = resolve(resolvedRoot, smokeDir);
+  if (!isPathWithin(resolvedRoot, candidateSmoke)) {
+    return { ok: false, error: unavailable("BEP-SMOKE-DIR-OUTSIDE-ROOT", "smoke-dir must resolve inside --root", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  let statEntry = null;
+  try { statEntry = lstatSync(candidateSmoke); } catch { statEntry = null; }
+  if (statEntry === null) {
+    return { ok: false, error: unavailable("BEP-INPUT-INVALID", "smoke-dir does not exist", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  let physicalSmoke;
+  try {
+    physicalSmoke = realpathSync(candidateSmoke);
+  } catch {
+    return { ok: false, error: unavailable(statEntry.isSymbolicLink() ? "BEP-SMOKE-DIR-OUTSIDE-ROOT" : "BEP-INPUT-INVALID", "smoke-dir cannot be resolved inside --root", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  if (!isPathWithin(physicalRoot, physicalSmoke)) {
+    return { ok: false, error: unavailable("BEP-SMOKE-DIR-OUTSIDE-ROOT", "smoke-dir resolves physically outside --root", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  if (!statSync(physicalSmoke).isDirectory()) {
+    return { ok: false, error: unavailable("BEP-INPUT-INVALID", "smoke-dir must be a directory", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+  }
+  return { ok: true, physicalRoot, physicalSmoke };
+}
+
+function normalizeEntryPath(physicalSmoke, entry) {
+  const raw = entry === undefined || entry === null ? "index.html" : entry;
+  if (typeof raw !== "string" || raw.trim() === "" || raw.includes("\0")) return null;
+  const clean = raw.replace(/^\/+/u, "");
+  if (clean === "" || !isPathWithin(physicalSmoke, resolve(physicalSmoke, clean))) return null;
+  return clean;
+}
+
+function spawnAsync(command, args, options = {}) {
+  return new Promise((resolvePromise) => {
+    const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = options.timeout > 0
+      ? setTimeout(() => { timedOut = true; try { child.kill("SIGKILL"); } catch {} }, options.timeout)
+      : null;
+    child.stdout?.on("data", (chunk) => { if (stdout.length < 1_048_576) stdout += chunk; });
+    child.stderr?.on("data", (chunk) => { if (stderr.length < 65_536) stderr += chunk; });
+    child.once("error", (error) => {
+      if (timer) clearTimeout(timer);
+      resolvePromise({ status: null, error, stdout, stderr });
+    });
+    child.once("close", (status) => {
+      if (timer) clearTimeout(timer);
+      resolvePromise({
+        status,
+        error: timedOut ? Object.assign(new Error("smoke probe timed out"), { code: "ETIMEDOUT" }) : null,
+        stdout,
+        stderr,
+      });
+    });
+  });
+}
+
+/**
+ * Run a bounded read-only headless Chromium smoke probe over a local static
+ * directory inside `rootDir` without writing scratch scripts or inline node.
+ */
+export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, entry = "index.html", viewports } = {}, deps = {}) {
+  const dirCheck = resolveSmokeDirectory(rootDir, smokeDir);
+  if (!dirCheck.ok) return dirCheck.error;
+  const cleanEntry = normalizeEntryPath(dirCheck.physicalSmoke, entry);
+  if (cleanEntry === null) {
+    return unavailable("BEP-INPUT-INVALID", "entry must be a non-empty relative path inside smoke-dir", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
+  }
+  const normalizedViewports = normalizeViewports(viewports);
+  if (normalizedViewports === null) {
+    return unavailable("BEP-INPUT-INVALID", "viewports must be 1..8 entries matching WxH (e.g. 390x844,1024x768)", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
+  }
+  const preflightFn = typeof deps.preflightFn === "function" ? deps.preflightFn : preflightBrowserEvidence;
+  const preflightDeps = typeof deps.spawnFn === "function" ? { spawnFn: deps.spawnFn } : {};
+  const preflight = preflightFn({ rootDir: dirCheck.physicalRoot, requiredEvidence: "browser-e2e" }, preflightDeps);
+  if (preflight.status !== "ready") return preflight;
+
+  const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
+  const server = await startServerFn({ dir: dirCheck.physicalSmoke });
+  const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
+  try {
+    const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
+    const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
+    let probeResult;
+    try {
+      probeResult = await Promise.resolve(spawnRunner(process.execPath, ["-e", PLAYWRIGHT_SMOKE_PROBE, targetUrl, JSON.stringify(normalizedViewports)], {
+        cwd: dirCheck.physicalRoot,
+        encoding: "utf8",
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 60_000,
+      }));
+    } catch (error) {
+      probeResult = { status: null, error, stdout: "" };
+    }
+    let parsed = null;
+    if (probeResult?.status === 0 && !probeResult?.error) {
+      try { parsed = JSON.parse(String(probeResult.stdout ?? "")); } catch { parsed = null; }
+    }
+    if (!parsed || parsed.ok !== true || !Array.isArray(parsed.results)) {
+      const reason = parsed?.error ?? probeResult?.error?.code ?? probeResult?.error?.message ?? "probe-failed";
+      return Object.freeze({
+        schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+        status: "failed",
+        code: "BEP-SMOKE-PROBE-ERROR",
+        requiredEvidence: "browser-e2e",
+        fallbackEvidence: null,
+        observedEvidence: "browser-e2e",
+        selectedEvidence: "browser-e2e",
+        testExecuted: false,
+        installAttempted: false,
+        smokeDir: smokeRel,
+        entry: cleanEntry,
+        viewports: normalizedViewports,
+        results: [],
+        detail: `Playwright Chromium smoke probe failed to complete (${reason}).`,
+        exitCode: 1,
+      });
+    }
+    const allClean = parsed.results.every((vp) => Array.isArray(vp.consoleErrors) && vp.consoleErrors.length === 0 && Array.isArray(vp.pageErrors) && vp.pageErrors.length === 0);
+    return Object.freeze({
+      schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+      status: allClean ? "passed" : "failed",
+      code: allClean ? "BEP-SMOKE-PROBE-PASSED" : "BEP-SMOKE-PROBE-FAILED",
+      requiredEvidence: "browser-e2e",
+      fallbackEvidence: null,
+      observedEvidence: "browser-e2e",
+      selectedEvidence: "browser-e2e",
+      testExecuted: true,
+      installAttempted: false,
+      smokeDir: smokeRel,
+      entry: cleanEntry,
+      viewports: normalizedViewports,
+      results: parsed.results,
+      detail: allClean
+        ? `Playwright Chromium smoke probe passed across ${parsed.results.length} viewport(s) with 0 console/page errors.`
+        : `Playwright Chromium smoke probe detected console/page errors across ${parsed.results.length} viewport(s).`,
+      exitCode: allClean ? 0 : 1,
+    });
+  } finally {
+    await server.stop();
+  }
+}
+
 export function parseBrowserEvidencePreflightArgs(argv) {
   const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null, emitUnavailable: null };
   if (argv.length % 2 !== 0) return null;
@@ -261,19 +550,48 @@ export function parseBrowserEvidencePreflightArgs(argv) {
     else if (flag === "--required-evidence") values.requiredEvidence = value;
     else if (flag === "--fallback-evidence") values.fallbackEvidence = value;
     else if (flag === "--emit-unavailable") values.emitUnavailable = value;
-    else return null;
+    else if (flag === "--smoke-dir") values.smokeDir = value;
+    else if (flag === "--entry") values.entry = value;
+    else if (flag === "--viewports") {
+      const parsedViewports = parseViewports(value);
+      if (parsedViewports === null) return null;
+      values.viewports = parsedViewports;
+    } else return null;
   }
   return values;
 }
 
-const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
+const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] [--smoke-dir <dir>] [--entry <file>] [--viewports <W1xH1,W2xH2>] (flag/value pairs; reads only, probes a local Playwright Chromium and optional loopback static smoke dir, installs nothing; prints one JSON line, exit 0 ready/passed, 1 unavailable/failed, 2 degraded or invalid input)";
 export function main(argv = process.argv.slice(2)) {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
   const parsed = parseBrowserEvidencePreflightArgs(argv);
+  if (parsed !== null && typeof parsed.smokeDir === "string") {
+    return runBrowserSmokeProbe({
+      rootDir: parsed.rootDir,
+      smokeDir: parsed.smokeDir,
+      entry: parsed.entry,
+      viewports: parsed.viewports,
+    }).then((result) => {
+      if (parsed.emitUnavailable && result.status !== "ready" && result.status !== "passed") {
+        const out = resolve(parsed.rootDir, parsed.emitUnavailable);
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, `${renderUnavailableBrowserReport({ preflight: result })}\n`, "utf8");
+      }
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return result.exitCode;
+    });
+  }
   const result = parsed === null ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs") : preflightBrowserEvidence(parsed);
   if (parsed?.emitUnavailable && result.status !== "ready") { const out = resolve(parsed.rootDir, parsed.emitUnavailable); mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${renderUnavailableBrowserReport({ preflight: result })}\n`, "utf8"); }
   process.stdout.write(`${JSON.stringify(result)}\n`);
   return result.exitCode;
 }
 
-if (isDirectInvocation(import.meta.url)) process.exitCode = main();
+if (isDirectInvocation(import.meta.url)) {
+  const out = main();
+  if (out && typeof out.then === "function") {
+    out.then((code) => { process.exitCode = code; });
+  } else {
+    process.exitCode = out;
+  }
+}

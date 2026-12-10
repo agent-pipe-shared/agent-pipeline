@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
@@ -11,7 +11,7 @@ function test(name, run) {
   if (arguments.length !== 2 || typeof run !== "function") throw new TypeError("Required completion expects the preserved two-argument test registration");
   completionCases.push({ id: "RC20C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
-import { preflightBrowserEvidence, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
+import { parseBrowserEvidencePreflightArgs, preflightBrowserEvidence, runBrowserSmokeProbe, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
 
 function fixture(launchBody) {
   const root = mkdtempSync(join(tmpdir(), "browser-host-probe-"));
@@ -222,8 +222,138 @@ test("GF16-39: undeclared Playwright imports in tests/scripts are detected and f
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C89-5A: parseBrowserEvidencePreflightArgs parses --smoke-dir, --entry, and --viewports and rejects invalid viewport formats", () => {
+  const parsed = parseBrowserEvidencePreflightArgs([
+    "--root", "/repo",
+    "--smoke-dir", "dist",
+    "--entry", "app.html",
+    "--viewports", "390x844,1024x768",
+  ]);
+  assert.deepEqual(parsed, {
+    rootDir: "/repo",
+    requiredEvidence: "browser-e2e",
+    fallbackEvidence: null,
+    emitUnavailable: null,
+    smokeDir: "dist",
+    entry: "app.html",
+    viewports: [{ width: 390, height: 844 }, { width: 1024, height: 768 }],
+  });
+  for (const bad of ["abc", "390x844px", "390", "00x844", "390x00", "1x2", Array(9).fill("390x844").join(",")]) {
+    assert.equal(parseBrowserEvidencePreflightArgs(["--smoke-dir", "dist", "--viewports", bad]), null, bad);
+  }
+});
+
+test("C89-5A: runBrowserSmokeProbe refuses escaping --smoke-dir outside --root (BEP-SMOKE-DIR-OUTSIDE-ROOT)", async () => {
+  const base = mkdtempSync(join(tmpdir(), "browser-smoke-escape-"));
+  const root = join(base, "repo");
+  const outside = join(base, "outside");
+  mkdirSync(root, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(root, "linked-outside"));
+  try {
+    for (const candidate of ["../outside", outside, "linked-outside"]) {
+      const result = await runBrowserSmokeProbe({ rootDir: root, smokeDir: candidate });
+      assert.equal(result.code, "BEP-SMOKE-DIR-OUTSIDE-ROOT", candidate);
+      assert.equal(result.status, "unavailable", candidate);
+      assert.notEqual(result.exitCode, 0, candidate);
+      assert.equal(result.testExecuted, false, candidate);
+    }
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("C89-5A: runBrowserSmokeProbe returns typed unavailable preflight JSON when Playwright/Chromium preflight is not ready", async () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-smoke-unavail-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<h1>hello</h1>");
+  try {
+    const result = await runBrowserSmokeProbe({ rootDir: root, smokeDir: "dist" });
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+    assert.equal(result.testExecuted, false);
+    assert.equal(result.exitCode, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C89-5A: runBrowserSmokeProbe starts static server, passes URL and viewports to smoke probe, returns per-viewport results, and stops the server", async () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-smoke-ok-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<title>Demo App</title><main>Hello</main>");
+  let capturedUrl = null;
+  let capturedViewports = null;
+  try {
+    const okResult = await runBrowserSmokeProbe({ rootDir: root, smokeDir: "dist" }, {
+      spawnFn: (_file, args) => {
+        if (args.length === 2) return { status: 0, stdout: JSON.stringify({ state: "ready" }) };
+        return (async () => {
+          capturedUrl = args[2];
+          capturedViewports = JSON.parse(args[3]);
+          const response = await fetch(capturedUrl);
+          assert.equal(response.status, 200);
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              results: capturedViewports.map((vp) => ({
+                viewport: `${vp.width}x${vp.height}`,
+                width: vp.width,
+                height: vp.height,
+                consoleErrors: [],
+                pageErrors: [],
+                horizontalOverflow: false,
+                smallInteractiveTargets: [],
+                title: "Demo App",
+                bodyTextLength: 5,
+              })),
+            }),
+          };
+        })();
+      },
+    });
+    assert.match(capturedUrl, /^http:\/\/127\.0\.0\.1:\d+\/index\.html$/u);
+    assert.deepEqual(capturedViewports, [{ width: 390, height: 844 }, { width: 1024, height: 768 }]);
+    assert.equal(okResult.exitCode, 0);
+    assert.equal(okResult.results.length, 2);
+    for (const vp of okResult.results) {
+      assert.deepEqual(vp.consoleErrors, []);
+      assert.deepEqual(vp.pageErrors, []);
+      assert.equal(vp.horizontalOverflow, false);
+      assert.deepEqual(vp.smallInteractiveTargets, []);
+      assert.equal(vp.title, "Demo App");
+      assert.equal(vp.bodyTextLength, 5);
+    }
+    await assert.rejects(fetch(capturedUrl), "server must be stopped after probe");
+
+    const errResult = await runBrowserSmokeProbe({ rootDir: root, smokeDir: "dist", viewports: "390x844" }, {
+      spawnFn: (_file, args) => {
+        if (args.length === 2) return { status: 0, stdout: JSON.stringify({ state: "ready" }) };
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            results: [{
+              viewport: "390x844",
+              width: 390,
+              height: 844,
+              consoleErrors: ["Uncaught ReferenceError: x is not defined"],
+              pageErrors: [],
+              horizontalOverflow: true,
+              smallInteractiveTargets: [{ tag: "button", text: "Go", width: 20, height: 20 }],
+              title: "Demo App",
+              bodyTextLength: 5,
+            }],
+          }),
+        };
+      },
+    });
+    assert.equal(errResult.exitCode, 1);
+    assert.equal(errResult.results[0].consoleErrors.length, 1);
+    assert.equal(errResult.results[0].horizontalOverflow, true);
+    assert.equal(errResult.results[0].smallInteractiveTargets.length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 13) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 17) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
