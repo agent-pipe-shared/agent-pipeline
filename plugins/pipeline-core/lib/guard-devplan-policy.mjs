@@ -292,11 +292,11 @@ export function unverifiedApprovalAdvisory(admission, state) {
 /** Default exempt prefixes (`scratch/` is unconditional throwaway space; `docs/`, `specs/`, `backlog/` are non-product coordination). */
 export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", "backlog/", "scratch/"]);
 
-export const CLAUDE_CONFIG_EXACT_ALLOWLIST = Object.freeze([".claude/settings.local.json"]);
+export const CLAUDE_CONFIG_EXACT_ALLOWLIST = Object.freeze([".claude/settings.local.json", ".claude/launch.json"]);
 export const CLAUDE_CONFIG_PREFIX_ALLOWLIST = Object.freeze([".claude/plans/", ".claude/worktrees/"]);
 export const STAGED_COMMIT_CLAUDE_ALLOWLIST = new Set([".claude/settings.json", ".claude/pipeline-state.json", ".claude/pipeline.yaml", ".claude/pipeline.json"]);
 export const CLAUDE_CONFIG_UNALLOWLISTED_REASON =
-  "GUARD-CLAUDE-CONFIG-UNALLOWLISTED: direct writes under .claude/ are restricted to .claude/settings.local.json, .claude/plans/, and .claude/worktrees/ (use sanctioned pipeline scripts for state/config files).";
+  "GUARD-CLAUDE-CONFIG-UNALLOWLISTED: direct writes under .claude/ are restricted to .claude/settings.local.json, .claude/launch.json, .claude/plans/, and .claude/worktrees/ (use sanctioned pipeline scripts for state/config files).";
 
 export function isAllowedClaudeConfigPath(normalizedPath) {
   if (typeof normalizedPath !== "string") return false;

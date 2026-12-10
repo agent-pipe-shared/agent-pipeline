@@ -312,14 +312,14 @@ test("F23 (ADR-0119 Decision 5): the refusal names the PO profile change while t
 
 test("PO 3A (T6): .claude/ write exemption is narrowed to the explicit allowlist and unallowlisted .claude/* writes are blocked in every phase", () => {
   assert.equal(DEFAULT_EXEMPT_PREFIXES.includes(".claude/"), false);
-  assert.deepEqual([...CLAUDE_CONFIG_EXACT_ALLOWLIST], [".claude/settings.local.json"]);
+  assert.deepEqual([...CLAUDE_CONFIG_EXACT_ALLOWLIST], [".claude/settings.local.json", ".claude/launch.json"]);
   assert.deepEqual([...CLAUDE_CONFIG_PREFIX_ALLOWLIST], [".claude/plans/", ".claude/worktrees/"]);
   assert.match(CLAUDE_CONFIG_UNALLOWLISTED_REASON, /GUARD-CLAUDE-CONFIG-UNALLOWLISTED/u);
 
-  for (const allowed of [".claude/settings.local.json", ".CLAUDE/Settings.Local.json", ".claude/plans/p.md", ".claude/worktrees/x", ".claude/worktrees/x/file.txt"]) {
+  for (const allowed of [".claude/settings.local.json", ".CLAUDE/Settings.Local.json", ".claude/launch.json", ".CLAUDE/Launch.JSON", ".claude/plans/p.md", ".claude/worktrees/x", ".claude/worktrees/x/file.txt"]) {
     assert.equal(isAllowedClaudeConfigPath(allowed), true, allowed);
   }
-  for (const blocked of [".claude/guard-probe-t6.txt", ".claude/settings.json", ".claude/settings.local.json.bak", ".claude/pipeline-state.json", ".claude/notes.md", ".claude/plans-extra/p.md"]) {
+  for (const blocked of [".claude/guard-probe-t6.txt", ".claude/settings.json", ".claude/hooks.json", ".claude/settings.local.json.bak", ".claude/launch.json.bak", ".claude/../.claude/launch.json", ".claude/pipeline-state.json", ".claude/notes.md", ".claude/plans-extra/p.md"]) {
     assert.equal(isAllowedClaudeConfigPath(blocked), false, blocked);
   }
 
