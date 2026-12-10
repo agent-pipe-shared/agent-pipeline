@@ -6,7 +6,7 @@
  * 3.2, 3.5, 3.9, 3.10 and 6 (row "S4 CLI").
  *
  *   slice-queue.mjs <verb> [<id> [<dep>]] --queue <path> [flags]
- *   verbs: validate | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify
+ *   verbs: validate | next | wave | wave-check | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify
  *   progress (C72 W3-R1): read-only readback of each running dispatch's last recorded progress (ledger, dispatch-record log, native item checkpoint).
  *   requalify <id> (C72 W3-R1): re-runs the native Goldfish item qualification (`requalifyNativeGoldfishItemDelivery`) for the slice.
  *   wave [--limit N] [--session <id>] (C33-FAN, AC-108): the parallel wave of the ready slices as ONE prepared, read-only result
@@ -43,7 +43,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, statSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -92,6 +92,7 @@ const VERBS = {
   import: { positional: 0, flags: [...COMMON, "take-handover"], repeatable: [], booleans: ["take-handover"] },
   next: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+  "wave-check": { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
   add: {
     positional: 0,
     flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "releases", "max-serial-depth"],
@@ -499,6 +500,53 @@ export function emptyWaveAnswer({ counts, held }) {
     instruction: "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on." };
 }
 
+function readJsonIfExists(path) {
+  if (!existsSync(path)) return { exists: false, data: null };
+  try { return { exists: true, data: JSON.parse(readFileSync(path, "utf8")) }; }
+  catch { return { exists: true, data: null }; }
+}
+
+/** C87-W6B (AC-264): read-only pre-spawn gate verifying implementation phase, materialized architecture, and disjoint wave write scopes. */
+export function assessWavePreconditions(rootDir, waveResult) {
+  const root = resolve(rootDir), blockers = [];
+  const stateFile = readJsonIfExists(join(root, "project", "pipeline-state.json"));
+  const state = stateFile.data;
+  let phase = { status: "no-state", ok: true };
+  if (stateFile.exists) {
+    if (state === null) {
+      phase = { status: "invalid-state", ok: false };
+      blockers.push({ code: "WAVE-PHASE-NOT-IMPLEMENTATION", message: "project/pipeline-state.json is unreadable", repair: "node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase implementation" });
+    } else if (state.activeFeature && typeof state.activeFeature === "object") {
+      const current = typeof state.activeFeature.phase === "string" && state.activeFeature.phase.trim() ? state.activeFeature.phase.trim() : "unknown";
+      phase = { status: current, ok: current === "implementation" };
+      if (!phase.ok) blockers.push({ code: "WAVE-PHASE-NOT-IMPLEMENTATION", message: `activeFeature phase is '${current}', expected 'implementation'`, repair: "node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase implementation" });
+    } else phase = { status: "no-active-feature", ok: true };
+  }
+  const members = Array.isArray(waveResult?.wave) ? waveResult.wave : [], overlaps = [];
+  for (let i = 0; i < members.length; i += 1) {
+    for (let j = i + 1; j < members.length; j += 1) {
+      if (scopesOverlap(members[i].writeScope ?? [], members[j].writeScope ?? [], { platform: process.platform })) overlaps.push(`${members[i].id} <-> ${members[j].id}`);
+    }
+  }
+  const scopeDisjoint = overlaps.length === 0;
+  if (!scopeDisjoint) blockers.push({ code: "WAVE-SCOPE-OVERLAP", message: `wave members have overlapping write scopes: ${overlaps.join(", ")}`, repair: "serialize overlapping slices with slice-queue.mjs defer <id> --reason \"<why>\"" });
+  const indexPath = join(root, "architecture", "map", "index.md"), hasIndex = existsSync(indexPath), hasDesignMat = existsSync(join(root, "architecture", "design-materialization.json"));
+  const adoption = readJsonIfExists(join(root, "architecture", "adoption-state.json")).data, inventory = readJsonIfExists(join(root, "architecture", "map", "inventory.json")).data;
+  let indexPending = false;
+  if (hasIndex && !hasDesignMat) { try { indexPending = /\bStatus:\s*design-pending\b/iu.test(readFileSync(indexPath, "utf8")); } catch { indexPending = false; } }
+  const statePending = state !== null && (state.architectureMaterialized === false || state.activeFeature?.architectureMaterialized === false || state.architecture?.materialized === false
+    || ["materialization-required", "pending"].includes(state.architecture?.status) || state.nextAction?.code === "ARCHITECTURE-MATERIALIZATION-REQUIRED"
+    || (Array.isArray(state.nextAction?.argv) && state.nextAction.argv.includes("materialize-architecture")));
+  const archRequired = Boolean(state?.activeFeature || state?.planApproved === true || adoption?.state === "adoption-required" || adoption?.state === "approved-scoped" || existsSync(join(root, "architecture")));
+  const scaffoldPending = !hasDesignMat && (indexPending || inventory?.status === "design-pending");
+  let architecture = { status: "no-state", ok: true };
+  if (statePending || scaffoldPending || (archRequired && !hasIndex) || adoption?.state === "adoption-required") {
+    architecture = { status: !hasIndex ? "missing-map" : "materialization-required", ok: false };
+    blockers.push({ code: "WAVE-ARCHITECTURE-NOT-MATERIALIZED", message: !hasIndex ? "architecture/map/index.md is missing while architecture materialization/adoption is required" : "greenfield architecture materialization is still pending", repair: "node <plugin-root>/scripts/pipeline-state.mjs materialize-architecture" });
+  } else if (hasIndex) architecture = { status: "materialized", ok: true };
+  return { ready: blockers.length === 0, phase, architecture, scopeDisjoint, blockers };
+}
+
 // AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
 function verbWave({ flags }) {
   let loaded;
@@ -524,7 +572,7 @@ function verbWave({ flags }) {
   // C72b D1: the normalized queue carries a declared `releases` as the released slice's dependency, so the depth counts it.
   const effective = new Map(loaded.queue.slices.map((entry) => [entry.id, entry]));
   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: effective.get(entry.id)?.dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
-  return {
+  const result = {
     waveSchema: WAVE_SCHEMA,
     ...deliveryReadback(status, registryFault),
     wave,
@@ -539,6 +587,17 @@ function verbWave({ flags }) {
     counts: status.counts,
     warnings: status.warnings,
   };
+  if (existsSync(join(queueRoot(), "project", "pipeline-state.json"))) result.preconditions = assessWavePreconditions(queueRoot(), result);
+  return result;
+}
+
+function verbWaveCheck({ flags }) {
+  const waveResult = verbWave({ flags });
+  const preconditions = waveResult.preconditions ?? assessWavePreconditions(queueRoot(), waveResult);
+  if (!preconditions.ready) {
+    throw new CliError("SQ-WAVE-PRECONDITION-FAILED", EXIT.INVALID, `wave-check failed: ${preconditions.blockers.map((b) => b.code).join(", ")}`, { ...waveResult, preconditions, repair: preconditions.blockers.map((b) => b.repair).join("; ") });
+  }
+  return { ...waveResult, preconditions };
 }
 
 function verbAdd({ flags }) {
@@ -838,7 +897,7 @@ function verbApproveSerialDepth({ flags }) {
     next: "repeat the command that was refused; the approval covers exactly this plan and this depth, and a changed plan or a greater depth needs a new one" };
 }
 
-const HANDLERS = { "approve-serial-depth": verbApproveSerialDepth, validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport, progress: verbProgress, requalify: verbRequalify };
+const HANDLERS = { "approve-serial-depth": verbApproveSerialDepth, validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, "wave-check": verbWaveCheck, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport, progress: verbProgress, requalify: verbRequalify };
 
 /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
 export function runCli(argv) {
@@ -868,11 +927,12 @@ export function enterSessionOwnerFromEnvironment(env = process.env, root = proce
 const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue <path>] [--root <dir>] [flags]
        slice-queue.mjs --help | -h
 
-Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify | approve-serial-depth
+Verbs: validate | import | next | wave | wave-check | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify | approve-serial-depth
   approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat [--by "<the PO's name>"]   Backward-compatible attribution recorder (no longer required; serial depth above 3 is advisory only).
   progress [--session <id>]            Read-only: each running dispatch's launch, last activity and last dispatch-record log entry, and each active native item's checkpoint.
   requalify <id>                       Re-run the native Goldfish item qualification for a slice whose integration is refused for a missing or failed check record.
   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
+  wave-check [--limit N] [--session <id>]  Read-only pre-spawn gate: validates phase=implementation, materialized architecture, and disjoint scopes (exits 3 on blocker).
   add ... [--max-serial-depth <n>]     Advisory only; emits a non-blocking SQ-SERIAL-DEPTH warning when serial depth exceeds the threshold (default 3; --max-serial-depth <1..16> sets the threshold), never blocks or requires PO approval.
   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]

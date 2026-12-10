@@ -866,7 +866,7 @@ export function runUnitsOfDigest(runner, digest, childCap) {
   const units = [own, ...kids.map((child) => ({
     id: typeof child.childId === "string" ? child.childId : null, own: false,
     role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
-    steps: null, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
+    steps: null, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: runner === "codex" ? runTokens(runner, child.usage) : null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
   }))];
   const reasons = [...(summary.completeness === "partial" ? summary.incompleteReasons ?? [] : [])];
   if (kids.length > 0) reasons.push("child-session-details-not-in-audit");
@@ -886,8 +886,10 @@ export function buildRunSummary(runner, list, entries, options = {}) {
   const ownIds = new Set(entries.flatMap((entry) => (entry.units ?? []).filter((unit) => unit.own === true && unit.id).map((unit) => unit.id)));
   for (const entry of entries) {
     if (entry.unavailable !== undefined) { reasons.add(`session-unavailable:${entry.unavailable}`); continue; }
+    const kids = entry.units.filter((unit) => unit.own === false);
+    const codexKidsCovered = runner === "codex" && kids.length > 0 && kids.every((unit) => (unit.id && ownIds.has(unit.id)) || unit.tokens !== null);
     units.push(...entry.units.filter((unit) => !(unit.own === false && unit.id && ownIds.has(unit.id))));
-    for (const reason of entry.reasons) reasons.add(reason);
+    for (const reason of entry.reasons) if (!(codexKidsCovered && reason === "child-session-details-not-in-audit")) reasons.add(reason);
     for (const [code, count] of Object.entries(entry.refusalsByCode)) refusalsByCode[code] = (refusalsByCode[code] ?? 0) + count;
   }
   const rollup = (list) => ({

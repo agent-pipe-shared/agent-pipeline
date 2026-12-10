@@ -2174,3 +2174,57 @@ test("C86-W2 (antigravity): countingFacts and --timeline count Hardening Layer b
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+test("C87-W6B (codex): runUnitsOfDigest consumes child.usage tokens and buildRunSummary clears child-session-details-not-in-audit when covered by ownIds or tokens, leaving Claude untouched", async () => {
+  const { buildRunSummary, runUnitsOfDigest, COUNTING_RULE } = await import("../lib/usage-ledger-core.mjs");
+  const childUsage = { status: "available", source: "codex-token-count-total", observations: 1, counters: { input_tokens: 400, cached_input_tokens: 150, output_tokens: 80, reasoning_output_tokens: 10, total_tokens: 480 } };
+  const parentUsage = { status: "available", source: "codex-token-count-total", observations: 1, counters: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 200, reasoning_output_tokens: 20, total_tokens: 1200 } };
+  const mkDigest = (id, childSessions, usage = parentUsage) => ({
+    status: "available", sessionId: id,
+    summary: { recordCount: 4, toolCallCount: 2, toolsByName: {}, refusalsByCode: {}, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:10"), completeness: "complete", incompleteReasons: [], usage, childSessions, counting: { countingRule: COUNTING_RULE, toolCalls: 2, guardRefusals: 0, scriptStops: 0, refusalsByCode: {}, netMs: 5000, humanWaitMs: 0, idleMs: 0, wallMs: 10000 } },
+    records: [],
+  });
+  const codexUnits = runUnitsOfDigest("codex", mkDigest("codex-main", [{ childId: "codex-c1", agentType: "goldfish-implementor", recordCount: 3, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:05"), usage: childUsage }]), 100);
+  assert.deepEqual(codexUnits.units[1].tokens, { input: 400, output: 80, cacheWrite: null, cacheRead: 150 });
+  const coveredByUsage = buildRunSummary("codex", { total: 1 }, [codexUnits]);
+  assert.equal(coveredByUsage.completeness, "complete", JSON.stringify(coveredByUsage.incompleteReasons));
+  assert.deepEqual(coveredByUsage.incompleteReasons, []);
+  assert.deepEqual(coveredByUsage.total.tokens, { input: 1400, output: 280, cacheWrite: null, cacheRead: 650 });
+  assert.deepEqual(coveredByUsage.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: null, uncachedInputTokens: 400, cacheReadTokens: 150, cacheWriteTokens: null, outputTokens: 80, activeMs: null, grossMs: 4000 });
+
+  const parentMissingChildUsage = runUnitsOfDigest("codex", mkDigest("codex-main", [{ childId: "codex-c2", agentType: "goldfish-deep", recordCount: 3, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:05"), usage: { status: "unavailable" } }]), 100);
+  const childOwn = runUnitsOfDigest("codex", { ...mkDigest("codex-c2", []), summary: { ...mkDigest("codex-c2", []).summary, sessionRole: { child: true, agentType: "goldfish-deep" }, usage: childUsage } }, 100);
+  const coveredByOwn = buildRunSummary("codex", { total: 2 }, [parentMissingChildUsage, childOwn]);
+  assert.equal(coveredByOwn.completeness, "complete", JSON.stringify(coveredByOwn.incompleteReasons));
+  assert.deepEqual(coveredByOwn.incompleteReasons, []);
+
+  const uncovered = buildRunSummary("codex", { total: 1 }, [parentMissingChildUsage]);
+  assert.equal(uncovered.completeness, "partial");
+  assert.ok(uncovered.incompleteReasons.includes("child-session-details-not-in-audit"), JSON.stringify(uncovered.incompleteReasons));
+  assert.ok(uncovered.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(uncovered.incompleteReasons));
+
+  const claudeUnits = runUnitsOfDigest("claude", mkDigest("claude-main", [{ childId: "claude-c1", agentType: "goldfish-deep", recordCount: 3, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:05"), usage: childUsage }]), 100);
+  assert.equal(claudeUnits.units[1].tokens, null, "Claude own:false child units keep tokens: null");
+  assert.ok(claudeUnits.reasons.includes("child-session-details-not-in-audit"));
+});
+
+test("C87-W6B (codex --run): end-to-end child rollout with token_count aggregates child tokens once and clears spurious child-session-details-not-in-audit", () => {
+  const fx = runFixture();
+  try {
+    const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
+    const call = (clock, id) => ({ timestamp: runStamp(clock), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: SECRET_MARKER } });
+    const rollout = (name, sessionId, clock, records, extra = {}) => runWrite(join(directory, name), [{ type: "session_meta", timestamp: runStamp(clock), payload: { cwd: fx.project, session_id: sessionId, ...extra } }, ...records]);
+    const spawned = (role) => ({ source: { subagent: { thread_spawn: { parent_thread_id: "codex-main", depth: 1, ...(role === null ? {} : { agent_role: role }) } } } });
+    rollout("rollout-main.jsonl", "codex-main", "10:00:00", [call("10:00:05", "c1"), codexTokenCount(runStamp("10:00:10"), codexCounters(1000, 400, 100))]);
+    rollout("rollout-gf.jsonl", "codex-gf", "10:01:00", [call("10:01:05", "c2"), codexTokenCount(runStamp("10:01:10"), codexCounters(500, 200, 50))], spawned("goldfish-implementor"));
+    const result = run(["--run", "--root", fx.project, "--runner", "codex", "--json"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.completeness, "complete", JSON.stringify(data.incompleteReasons));
+    assert.deepEqual(data.incompleteReasons, []);
+    assert.deepEqual(data.total.tokens, { input: 1500, output: 150, cacheWrite: null, cacheRead: 600 });
+    assert.deepEqual(data.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: 1, uncachedInputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: null, outputTokens: 50, activeMs: 10000, grossMs: 10000 });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});

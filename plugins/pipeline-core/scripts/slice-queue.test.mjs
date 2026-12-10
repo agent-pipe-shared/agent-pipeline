@@ -853,7 +853,70 @@ check("C74 W4b progress: a finished slice leaves the running list while a still 
   assert.deepEqual(result.json.running[0].lastLog, { phase: "verify", toolUseCount: 90 });
 });
 
-assert.equal(cases.length, 47,"the complete CLI corpus must be registered before execution begins");
+// C87-W6B (AC-264): atomic pre-spawn wave-check gate validates phase === implementation, materialized architecture, and disjoint write scopes.
+check("C87-W6B wave-check: exits 3 (SQ-WAVE-PRECONDITION-FAILED) on non-implementation phase or unmaterialized architecture, writing nothing", () => {
+  const dir = sandbox();
+  const qPath = writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+  mkdirSync(join(dir, "project"), { recursive: true });
+  mkdirSync(join(dir, "architecture", "map"), { recursive: true });
+  writeFileSync(join(dir, "architecture", "map", "index.md"), "# Architecture Navigation Map Index\n\n## Governed Modules\n");
+  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feat-1", phase: "design" } })}\n`);
+  const beforeListing = readdirSync(dir, { recursive: true }).sort();
+  const beforeQueue = readFileSync(qPath, "utf8");
+  const badPhase = cli(dir, ["wave-check", "--root", dir, "--queue", REL, "--now", NOW]);
+  assert.equal(badPhase.status, 3, badPhase.stdout + badPhase.stderr);
+  assert.equal(badPhase.json.ok, false);
+  assert.equal(badPhase.json.code, "SQ-WAVE-PRECONDITION-FAILED");
+  assert.equal(badPhase.json.preconditions.ready, false);
+  assert.deepEqual(badPhase.json.preconditions.phase, { status: "design", ok: false });
+  assert.ok(badPhase.json.preconditions.blockers.some((b) => b.code === "WAVE-PHASE-NOT-IMPLEMENTATION" && /set-phase --phase implementation/u.test(b.repair)));
+  assert.deepEqual(readdirSync(dir, { recursive: true }).sort(), beforeListing, "wave-check must write nothing");
+  assert.equal(readFileSync(qPath, "utf8"), beforeQueue);
+
+  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feat-1", phase: "implementation" } })}\n`);
+  rmSync(join(dir, "architecture", "map", "index.md"));
+  const missingArch = cli(dir, ["wave-check", "--root", dir, "--queue", REL, "--now", NOW]);
+  assert.equal(missingArch.status, 3, missingArch.stdout + missingArch.stderr);
+  assert.equal(missingArch.json.code, "SQ-WAVE-PRECONDITION-FAILED");
+  assert.equal(missingArch.json.preconditions.architecture.ok, false);
+  assert.ok(missingArch.json.preconditions.blockers.some((b) => b.code === "WAVE-ARCHITECTURE-NOT-MATERIALIZED" && /pipeline-state\.mjs materialize-architecture/u.test(b.repair)));
+
+  writeFileSync(join(dir, "architecture", "map", "index.md"), "# Architecture Map\n\nStatus: design-pending. Coverage: unknown.\n");
+  const pendingScaffold = cli(dir, ["wave-check", "--root", dir, "--queue", REL, "--now", NOW]);
+  assert.equal(pendingScaffold.status, 3, pendingScaffold.stdout + pendingScaffold.stderr);
+  assert.ok(pendingScaffold.json.preconditions.blockers.some((b) => b.code === "WAVE-ARCHITECTURE-NOT-MATERIALIZED"));
+});
+
+check("C87-W6B wave-check & wave: exits 0 with preconditions.ready true when implementation phase, materialized architecture, and disjoint scopes hold; assessWavePreconditions catches scope overlap", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["src/a.mjs"]), slice("B", ["src/b.mjs"])]);
+  mkdirSync(join(dir, "project"), { recursive: true });
+  mkdirSync(join(dir, "architecture", "map"), { recursive: true });
+  writeFileSync(join(dir, "architecture", "map", "index.md"), "# Architecture Navigation Map Index\n\n## Governed Modules\n");
+  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feat-1", phase: "implementation" } })}\n`);
+  const checked = cli(dir, ["wave-check", "--root", dir, "--queue", REL, "--now", NOW]);
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.equal(checked.json.ok, true);
+  assert.equal(checked.json.verb, "wave-check");
+  assert.deepEqual(checked.json.preconditions, {
+    ready: true,
+    phase: { status: "implementation", ok: true },
+    architecture: { status: "materialized", ok: true },
+    scopeDisjoint: true,
+    blockers: [],
+  });
+  assert.deepEqual(waveIds(checked), ["A", "B"]);
+  const waved = cli(dir, ["wave", "--root", dir, "--queue", REL, "--now", NOW]);
+  assert.equal(waved.status, 0, waved.stdout + waved.stderr);
+  assert.deepEqual(waved.json.preconditions, checked.json.preconditions);
+
+  const overlap = queueCli.assessWavePreconditions(dir, { wave: [{ id: "A", writeScope: ["src/**"] }, { id: "B", writeScope: ["src/b.mjs"] }] });
+  assert.equal(overlap.ready, false);
+  assert.equal(overlap.scopeDisjoint, false);
+  assert.ok(overlap.blockers.some((b) => b.code === "WAVE-SCOPE-OVERLAP"));
+});
+
+assert.equal(cases.length, 49,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });
