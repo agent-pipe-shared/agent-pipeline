@@ -23,7 +23,7 @@ import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCours
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
 import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
-import { resolveMiniDirectTaskId } from "../lib/critic-skip-coverage-range.mjs";
+import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 

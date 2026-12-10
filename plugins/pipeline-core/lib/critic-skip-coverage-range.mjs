@@ -3,10 +3,11 @@
 // scripts/check-critic-skip-coverage.mjs (lines 22-247) so that lib files do not import scripts/.
 import { sha256Canonical } from "./review-economy.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { lstatSync, realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { resolveAuthenticatedMiniDirectAnchor, resolveMiniDirectTaskId } from "./critic-packet-preflight-read.mjs";
+export { resolveAuthenticatedMiniDirectAnchor, resolveMiniDirectTaskId };
 import { criticDisposition } from "./critic-skip-decision.mjs";
 import { DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, validateDispatchRecord, validatePreviousDispatchRecord } from "./dispatch-record.mjs";
 import { parseIntegrationTrailerBlock } from "./commit-message-policy.mjs";
@@ -127,81 +128,6 @@ function validateStampOnlyRange(root, integrationCommit, candidateCommit) {
     if (new Set(stampedVersions.map(({ timestamp }) => timestamp)).size !== 1) signedImportFailure("signed-import-version-timestamp");
   }
   return { baseCommit, integrationCommit, candidateCommit, rangeCommits, changedPaths, candidateManifests };
-}
-
-function readSafeRegularFile(physicalRoot, relPath) {
-  if (typeof relPath !== "string" || relPath === "" || relPath.startsWith("/")
-    || relPath.split("/").some((part) => part === "" || part === "." || part === "..")
-    || /[\\:\x00-\x1f]/u.test(relPath)) return null;
-  try {
-    const abs = resolve(physicalRoot, relPath);
-    const rel = relative(physicalRoot, abs);
-    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`)) return null;
-    let cursor = physicalRoot;
-    for (const part of relPath.split("/")) {
-      cursor = join(cursor, part);
-      if (!existsSync(cursor)) return null;
-      if (lstatSync(cursor).isSymbolicLink()) return null;
-    }
-    const info = lstatSync(abs);
-    if (!info.isFile() || info.isSymbolicLink()) return null;
-    const realRel = relative(physicalRoot, realpathSync(abs));
-    if (realRel === "" || realRel === ".." || realRel.startsWith(`..${sep}`)) return null;
-    return readFileSync(abs);
-  } catch { return null; }
-}
-
-/** Resolve an authenticated mini-direct-build anchor from state + lifecycle.json + mini-plan-approval record, or null. */
-export function resolveAuthenticatedMiniDirectAnchor(root) {
-  if (typeof root !== "string" || root === "") return null;
-  let physicalRoot;
-  try { physicalRoot = realpathSync(resolve(root)); } catch { return null; }
-  let state = null;
-  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
-    if (!existsSync(resolve(physicalRoot, rel))) continue;
-    const raw = readSafeRegularFile(physicalRoot, rel);
-    if (raw === null) return null;
-    try { state = JSON.parse(raw.toString("utf8")); } catch { return null; }
-    break;
-  }
-  if (state?.planApproved !== true || state?.planSubmission?.profile !== "mini") return null;
-  const featureId = state?.activeFeature?.id;
-  if (typeof featureId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(featureId)) return null;
-  if (state.planSubmission.featureId !== undefined && state.planSubmission.featureId !== featureId) return null;
-  const lifecycleRaw = readSafeRegularFile(physicalRoot, `specs/${featureId}/lifecycle.json`);
-  if (lifecycleRaw === null) return null;
-  let lifecycle;
-  try { lifecycle = JSON.parse(lifecycleRaw.toString("utf8")); } catch { return null; }
-  if (lifecycle?.feature?.id !== featureId || !Array.isArray(lifecycle?.artifacts)) return null;
-  const prefix = `specs/${featureId}/evidence/mini-plan-approval-`;
-  const matchingArtifacts = lifecycle.artifacts.filter((artifact) =>
-    typeof artifact?.path === "string"
-    && artifact.path.startsWith(prefix)
-    && /^[a-f0-9]{64}\.json$/u.test(artifact.path.slice(prefix.length))
-    && /^[a-f0-9]{64}$/u.test(artifact.sha256 ?? ""));
-  if (matchingArtifacts.length !== 1) return null;
-  const artifact = matchingArtifacts[0];
-  const recordBytes = readSafeRegularFile(physicalRoot, artifact.path);
-  if (recordBytes === null) return null;
-  const recordSha256 = createHash("sha256").update(recordBytes).digest("hex");
-  if (recordSha256 !== artifact.sha256) return null;
-  let record;
-  try { record = JSON.parse(recordBytes.toString("utf8")); } catch { return null; }
-  if (record?.schema !== "pipeline.mini-plan-approval-record.v1") return null;
-  if (record.featureId !== undefined && record.featureId !== featureId) return null;
-  if (record.submission?.profile !== undefined && record.submission.profile !== "mini") return null;
-  return { featureId, taskId: `mini-direct-${featureId}`, recordPath: artifact.path, recordSha256 };
-}
-
-/** Auto-resolve taskId `mini-direct-<featureId>` only for an authenticated mini feature with 0 dispatch records. */
-export function resolveMiniDirectTaskId(root) {
-  const anchor = resolveAuthenticatedMiniDirectAnchor(root);
-  if (anchor === null) return null;
-  try {
-    const scan = walkDispatchRecordsForReview(root, []);
-    if (scan.findings.length > 0 || scan.records.length !== 0) return null;
-    return anchor.taskId;
-  } catch { return null; }
 }
 
 /** Create a private, content-bound reference from the trusted local dispatch reader. */
