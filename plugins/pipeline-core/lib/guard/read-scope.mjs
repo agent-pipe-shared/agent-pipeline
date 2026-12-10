@@ -400,6 +400,7 @@ function containedRelativeGlob(value) {
   // One trailing brace group of such literal extensions (`*.{md,mjs}`) is the only brace form admitted; every alternative must pass the same
   // extension test, and the group is reduced to its first alternative before the checks below, so it can neither widen the extension set nor
   // reach a hidden or escaping part.
+  if (typeof value === "string" && value.startsWith("./")) value = value.slice(2);
   let plain = value;
   if (typeof value === "string") {
     const braced = GLOB_LISTING_BRACE_RE.exec(value);
@@ -542,6 +543,7 @@ function qp4InRootDirectory(raw, root, extraRoots) {
 // Glob: "<literal directories>/*" lists the immediate entry names of one in-root directory whose whole tree passes the secret screen AND in which no
 // directory at or below the named path is hidden (R2-1). The project root is therefore never an admitted path while it contains .git or .claude.
 function qp4InRootWildcardListing(raw, selector, root, extraRoots) {
+  if (typeof selector === "string" && selector.startsWith("./")) selector = selector.slice(2);
   if (typeof selector !== "string" || selector === "" || /[\0$\x60\[\]{}\\]/u.test(selector) || selector.startsWith("~")
     || isAbsolute(selector) || win32.isAbsolute(selector)) return false;
   const parts = selector.split("/");

@@ -246,3 +246,20 @@ test("C75-E2 GW-9: the stop never fires where Bash is known or the call is not t
   assert.equal(stale.exitCode, 2);
   assert.match(stale.stderr, /GUARD-CLAUDE-BASH-TOOL-MISSING/u);
 }));
+
+test("C91-G1: unquoted git log --format=...(trailers) names the single-quoted remediation", () => withRoot(({ root, run }) => {
+  const refused = run("Bash", { command: "git log --format=%H%(trailers) -n 1" });
+  assert.equal(refused.exitCode, 2);
+  assert.match(refused.stderr, /GUARD-PARSE-UNSUPPORTED/u);
+  assert.match(refused.stderr, /single-quote git log format strings/u);
+  assert.match(refused.stderr, /--format=%H %an %ae%n%\(trailers\)/u);
+}));
+
+test("C91-G2: leading ./ in-root Globs are admitted and READY PowerShell admits diagnostic plugin scripts while keeping sanctioned mutators refused", () => withRoot(({ root, run, ps }) => {
+  assert.equal(run("Glob", { pattern: "./docs/*.md", path: root }).exitCode, 0, "./docs/*.md admitted");
+  assert.equal(run("Glob", { pattern: "./project/*", path: root }).exitCode, 0, "./project/* admitted");
+  assert.equal(run("Glob", { pattern: "./.git/*", path: root }).exitCode, 2, "hidden ./.git/* stays refused");
+  assert.equal(ps(`node "${scripts("usage-ledger.mjs")}" --help`).exitCode, 0, "READY PowerShell admits diagnostic plugin script");
+  assert.equal(ps(`node "${scripts("architecture-boundary-check.mjs")}" --root "${root}"`).exitCode, 0, "READY PowerShell admits architecture-boundary-check.mjs");
+  assert.equal(ps(`node "${scripts("pipeline-state.mjs")}" configure-verify --verify-command "node --test"`).exitCode, 2, "sanctioned mutating verb stays refused in PowerShell");
+}));

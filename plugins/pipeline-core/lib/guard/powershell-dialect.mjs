@@ -129,6 +129,30 @@ function sessionIsReady(root, dependencies) {
   } catch { return false; }
 }
 
+const POWERSHELL_READY_EXCLUDED_PLUGIN_SCRIPTS = new Set([
+  "po-human-approval.mjs",
+  "project-uninstall.mjs",
+  "guard-human-override.mjs",
+  "claude-task-output-scope-posttool.mjs",
+  "claude-intake-prompt-capture.mjs",
+]);
+function isReadyPluginScriptCall(command, root, dependencies) {
+  const resolved = resolveSanctionedScriptInvocation(command, root, {});
+  if (resolved === null || scriptIsSanctioned(resolved.script)) return false;
+  const { script, args } = resolved;
+  if (args.some((arg) => typeof arg !== "string" || arg === "" || /[\0$`*?\[\]{}]/u.test(arg) || arg.startsWith("@"))) return false;
+  const scriptsDir = join(PLUGIN_ROOT, "scripts");
+  let physicalScript;
+  let physicalDir;
+  try {
+    physicalScript = realpathSync(script);
+    physicalDir = realpathSync(scriptsDir);
+  } catch { return false; }
+  if (dirname(physicalScript) !== physicalDir || !physicalScript.endsWith(".mjs")) return false;
+  if (POWERSHELL_READY_EXCLUDED_PLUGIN_SCRIPTS.has(basename(physicalScript).toLowerCase())) return false;
+  return sessionIsReady(root, dependencies);
+}
+
 // `--help` of a sanctioned script, and its read-only plan/inspect/binding verbs, in a READY session. The Bash lane reaches the same commands through
 // the ready lifecycle tail; a not-ready session keeps exactly the shapes isSanctionedLifecycleCommand lists.
 function isReadyReadOnlyScriptRoute(command, root, dependencies) {
@@ -305,7 +329,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
       "list", "Get-ChildItem -Force docs"));
   }
   if (["node", "node.exe"].includes(name)
-    && (sanctionedForSession(command, root, dependencies) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
+    && (sanctionedForSession(command, root, dependencies) || isReadyReadOnlyScriptRoute(command, root, dependencies) || isReadyPluginScriptCall(command, root, dependencies))) return verdict(0);
   const bareExecutable = executable.toLowerCase();
   // Only the literal executable `git` / `git.exe` (never a path). A read-only observation gets the verdict the Bash grammar gives the same words
   // (isReadOnlyDiagnosticCommand is the table; the dialect keeps no list of its own). Characters PowerShell reads as syntax inside an argument
