@@ -16,9 +16,8 @@ function pushRemoteOfCurrentBranch(run, remotes) {
   return null;
 }
 
-/** Resolve one effective Git push destination without publishing its URL. */
-export function resolveSecurityRemoteIdentity(rootDir, remoteName = null, spawn = spawnSync) {
-  const run = (args) => {
+function createGitRunner(rootDir, spawn) {
+  return (args) => {
     try {
       const result = spawn("git", ["-C", rootDir, ...args], {
         encoding: "utf8", timeout: 5000, shell: false,
@@ -26,6 +25,9 @@ export function resolveSecurityRemoteIdentity(rootDir, remoteName = null, spawn 
       return result.status === 0 ? result.stdout : null;
     } catch { return null; }
   };
+}
+
+function selectSecurityRemote(run, remoteName = null) {
   const remoteOutput = run(["remote"]);
   if (remoteOutput === null) return { ok: false, reason: "remote-list-unavailable" };
   const remotes = remoteOutput.split(/\r?\n/u).filter(Boolean);
@@ -37,8 +39,21 @@ export function resolveSecurityRemoteIdentity(rootDir, remoteName = null, spawn 
   if (remoteName === null && remotes.length !== 1 && branchRemote === null) {
     return { ok: false, reason: remotes.length === 0 ? "remote-missing" : "remote-ambiguous" };
   }
-  const selected = remoteName ?? branchRemote ?? remotes[0];
-  const output = run(["remote", "get-url", "--push", "--all", selected]);
+  return { ok: true, selected: remoteName ?? branchRemote ?? remotes[0] };
+}
+
+/** Resolve the selected Git remote name when unambiguous and configured, or null when missing/ambiguous/local-only. */
+export function resolveSecurityRemoteName(rootDir, remoteName = null, spawn = spawnSync) {
+  const selection = selectSecurityRemote(createGitRunner(rootDir, spawn), remoteName);
+  return selection.ok ? selection.selected : null;
+}
+
+/** Resolve one effective Git push destination without publishing its URL. */
+export function resolveSecurityRemoteIdentity(rootDir, remoteName = null, spawn = spawnSync) {
+  const run = createGitRunner(rootDir, spawn);
+  const selection = selectSecurityRemote(run, remoteName);
+  if (!selection.ok) return { ok: false, reason: selection.reason };
+  const output = run(["remote", "get-url", "--push", "--all", selection.selected]);
   if (output === null) return { ok: false, reason: "push-destination-unavailable" };
   const urls = output.split(/\r?\n/u).filter(Boolean);
   if (urls.length !== 1) return { ok: false, reason: "push-destination-ambiguous" };

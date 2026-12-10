@@ -382,3 +382,57 @@ content-v1:09e8bb5c23a9bd61d4616156839d628e1a2a719d0df893af24dc8dff90ec6f19:spec
 # C75 FV-7: commit ba1ad5d70 moved the synthetic SECRET-MARKER fixture of the headroom pin one line down (174:10 -> 175:10); same reviewed synthetic value, new line.
 # The stale 174:10 entry stays as a harmless record.
 content-v1:0a9d9038a1b06f3aa323dd651d82fe1588179688bb80df343f6d17c94d7dc8c0:plugins/pipeline-core/lib/pins/project-resource-budget-headroom-is-not-reported.test.mjs:generic-api-key:175:10
+# C88-B1 (2026-12-10, PO-approved): 47 verified false positives inside archived historical
+# specs/sprint-alfred-epic/evidence/held-patches/*.patch diffs (34 git index blob hashes,
+# 6 c22b-fixture-key, 3 synthetic-p16-key, 1 PEM header refusal marker literal, 1 SHA-256
+# supersedesEntryHash, 1 synthetic hex courseKey, 1 synthetic ghp_aB3d... test token).
+# Generated with gitleaksContentAuthorityLine() from the normalized real findings; exact
+# content-v1 fingerprints only, never path/rule-wide globs.
+content-v1:046c0cc520bc67bf66278255d15defca638bfd7093e0a84a738359762e64e60e:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:14:50
+content-v1:069f12bc592c07a39cadf7c71755a53608acec8f5146430734849fb750ce2d93:specs/sprint-alfred-epic/evidence/held-patches/candidate28b/21-99fb5af20.patch:github-pat:54:76
+content-v1:09a1d49af3717a9a31414209964756a4fcbe103f088a9f0b70ce542880845557:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:171:50
+content-v1:1b11180aec471b3aa44d4880e810f718613ade95dc1d10eccb0b187733e7db59:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:456:50
+content-v1:20414bed7578b2742b9bb3fec73a8f40d526b57d0a6efb2221b6d1c241ae19dc:specs/sprint-alfred-epic/evidence/held-patches/candidate29c/20-12d0ef6cd.patch:generic-api-key:12:109
+content-v1:25ac8efa85afc312f8f8605e9d239c3b256283046f04550446117d654aa381fb:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:33:50
+content-v1:2ae33518d44ad2db8323de388e3a29c134de703e69fb12deb6a7979a33c19c67:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:77:50
+content-v1:2f20bd2225107e3eaad5da501d60fe82b1a29115d335c0c3d86171d2b623c638:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:181:50
+content-v1:322aa33b30c6beb472a188831561d642d45e69e234b1ae8a91f7d484d9d67d17:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:2:50
+content-v1:35c8e835c706ba4dbce86bd0c095f58c031536f81014fc4eaa6b7e482517aacd:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:50:50
+content-v1:3963bba8ceb7e3e112537ebdd851c9732eb83e35c76e5f5648f2ea0233a28a1f:specs/sprint-alfred-epic/evidence/held-patches/c33-chain-q/01-3b41e9226.patch:sourcegraph-access-token:2:50
+content-v1:3b60052aba25768595872e5861b851ad85ec08b73ada5423630c335517546909:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:420:50
+content-v1:3e9af1c25b048a9e1222ab8bf69ca3a7f228cf1a3517d39113936a22eecb5285:specs/sprint-alfred-epic/evidence/held-patches/candidate29d/02-ed5bfef50.patch:generic-api-key:12:109
+content-v1:44f922a423b35066c07a6ef46a9527f1af53cd787a873a3d7321122fd2cb6247:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:99:50
+content-v1:456a17a8b011149b5e6a169db25e3d41a7f309cdf8bf298d41dcbcff5e585e1d:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:675:50
+content-v1:4841c16866e16094162b135fb3175be88e117a88e78d478b9bbdab0abffea7f5:specs/sprint-alfred-epic/evidence/held-patches/w312-c22b-signature-round-trip-tests.patch:generic-api-key:89:25
+content-v1:48fe9bfc70c8a4fb2d396e8376c0529871b28ab7a14c7cfc03931775c6864c9a:specs/sprint-alfred-epic/evidence/held-patches/candidate28b/21-99fb5af20.patch:generic-api-key:50:13
+content-v1:4ac846f1f0c9027fa0fd20b8a6ea9e980c4e877a8c7ea7f256b528e4bdefd853:specs/sprint-alfred-epic/evidence/held-patches/candidate28b/21-99fb5af20.patch:generic-api-key:27:29
+content-v1:4d08bcd03b512004ef80639f0849f3bcb2b77c5a72b4ac0bf51e89d612a9bd03:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:564:50
+content-v1:5cf91be564de9baff7cb02fb53899c46f8a7c498e5a301bf06c3a74d885ea3a9:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:132:50
+content-v1:5e7b0700da7e66ea2e49bbd3e4960bce0b60a87acde624a4bdf64d19b582e49f:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:584:50
+content-v1:60ef098e335dd6948671101ae6b3d9679bf50b9251d3a875e0f89ee74fbc51f3:specs/sprint-alfred-epic/evidence/held-patches/candidate28b/21-99fb5af20.patch:sentry-access-token:40:11
+content-v1:64209be9710eee4e08ac48467f31740d8a3c3a158f0f963cd58cb801a5cfb9b8:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:212:50
+content-v1:653373cfe67031fa14e56e605a5c4b6823574be7b1863e165237fd033a1c8428:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/01-5ce477099.patch:sourcegraph-access-token:3:50
+content-v1:6862a75cc76a42bfff5bd5f9340191b45fa1ccf9c05f1e081dbb0c459216fc78:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:295:50
+content-v1:69a6a803a6b9b178b21995237cd7c91dbcabbb06e6d85df77af12082671ab780:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:150:50
+content-v1:769ea67c685f526ab6dbb17cf91c35785c77f7d6f0d8881f130efbc88d505e36:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:319:50
+content-v1:7a02ff4864545e1b5faa16fafab99956fede3febafeb7e42d51992090adb1683:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:275:50
+content-v1:7f323513e83d0207670a10691746aaf25f29959d176ab88b35aec19aad183494:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:536:50
+content-v1:80f0678ee9203107c4cb1fd043c0f5a0d085933543b92001fc1bf6886d8af643:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:606:50
+content-v1:84406da32ed3ae640e94122ddefdbd8fc716e2932170c70020fb98a012101488:specs/sprint-alfred-epic/evidence/held-patches/w312-c22b-signature-round-trip-tests.patch:generic-api-key:170:29
+content-v1:91f0468e55d5260c285d280e8e872a6dcce7911f14b27b7906537bf79863f702:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:638:50
+content-v1:92daf5bd17c6d28f6fa20e33dad13ebb605b4516ea10d5ce5ee981d1b9a9ae14:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:192:50
+content-v1:97392431369cf173af251f6785b7d180c623a2c52e0ba9ebc5576519e5e2015c:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:522:50
+content-v1:99370417fcf9bc53a3a1502a973243a9f57b82d31320776ccf773c3e359d6952:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:693:50
+content-v1:a82a10d5f342239c115fa59aa66c5f2734e12774259917b1b2e6a16edab5da7a:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:434:50
+content-v1:aac9b816cb0ac31d40c553b646e6607cc465bd2a8dd33850ab8290ca9e5dbb65:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:653:50
+content-v1:d45f6138055e88cbe357ba218cddc2ba82965be6f2a044f58f0364a4bafad5fe:specs/sprint-alfred-epic/evidence/held-patches/c31b-chain/01-c412d7a7d.patch:generic-api-key:91:109
+content-v1:d5db6afc5b183f7b75f01f356c0d062f6a735ffc3937e7b511bca9a84c4cc90d:specs/sprint-alfred-epic/evidence/held-patches/candidate28b/21-99fb5af20.patch:generic-api-key:18:25
+content-v1:d60fe8161244da1b301ad45f8eca01938ca5e3f894410dba46386acd53030bde:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:38:50
+content-v1:e29069a423867261bf20a09ab2774dd842d0d27bbdb8683bac279ffebc34d2b8:specs/sprint-alfred-epic/evidence/held-patches/c36-chain/04-21a7a9b85.patch:sourcegraph-access-token:2:50
+content-v1:e3dcf2cc7c6f0e3528843cb6050dbd8b019f2a7c3f96368df487ca88a357ce0d:specs/sprint-alfred-epic/evidence/held-patches/c22b-chain/04-0d6ee7e04.patch:generic-api-key:170:29
+content-v1:e5f57c19373e600063c184e25f88bc6fa44f22ff9d2f8d519ed6ddfa7c48ac48:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:621:50
+content-v1:e6623e325359e0af109c601f110d56ea33dc31957b8ab7dfdc7870dbf7704153:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:549:50
+content-v1:ef69fe2852e265b0d96a81b7e62b6aad509c41fab257a20336c29e32873c6274:specs/sprint-alfred-epic/evidence/held-patches/candidate27/18-4877f83b3.patch:private-key:99:48
+content-v1:ef8ca75680db280babfcdb48de6b970395c7a7895cd072b9aec3ec02bd1f3bd3:specs/sprint-alfred-epic/evidence/held-patches/c22b-chain/04-0d6ee7e04.patch:generic-api-key:89:25
+content-v1:f08d8ed578fd1caf015193d91beed4ff35288f445d9428510cba932862747569:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:478:50
+

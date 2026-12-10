@@ -15,7 +15,7 @@ import { packageSourcesInputFromFiles } from "./toolchain-preflight.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
 import { assessTrustedExecutablePath, resolveTrustedSystemExecutable } from "./tool-identity.mjs";
-import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+import { resolveSecurityRemoteIdentity, resolveSecurityRemoteName } from "../lib/security-remote-identity.mjs";
 import { existingInAddedFiles, existingSemgrepFindings, resolveSemgrepBaseline, SEMGREP_BASELINE_SCHEMA, unmatchedNewFindings } from "../lib/semgrep-baseline.mjs";
 import * as gitleaksAdapter from "./security-adapters/gitleaks.mjs";
 import * as osvScannerAdapter from "./security-adapters/osv-scanner.mjs";
@@ -374,10 +374,11 @@ export function observeCandidate(rootDir, remoteName = null) {
     destination: "remote", inventory: null, reason: inspected.reason,
   };
   const clean = status.length === 0;
+  const effectiveRemoteName = remoteName ?? snapshotRemoteByRoot.get(resolve(rootDir)) ?? null;
   // Typed local-only subject: only when NO remote name was given and the repository has zero remotes.
   // Every other remote refusal stays unsupported; the push gate refuses local-only evidence.
-  const localOnly = remoteName === null && hasZeroRemotes(rootDir);
-  const remote = localOnly ? { ok: true, repositorySha256: null } : resolveSecurityRemoteIdentity(rootDir, remoteName);
+  const localOnly = effectiveRemoteName === null && hasZeroRemotes(rootDir);
+  const remote = localOnly ? { ok: true, repositorySha256: null } : resolveSecurityRemoteIdentity(rootDir, effectiveRemoteName);
   if (!remote.ok) return {
     status: "unsupported", commit: commit.toString("utf8").trim(), tree: tree.toString("utf8").trim(),
     inputSha256: createHash("sha256").update(inventory).digest("hex"), repositorySha256: null,
@@ -451,6 +452,8 @@ export function securityPolicyBinding(scanRoot, authority, manifest, blockOn, mo
   };
 }
 
+const snapshotRemoteByRoot = new Map();
+
 /**
  * Git object identity alone is not enough: adapters must receive a filesystem
  * root whose bytes cannot be shadowed by this process's mutable worktree. The
@@ -466,17 +469,20 @@ export function materializeCandidate(rootDir, candidate, remoteName = null) {
     try { rmdirSync(parent); } catch { /* bounded scratch cleanup */ }
     return { ok: false, reason: "snapshot-materialization-failed" };
   }
-  const observed = observeCandidate(snapshotRoot, remoteName);
+  const snapshotRemote = remoteName ?? resolveSecurityRemoteName(rootDir, null);
+  const observed = observeCandidate(snapshotRoot, snapshotRemote);
   if (!sameCandidate(candidate, observed)) {
     gitResult(rootDir, ["worktree", "remove", "--force", snapshotRoot]);
     try { rmdirSync(parent); } catch { /* bounded scratch cleanup */ }
     return { ok: false, reason: "snapshot-identity-mismatch" };
   }
+  snapshotRemoteByRoot.set(resolve(snapshotRoot), snapshotRemote);
   return { ok: true, rootDir: snapshotRoot, parent, method: "git-detached-worktree.v1" };
 }
 
 export function cleanupCandidateSnapshot(rootDir, snapshot) {
   if (!snapshot?.ok) return { status: "not-created" };
+  snapshotRemoteByRoot.delete(resolve(snapshot.rootDir));
   const removed = gitResult(rootDir, ["worktree", "remove", "--force", snapshot.rootDir]);
   try { rmdirSync(snapshot.parent); } catch { /* retained bounded scratch is diagnostic only */ }
   return { status: removed.status === 0 ? "removed" : "retained" };

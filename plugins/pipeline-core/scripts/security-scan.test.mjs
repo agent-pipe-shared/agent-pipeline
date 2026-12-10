@@ -33,6 +33,7 @@ import * as licenseCheckAdapter from "./security-adapters/license-check.mjs";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 import * as scanModule from "./security-scan.mjs";
 import { deriveSummaryVerdict, formatScannerLine, resolveEvidenceRoot, runSecurityScan } from "./security-scan.mjs";
+import { cleanupCandidateSnapshot, materializeCandidate, observeCandidate } from "./security-scan-cli-support.mjs";
 import { closeSecurityScope, describeCloseSecurityScope, elementsOfCompletedScan, formatSecurityCloseStatus } from "../lib/security-close-status.mjs";
 // NVA-SECGATE-1: security-scan.mjs's own gate-mode resolution now delegates to this exact
 // shared function -- see the pinning test below.
@@ -2557,6 +2558,43 @@ security:
   assertEqual("C75 GW-17: scan without a dependency file: cap.sca is not required, so it is not a missing required capability", plainScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.secrets"]);
   const sourcedScan = await runSecurityScan({ rootDir: sourced, env: absentEnv, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
   assertEqual("C75 GW-17: scan with a lockfile: cap.sca is still a missing required capability without osv-scanner", sourcedScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.sca", "cap.secrets"]);
+}
+
+// ---- C88-B1 (AC-264): resolved branch push remote is preserved across detached snapshot materialization ----
+{
+  const trackedRoot = makeRootDir("c88-b1-two-remote-tracked");
+  writeManifest(trackedRoot, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    license-check:\n      enabled: false\n");
+  writeFileSync(join(trackedRoot, "governed.txt"), "committed candidate bytes\n");
+  git(trackedRoot, "init", "-q", "-b", "main");
+  git(trackedRoot, "config", "user.name", "Security Fixture");
+  git(trackedRoot, "config", "user.email", "security-fixture@example.invalid");
+  git(trackedRoot, "remote", "add", "origin", "https://example.invalid/pipeline/origin.git");
+  git(trackedRoot, "remote", "add", "upstream", "https://example.invalid/pipeline/upstream.git");
+  git(trackedRoot, "config", "branch.main.remote", "upstream");
+  git(trackedRoot, "add", "-A");
+  git(trackedRoot, "commit", "-qm", "c88-b1 fixture");
+
+  const candidate = observeCandidate(trackedRoot, null);
+  assertEqual("C88-B1: clean 2-remote repo with tracked upstream resolves candidate before snapshot", [candidate.status, candidate.destination], ["clean", "remote"]);
+
+  const snapshot = materializeCandidate(trackedRoot, candidate, null);
+  assertEqual("C88-B1: materializeCandidate succeeds on clean 2-remote repo without snapshot-identity-mismatch", { ok: snapshot.ok, reason: snapshot.reason ?? null }, { ok: true, reason: null });
+  if (snapshot.ok) cleanupCandidateSnapshot(trackedRoot, snapshot);
+
+  const full = await runSecurityScan({
+    rootDir: trackedRoot,
+    env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
+    spawnFn: fixtureSpawnFn,
+    timeoutMs: 5000,
+    assessTrustedExecutablePath: mockAssessFixtureBinary,
+  });
+  assertEqual("C88-B1: full scan on 2-remote tracked repo exits 0 with verified snapshot", [full.exitCode, full.evidence.candidate.snapshot.verifiedBeforeAfter, full.evidence.scanners.some((s) => s.reason === "snapshot-identity-mismatch")], [0, true, false]);
+
+  git(trackedRoot, "checkout", "-q", "--detach", "HEAD");
+  const detachedCandidate = observeCandidate(trackedRoot, null);
+  assertEqual("C88-B1: detached 2-remote repo without --remote stays refused (remote-ambiguous)", [detachedCandidate.status, detachedCandidate.reason], ["unsupported", "remote-ambiguous"]);
+  const detachedSnapshot = materializeCandidate(trackedRoot, detachedCandidate, null);
+  assertEqual("C88-B1: materializeCandidate refuses detached 2-remote candidate with remote-ambiguous", [detachedSnapshot.ok, detachedSnapshot.reason], [false, "remote-ambiguous"]);
 }
 
 // ---- Summary -------------------------------------------------------------------------------------
