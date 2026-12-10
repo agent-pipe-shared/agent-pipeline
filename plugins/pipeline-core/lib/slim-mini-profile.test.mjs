@@ -656,3 +656,25 @@ test("C87-W1B: closed 8-key mini-direct-build Critic binding admits verified min
     rmSync(controlRoot, { recursive: true, force: true });
   }
 });
+
+test("C88-MINI-GUIDANCE: mini profile instructions and comparison state optional Goldfish slicing/dispatch remains permitted", () => {
+  const enMiniLine = formatProfileComparison({ language: "en" }).split("\n").find((line) => line.startsWith("- mini:"));
+  assert.ok(enMiniLine, "missing en mini line in formatProfileComparison");
+  assert.match(enMiniLine, /optional Goldfish slicing\/dispatch permitted/iu);
+
+  const deMiniLine = formatProfileComparison({ language: "de" }).split("\n").find((line) => line.startsWith("- mini:"));
+  assert.ok(deMiniLine, "missing de mini line in formatProfileComparison");
+  assert.match(deMiniLine, /optionales Goldfish-Slicing\/-Dispatch erlaubt/iu);
+
+  const skillText = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/SKILL.md"), "utf8");
+  assert.match(skillText, /`?mini`?\s+is\s+the\s+sole\s+direct-implementation\s+exception\s+\(optional\s+Goldfish\s+slicing\/dispatch\s+stays\s+permitted\)/iu);
+
+  const implText = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md"), "utf8");
+  assert.match(implText, /A\s+`mini`\s+profile\s+is\s+the\s+sole\s+direct-implementation\s+exception[^.]*optional\s+Goldfish\s+slicing\s+and\s+dispatch\s+remain\s+permitted/iu);
+
+  const kickoffText = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"), "utf8");
+  assert.match(kickoffText, /- `mini`: direct Elephant implementation with no line\/file cap once approved \(optional Goldfish slicing\/dispatch permitted\)/iu);
+
+  const onboardingText = readFileSync(resolve(CLONE_ROOT, "docs/onboarding-recovery.md"), "utf8");
+  assert.match(onboardingText, /- `mini`: direct Elephant implementation without line\/file cap once approved \(optional Goldfish slicing\/dispatch permitted\)/iu);
+});

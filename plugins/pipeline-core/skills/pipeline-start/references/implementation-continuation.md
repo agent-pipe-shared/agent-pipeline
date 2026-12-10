@@ -6,7 +6,9 @@ of its accepted scope; no new PO touch is needed for routine work.
 
 Goldfish dispatch begins with the first implementation edit under an `epic`
 or `feature` profile. The Elephant does not write the diff. A `mini` profile
-is the sole direct-implementation exception. Build the dispatch briefing
+is the sole direct-implementation exception — Elephant implements directly by
+default, while optional Goldfish slicing and dispatch remain permitted whenever
+splitting work is helpful. Build the dispatch briefing
 from `templates/prompts/goldfish-task.md`, never freehand. For Workflow fan-out
 load `references/workflow-dispatch.md`. This is a followed instruction, not a
 technically guard-enforced one; a skipped dispatch creates no refusal to

@@ -269,7 +269,8 @@ readback, one-line commits, Verify, Critic preparation, execution and ordinary b
 continuation are agent work. A standing approval is not a fresh human touch.
 **Agent work under `epic` or `feature` starts with Goldfish dispatch from the
 first implementation edit; the Elephant does not write that diff.** `mini` is
-the sole direct-implementation exception. A completed feature requires a
+the sole direct-implementation exception (optional Goldfish slicing/dispatch
+stays permitted). A completed feature requires a
 returned `critic-review` result. A recorded PRD/Spec approval
 mandates its accepted scope; routine work needs no fresh PO approval.
 
