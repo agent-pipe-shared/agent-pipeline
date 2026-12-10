@@ -1329,3 +1329,102 @@ test("C90-4b: buildAuditBundle embeds extraReadmeSection from quality snapshot a
     } finally { rmSync(cleanA.root, { recursive: true, force: true }); rmSync(cleanB.root, { recursive: true, force: true }); }
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
+
+test("C91-2b2: collectAuditProofs and prepareAuditProofFollowUp match merged-feature push approvals when deliveryTip === approvedCommit and forCommit !== approvedCommit", async () => {
+  const { collectAuditProofs, prepareAuditProofFollowUp } = await import("./audit-proof-collection.mjs");
+  const { criticalApprovalStoreRoot, CRITICAL_APPROVAL_STORE_SCHEMA } = await import("./critical-action-authorization.mjs");
+  const root = mkdtempSync(join(tmpdir(), "audit-followup-merged-"));
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(root, "a.txt"), "a\n");
+    git("add", "a.txt");
+    git("commit", "-q", "-m", "accepted candidate");
+    const candidate = git("rev-parse", "HEAD");
+    const tree = git("rev-parse", "HEAD^{tree}");
+    const common = join(root, ".git");
+    const dir = `audit-bundles/feature-merged/${candidate}`;
+    mkdirSync(join(root, dir, "proofs"), { recursive: true });
+    writeFileSync(join(root, dir, "manifest.json"), `${JSON.stringify({ schema: "pipeline.audit-bundle-manifest.v1", bundleId: "feature-merged", candidate: { commit: candidate, tree }, proofs: [{ kind: "plan-approval", path: "proofs/001-plan-approval.json", sha256: "1".repeat(64), intentSha256: "1".repeat(64) }] })}\n`);
+    writeFileSync(join(root, dir, "proofs", "001-plan-approval.json"), "{}\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "close delivery tip");
+    const deliveryTip = git("rev-parse", "HEAD");
+    assert.notEqual(deliveryTip, candidate);
+
+    const pushDir = join(criticalApprovalStoreRoot(common), "approvals", "push");
+    mkdirSync(pushDir, { recursive: true });
+    const pushProof = signedProof("5".repeat(64));
+    writeFileSync(join(pushDir, "001-merged.json"), JSON.stringify({
+      schema: CRITICAL_APPROVAL_STORE_SCHEMA,
+      kind: "push",
+      forCommit: candidate,
+      approvedAt: "2026-12-10T10:00:00.000Z",
+      remote: "origin",
+      destination: "refs/heads/main",
+      approval: {
+        forCommit: candidate,
+        deliveryTip,
+        approvedAt: "2026-12-10T10:00:00.000Z",
+        remote: "origin",
+        destination: "refs/heads/main",
+        criticalProof: { proofSha256: "5".repeat(64), proof: pushProof },
+      },
+    }));
+
+    const collected = collectAuditProofs({ common, candidate: { commit: deliveryTip } });
+    assert.equal(collected.proofs.filter((entry) => entry.kind === "push").length, 1);
+    assert.equal(collected.proofs[0].proof.intentSha256, "5".repeat(64));
+
+    const result = prepareAuditProofFollowUp({ root, featureId: "feature-merged", approvedCommit: deliveryTip, common, releaseProof: null, releaseApproval: null });
+    assert.equal(result.status, "written", JSON.stringify(result));
+    assert.equal(result.bundleDir, dir);
+    assert.deepEqual(result.files.map((file) => file.path), [`${dir}/proofs/002-push.json`, `${dir}/proofs/follow-up.json`]);
+    const list = JSON.parse(readFileSync(join(root, dir, "proofs", "follow-up.json"), "utf8"));
+    assert.equal(list.approvedCommit, deliveryTip);
+    assert.equal(list.proofs.length, 1);
+    assert.equal(list.proofs[0].kind, "push");
+    assert.equal(list.proofs[0].intentSha256, "5".repeat(64));
+
+    // Also verify chat/waiver attribution fallback matches deliveryTip when forCommit !== approvedCommit.
+    const root2 = mkdtempSync(join(tmpdir(), "audit-followup-merged-waiver-"));
+    const git2 = (...args) => execFileSync("git", ["-C", root2, "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" }).trim();
+    try {
+      git2("init", "-q", "-b", "main");
+      writeFileSync(join(root2, "a.txt"), "a\n");
+      git2("add", "a.txt");
+      git2("commit", "-q", "-m", "accepted candidate");
+      const cand2 = git2("rev-parse", "HEAD");
+      const tree2 = git2("rev-parse", "HEAD^{tree}");
+      const common2 = join(root2, ".git");
+      const dir2 = `audit-bundles/feature-merged-waiver/${cand2}`;
+      mkdirSync(join(root2, dir2, "proofs"), { recursive: true });
+      writeFileSync(join(root2, dir2, "manifest.json"), `${JSON.stringify({ schema: "pipeline.audit-bundle-manifest.v1", bundleId: "feature-merged-waiver", candidate: { commit: cand2, tree: tree2 } })}\n`);
+      git2("add", "-A");
+      git2("commit", "-q", "-m", "close delivery tip");
+      const tip2 = git2("rev-parse", "HEAD");
+      const pushDir2 = join(criticalApprovalStoreRoot(common2), "approvals", "push");
+      mkdirSync(pushDir2, { recursive: true });
+      writeFileSync(join(pushDir2, "001-waiver.json"), JSON.stringify({
+        schema: CRITICAL_APPROVAL_STORE_SCHEMA,
+        kind: "push",
+        forCommit: cand2,
+        approvedAt: "2026-12-10T10:30:00.000Z",
+        remote: "origin",
+        destination: "refs/heads/main",
+        approval: {
+          forCommit: cand2,
+          deliveryTip: tip2,
+          approvedAt: "2026-12-10T10:30:00.000Z",
+          remote: "origin",
+          destination: "refs/heads/main",
+          humanApproval: { mode: "chat-attributed-unattested" },
+        },
+      }));
+      const attrResult = prepareAuditProofFollowUp({ root: root2, featureId: "feature-merged-waiver", approvedCommit: tip2, common: common2, releaseProof: null, releaseApproval: null });
+      assert.equal(attrResult.status, "written", JSON.stringify(attrResult));
+      const attrList = JSON.parse(readFileSync(join(root2, dir2, "proofs", "follow-up.json"), "utf8"));
+      assert.deepEqual(attrList.attributions, [{ kind: "push", mode: "chat-attributed-unattested", approvedAt: "2026-12-10T10:30:00.000Z" }]);
+    } finally { rmSync(root2, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -20,6 +20,61 @@ import { auditHash, makeFeatureCloseAuditReceipt, physicalAuditPath, validateFea
  * keeps its typed null-with-reason figures, and nothing here ever stops the close. The phase times have no source in the state the executor reads, so none are passed.
  * The transcript audit route lives in scripts/ (a module lib may not import), so the caller passes it as `audit`; without it the reader answers `null`.
  */
+const STATE_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u;
+const validStateTime = (value) => (typeof value === "string" && STATE_TIME.test(value) ? value : null);
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * C91-2b1 (AC-264): derive phase start/end timestamps for `runFacts.phases` from `project/pipeline-state.json`
+ * (fallback `.claude/pipeline-state.json`). Never throws on missing or malformed state.
+ */
+export function extractStatePhaseTimings(root, featureId) {
+  try {
+    if (typeof root !== "string" || root === "") return {};
+    let state = null;
+    for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+      const path = join(root, rel);
+      if (!existsSync(path)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(path, "utf8"));
+        if (isPlainObject(parsed)) { state = parsed; break; }
+      } catch { /* ignore malformed state and try fallback */ }
+    }
+    if (!isPlainObject(state)) return {};
+    const targetId = typeof featureId === "string" && featureId !== "" ? featureId : null;
+    const activeMatches = targetId === null || !isPlainObject(state.activeFeature) || state.activeFeature.id === targetId;
+    const closedEntry = targetId !== null && Array.isArray(state.closedFeatures)
+      ? state.closedFeatures.find((entry) => isPlainObject(entry) && entry.id === targetId) ?? null
+      : null;
+    if (!activeMatches && closedEntry === null) return {};
+
+    const submissionMatches = isPlainObject(state.planSubmission)
+      && (targetId === null || typeof state.planSubmission.featureId !== "string" || state.planSubmission.featureId === targetId)
+      && (activeMatches || typeof state.planSubmission.featureId === "string");
+    const approvalFeatureId = state.planApproval?.designApprovalBinding?.featureId ?? state.planApproval?.poGateAuthority?.featureId;
+    const approvalMatches = isPlainObject(state.planApproval)
+      && (targetId === null || typeof approvalFeatureId !== "string" || approvalFeatureId === targetId)
+      && (activeMatches || typeof approvalFeatureId === "string");
+
+    const designHistoryAt = activeMatches && Array.isArray(state.activeFeature?.phaseHistory)
+      ? state.activeFeature.phaseHistory.find((entry) => isPlainObject(entry) && entry.phase === "design" && validStateTime(entry.at) !== null)?.at ?? null
+      : null;
+    const designStart = (submissionMatches ? validStateTime(state.planSubmission.submittedAt) : null) ?? validStateTime(designHistoryAt);
+    const designEnd = approvalMatches ? (validStateTime(state.planApproval.approvedAt) ?? validStateTime(state.planApproval.designApproval?.approvedAt)) : null;
+
+    const implStart = designEnd;
+    const implEnd = validStateTime(closedEntry?.closedAt)
+      ?? (activeMatches ? validStateTime(state.closedAt) ?? validStateTime(state.updatedAt) : null);
+
+    const phases = {};
+    if (designStart !== null || designEnd !== null) phases["Design/Plan"] = { start: designStart, end: designEnd };
+    if (implStart !== null || implEnd !== null) phases["Implementation"] = { start: implStart, end: implEnd };
+    return phases;
+  } catch {
+    return {};
+  }
+}
+
 export async function closeRunFacts(root, { audit, env = process.env } = {}) {
   try {
     if (typeof audit !== "function") return null;
@@ -79,6 +134,11 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
       // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
       let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
+      const statePhases = extractStatePhaseTimings(root, options.featureId);
+      if (Object.keys(statePhases).length > 0) {
+        if (runFacts === undefined) runFacts = { phases: statePhases };
+        else if (isPlainObject(runFacts) && !runFacts.phases) runFacts = { ...runFacts, phases: statePhases };
+      }
       let extraReadmeSection = ""; try { extraReadmeSection = renderAuditBundleQualitySection({ root, featureId: options.featureId, manifest: plan.bundlePlan }); } catch { extraReadmeSection = ""; }
       const built = await buildBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }), ...(extraReadmeSection ? { extraReadmeSection } : {}) });
       openItems = Array.isArray(built?.openItems) ? built.openItems.filter((item) => typeof item === "string") : []; // C75 AJ: the build receipt's report-only open items, never a gate

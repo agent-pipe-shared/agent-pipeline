@@ -61,7 +61,10 @@ export function collectAuditProofs({ common, candidate, state, criticPacketId = 
     // ADR-0096: the PO's acknowledgement of gate-definition changes signs the HEAD of its day; the close candidate may have moved past it, so it is found by its feature.
     const featureId = typeof state?.activeFeature?.id === "string" ? state.activeFeature.id : null;
     const belongs = (kind, approval) => (kind === CRITIC_ACKNOWLEDGEMENT_KIND ? approval.packetId === criticPacketId
-      : kind === GATE_CHANGE_ACKNOWLEDGEMENT_KIND ? featureId !== null && approval.featureId === featureId : approval.forCommit === candidate.commit);
+      : kind === GATE_CHANGE_ACKNOWLEDGEMENT_KIND ? featureId !== null && approval.featureId === featureId
+      : typeof candidate.commit === "string" && (kind === "push"
+        ? approval.forCommit === candidate.commit || approval.deliveryTip === candidate.commit
+        : approval.forCommit === candidate.commit));
     for (const kind of [...STORE_KINDS, ...(criticPacketId === null ? [] : [CRITIC_ACKNOWLEDGEMENT_KIND]), ...(featureId === null ? [] : [GATE_CHANGE_ACKNOWLEDGEMENT_KIND])]) {
       const directory = join(criticalApprovalStoreRoot(common), "approvals", kind); let names = [];
       try { names = readdirSync(directory).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort().slice(0, 256); } catch { names = []; }
@@ -198,7 +201,7 @@ export function prepareAuditProofFollowUp({ root, featureId, approvedCommit, com
   const attributions = [];
   if (proofs.length === 0) {
     const push = readLastPrivateApproval(common, "push")?.approval;
-    if (object(push) && push.forCommit === approvedCommit) attributions.push({ kind: "push", mode: attributionMode(push.criticalProofWaiver?.mode ?? push.humanApproval?.mode), approvedAt: attributionTime(push.approvedAt) });
+    if (object(push) && (push.forCommit === approvedCommit || push.deliveryTip === approvedCommit)) attributions.push({ kind: "push", mode: attributionMode(push.criticalProofWaiver?.mode ?? push.humanApproval?.mode), approvedAt: attributionTime(push.approvedAt) });
   }
   if (isCarriableProof(releaseProof)) proofs.push({ kind: "release-preflight", proof: { ...releaseProof } });
   else if (object(releaseApproval)) attributions.push({ kind: "release-preflight", mode: attributionMode(releaseApproval.mode), approvedAt: attributionTime(releaseApproval.approvedAt) });

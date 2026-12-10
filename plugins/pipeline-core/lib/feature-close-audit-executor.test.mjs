@@ -133,3 +133,115 @@ test("a failure inside the build names its cause instead of hiding it", async t 
   const retried = await executeFeatureCloseAudit({ options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: retryPlan.planSha256, activate: true });
   assert.equal(retried.status, "verified-pending-close", JSON.stringify(retried));
 });
+
+test("C91-2b1: extractStatePhaseTimings populates runFacts.phases from project/pipeline-state.json (and .claude fallback) without throwing", async t => {
+  assert.equal(typeof executor.extractStatePhaseTimings, "function");
+  const f = auditFixture(t);
+  assert.deepEqual(executor.extractStatePhaseTimings(join(f.root, "nonexistent"), f.options.featureId), {});
+  mkdirSync(join(f.root, "project"), { recursive: true });
+  writeFileSync(join(f.root, "project", "pipeline-state.json"), "{malformed json");
+  assert.deepEqual(executor.extractStatePhaseTimings(f.root, f.options.featureId), {});
+
+  writeFileSync(join(f.root, "project", "pipeline-state.json"), JSON.stringify({
+    schema: "pipeline.state.v0",
+    activeFeature: { id: f.options.featureId, phase: "implementation" },
+    planSubmission: { featureId: f.options.featureId, submittedAt: "2026-12-03T08:00:00.000Z" },
+    planApproval: { approvedAt: "2026-12-03T08:30:00.000Z" },
+    updatedAt: "2026-12-03T09:15:00.000Z",
+  }));
+  assert.deepEqual(executor.extractStatePhaseTimings(f.root, f.options.featureId), {
+    "Design/Plan": { start: "2026-12-03T08:00:00.000Z", end: "2026-12-03T08:30:00.000Z" },
+    "Implementation": { start: "2026-12-03T08:30:00.000Z", end: "2026-12-03T09:15:00.000Z" },
+  });
+
+  const plan = await planFeatureCloseAudit(f.options);
+  const done = await executeFeatureCloseAudit({
+    options: f.options,
+    lifecycleId: "close-fixture",
+    expectedPlanSha256: plan.planSha256,
+    activate: true,
+    readRunFacts: root => executor.closeRunFacts(root, { audit: readableAudit, env: {} }),
+  });
+  assert.equal(done.status, "verified-pending-close", JSON.stringify(done));
+  const manifest = manifestOf(f, plan);
+  assert.deepEqual(manifest.phases.find(p => p.phase === "Design/Plan"), {
+    phase: "Design/Plan",
+    start: "2026-12-03T08:00:00.000Z",
+    end: "2026-12-03T08:30:00.000Z",
+    netAgentMs: null,
+    reason: "net-agent-time-not-observed",
+  });
+  assert.deepEqual(manifest.phases.find(p => p.phase === "Implementation"), {
+    phase: "Implementation",
+    start: "2026-12-03T08:30:00.000Z",
+    end: "2026-12-03T09:15:00.000Z",
+    netAgentMs: null,
+    reason: "net-agent-time-not-observed",
+  });
+
+  // Fallback to .claude/pipeline-state.json + closedFeatures[].closedAt + works when ledger is unavailable (readRunFacts returns null).
+  const f2 = auditFixture(t);
+  mkdirSync(join(f2.root, ".claude"), { recursive: true });
+  writeFileSync(join(f2.root, ".claude", "pipeline-state.json"), JSON.stringify({
+    schema: "pipeline.state.v0",
+    closedFeatures: [{ id: f2.options.featureId, closedAt: "2026-12-03T10:00:00.000Z" }],
+    planSubmission: { featureId: f2.options.featureId, submittedAt: "2026-12-03T08:00:00.000Z" },
+    planApproval: { approvedAt: "2026-12-03T08:30:00.000Z" },
+    updatedAt: "2026-12-03T10:05:00.000Z",
+  }));
+  const plan2 = await planFeatureCloseAudit(f2.options);
+  const done2 = await executeFeatureCloseAudit({
+    options: f2.options,
+    lifecycleId: "close-fixture",
+    expectedPlanSha256: plan2.planSha256,
+    activate: true,
+    readRunFacts: () => null,
+  });
+  assert.equal(done2.status, "verified-pending-close", JSON.stringify(done2));
+  const manifest2 = manifestOf(f2, plan2);
+  assert.equal(manifest2.runner, null);
+  assert.equal(manifest2.ledger, null);
+  assert.deepEqual(manifest2.phases.find(p => p.phase === "Design/Plan"), {
+    phase: "Design/Plan",
+    start: "2026-12-03T08:00:00.000Z",
+    end: "2026-12-03T08:30:00.000Z",
+    netAgentMs: null,
+    reason: "net-agent-time-not-observed",
+  });
+  assert.deepEqual(manifest2.phases.find(p => p.phase === "Implementation"), {
+    phase: "Implementation",
+    start: "2026-12-03T08:30:00.000Z",
+    end: "2026-12-03T10:00:00.000Z",
+    netAgentMs: null,
+    reason: "net-agent-time-not-observed",
+  });
+
+  // Does not overwrite runFacts.phases when already supplied.
+  const f3 = auditFixture(t);
+  mkdirSync(join(f3.root, "project"), { recursive: true });
+  writeFileSync(join(f3.root, "project", "pipeline-state.json"), JSON.stringify({
+    schema: "pipeline.state.v0",
+    activeFeature: { id: f3.options.featureId, phase: "implementation" },
+    planSubmission: { featureId: f3.options.featureId, submittedAt: "2026-12-03T08:00:00.000Z" },
+    planApproval: { approvedAt: "2026-12-03T08:30:00.000Z" },
+    updatedAt: "2026-12-03T09:15:00.000Z",
+  }));
+  const plan3 = await planFeatureCloseAudit(f3.options);
+  const done3 = await executeFeatureCloseAudit({
+    options: f3.options,
+    lifecycleId: "close-fixture",
+    expectedPlanSha256: plan3.planSha256,
+    activate: true,
+    readRunFacts: () => ({ runner: "claude", ledger: null, phases: { Verify: { start: "2026-12-03T09:00:00.000Z", end: "2026-12-03T09:05:00.000Z", netAgentMs: 1000 } } }),
+  });
+  assert.equal(done3.status, "verified-pending-close", JSON.stringify(done3));
+  const manifest3 = manifestOf(f3, plan3);
+  assert.deepEqual(manifest3.phases.find(p => p.phase === "Verify"), {
+    phase: "Verify",
+    start: "2026-12-03T09:00:00.000Z",
+    end: "2026-12-03T09:05:00.000Z",
+    netAgentMs: 1000,
+    reason: null,
+  });
+  assert.equal(manifest3.phases.find(p => p.phase === "Design/Plan").reason, "phase-timing-not-supplied");
+});
