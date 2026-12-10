@@ -571,6 +571,22 @@ test("C72B-ABORT guard-gate-strength: the ledger helpers return before they touc
   assert.deepEqual(await mod.appendOverrideDeniedLedgerEvent({ ...denied, signal: AbortSignal.abort(new Error("budget")) }), { appended: false, reason: "aborted" });
 });
 
+test("C90-G3 guard-gate-strength: appendOverrideDeniedLedgerEvent fails fast on missing capture-policy.json BEFORE calling planHumanGuardOverride", async () => {
+  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-gate-strength.mjs")).href);
+  const root = gitProject();
+  await assert.rejects(
+    mod.appendOverrideDeniedLedgerEvent({
+      rootDir: root,
+      pluginRoot: join(HOOKS_DIR, ".."),
+      requestSha256: "b".repeat(64),
+      authorizationChannel: "signature",
+      signal: new AbortController().signal,
+    }),
+    (error) => error?.code === "ENOENT",
+    "must hit capture-policy.json ENOENT before planHumanGuardOverride (which would throw HGO-REQUEST-MISSING)",
+  );
+});
+
 test("C72B-ABORT guard-dispatch: a budget that ran out during the liveness check admits nothing and registers no deferred exit hook that would record a launch", async () => {
   const dispatchCall = (fixture) => JSON.stringify({ cwd: fixture.root, session_id: "r4-abort", tool_name: "Agent", tool_use_id: "toolu_r4_abort",
     tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: fixture.pointer } });

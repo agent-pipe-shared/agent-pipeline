@@ -252,11 +252,15 @@ export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, req
   // C72b R4: `signal` is the adapter budget's (aborted when it runs out); a body past its budget appends nothing. No signal (the direct path) changes nothing.
   const aborted = { appended: false, reason: "aborted" };
   if (signal?.aborted) return aborted;
-  const scriptPath = join(pluginRoot, "scripts", "guard-human-override.mjs");
-  const plan = planHumanGuardOverride({ rootDir, pluginRoot, requestSha256, scriptPath });
+  // C90-G3 (Agy P1 #6): verify repository fingerprint and capture-policy.json BEFORE calling planHumanGuardOverride
+  // so consumer repositories without governance/events/capture-policy.json fail fast (ENOENT, caught fail-open)
+  // without paying 15-25s of synchronous planHumanGuardOverride git/registry spawns on Windows.
   const { repo, fingerprint } = await gateStrengthRepositoryFingerprint(rootDir);
   if (signal?.aborted) return aborted;
   const capturePolicyDigest = gateStrengthCapturePolicyDigest(repo.primaryRoot);
+  const scriptPath = join(pluginRoot, "scripts", "guard-human-override.mjs");
+  const plan = planHumanGuardOverride({ rootDir, pluginRoot, requestSha256, scriptPath });
+  if (signal?.aborted) return aborted;
   const { decisions: existing } = await queryHumanGovernanceDecisions({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint });
   if (signal?.aborted) return aborted;
   const requestId = requestDecisionId({ intentSha256: requestSha256, producer: "hgo" });
