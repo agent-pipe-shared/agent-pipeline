@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.mjs';
-import { PHASE_MARKERS, codexCallCommand } from './usage-ledger-core.mjs';
+import { PHASE_MARKERS, codexCallCommand, hookDenialCode } from './usage-ledger-core.mjs';
 
 // C29 (Codex run 3, C1; PO tile 2026-11-13 "full paginated audit export"): a lineage member is read whole, page by page
 // (`windowBytes` per page, one running sha256 over [0, snapshot size)), never by head and tail windows. Memory stays one page plus one
@@ -228,7 +228,6 @@ function eventOf(row) {
 }
 
 const TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'local_shell_call']);
-const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u;
 const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\\?"/u;
 const MAX_FORENSIC_INTERVALS = 256;
 
@@ -252,8 +251,8 @@ function proofWaitMsOf(text) {
 
 function refusalCodeOf(text) {
   if (typeof text !== 'string' || text === '') return null;
-  const match = HOOK_DENIAL_RE.exec(text) ?? TYPED_REFUSAL_RE.exec(text);
-  return match && match[1].length <= 64 ? match[1] : null;
+  const code = hookDenialCode(text) ?? TYPED_REFUSAL_RE.exec(text)?.[1] ?? null;
+  return code && code.length <= 64 ? code : null;
 }
 
 function isProvenanceUserMessage(payload) {

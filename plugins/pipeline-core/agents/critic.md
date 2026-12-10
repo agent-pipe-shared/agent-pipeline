@@ -142,4 +142,5 @@ Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas to
 
 - Read-only; no fixes, not even trivial ones; no commits, no pushes, no state changes.
 - One-shot: findings go to the Elephant exactly once; no negotiation loop with the implementor.
+- Never invoke a runner-native advisor, helper model, or sub-delegation tool during a Critic review — doing so breaks single-model fresh-context isolation and leaks review context outside the governed boundary.
 - If your stage/model contradicts the route of the reviewed diff class (e.g. a diff touching a critical zone of the signed Spec reached you as a normal Sonnet run, or a dispatch above the normal effort reached the normal Critic), record that in the report and stop — wrong stage is itself a finding. This is the MID-REVIEW twin of the route pre-check above and resolves differently on purpose: the pre-check fires on what the DISPATCH DECLARES, is decidable before Phase 1, and therefore ends in the stop line with no report body; this bullet fires on what the DIFF TURNS OUT TO BE, which only the hunt can surface, and therefore ends as a finding inside a report.

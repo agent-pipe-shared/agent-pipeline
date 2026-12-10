@@ -98,9 +98,10 @@ function timelineResultText(content) {
 export const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b/;
 
 const HARDENING_BOOTSTRAP_RE = /BLOCKED \(Hardening Layer\):\s*Mandatory Session Bootstrap\b/u;
-const HOOK_HEADER_BODY_RE = /BLOCKED \(([^)\n]*)\):([\s\S]{0,300})/u;
+const HOOK_HEADER_BODY_RE = /BLOCKED \(([^)\n]*)\):([\s\S]{0,1200})/u;
 const HOOK_RULE_CODE_RE = /\b(?:Rule ID|Codes?):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b/u;
-const HOOK_SCOPED_CODE_RE = /\b((?:GIT-\d{2}|GG|GS|TP|GUARD)-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b/u;
+const HOOK_SPECIFIC_SCOPED_CODE_RE = /\b((?:GIT-\d{2}|GG|GS|TP|GUARD)-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b/u;
+const HOOK_SCOPED_CODE_RE = /\b((?:GIT-\d{2}(?:-[A-Z0-9]+)*|GG-\d+(?:-[A-Z0-9]+)*|(?:GS|TP|GUARD)-[A-Z0-9]+(?:-[A-Z0-9]+)*))\b/u;
 
 export function hookDenialCode(text) {
   if (typeof text !== "string" || text === "") return null;
@@ -109,7 +110,10 @@ export function hookDenialCode(text) {
   if (immediate) return immediate[1];
   const header = HOOK_HEADER_BODY_RE.exec(text);
   if (!header) return null;
-  const rule = HOOK_RULE_CODE_RE.exec(header[2]) ?? HOOK_SCOPED_CODE_RE.exec(header[2]) ?? HOOK_SCOPED_CODE_RE.exec(header[1]);
+  const rule = HOOK_RULE_CODE_RE.exec(header[2])
+    ?? HOOK_SPECIFIC_SCOPED_CODE_RE.exec(header[2])
+    ?? HOOK_SCOPED_CODE_RE.exec(header[2])
+    ?? HOOK_SCOPED_CODE_RE.exec(header[1]);
   return rule ? rule[1] : null;
 }
 

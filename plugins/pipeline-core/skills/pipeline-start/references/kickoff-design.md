@@ -250,7 +250,7 @@ sections to their requirements/decisions. Preserve the user's specificity;
 never collapse a detailed design into the initial one-line goal. Never
 persist names of private persons, private identifiers, credentials, host
 paths, URLs, commands, raw quotes or raw transcripts; when material, record
-only a redacted statement and a safe digest/reference.
+only a redacted statement and a safe digest/reference. Tracked `docs/state.md` and handover notes use role labels (e.g. `PO`, `Maintainer`) rather than personal real names or private e-mails.
 
 The source-evidence file is immutable after its PRD/Spec reference is bound.
 If the design input materially changes, create a new safely named evidence

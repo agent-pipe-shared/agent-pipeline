@@ -9,6 +9,8 @@ agent: critic
 
 # critic-review — independent review run (standard stage)
 
+> **Top guard:** `critic-review` is invoked only from `prepare-dispatch.mjs critic` with an exact Spec path and commit range (never a session ID or prose), failing fast before reading files.
+
 **Arguments gate (first step, before the bootstrap line, any State read or any git command):** the arguments received are `$ARGUMENTS`. If they hold fewer than two whitespace-delimited tokens — no Spec path, or no fixed diff range — print exactly one line, `dispatch defect: missing {{FIELD}}; run scripts/critic-dispatch-preflight.mjs first, its packet-ready result carries the Spec path and the fixed range`, naming each absent field (`{{SPEC_PATH}}`, `{{DIFF_RANGE}}`) in place of `{{FIELD}}`, and STOP. That line replaces the §2 bootstrap confirmation: print nothing else, read no file, run no command, start no dispatch. The caller runs `scripts/critic-dispatch-preflight.mjs` against the fixed base and candidate before this skill; this gate only catches a start without its arguments.
 
 **Reference:** MANDATORY for the dispatched Critic: before any review step read `references/critic-protocol.md` in full. It carries the Critic protocol (0. Parse the dispatch with the Review-scope rule, 2. Bootstrap confirmation, 3. Construct your own input, 4. Phase A, 5. Phase B, 6. Report format); `## 1. Stage gate` stays in this file, below. The dispatched Critic needs no other reference file.

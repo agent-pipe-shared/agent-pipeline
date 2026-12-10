@@ -2228,3 +2228,70 @@ test("C87-W6B (codex --run): end-to-end child rollout with token_count aggregate
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+test("C90-5a: hookDenialCode extracts GG-21 and multi-line GIT-03-MARKER-MISSING from guard-git and commit-msg refusals", async () => {
+  const { hookDenialCode } = await import("../lib/usage-ledger-core.mjs");
+  assert.equal(
+    hookDenialCode("BLOCKED (git-guard GG-21, plugin pipeline-core): recursive delete outside safe target.\nRule origin: recursive-delete-policy.mjs"),
+    "GG-21",
+  );
+  const longDetail = `no exact \`AI-Assisted: true\` entry in the final Git trailer block; ${"padding ".repeat(60)}end`;
+  assert.ok(longDetail.length > 400);
+  assert.equal(
+    hookDenialCode(
+      `BLOCKED (git-guard GIT-03, plugin pipeline-core): this commit message carries ${longDetail}.\nCodes: GIT-03-MARKER-MISSING. Inspected: -m.\nguardrails/git.md GIT-03: anonymous marker only.`,
+    ),
+    "GIT-03-MARKER-MISSING",
+  );
+  assert.equal(
+    hookDenialCode("BLOCKED (git-guard GIT-03, plugin pipeline-core): this commit message carries no details."),
+    "GIT-03",
+  );
+  assert.equal(
+    hookDenialCode(
+      "BLOCKED (agent-pipeline commit-msg): commit message violates GIT-03.\n  - GIT-03-MARKER-MISSING: no exact `AI-Assisted: true` entry in the final Git trailer block.",
+    ),
+    "GIT-03-MARKER-MISSING",
+  );
+});
+
+test("C90-5b: runner-own-session-audit refusalCounts counts both GG-21 and multi-line GIT-03-MARKER-MISSING refusals", async () => {
+  const { auditCurrentRunnerSession } = await import("../lib/runner-own-session-audit.mjs");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c90-5b-audit-")));
+  const envKeys = ["CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_HOME"];
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  try {
+    const project = join(base, "project");
+    const codexHome = join(base, "codex-home");
+    const sessDir = join(codexHome, "sessions", "2026", "12");
+    mkdirSync(project, { recursive: true });
+    mkdirSync(sessDir, { recursive: true });
+    const sessionId = "c905b-session-001";
+    const longDetail = `no exact \`AI-Assisted: true\` entry; ${"padding ".repeat(60)}end`;
+    const rows = [
+      { type: "session_meta", timestamp: "2026-12-10T10:00:00.000Z", payload: { id: sessionId, cwd: project } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:01.000Z", payload: { type: "function_call", name: "exec_command", call_id: "c1", arguments: "{\"cmd\":\"rm -rf foo\"}" } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:02.000Z", payload: { type: "function_call_output", call_id: "c1", output: "BLOCKED (git-guard GG-21, plugin pipeline-core): recursive delete is refused." } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:03.000Z", payload: { type: "function_call", name: "exec_command", call_id: "c2", arguments: "{\"cmd\":\"git commit -m wip\"}" } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:04.000Z", payload: { type: "function_call_output", call_id: "c2", output: `BLOCKED (git-guard GIT-03, plugin pipeline-core): this commit message carries ${longDetail}.\nCodes: GIT-03-MARKER-MISSING. Inspected: -m.` } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:05.000Z", payload: { type: "function_call", name: "exec_command", call_id: "c3", arguments: "{\"cmd\":\"git commit -m wip\"}" } },
+      { type: "response_item", timestamp: "2026-12-10T10:00:06.000Z", payload: { type: "function_call_output", call_id: "c3", output: "BLOCKED (agent-pipeline commit-msg): commit message violates GIT-03.\n  - GIT-03-MARKER-MISSING: missing trailer." } },
+    ];
+    writeFileSync(join(sessDir, "rollout.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    for (const k of envKeys) delete process.env[k];
+    process.env.CODEX_SESSION_ID = sessionId;
+    process.env.CODEX_HOME = codexHome;
+    const out = auditCurrentRunnerSession({ rootDir: project, runner: "codex", metadataConsent: "approved" });
+    assert.equal(out.status, "available", JSON.stringify(out));
+    assert.deepEqual(out.segments[0].forensics.refusalCounts, {
+      "GG-21": 1,
+      "GIT-03-MARKER-MISSING": 2,
+    });
+  } finally {
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    rmSync(base, { recursive: true, force: true });
+  }
+});
