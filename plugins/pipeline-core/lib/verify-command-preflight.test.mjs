@@ -44,7 +44,8 @@ test("VCP-01 the single-directory refusal keeps its text and names the per-test 
     assert.equal(verifyCommandConfigurationProblem("node.exe --test tests/", root), expected("node.exe --test tests/", "tests"));
     assert.equal(verifyCommandConfigurationProblem("node --test single.test.mjs", root), null);
     assert.equal(verifyCommandConfigurationProblem('node --test "tests/**/*.test.mjs"', root), null);
-    assert.equal(verifyCommandConfigurationProblem("node --test", root), null);
+    // Restated under QG-04 (C90-3): bare `node --test` without a path or glob is now refused so scratch/ tests are not swept into Verify (covered in full by C90-3a).
+    assert.match(verifyCommandConfigurationProblem("node --test", root), /scratch\//u);
     assert.match(verifyCommandConfigurationProblem("node scripts/verify-evidence-producer.mjs", root), /must name the project's own test command/u);
     assert.equal(verifyCommandConfigurationProblem(undefined, root), null);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -70,7 +71,8 @@ test("VCP-03 flags before the paths are skipped and the paths are still checked"
     assert.match(verifyCommandConfigurationProblem("node --test -- tests", root), /passes a directory/u);
     assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter=spec single.test.mjs", root), null);
     assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter spec single.test.mjs", root), null);
-    assert.equal(verifyCommandConfigurationProblem("node --test --test-reporter=spec", root), null);
+    // Restated under QG-04 (C90-3): bare `node --test` with flags only (0 path/glob operands) is refused.
+    assert.match(verifyCommandConfigurationProblem("node --test --test-reporter=spec", root), /scratch\//u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -207,7 +209,25 @@ test("VCP-11 (AC-264, C86): greenfield dir without tests/ refuses extensionless 
     assert.ok(npmProblem !== null, "npm test must be refused");
     assert.match(npmProblem, /Cannot find module/u);
     assert.match(npmProblem, /Node 24/u);
-    for (const okCmd of ["node --test", 'node --test "tests/**/*.test.mjs"', "node --test tests/future.test.mjs", "node --test $DIR", "node --test plain-file"]) {
+    // Restated under QG-04 (C90-3): bare `node --test` is no longer accepted (covered in C90-3a).
+    for (const okCmd of ['node --test "tests/**/*.test.mjs"', "node --test tests/future.test.mjs", "node --test $DIR", "node --test plain-file"]) {
+      assert.equal(verifyCommandConfigurationProblem(okCmd, root), null, okCmd);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C90-3a (AC-264): bare node --test without an explicit path or glob is refused directly and through package.json scripts while scoped forms stay accepted", () => {
+  const root = fixture({ test: "node --test", unit: "node --test --test-reporter=spec", scoped: 'node --test "tests/**/*.test.mjs"' });
+  try {
+    for (const cmd of ["node --test", "node --test --test-reporter=spec", "node --test --test-reporter spec", "node.exe --test", "npm test", "npm run unit", "pnpm test", "yarn test"]) {
+      const problem = verifyCommandConfigurationProblem(cmd, root);
+      assert.ok(problem !== null, `${cmd} must be refused`);
+      assert.match(problem, /^Error: --verify-command /u, cmd);
+      assert.match(problem, /scratch\//u, cmd);
+      assert.ok(problem.includes('node --test "tests/**/*.test.mjs"'), problem);
+      assert.ok(problem.includes('node --test --test-timeout=120000 "tests/**/*.test.mjs"'), problem);
+    }
+    for (const okCmd of ['node --test "tests/**/*.test.mjs"', "node --test tests/a.test.mjs", "node --test --test-reporter=spec single.test.mjs", "npm run scoped"]) {
       assert.equal(verifyCommandConfigurationProblem(okCmd, root), null, okCmd);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }

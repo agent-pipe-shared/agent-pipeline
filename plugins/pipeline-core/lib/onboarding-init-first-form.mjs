@@ -13,6 +13,7 @@
  * Pure apart from the read-only `git config --get` calls of `proposedGitAuthor`; nothing is written.
  */
 import { spawnSync } from "node:child_process";
+import { heldIdentityChoice } from "./pipeline-actor-assignment.mjs";
 import { authorIdentityPreflight, proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
 export { authorIdentityPreflight };
 
@@ -53,12 +54,39 @@ export function withPipelineActorAsk(action) {
   };
 }
 
-/** Shows what `git config` already holds as proposals to confirm: the author where the form asks it, and the actor label. Idempotent; any other action is returned as it is. */
+function readHeldGitAuthor(root, fs) {
+  if (typeof root !== "string" || root === "") return null;
+  const heldFs = typeof fs?.existsSync === "function" && typeof fs?.lstatSync === "function" && typeof fs?.readFileSync === "function" ? fs : undefined;
+  for (const capability of ["local", "host-managed"]) {
+    try {
+      const held = heldIdentityChoice(root, capability, heldFs);
+      if (typeof held?.gitAuthor?.name === "string" && typeof held?.gitAuthor?.email === "string") return held.gitAuthor;
+    } catch { /* an unreadable or uninitialized root holds nothing */ }
+  }
+  return null;
+}
+
+/** Shows what `git config` or a prior persisted choice holds: a held Git author is marked confirmed (`requiresConfirmation: false`), otherwise `git config` values are shown as proposals to confirm. Idempotent; any other action is returned as it is. */
 export function withProposedAuthorAndActor(action, root, fs = { spawnSync }) {
   if (approvalArgvIndex(action) < 0) return action;
   const defaults = action.reviewedDefaults ?? {};
   let next = action;
-  if (defaults.gitAuthorName === undefined && defaults.gitAuthorEmail === undefined) next = withAuthorPrefill(next, root, fs);
+  if (defaults.gitAuthorName === undefined && defaults.gitAuthorEmail === undefined) {
+    const heldAuthor = readHeldGitAuthor(root, fs);
+    if (heldAuthor !== null) {
+      next = {
+        ...next,
+        reviewedDefaults: {
+          ...(next.reviewedDefaults ?? {}),
+          gitAuthorName: { value: heldAuthor.name, source: "held-identity-receipt", requiresConfirmation: false },
+          gitAuthorEmail: { value: heldAuthor.email, source: "held-identity-receipt", requiresConfirmation: false },
+        },
+        guidance: `${next.guidance === undefined ? "" : `${next.guidance} `}The Git author is already confirmed from before restart (see reviewedDefaults) and need not be asked again.`,
+      };
+    } else {
+      next = withAuthorPrefill(next, root, fs);
+    }
+  }
   if (!next.inputs.some((input) => input?.name === "pipelineActorLabel") || next.reviewedDefaults?.pipelineActorLabel !== undefined) return next;
   const name = proposedGitAuthor(root, fs).name;
   if (name === null) return next;

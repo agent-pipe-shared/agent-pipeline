@@ -3102,3 +3102,60 @@ test("GF16-25 & GF16-33: onboarding combines install+continue when consent exist
   const poSummary = outMod.formatPoOnboardingSummary({ outcome: "collect-input", consentGiven: true, collectInput: { kind: "collect-input", guidance: "Choose approval mode (--human-approval) and delivery target (--delivery-target); internal --step-cap 50 --plan-sha256 abc --trust-anchor-mode new --activate.", inputs: [{ name: "humanApprovalMode" }, { name: "deliveryTarget", optional: true }] } });
   assert.ok(poSummary.combinedConsentContinue === true && !/--step-cap|--plan-sha256|--trust-anchor-|--activate/u.test(poSummary.summaryText)); assert.deepEqual(poSummary.capturedFields, ["humanApprovalMode", "deliveryTarget"]); assert.deepEqual(mod.normalizeRiskReviewThresholds({ low: "auto", medium: "critic", high: "critic+po" }), { low: "auto", medium: "critic", high: "critic+po" });
 });
+
+test("C90-3b (AC-264): PROJECT_IGNORE_SEED includes unanchored node_modules/ and dist/ without adding them to REQUIRED_PROJECT_IGNORE_PATTERNS", async () => {
+  const { PROJECT_IGNORE_SEED, REQUIRED_PROJECT_IGNORE_PATTERNS } = await import("../lib/project-onboarding-v3-c34-1.mjs");
+  const seedLines = PROJECT_IGNORE_SEED.split("\n");
+  assert.ok(seedLines.includes("node_modules/"), "PROJECT_IGNORE_SEED must include unanchored node_modules/");
+  assert.ok(seedLines.includes("dist/"), "PROJECT_IGNORE_SEED must include unanchored dist/");
+  assert.equal(seedLines.includes("/node_modules/"), false, "node_modules/ must stay unanchored");
+  assert.equal(seedLines.includes("/dist/"), false, "dist/ must stay unanchored");
+  assert.equal(REQUIRED_PROJECT_IGNORE_PATTERNS.some((line) => line.includes("node_modules") || line.includes("dist")), false,
+    "REQUIRED_PROJECT_IGNORE_PATTERNS must not include node_modules/ or dist/");
+});
+
+test("C90-3c (AC-264): withProposedAuthorAndActor honors an existing persisted heldIdentityChoice across restart", async () => {
+  const [{ withProposalsInFields, withProposedAuthorAndActor }, { withFieldsAtOnce }] = await Promise.all([
+    import("../lib/onboarding-init-first-form.mjs"),
+    import("../lib/project-onboarding-v3-c34-5.mjs"),
+  ]);
+  const root = gitFreshRoot();
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+    writeFileSync(join(root, ".git", "agent-pipeline", "onboarding-initial-answers.json"), `${JSON.stringify({
+      schema: "pipeline.onboarding-initial-answers.v1",
+      root,
+      gitAuthorName: "Held Restart PO",
+      gitAuthorEmail: "held-restart@example.invalid",
+      pushApprovalPreference: "chat",
+      language: "en",
+    }, null, 2)}\n`);
+    const action = {
+      kind: "collect-input",
+      inputs: [{ name: "gitAuthorName" }, { name: "gitAuthorEmail" }, { name: "humanApprovalMode" }, { name: "pipelineActorLabel" }],
+      applyAction: { argv: ["node", "onboarding-init.mjs", "--human-approval", "<signature|chat>"] },
+      guidance: "Collect first-round answers.",
+    };
+    const noGitConfig = { spawnSync: () => ({ status: 1, stdout: "", stderr: "" }) };
+    const updated = withProposedAuthorAndActor(action, root, noGitConfig);
+    assert.deepEqual(updated.reviewedDefaults?.gitAuthorName, {
+      value: "Held Restart PO",
+      source: "held-identity-receipt",
+      requiresConfirmation: false,
+    });
+    assert.deepEqual(updated.reviewedDefaults?.gitAuthorEmail, {
+      value: "held-restart@example.invalid",
+      source: "held-identity-receipt",
+      requiresConfirmation: false,
+    });
+    assert.match(updated.guidance, /before restart/u);
+    assert.match(updated.guidance, /need not be asked again/u);
+    assert.equal(JSON.stringify(withProposedAuthorAndActor(updated, root, noGitConfig)), JSON.stringify(updated), "idempotent across reruns");
+    const withFields = withProposalsInFields(withFieldsAtOnce(updated));
+    // Restated after step 2: withFieldsAtOnce leaves default: null for gitAuthor* while withProposalsInFields omits proposed/requiresConfirmation because requiresConfirmation is false.
+    assert.deepEqual(fieldOf(withFields, "gitAuthorName"), { name: "gitAuthorName", default: null });
+    assert.deepEqual(fieldOf(withFields, "gitAuthorEmail"), { name: "gitAuthorEmail", default: null });
+  } finally {
+    dispose(root);
+  }
+});

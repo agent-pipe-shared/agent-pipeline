@@ -54,18 +54,20 @@ function isDirectoryArgument(raw, dir) {
   }
 }
 
-/** The first directory argument of a `node --test ...` word list, or null (not that form, or no directory argument). */
-function nodeTestDirectory(tokens, dir) {
+/** Analyzes a `node --test ...` word list: returns `{ kind: "directory", directory }`, `{ kind: "bare" }`, `{ kind: "ok" }`, or null when not a `node --test` command. */
+function analyzeNodeTest(tokens, dir) {
   if (tokens === null || tokens.length < 2 || !/^node(?:\.exe)?$/u.test(tokens[0]) || tokens[1] !== "--test") return null;
   let onlyPaths = false;
+  let pathCount = 0;
   for (let index = 2; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (!onlyPaths && token === "--") { onlyPaths = true; continue; }
     // A flag written without `=` may take the next word as its value; only a flag known to be boolean leaves that word to be read as a path.
     if (!onlyPaths && token.startsWith("-")) { if (!token.includes("=") && !BOOLEAN_FLAGS.has(token)) index += 1; continue; }
-    if (isDirectoryArgument(token, dir)) return token;
+    if (token !== "") pathCount += 1;
+    if (isDirectoryArgument(token, dir)) return { kind: "directory", directory: token };
   }
-  return null;
+  return pathCount === 0 ? { kind: "bare" } : { kind: "ok" };
 }
 
 // C75 V (R-10 rest): the proposal names the plain glob and the same glob with a per-test timeout (the spelling lib/dispatch-briefing-build.mjs proposes for a briefed check), so one hanging test fails fast with its own name.
@@ -74,6 +76,7 @@ const workingSpelling = (rawDirectory) => {
   return `\`node --test ${glob}\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 ${glob}\``;
 };
 const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. ${workingSpelling(rawDirectory)}.`;
+const bareRefusal = (command) => `Error: --verify-command "${command}" runs bare \`node --test\` without an explicit path or glob, which sweeps \`scratch/\` tests into Verify. Use a glob or explicit test files instead, e.g. ${workingSpelling("tests")}.`;
 
 /** The package.json script a `npm test` / `npm run <name>` style command runs, as `{ name, script }`, or null. */
 function packageScriptOf(tokens, dir) {
@@ -106,13 +109,17 @@ export function verifyCommandConfigurationProblem(command, dir) {
     if (hasTrailingSlash || isDirTarget) return directoryRefusal(command, rawTarget);
   }
   const tokens = words(command);
-  const rawDirectory = nodeTestDirectory(tokens, dir);
-  if (rawDirectory !== null) return directoryRefusal(command, rawDirectory);
+  const direct = analyzeNodeTest(tokens, dir);
+  if (direct?.kind === "directory") return directoryRefusal(command, direct.directory);
+  if (direct?.kind === "bare") return bareRefusal(command);
   const packageScript = packageScriptOf(tokens, dir);
   if (packageScript !== null) {
-    const scriptDirectory = nodeTestDirectory(words(packageScript.script), dir);
-    if (scriptDirectory !== null) {
-      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. ${workingSpelling(scriptDirectory)}.`;
+    const scriptProblem = analyzeNodeTest(words(packageScript.script), dir);
+    if (scriptProblem?.kind === "directory") {
+      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. ${workingSpelling(scriptProblem.directory)}.`;
+    }
+    if (scriptProblem?.kind === "bare") {
+      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which runs bare \`node --test\` without an explicit path or glob and sweeps \`scratch/\` tests into Verify. Change that script to a glob or explicit test files, e.g. ${workingSpelling("tests")}.`;
     }
   }
   return null;

@@ -2680,7 +2680,8 @@ function awaitingApprovalFixture() {
   syncBuiltinESMExports();
   let captured;
   try {
-    captured = capturedStderr(() => run(["set-phase", "--phase", "implementation", "--verify-command", "node --test"], { dir: root }));
+    // QG-04 (C90-3): bare `node --test` is now refused at preflight; pass a scoped glob so this test reaches the calibration writer ENOSPC injection.
+    captured = capturedStderr(() => run(["set-phase", "--phase", "implementation", "--verify-command", 'node --test "tests/**/*.test.mjs"'], { dir: root }));
   } finally {
     fs.writeFileSync = originalWriteFileSync;
     syncBuiltinESMExports();

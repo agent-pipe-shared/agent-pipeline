@@ -129,11 +129,13 @@ test("baseline-only implementation exposes and completes the typed late verify r
 });
 
 test("late verify recovery fails closed for malformed twins and non-implementing lifecycle", () => {
+  // QG-04 (C90-3): bare `node --test` is now refused at preflight; pass a scoped glob so these cases exercise the malformed-twin and lifecycle checks.
+  const scopedCommand = 'node --test "tests/**/*.test.mjs"';
   const malformed = rootFor("malformed");
   writeFixture(malformed, { phase: "implementation", legacy: "malformed" });
   const neutralPath = join(malformed, "project", "pipeline.json");
   const beforeMalformed = readFileSync(neutralPath, "utf8");
-  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", "node --test"], { dir: malformed, now: () => NOW })).result, 2);
+  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", scopedCommand], { dir: malformed, now: () => NOW })).result, 2);
   assert.equal(readFileSync(neutralPath, "utf8"), beforeMalformed,
     "a malformed sibling causes no write to the healthy calibration");
 
@@ -141,7 +143,7 @@ test("late verify recovery fails closed for malformed twins and non-implementing
   writeFixture(nonImplementing);
   const nonImplementingNeutral = join(nonImplementing, "project", "pipeline.json");
   const beforeNonImplementing = readFileSync(nonImplementingNeutral, "utf8");
-  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", "node --test"], { dir: nonImplementing, now: () => NOW })).result, 2);
+  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", scopedCommand], { dir: nonImplementing, now: () => NOW })).result, 2);
   assert.equal(readFileSync(nonImplementingNeutral, "utf8"), beforeNonImplementing,
     "the route cannot configure a design-phase project");
 
@@ -153,7 +155,7 @@ test("late verify recovery fails closed for malformed twins and non-implementing
   writeFileSync(staleStatePath, JSON.stringify(staleState, null, 2));
   const staleNeutral = join(staleAuthority, "project", "pipeline.json");
   const beforeStale = readFileSync(staleNeutral, "utf8");
-  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", "node --test"], { dir: staleAuthority, now: () => NOW })).result, 2);
+  assert.equal(quietConsole(() => run(["configure-verify", "--verify-command", scopedCommand], { dir: staleAuthority, now: () => NOW })).result, 2);
   assert.equal(readFileSync(staleNeutral, "utf8"), beforeStale,
     "a stale or malformed plan approval cannot authorize the late calibration write");
 });

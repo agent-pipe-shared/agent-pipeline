@@ -133,6 +133,11 @@ export const PROJECT_IGNORE_SEED = [
   "/.claude/.main-session-model-identity-*.json",
   "/.claude/.proof-wait-stop-*.json",
   "",
+  "# Common build/dependency outputs on fresh greenfield projects (unanchored,",
+  "# optional -- not required for projects that already own a .gitignore).",
+  "node_modules/",
+  "dist/",
+  "",
 ].join("\n");
 
 // Derived, never a second hand-copied list: these are the exact anchored
