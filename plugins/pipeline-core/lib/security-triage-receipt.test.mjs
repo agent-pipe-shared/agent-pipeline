@@ -377,3 +377,44 @@ test("C90-1c: editing the flagged line re-triggers triage, and occurrenceIndex d
   writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [f1Shifted, f2Shifted], execution: null }));
   assert.deepEqual(lib.untriagedFindings(root, T0).map((f) => f.id), [lib.securityFindingId(f2Shifted)]);
 });
+
+test("C91-1a: when evidence/security-latest.v2.json is present, stale receipts not matching any current finding are omitted from triageReceiptRows and standingDismissalRows while active receipts remain", (t) => {
+  const activeFinding = domFinding("src/active.js", 3);
+  const shiftedBefore = { tool: "semgrep", rule: "pipeline-default-sql-string-build", severity: "medium", path: "src/shifted.js", line: 2 };
+  const shiftedAfter = { ...shiftedBefore, line: 5 };
+  const staleFinding = { tool: "semgrep", rule: "pipeline-default-weak-hash", severity: "medium", path: "src/removed.js", line: 4 };
+  const activeSource = ["const a = 1;", "const b = 2;", "el.innerHTML = userInput;"].join("\n");
+  const shiftedSourceBefore = ["const x = 1;", "db.query(rawSql);"].join("\n");
+  const shiftedSourceAfter = ["// p1", "// p2", "// p3", "const x = 1;", "db.query(rawSql);"].join("\n");
+  const removedSource = ["const h = 1;", "const i = 2;", "const j = 3;", "md5(secret);"].join("\n");
+  const root = projectWithSource(t, { "src/active.js": activeSource, "src/shifted.js": shiftedSourceBefore, "src/removed.js": removedSource }, [activeFinding, shiftedBefore, staleFinding]);
+  const activeId = lib.securityFindingId(activeFinding);
+  const shiftedId = lib.securityFindingId(shiftedBefore);
+  const staleId = lib.securityFindingId(staleFinding);
+  lib.recordTriageReceipt({ root, findingId: activeId, decision: "accepted-with-reason", reason: "sanitized upstream", now: T0 });
+  lib.recordTriageReceipt({ root, findingId: shiftedId, decision: "accepted-with-reason", reason: "bound query", now: T0 });
+  lib.recordTriageReceipt({ root, findingId: staleId, decision: "accepted-with-reason", reason: "old dismissed sink", now: T0 });
+
+  // Update source and write ONLY evidence/security-latest.v2.json (remove v1 file so v2 alone drives the current scan).
+  rmSync(join(root, "evidence", "security-latest.json"), { force: true });
+  rmSync(join(root, "src/removed.js"), { force: true });
+  writeFileSync(join(root, "src/shifted.js"), shiftedSourceAfter);
+  writeFileSync(join(root, "evidence", "security-latest.v2.json"), JSON.stringify({
+    schema: "pipeline.security-evidence.v2",
+    capabilities: [{
+      capabilityId: "cap.sast",
+      tool: { name: "semgrep", version: null },
+      status: "FINDINGS",
+      findings: [activeFinding, shiftedAfter],
+    }],
+  }));
+
+  const rows = lib.triageReceiptRows(root, T0);
+  assert.deepEqual(rows.map((r) => r.findingId).sort(), [activeId, shiftedId].sort(), "stale receipt is omitted and shifted/active receipts remain");
+  assert.equal(rows.some((r) => r.findingId === staleId), false, "stale receipt must not be emitted");
+  assert.equal(rows.some((r) => r.rule === null || r.path === null), false, "no null rule or path ('? ?') entries remain");
+
+  const standing = lib.standingDismissalRows(root, { now: T0 });
+  assert.deepEqual(standing.map((r) => r.findingId).sort(), [activeId, shiftedId].sort(), "standingDismissalRows omits stale receipt and keeps active ones");
+  assert.equal(standing.some((r) => r.rule === null || r.path === null), false, "standingDismissalRows has no null rule/path");
+});

@@ -18,7 +18,7 @@ import { awaitSignatureFields, signingValiditySentence } from "./signed-proof-wa
 
 export function resolveRepoSignatureLanguage(repoRoot) {
   if (typeof repoRoot !== "string" || repoRoot === "") return "en";
-  for (const rel of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) {
+  for (const rel of ["project/pipeline-state.json", ".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) {
     try {
       const target = join(resolve(repoRoot), rel);
       if (!existsSync(target)) continue;

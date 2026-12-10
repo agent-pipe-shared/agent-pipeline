@@ -700,12 +700,19 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
 // accepted candidate. The reason is free text from the writer (up to 2000 characters), so each field is flattened to one bounded line and the list is bounded like every card list.
 const receiptField = (value, max) => { const flat = String(value ?? "").replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 3)}...` : (flat === "" ? "?" : flat); };
 function triageReceiptSentence(receipts, lang) {
-  const rows = list(receipts).filter((entry) => isObject(entry) && typeof entry.findingId === "string").map((entry) =>
+  const valid = list(receipts).filter((entry) => isObject(entry) && typeof entry.findingId === "string");
+  if (valid.length === 0) return "";
+  const dismissals = valid.filter((entry) => entry.decision === "accepted-with-reason");
+  const rows = valid.map((entry) =>
     `${receiptField(entry.findingId, 24)} ${receiptField(entry.rule, 60)} ${receiptField(entry.path, 80)} ${receiptField(entry.decision, 24)}: "${receiptField(entry.reason, 120)}"`);
-  if (rows.length === 0) return "";
   const rest = rows.length - 10;
   const shown = `${rows.slice(0, 10).join("; ")}${rest > 0 ? ` ${lang === "de" ? "und" : "and"} ${rest} ${lang === "de" ? "weitere" : "more"}` : ""}`;
-  return lang === "de" ? `Die Triage-Belege dieses Kandidaten (${rows.length}; Befund, Regel, Pfad, Entscheidung, Begründung): ${shown}.` : `The triage receipts of this candidate (${rows.length}; finding, rule, path, decision, reason): ${shown}.`;
+  const base = lang === "de" ? `Die Triage-Belege dieses Kandidaten (${rows.length}; Befund, Regel, Pfad, Entscheidung, Begründung): ${shown}.` : `The triage receipts of this candidate (${rows.length}; finding, rule, path, decision, reason): ${shown}.`;
+  if (dismissals.length === 0) return base;
+  const heading = lang === "de"
+    ? `MIT DIESER SIGNATUR AKZEPTIERTE SICHERHEITS-AUSNAHMEN (${dismissals.length}; von der Agenten-Triage vorgeschlagen und erst durch Ihre Abnahme-Signatur entschieden):`
+    : `SECURITY DISMISSALS ACCEPTED BY THIS SIGNATURE (${dismissals.length}; proposed by agent triage and decided only by your acceptance signature):`;
+  return `${heading} ${base}`;
 }
 
 // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.

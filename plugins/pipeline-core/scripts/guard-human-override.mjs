@@ -527,7 +527,7 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
       // (`authorizeBySignatureCommand`, with the full proof path) is an agent action in the JSON
       // channel only; the proof path is never printed into the operator block, whose lines stay
       // within the copy-safe bound no matter how long the key directory path is.
-      const purposeLines = signatureHandoverPurpose({ kind: "guard-override", language: (() => { try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) { const p = resolve(parsed.repo, r); if (existsSync(p)) { const v = JSON.parse(readFileSync(p, "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") return v; } } } catch {} return "en"; })() }).lines.join("\n");
+      const purposeLines = signatureHandoverPurpose({ kind: "guard-override", language: (() => { for (const r of ["project/pipeline-state.json", ".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) { try { const p = resolve(parsed.repo, r); if (existsSync(p)) { const v = JSON.parse(readFileSync(p, "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") return v; } } catch {} } return "en"; })() }).lines.join("\n");
       write(hasReadiness ? `${JSON.stringify(output)}\n` : `${JSON.stringify(output, null, 2)}\n`);
       // C72 W2-E (B8): the window is said on the channel the PO reads, before the command; if it runs out the agent reopens it (refreeze-plan) and a fresh signature is needed.
       const windowMinutes = Math.max(0, Math.ceil((Date.parse(prepared.expiresAt) - Date.now()) / 60_000));

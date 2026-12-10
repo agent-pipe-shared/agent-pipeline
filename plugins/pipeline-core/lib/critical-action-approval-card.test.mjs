@@ -4,12 +4,15 @@
 // Registration note: this FILE is new and is not run by Verify until it is listed in harness/verify-suites.json (the Coordinator does that);
 // the same criterion is also pinned by the registered cases in scripts/po-human-approval.test.mjs.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import * as cardModule from "./critical-action-approval-card.mjs";
 import * as approvalModule from "../scripts/po-human-approval.mjs";
+import { resolveRepoSignatureLanguage } from "./po-human-approval-core.mjs";
 
 const { CARD_END_LINE, CARD_KINDS, criticalActionApprovalCard } = cardModule;
 // Namespace access (not named imports) so a missing export fails its own cases instead of the whole file.
@@ -504,4 +507,25 @@ test("C80-W1-3 (6): non-push handover purposes do not authorize push while push/
   const mergedDe = cardModule.signatureHandoverPurpose({ kind: cardModule.MERGED_ACCEPTANCE_PURPOSE_KIND, language: "de" });
   assert.match(mergedDe.approves, /nehme es ab, und es darf gepusht werden/u);
   assert.doesNotMatch(mergedDe.withoutSigning, /rein lokal/u);
+});
+
+test("C91-1b: resolveRepoSignatureLanguage resolves neutral project/pipeline-state.json and signatureHandoverPurpose highlights PO security dismissals in en and de", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "c91-1b-lang-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "project"), { recursive: true });
+  writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({
+    continuity: { runtime: { humanFacingLanguage: "de" } },
+  }));
+  assert.equal(resolveRepoSignatureLanguage(root), "de", "neutral project/pipeline-state.json without .claude/pipeline-state.json resolves to 'de'");
+
+  const en = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", triageReceipts: H_RECEIPTS });
+  const de = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "de", triageReceipts: H_RECEIPTS });
+  assert.match(en.text, /SECURITY DISMISSALS ACCEPTED BY THIS SIGNATURE/u);
+  assert.match(de.text, /MIT DIESER SIGNATUR AKZEPTIERTE SICHERHEITS-AUSNAHMEN/u);
+  const fixedOnly = cardModule.signatureHandoverPurpose({
+    kind: "feature-acceptance",
+    language: "en",
+    triageReceipts: [{ findingId: `sf-${"c".repeat(16)}`, rule: "r", path: "src/x.js", decision: "fixed", reason: "patched" }],
+  });
+  assert.doesNotMatch(fixedOnly.text, /SECURITY DISMISSALS ACCEPTED BY THIS SIGNATURE/u);
 });
