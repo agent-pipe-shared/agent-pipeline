@@ -746,13 +746,13 @@ try {
         // C33A: the Critic was skipped by a PO exception: its own status and report line, never "passed"; an approval that does not verify is named, not hidden.
         try { requireCriticPoException({ receipt, packetId: parsed.values.packet, envelopes: readPrivateApprovals(standingCommon, CRITIC_PO_EXCEPTION_KIND) }); emit({ schema: "pipeline.close-critic-standing.v1", status: "po-exception", report: criticPoExceptionReportLines(receipt.poException), ...settled }); }
         catch (error) { emit({ schema: "pipeline.close-critic-standing.v1", status: "po-exception-refused", code: typeof error?.code === "string" ? error.code : "CVL-CPE-APPROVAL-ALTERED" }); }
-      } else if (receipt?.reviewPass === true) {
-        if (lapsed?.status === "open") emit({ schema: "pipeline.close-critic-standing.v1", status: "earlier-findings-open", open: lapsed.open, ...settled, repair: earlier.earlierRepair });
-        else emit({ schema: "pipeline.close-critic-standing.v1", status: "passed", ...settled });
+      } else if (receipt?.reviewPass === true && lapsed?.status === "open") {
+        emit({ schema: "pipeline.close-critic-standing.v1", status: "earlier-findings-open", open: lapsed.open, ...settled, repair: earlier.earlierRepair });
       } else {
         const { findings } = readConsumedCandidateResult({ controlRoot, packetId: parsed.values.packet }).result.verdict;
-        const count = (severity) => findings.filter((finding) => finding?.severity === severity).length;
-        emit({ schema: "pipeline.close-critic-standing.v1", status: "failed", blockers: count("blocker"), majors: count("major"), minors: count("minor"), ...earlier, ...settled });
+        const count = (severity) => (Array.isArray(findings) ? findings : []).filter((finding) => finding?.severity === severity).length;
+        if (receipt?.reviewPass === true) emit({ schema: "pipeline.close-critic-standing.v1", status: "passed", minors: count("minor"), ...settled });
+        else emit({ schema: "pipeline.close-critic-standing.v1", status: "failed", blockers: count("blocker"), majors: count("major"), minors: count("minor"), ...earlier, ...settled });
       }
     } catch { emit({ schema: "pipeline.close-critic-standing.v1", status: "unknown" }); }
   } else if (command === "gate-changes") {

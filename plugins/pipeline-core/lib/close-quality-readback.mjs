@@ -22,6 +22,8 @@
 // handoverUpdatedMs()->number|null, headCommitMs()->number|null, readBytes(rel)->Buffer, promisedAdrPaths()->string[]|null. A reader that throws or is not supplied yields "unknown".
 
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, formatSecurityCoverageLine, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
@@ -243,14 +245,71 @@ export const readmeSkeletonOpen = (readers = {}) => readmeRow(readers).status ==
  * C73 S5a (Claude greenfield 2026-11-30, 070_15): the report-only gaps (a dispatch briefed test-first without attested RED evidence, a stage-0 commit without a test, the README skeleton) stay a hint, never a gate,
  * but the human who signs the acceptance must see them where they decide. ONE line, each open gap once: `signing accepts: 2 slices without RED (a, b); README skeleton`. Null when no gap is open.
  */
-export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false, browserVerifierUnobserved = false } = {}) {
+const formatFitnessGap = (o) => (typeof o === "string" ? o : `${o?.classId ?? "class"}/${o?.propertyId ?? "prop"}: ${o?.outcome ?? "open"}`);
+export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false, browserVerifierUnobserved = false, architectureFitnessGaps = [] } = {}) {
   const named = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
   const items = [];
   if (missingRed.length > 0) items.push(`${missingRed.length} ${missingRed.length === 1 ? "slice" : "slices"} without RED (${named(missingRed)})`);
   if (stageZeroWithoutTest.length > 0) items.push(`${stageZeroWithoutTest.length} stage-0 ${stageZeroWithoutTest.length === 1 ? "commit" : "commits"} without a test (${named(stageZeroWithoutTest)})`);
   if (readmeSkeleton === true) items.push("README skeleton");
   if (browserVerifierUnobserved === true) items.push("browser-verifier not run for web/UI files (BROWSER-VERIFIER-UNOBSERVED; dispatch pipeline-core:browser-verifier from templates/prompts/browser-verifier.md)");
+  if (Array.isArray(architectureFitnessGaps) && architectureFitnessGaps.length > 0) items.push(`architecture fitness open (${named(architectureFitnessGaps.map(formatFitnessGap))})`);
   return items.length === 0 ? null : { items, line: `signing accepts: ${items.join("; ")}` };
+}
+
+export function mergeQualityGaps(base, extra) {
+  if (!base && !extra) return null;
+  if (!base) return extra;
+  if (!extra) return base;
+  const items = [...base.items, ...extra.items];
+  return { items, line: `signing accepts: ${items.join("; ")}` };
+}
+
+export function criticMinorsClearingStop({ profile = null, packet, standing, residualAccepted = false, stateWriter, rerunBase = "", again = null, rerunCommand = null } = {}) {
+  const minors = Number(standing?.minors);
+  if (profile === "mini" || standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
+  const label = typeof profile === "string" && profile !== "" ? profile : "feature/epic";
+  const rerunNext = rerunCommand ?? `${rerunBase}${again === null || again === undefined ? "" : ` --resume-lifecycle-id ${again}`}`;
+  return {
+    stage: "critic-standing",
+    code: "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED",
+    reason: `The Critic round ${packet} passed with ${minors} minor finding(s), which cannot be deferred directly to backlog under the ${label} profile without a clearing round or PO residual acceptance.`,
+    repair: `nothing was written; clear the minor findings through a dispatch and run a Critic delta round on the new candidate, then run: ${rerunNext} --critic-packet-id <new-packet-id>. Or, if the PO accepts the remaining minor findings as residual, run the PO's attended step: node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${packet}, then rerun: ${rerunNext} --critic-packet-id ${packet}`,
+  };
+}
+
+export function readArchitectureFitnessGaps({ state = null, featureId = null } = {}) {
+  const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
+  const entries = history.filter((entry) => {
+    const body = entry?.body ?? entry;
+    return body?.featureId === featureId && Array.isArray(body?.fitnessProjection?.outcomes);
+  });
+  if (entries.length === 0) return { open: [], hasBlockingGap: false };
+  const latest = entries[entries.length - 1]?.body ?? entries[entries.length - 1];
+  const open = latest.fitnessProjection.outcomes.filter((o) => o !== null && typeof o === "object" && o.outcome !== "pass" && o.outcome !== "not-applicable");
+  return { open, hasBlockingGap: open.some((o) => o.outcome === "finding" || o.outcome === "unverified") };
+}
+
+function readSpecRiskClass(root, specPath) {
+  if (typeof root !== "string" || root === "" || typeof specPath !== "string" || specPath === "") return null;
+  try {
+    const text = readFileSync(resolve(root, specPath), "utf8");
+    const match = /\|\s*Risk\s+class\s*\|\s*(high|medium|low)\s*\|/iu.exec(text) ?? /^\s*(?:-\s*)?Risk\s+class\s*:\s*(high|medium|low)\b/imu.exec(text);
+    return match ? match[1].toLowerCase() : null;
+  } catch { return null; }
+}
+
+export function architectureFitnessCloseStop({ profile = null, riskClass = null, root = null, specPath = null, featureId = null, fitnessGaps = null, openChecks = null, rerunCommand = "" } = {}) {
+  const effectiveRisk = riskClass ?? readSpecRiskClass(root, specPath ?? (featureId ? `specs/${featureId}/spec.md` : null));
+  if ((profile !== "epic" && effectiveRisk !== "high") || fitnessGaps?.hasBlockingGap !== true) return null;
+  if (Array.isArray(openChecks) && openChecks.some((c) => /\b(?:architecture|fitness|unverified|boundary)\b/iu.test(String(c)))) return null;
+  const openList = (fitnessGaps?.open ?? []).filter((o) => o?.outcome === "finding" || o?.outcome === "unverified").map(formatFitnessGap).join(", ");
+  return {
+    stage: "architecture-fitness",
+    code: "ONESHOT-ARCHITECTURE-FITNESS-UNRESOLVED",
+    reason: `Under ${profile === "epic" ? "epic" : "high-risk"} close, architecture fitness has unresolved blocking gap(s): ${openList}.`,
+    repair: `Either resolve the architecture fitness violations (run node <plugin-root>/scripts/architecture-fitness.mjs --root ${root ?? "<root>"} --check and fix the findings) OR explicitly declare the unresolved fitness check to the PO by rerunning: ${rerunCommand} --open-check "Architecture fitness unresolved (${openList}); manual review required"`,
+  };
 }
 
 function handoverRow(readers, handoverPath) {
@@ -309,4 +368,55 @@ export function buildAuditIndex({ featureId, prdPath = null, specPath = null, ro
     ],
     qualityRows: rows,
   };
+}
+
+const BROWSER_REPORT_RE = /browser[-_ ]?(?:verif|check|report)/iu;
+function findBrowserReport(dir) {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const preferred of ["browser-verifier-report.md", "browser-verification.md"]) {
+      if (entries.some((e) => e.isFile() && e.name === preferred)) return join(dir, preferred);
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && BROWSER_REPORT_RE.test(entry.name)) return join(dir, entry.name);
+      if (entry.isDirectory()) { const nested = findBrowserReport(join(dir, entry.name)); if (nested !== null) return nested; }
+    }
+  } catch { /* directory missing or unreadable */ }
+  return null;
+}
+
+export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null } = {}) {
+  try {
+    let effectiveState = state;
+    if (effectiveState === null || effectiveState === undefined) {
+      for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+        try { effectiveState = JSON.parse(readFileSync(resolve(root, rel), "utf8")); break; } catch { /* next */ }
+      }
+    }
+    const resolvedSpec = specPath ?? effectiveState?.planSubmission?.specPath ?? `specs/${featureId}/spec.md`;
+    const resolvedPrd = prdPath ?? effectiveState?.planSubmission?.planPath ?? `specs/${featureId}/prd.md`;
+    const resolvedEvidenceDir = evidenceDir ?? `specs/${featureId}/evidence`;
+    const abs = (rel) => resolve(root, rel);
+    const readers = {
+      exists: (rel) => existsSync(abs(rel)),
+      listDir: (rel) => { try { return readdirSync(abs(rel)); } catch (e) { if (e?.code === "ENOENT") return []; throw e; } },
+      readBytes: (rel) => readFileSync(abs(rel)),
+      rigorHistory: () => (Array.isArray(effectiveState?.rigorHistory) ? effectiveState.rigorHistory : []),
+      architectureImpact: () => architectureImpact ?? null,
+    };
+    const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers });
+    const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState, featureId });
+    const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
+    mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
+    writeFileSync(abs(snapshotPath), `${JSON.stringify({ schema: "pipeline.close-quality-snapshot.v1", featureId, generatedAt: new Date().toISOString(), rows, architectureFitnessGaps }, null, 2)}\n`);
+    let browserReportPath = null;
+    if (findBrowserReport(abs(resolvedEvidenceDir)) === null) {
+      const rootReport = findBrowserReport(abs("evidence"));
+      if (rootReport !== null) {
+        browserReportPath = `${resolvedEvidenceDir}/browser-verifier-report.md`;
+        writeFileSync(abs(browserReportPath), readFileSync(rootReport));
+      }
+    }
+    return { snapshotPath, browserReportPath };
+  } catch { return null; }
 }

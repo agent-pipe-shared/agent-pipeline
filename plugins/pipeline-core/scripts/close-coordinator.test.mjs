@@ -1591,3 +1591,202 @@ test("C73 S8 E2: the usage names --root once and session-cleanup.mjs stays withi
   assert.equal(usage.split("(or --root)").length - 1, 1, "the alias is named once, in the first line that takes the flag");
   assert.ok(readFileSync(fileURLToPath(new URL("./session-cleanup.mjs", import.meta.url)), "utf8").split("\n").length <= 1001, "session-cleanup.mjs stays at or below 1000 lines");
 });
+
+// C89-7 (AC-264): mandatory Critic minor clearing on feature/epic (mini stays backlog), architecture-fitness gap audit & epic/high-risk close block, and tracked close quality snapshot.
+async function c897ConsumedPacket(root, packetId, findings) {
+  const { RECORD_SCHEMA, bindingsFor, canonicalJson, recordBody, sha256 } = await import("../lib/critic-packet-preflight-read.mjs");
+  const gitCommon = join(root, b22Git(root, ["rev-parse", "--git-common-dir"]));
+  const controlRoot = join(gitCommon, "agent-pipeline", "critic-packets");
+  const packetDir = join(controlRoot, packetId);
+  mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
+  mkdirSync(packetDir, { recursive: true, mode: 0o700 });
+  const head = b22Git(root, ["rev-parse", "HEAD"]);
+  const tree = b22Git(root, ["rev-parse", "HEAD^{tree}"]);
+  const base = { candidate: { base: head, commit: head, tree }, request: { taskId: "task-1" }, diffPaths: [], governance: {}, schema: "pipeline.critic-candidate-packet.v1", packetId, createdAt: "2026-12-10T00:00:00.000Z" };
+  const packet = { ...base, bindings: bindingsFor(base) };
+  const ts = "2026-12-10T00:01:00.000Z";
+  const resultState = recordBody(packet, 3, h("1"), "result-recorded", { verdict: { findings, pass: true } }, ts);
+  const resultRecord = { ...resultState, schema: RECORD_SCHEMA };
+  const stateRecord = recordBody(packet, 4, sha256(canonicalJson(resultState)), "consumed", { reviewPass: true }, ts);
+  const receiptRecord = { ...stateRecord, schema: RECORD_SCHEMA };
+  writeFileSync(join(packetDir, "packet.json"), canonicalJson(packet), { mode: 0o600 });
+  writeFileSync(join(packetDir, "result.json"), canonicalJson(resultRecord), { mode: 0o600 });
+  writeFileSync(join(packetDir, "receipt.json"), canonicalJson(receiptRecord), { mode: 0o600 });
+  writeFileSync(join(packetDir, "state.json"), canonicalJson(stateRecord), { mode: 0o600 });
+}
+
+function c897Repo({ profile = "feature", riskClass = "medium", rigorHistory = [], criticStanding = { status: "passed", minors: 0 } } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "c89-7-"));
+  b22Git(root, ["init", "-q", "-b", "main"]);
+  b22Put(root, "pipeline.user.yaml", "gates:\n  human_approval: chat\n");
+  b22Put(root, "specs/feat-a/spec.md", `# Spec\n\n| Field | Value |\n|---|---|\n| Risk class | ${riskClass} |\n`);
+  b22Put(root, "specs/feat-a/prd.md", "# PRD\n");
+  b22Put(root, "specs/feat-a/result.md", "# Result\n");
+  b22Put(root, ".claude/pipeline-state.json", JSON.stringify({
+    schema: "pipeline.state.v0",
+    activeFeature: { id: "feat-a", planPath: "specs/feat-a/prd.md", phase: "implementation" },
+    planSubmission: { profile, specPath: "specs/feat-a/spec.md", planPath: "specs/feat-a/prd.md" },
+    rigorHistory,
+  }));
+  b22Commit(root, ["pipeline.user.yaml", "specs/feat-a"], "init");
+  const packetId = "b".repeat(32);
+  mkdirSync(join(root, ".git/agent-pipeline/critic-packets", packetId), { recursive: true, mode: 0o700 });
+  const runner = (exe, argv) => {
+    if (exe === "git") return spawnSync("git", argv, { cwd: root, encoding: "utf8", shell: false, env: b22Env });
+    const script = String(argv[0] ?? "").split("/").at(-1);
+    const sub = argv[1];
+    if (script === "close-coordinator.mjs" && sub === "critic-standing") return { status: 0, stdout: JSON.stringify(criticStanding), stderr: "" };
+    if (script === "close-coordinator.mjs" && sub === "critic-independence") return { status: 0, stdout: JSON.stringify({ status: "satisfied" }), stderr: "" };
+    if (script === "close-coordinator.mjs" && sub === "gate-changes") return { status: 0, stdout: JSON.stringify({ status: "proven", changes: 0, record: { schema: "pipeline.gate-definition-changes.v1", status: "proven", changes: [], unproven: [] } }), stderr: "" };
+    if (script === "close-coordinator.mjs" && sub === "critic-addenda") return { status: 0, stdout: JSON.stringify({ status: "none" }), stderr: "" };
+    if (script === "verify-evidence-producer.mjs") {
+      const head = b22Git(root, ["rev-parse", "HEAD"]);
+      const tree = b22Git(root, ["rev-parse", "HEAD^{tree}"]);
+      const outPath = argv[argv.indexOf("--out") + 1];
+      b22Put(root, outPath, JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "candidate", exitCode: 0, commit: head, tree, candidate: { commit: head, tree } }));
+      const lcDir = join(root, ".git/agent-pipeline/critic-verify-lifecycle");
+      mkdirSync(lcDir, { recursive: true });
+      writeFileSync(join(lcDir, `${"c".repeat(64)}.json`), JSON.stringify({ critic: { packetId } }));
+      return { status: 0, stdout: JSON.stringify({ status: "passed" }), stderr: "" };
+    }
+    if (script === "register-feature-package.mjs") return { status: 0, stdout: JSON.stringify({ status: "registered" }), stderr: "" };
+    if (script === "pipeline-state.mjs" && sub === "feature-package-plan") return { status: 0, stdout: JSON.stringify({ planSha256: "d".repeat(64) }), stderr: "" };
+    if (script === "pipeline-state.mjs" && sub === "feature-package-apply") return { status: 0, stdout: JSON.stringify({ status: "applied" }), stderr: "" };
+    return { status: 0, stdout: "{}", stderr: "" };
+  };
+  return { root, packetId, runner, input: { rootDir: root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: packetId } };
+}
+
+test("C89-7a: close-coordinator critic-standing emits minors count on passed rounds (0 when none, N when minors exist)", async () => {
+  const fx0 = c897Repo();
+  const fx2 = c897Repo();
+  try {
+    const p0 = "1".repeat(32);
+    const p2 = "2".repeat(32);
+    await c897ConsumedPacket(fx0.root, p0, []);
+    await c897ConsumedPacket(fx2.root, p2, [
+      { id: "M-1", severity: "minor", summary: "first minor" },
+      { id: "M-2", severity: "minor", summary: "second minor" },
+    ]);
+    const s0 = b22Cli("./close-coordinator.mjs", ["critic-standing", "--root", fx0.root, "--packet", p0]);
+    assert.equal(s0.status, 0, s0.text);
+    assert.equal(s0.body.status, "passed");
+    assert.equal(s0.body.minors, 0);
+    const s2 = b22Cli("./close-coordinator.mjs", ["critic-standing", "--root", fx2.root, "--packet", p2]);
+    assert.equal(s2.status, 0, s2.text);
+    assert.equal(s2.body.status, "passed");
+    assert.equal(s2.body.minors, 2);
+  } finally {
+    rmSync(fx0.root, { recursive: true, force: true });
+    rmSync(fx2.root, { recursive: true, force: true });
+  }
+});
+
+test("C89-7b: criticMinorsClearingStop and oneShotClose require minor clearing or PO residual acceptance on feature/epic, while mini allows backlog deferral", async () => {
+  const { criticMinorsClearingStop } = await import("../lib/close-quality-readback.mjs");
+  const { oneShotClose } = await import("./finish-feature.mjs");
+  assert.equal(typeof criticMinorsClearingStop, "function", "criticMinorsClearingStop must be exported");
+  const pkt = "b".repeat(32);
+  const stopFeat = criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null });
+  assert.equal(stopFeat?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
+  assert.equal(stopFeat?.stage, "critic-standing");
+  assert.match(stopFeat?.repair ?? "", /delta/iu);
+  assert.match(stopFeat?.repair ?? "", new RegExp(`approve-residual-acceptance.*--critic-packet ${pkt}`, "u"));
+  assert.equal(criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 1 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null })?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
+  assert.equal(criticMinorsClearingStop({ profile: "mini", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+  assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 0 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+  assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: true, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+
+  for (const [profile, residual, expectedCode] of [
+    ["feature", false, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED"],
+    ["epic", false, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED"],
+    ["feature", true, "ONESHOT-ACCEPTANCE-REQUIRED"],
+    ["mini", false, "ONESHOT-ACCEPTANCE-REQUIRED"],
+  ]) {
+    const fx = c897Repo({ profile, criticStanding: { status: "passed", minors: 2 } });
+    try {
+      const res = oneShotClose(fx.input, { runCommand: fx.runner, residualAcceptedFn: () => residual });
+      assert.equal(res.stop?.code, expectedCode, `${profile} residual=${residual}: ${JSON.stringify(res).slice(0, 300)}`);
+    } finally { rmSync(fx.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C89-7c: readArchitectureFitnessGaps/acceptanceQualityGaps surface non-pass classes and architectureFitnessCloseStop blocks epic/high-risk unless declared", async () => {
+  const { acceptanceQualityGaps, architectureFitnessCloseStop, readArchitectureFitnessGaps } = await import("../lib/close-quality-readback.mjs");
+  const { oneShotClose } = await import("./finish-feature.mjs");
+  assert.equal(typeof readArchitectureFitnessGaps, "function", "readArchitectureFitnessGaps must be exported");
+  assert.equal(typeof architectureFitnessCloseStop, "function", "architectureFitnessCloseStop must be exported");
+  const outcomes = [
+    { classId: 1, propertyId: "p-pass", outcome: "pass" },
+    { classId: 2, propertyId: "p-na", outcome: "not-applicable" },
+    { classId: 3, propertyId: "p-find", outcome: "finding" },
+    { classId: 4, propertyId: "p-unver", outcome: "unverified" },
+    { classId: 5, propertyId: "p-unavail", outcome: "unavailable" },
+  ];
+  const state = { rigorHistory: [{ body: { featureId: "feat-a", fitnessProjection: { outcomes } } }] };
+  const gaps = readArchitectureFitnessGaps({ state, featureId: "feat-a" });
+  assert.equal(gaps.open.length, 3);
+  assert.equal(gaps.hasBlockingGap, true);
+  const gapSummary = acceptanceQualityGaps({ architectureFitnessGaps: gaps.open });
+  assert.match(gapSummary?.line ?? "", /^signing accepts: .*finding.*unverified.*unavailable/u);
+
+  const nonBlockingOnly = readArchitectureFitnessGaps({ state: { rigorHistory: [{ body: { featureId: "feat-a", fitnessProjection: { outcomes: [{ classId: 5, propertyId: "p-unavail", outcome: "unavailable" }] } } }] }, featureId: "feat-a" });
+  assert.equal(nonBlockingOnly.open.length, 1);
+  assert.equal(nonBlockingOnly.hasBlockingGap, false);
+
+  assert.equal(architectureFitnessCloseStop({ profile: "epic", riskClass: "medium", fitnessGaps: gaps, openChecks: [], rerunCommand: "cmd" })?.code, "ONESHOT-ARCHITECTURE-FITNESS-UNRESOLVED");
+  assert.equal(architectureFitnessCloseStop({ profile: "feature", riskClass: "high", fitnessGaps: gaps, openChecks: [], rerunCommand: "cmd" })?.code, "ONESHOT-ARCHITECTURE-FITNESS-UNRESOLVED");
+  assert.equal(architectureFitnessCloseStop({ profile: "feature", riskClass: "medium", fitnessGaps: gaps, openChecks: [], rerunCommand: "cmd" }), null);
+  assert.equal(architectureFitnessCloseStop({ profile: "mini", riskClass: "low", fitnessGaps: gaps, openChecks: [], rerunCommand: "cmd" }), null);
+  assert.equal(architectureFitnessCloseStop({ profile: "epic", riskClass: "medium", fitnessGaps: gaps, openChecks: ["Architecture fitness unverified; manual review"], rerunCommand: "cmd" }), null);
+  assert.equal(architectureFitnessCloseStop({ profile: "epic", riskClass: "high", fitnessGaps: nonBlockingOnly, openChecks: [], rerunCommand: "cmd" }), null);
+
+  const epicBlocked = c897Repo({ profile: "epic", riskClass: "medium", rigorHistory: state.rigorHistory });
+  try {
+    const res = oneShotClose(epicBlocked.input, { runCommand: epicBlocked.runner });
+    assert.equal(res.stop?.code, "ONESHOT-ARCHITECTURE-FITNESS-UNRESOLVED");
+  } finally { rmSync(epicBlocked.root, { recursive: true, force: true }); }
+
+  const epicDeclared = c897Repo({ profile: "epic", riskClass: "medium", rigorHistory: state.rigorHistory });
+  try {
+    const res = oneShotClose({ ...epicDeclared.input, openChecks: ["architecture fitness finding accepted for manual check"] }, { runCommand: epicDeclared.runner });
+    assert.equal(res.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.ok(res.qualityGaps?.some((g) => /finding/u.test(g) && /unverified/u.test(g)), JSON.stringify(res.qualityGaps));
+  } finally { rmSync(epicDeclared.root, { recursive: true, force: true }); }
+
+  const featureReportOnly = c897Repo({ profile: "feature", riskClass: "medium", rigorHistory: state.rigorHistory });
+  try {
+    const res = oneShotClose(featureReportOnly.input, { runCommand: featureReportOnly.runner });
+    assert.equal(res.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.ok(res.qualityGaps?.some((g) => /finding/u.test(g) && /unverified/u.test(g)), JSON.stringify(res.qualityGaps));
+  } finally { rmSync(featureReportOnly.root, { recursive: true, force: true }); }
+});
+
+test("C89-7d: writeTrackedCloseEvidenceSnapshot persists close-quality-snapshot.json and copies root browser-verifier report into tracked specs/<feature>/evidence/", async () => {
+  const { writeTrackedCloseEvidenceSnapshot } = await import("../lib/close-quality-readback.mjs");
+  assert.equal(typeof writeTrackedCloseEvidenceSnapshot, "function", "writeTrackedCloseEvidenceSnapshot must be exported");
+  for (const reportName of ["browser-verifier-report.md", "browser-verification.md"]) {
+    const fx = c897Repo({ profile: "feature", rigorHistory: [{ body: { featureId: "feat-a", fitnessProjection: { outcomes: [{ classId: 3, propertyId: "p-find", outcome: "finding" }] } } }] });
+    try {
+      b22Put(fx.root, `evidence/${reportName}`, `# Browser Report (${reportName})\n`);
+      writeTrackedCloseEvidenceSnapshot({ root: fx.root, featureId: "feat-a", state: JSON.parse(readFileSync(join(fx.root, ".claude/pipeline-state.json"), "utf8")), handoverPath: "docs/state.md" });
+      const snapPath = join(fx.root, "specs/feat-a/evidence/close-quality-snapshot.json");
+      assert.equal(existsSync(snapPath), true, "close-quality-snapshot.json must exist");
+      const snap = JSON.parse(readFileSync(snapPath, "utf8"));
+      assert.equal(snap.schema, "pipeline.close-quality-snapshot.v1");
+      assert.equal(snap.featureId, "feat-a");
+      assert.ok(Array.isArray(snap.rows) && snap.rows.length > 0);
+      assert.equal(snap.architectureFitnessGaps?.open?.length, 1);
+      const copiedPath = join(fx.root, "specs/feat-a/evidence/browser-verifier-report.md");
+      assert.equal(existsSync(copiedPath), true, `${reportName} must be copied to tracked evidence`);
+      assert.equal(readFileSync(copiedPath, "utf8"), `# Browser Report (${reportName})\n`);
+    } finally { rmSync(fx.root, { recursive: true, force: true }); }
+  }
+  const existingFx = c897Repo({ profile: "feature" });
+  try {
+    b22Put(existingFx.root, "evidence/browser-verifier-report.md", "# Root Report\n");
+    b22Put(existingFx.root, "specs/feat-a/evidence/browser-verifier-report.md", "# Already Tracked\n");
+    writeTrackedCloseEvidenceSnapshot({ root: existingFx.root, featureId: "feat-a", state: {}, handoverPath: "docs/state.md" });
+    assert.equal(readFileSync(join(existingFx.root, "specs/feat-a/evidence/browser-verifier-report.md"), "utf8"), "# Already Tracked\n", "existing tracked report is preserved");
+  } finally { rmSync(existingFx.root, { recursive: true, force: true }); }
+});
