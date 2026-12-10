@@ -908,6 +908,9 @@ export function grammarRemediation(command) {
   if (typeof command === "string" && /^\s*node(?:\.exe)?\s+(?:-e|--eval|-p|--print)(?:\s|=|$)/u.test(command)) {
     return "Remediation: arbitrary inline Node code stays refused. Write the probe to a workspace scratch/browser-probe.mjs file with Write/Edit, then run node scratch/browser-probe.mjs as a separate tool call. Ordinary lifecycle, role and filesystem guards still apply to that script route.";
   }
+  if (typeof command === "string" && /^\s*git\s+log\b/u.test(command) && /--(?:format|pretty)=[^'"\s]*[()]/u.test(command)) {
+    return "Remediation: single-quote git log format strings that contain parentheses (such as %(trailers)), e.g.: git log '--format=%H %an %ae%n%(trailers)' <base>..<head>.";
+  }
   return commitMessageFileRemediation(command) ?? heredocFileRemediation(command);
 }
 

@@ -555,8 +555,10 @@ if (true) {
   const blocking = inspection.findings.filter((finding) => !conventionCodes.has(finding.code) || markerMode === "blocking");
   const warningOnly = inspection.findings.filter((finding) => conventionCodes.has(finding.code) && markerMode === "warn");
   if (blocking.length > 0) {
+    const hasConvention = blocking.some((f) => conventionCodes.has(f.code));
+    const detailOf = (f) => (hasConvention ? f.detail.replace(/;\s*end the message with [\s\S]*$/u, "") : f.detail);
     emit(2, [
-      `BLOCKED (git-guard GIT-03, plugin pipeline-core): this commit message carries ${blocking.map((f) => f.detail).join(" and ")}.`,
+      `BLOCKED (git-guard GIT-03, plugin pipeline-core): this commit message carries ${blocking.map(detailOf).join(" and ")}.`,
       `Codes: ${blocking.map((f) => f.code).join(", ")}. Inspected: ${inspection.sources.join(", ")}.`,
       "guardrails/git.md GIT-03: the anonymous `AI-Assisted: true` marker is the COMPLETE assistance signal.",
       "Provider or model co-author trailers, session URLs or IDs, and account identifiers turn public history into a correlation index, and public history cannot be unpublished.",
