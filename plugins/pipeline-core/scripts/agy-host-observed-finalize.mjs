@@ -60,7 +60,7 @@ export async function finalizeAgyFamilyHostObservedReturn({ sealed, launched } =
   try {
     committed = commitAdmittedAgyReturn({ adapterVersion: 2, baseline: admission.baseline,
       final, allowedPaths: witness.family.consentBinding.allowedPaths,
-      taskId: witness.dispatchId, priorAdmission: admission });
+      taskId: witness.dispatchId, dispatchId: witness.dispatchId, priorAdmission: admission });
   } catch { return recovery("AGY-FAMILY-FINALIZE-COMMIT-EXCEPTION", observedCommitAfterException(admission.baseline)); }
   if (!committed?.ok) return recovery(committed?.code ?? "AGY-FAMILY-FINALIZE-COMMIT-INVALID", committed?.commit ?? observedCommitAfterException(admission.baseline));
   try {
@@ -155,7 +155,7 @@ export function finalizeAgyHostObservedReturn({ sealed, launched } = {}, depende
   try {
     committed = (dependencies.commitAdmittedAgyReturn ?? commitAdmittedAgyReturn)({ baseline: admission.baseline,
       final: result.final, allowedPaths: stored.record.allowedPaths,
-      taskId: sealed.packet.dispatchId, priorAdmission: admission });
+      taskId: sealed.packet.dispatchId, dispatchId: sealed.packet.dispatchId, priorAdmission: admission });
   } catch {
     // An exception is not evidence that Git did nothing. Preserve any changed
     // HEAD as a recovery hint, but never publish a no-commit observation.

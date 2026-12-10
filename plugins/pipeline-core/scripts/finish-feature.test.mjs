@@ -1422,7 +1422,7 @@ test("C33-ACC-S1: the chat acceptance record is stored byte for byte as it is re
     assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc"), { candidate: head, answer: "Yes, I accept.", openChecks: ["real device check", "any manual or real-device check of the product, which this close does not run"], path: ACCEPTANCE_FILE, basis: "attribution", signature: null }, "the record reads back with the four fields it always had; since slice S2 the parser also names the basis of a chat record as attribution, without a signature (restated for the stacked chain; the stored bytes above stay pinned)");
     assert.ok(result.commit.paths.includes(ACCEPTANCE_FILE), "the record travels in the one close commit");
     assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/human-acceptance.md")), false, "no second copy and no signature or proof file is written");
-    assert.deepEqual(readdirSync(join(f.root, "specs/feature-abc/evidence")).sort(), ["audit-request.json", "gate-changes.json", "sbom", "tracked-close.json", "verify-candidate.json"], "the evidence directory holds exactly today's files: no signature, proof or request file");
+    assert.deepEqual(readdirSync(join(f.root, "specs/feature-abc/evidence")).sort(), ["audit-request.json", "close-quality-snapshot.json", "gate-changes.json", "sbom", "tracked-close.json", "verify-candidate.json"], "the evidence directory holds exactly today's files: no signature, proof or request file");
     assert.deepEqual(forbidden(f.calls), []);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

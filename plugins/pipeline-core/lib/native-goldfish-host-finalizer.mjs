@@ -792,7 +792,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       const outcome = (dependencies.commit ?? commitAdmittedNativeGoldfishReturn)({ runner,
         adapterVersion: state.binding.adapterVersion ?? 1, baseline: commitBaseline,
         final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding),
-        taskId: state.binding.dispatchId, priorAdmission: admission,...(nativeAuthority?{nativeAuthority}:{}) }, bound ? { spawnSync: bound.spawn } : undefined);
+        taskId: state.binding.dispatchId, dispatchId: state.binding.dispatchId, priorAdmission: admission,...(nativeAuthority?{nativeAuthority}:{}) }, bound ? { spawnSync: bound.spawn } : undefined);
       if (!bound?.state.timedOut || outcome?.ok) return outcome;
       // A timed-out Git call: say whether the commit landed (HEAD moved: the recovery writes only the lost record) or not (the admitted paths are unstaged again,
       // as the whitespace refusal leaves them, because the recovery plan refuses a staged index). No lock file is removed: Git ended with the signal and cleaned its own.
