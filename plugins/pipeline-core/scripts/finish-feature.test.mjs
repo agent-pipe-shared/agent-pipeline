@@ -5248,6 +5248,86 @@ test("C89-4b (AC-264): unexecuted browser report still stops with ONESHOT-BROWSE
   } finally { rmSync(sig.root, { recursive: true, force: true }); }
 });
 
+test("C91-2a1 (AC-264): close-quality-snapshot.json reads fresh post-close pipeline-state after close-feature writes fitnessProjection", () => {
+  const f = oneShotFixture();
+  try {
+    const runner = (executable, argv) => {
+      const out = f.runner(executable, argv);
+      if (argv[0].split("/").at(-1) === "pipeline-state.mjs" && argv[1] === "close-feature" && out.status === 0) {
+        const cur = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8"));
+        cur.rigorHistory = [{
+          kind: "pre-close",
+          body: {
+            featureId: "feature-abc",
+            fitnessProjection: { outcomes: [{ classId: 1, propertyId: "p-boundary", outcome: "pass" }] },
+          },
+        }];
+        writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify(cur)}\n`);
+      }
+      return out;
+    };
+    const res = oneShotClose(f.input, { runCommand: runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    const snap = JSON.parse(readFileSync(join(f.root, "specs/feature-abc/evidence/close-quality-snapshot.json"), "utf8"));
+    const fitnessRow = snap.rows.find((row) => row.id === "architecture-fitness");
+    assert.equal(fitnessRow?.status, "present", `expected fresh post-close fitnessProjection to yield present, got ${JSON.stringify(fitnessRow)}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C91-2a2 (AC-264): one-shot stop bundles additional unmet preconditions into alsoPending/repair and proposedFindingsStopSentence localizes in German", async () => {
+  const { collectAlsoPendingCloseChecks, proposedFindingsStopSentence } = await import("./finish-feature-support.mjs");
+  const { securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA } = await import("../lib/security-triage-receipt.mjs");
+  assert.equal(typeof collectAlsoPendingCloseChecks, "function", "collectAlsoPendingCloseChecks must be exported");
+
+  const f = oneShotFixture({ packetOnDisk: false, acceptance: false });
+  try {
+    const cur = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8"));
+    writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify({ ...cur, planSubmission: { profile: "feature" } })}\n`);
+    writeFileSync(join(f.root, "AGENTS.md"), "# Project\n\nKeep README.md current (How to start, How to test).\n");
+    writeFileSync(join(f.root, "README.md"), "# App\n\n## How to start\n\nNot filled yet.\n\n## How to test\n\nNot filled yet.\n");
+    mkdirSync(join(f.root, "src"), { recursive: true });
+    writeFileSync(join(f.root, "src/app.html"), "<!doctype html><h1>App</h1>\n");
+    f.git("add", "-A"); f.git("commit", "-q", "-m", "feat: add skeleton readme and ui");
+
+    const direct = collectAlsoPendingCloseChecks({
+      root: f.root,
+      state: JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8")),
+      featureId: "feature-abc",
+      runner: f.runner,
+      excludeCode: "ONESHOT-CRITIC-PACKET-MISSING",
+    });
+    assert.ok(direct.some((item) => item.code === "CLOSE-README-SKELETON"), JSON.stringify(direct));
+    assert.ok(direct.some((item) => item.code === "ONESHOT-BROWSER-VERIFY-UNACCOUNTED"), JSON.stringify(direct));
+
+    const stopped = oneShotClose({ ...f.input, criticPacketId: null }, { runCommand: f.runner });
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+    const alsoCodes = (stopped.alsoPending ?? []).map((entry) => entry.code);
+    assert.ok(alsoCodes.includes("CLOSE-README-SKELETON"), `expected CLOSE-README-SKELETON in ${JSON.stringify(stopped.alsoPending)}`);
+    assert.ok(alsoCodes.includes("ONESHOT-BROWSER-VERIFY-UNACCOUNTED"), `expected ONESHOT-BROWSER-VERIFY-UNACCOUNTED in ${JSON.stringify(stopped.alsoPending)}`);
+    assert.equal(alsoCodes.includes("ONESHOT-CRITIC-PACKET-MISSING"), false);
+    assert.match(stopped.stop.repair, /Also pending before close completes:/u);
+    assert.match(stopped.stop.repair, /CLOSE-README-SKELETON/u);
+    assert.match(stopped.stop.repair, /ONESHOT-BROWSER-VERIFY-UNACCOUNTED/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const g = signatureFixture();
+  try {
+    mkdirSync(join(g.root, "evidence"), { recursive: true });
+    mkdirSync(join(g.root, "project"), { recursive: true });
+    writeFileSync(join(g.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [H2_FINDING], scanners: [] })}\n`);
+    writeFileSync(join(g.root, SECURITY_TRIAGE_RECEIPTS_PATH), `${JSON.stringify({
+      schema: SECURITY_TRIAGE_RECEIPT_SCHEMA,
+      receipts: [{ findingId: securityFindingId(H2_FINDING), decision: "accepted-with-reason", reason: "bound query", recordedAt: "2026-12-01T00:00:00.000Z", decidedBy: { by: "agent-proposal" } }],
+    })}\n`);
+    const deSentence = proposedFindingsStopSentence(g.root, "de");
+    const enSentence = proposedFindingsStopSentence(g.root);
+    assert.match(deSentence, /Sicherheitsbefunde, vom Agenten vorgeschlagen/u);
+    assert.match(deSentence, /Signatur/u);
+    assert.match(enSentence, /Security findings proposed by the agent/u);
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
 
 
 

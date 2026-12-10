@@ -15,7 +15,9 @@ import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
-import { isPipelineTransientRunFile } from "../lib/finish-feature-close-messages.mjs";
+import { isPipelineTransientRunFile, browserVerifyGapStop } from "../lib/finish-feature-close-messages.mjs";
+import { architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
+import { securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
@@ -70,7 +72,11 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
 export const PROOF_WAIT_ORDER = "Order matters: write awaitSignature.poNow, with both its POSIX and PowerShell command lines, verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
 
 // C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
-export const proposedFindingsStopSentence = (root) => { const sentence = proposedFindingsSentence(proposedDismissalRows(root), "en", "signature"); return sentence === "" ? "" : ` ${sentence}`; };
+export const proposedFindingsStopSentence = (root, language = "en") => {
+  const lang = /^de(?:[-_]|$)/iu.test(String(language ?? "")) ? "de" : "en";
+  const sentence = proposedFindingsSentence(proposedDismissalRows(root), lang, "signature");
+  return sentence === "" ? "" : ` ${sentence}`;
+};
 /** The accepted acceptance decides every standing dismissal whose line its open checks carry: the po-acceptance claim (basis, decision digest) is written to the feature's decision file under evidence/, which the close commit sweeps. Returns the finding ids decided; never throws. */
 export function decideTriageByAcceptance({ root, featureId, accepted }) {
   const basis = accepted?.basis === "signature" ? "signature" : "attribution";
@@ -829,4 +835,116 @@ export function runVerifyWithStaleCleanup({ runner, root, featureId, verifyArgv,
   try { stillDirty = JSON.parse(String(retried?.stdout ?? "")).status === "dirty"; } catch { stillDirty = false; }
   if (stillDirty) putBackOutputs(root, held);
   return retried;
+}
+
+export const ALSO_PENDING_ELIGIBLE_CODES = new Set([
+  "ONESHOT-CRITIC-PACKET-MISSING",
+  "ONESHOT-SECURITY-CAPABILITY-MISSING",
+  "ONESHOT-SECURITY-TRIAGE-PENDING",
+  "CLOSE-README-SKELETON",
+  "ONESHOT-BROWSER-VERIFY-UNACCOUNTED",
+  "ONESHOT-ARCHITECTURE-FITNESS-UNRESOLVED",
+]);
+
+/** Read-only check of concurrent one-shot close preconditions so early stops surface remaining blockers together. */
+export function collectAlsoPendingCloseChecks({
+  root,
+  state = null,
+  featureId = null,
+  runner = null,
+  openChecks = null,
+  browserOpen = null,
+  planFn = null,
+  headTree = null,
+  excludeCode = null,
+  criticPacketMissing = false,
+} = {}) {
+  const pending = [];
+  const add = (code, what) => {
+    if (code !== excludeCode && !pending.some((entry) => entry.code === code)) {
+      pending.push(Object.freeze({ code, what }));
+    }
+  };
+  if (criticPacketMissing === true) {
+    add("ONESHOT-CRITIC-PACKET-MISSING", "complete the Critic review or pass --critic-packet-id <packet-id>");
+  }
+  const resolvedHeadTree = typeof headTree === "function" ? headTree() : headTree;
+  if (typeof planFn === "function") {
+    let plan = null;
+    try { plan = planFn(root); } catch { plan = null; }
+    if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
+      add("ONESHOT-SECURITY-CAPABILITY-MISSING", `enable or configure ${plan.missing.length} required security capability scanner(s)`);
+    }
+  }
+  if (typeof root === "string" && root !== "") {
+    let candidateTree = null;
+    try { candidateTree = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
+    if (candidateTree !== null && resolvedHeadTree !== null && candidateTree === resolvedHeadTree) {
+      try {
+        const verdict = securityTriageVerdict({ projectDir: root });
+        if (verdict?.verdict === "PASS-PENDING-TRIAGE") {
+          add("ONESHOT-SECURITY-TRIAGE-PENDING", `record triage receipt(s) for ${verdict.items?.length ?? "open"} medium/high security finding(s)`);
+        }
+      } catch { /* ignore unreadable triage verdict */ }
+    }
+  }
+  const readmeGate = readmeSkeletonCloseGate({ root, state, rerun: "" });
+  if (readmeGate !== null) {
+    add(readmeGate.code, "fill the required sections of README.md (How to start, How to test) and commit README.md");
+  }
+  if (typeof featureId === "string" && featureId !== "" && typeof runner === "function") {
+    const resolvedBrowserOpen = typeof browserOpen === "function" ? browserOpen() : (browserOpen ?? {});
+    const browserStop = browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen: resolvedBrowserOpen, rerunCommand: "" });
+    if (browserStop !== null) {
+      add(browserStop.code, "provide a browser-verifier report or declare an explicit browser/device --open-check");
+    }
+  }
+  if (state !== null && typeof state === "object" && typeof featureId === "string" && featureId !== "") {
+    const fitnessGaps = readArchitectureFitnessGaps({ state, featureId });
+    const fitnessStop = architectureFitnessCloseStop({
+      profile: state.planSubmission?.profile ?? null,
+      root,
+      specPath: state.planSubmission?.specPath ?? null,
+      featureId,
+      fitnessGaps,
+      openChecks,
+      rerunCommand: "",
+    });
+    if (fitnessStop !== null) {
+      add(fitnessStop.code, "resolve blocking architecture fitness gaps or declare --open-check");
+    }
+  }
+  return Object.freeze(pending);
+}
+
+/** Enriches eligible early one-shot stops with `alsoPending` and a concise repair summary while keeping `code` and `reason` unchanged. */
+export function withAlsoPendingStop({ stage, code, reason, repair, extra = {} }, checkOpts = {}) {
+  if (!ALSO_PENDING_ELIGIBLE_CODES.has(code)) return { stage, code, reason, repair, extra };
+  const alsoPending = collectAlsoPendingCloseChecks({ ...checkOpts, excludeCode: code });
+  if (alsoPending.length === 0) return { stage, code, reason, repair, extra };
+  const summary = `Also pending before close completes: ${alsoPending.map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`;
+  return {
+    stage,
+    code,
+    reason,
+    repair: `${repair}\n${summary}`,
+    extra: { ...extra, alsoPending },
+  };
+}
+
+export const TELEMETRY_COSTS_SEED = [
+  "# Cost telemetry",
+  "",
+  "| Date | Session/Block | Role | Model/Effort | Task (short) | Tokens per `/usage` | First-Pass (y/n) | Interventions needed (y/n) | Notes |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  "",
+].join("\n");
+
+/** Create-only seed helper for `telemetry/costs.md` with its standard Markdown table header. */
+export function seedTelemetryCostsHeader(root) {
+  const target = resolve(root, "telemetry/costs.md");
+  if (existsSync(target)) return false;
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, TELEMETRY_COSTS_SEED, { encoding: "utf8", flag: "wx" });
+  return true;
 }
