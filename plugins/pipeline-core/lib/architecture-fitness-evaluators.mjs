@@ -169,6 +169,9 @@ function moduleDeclaringSurface(path, inventory) {
 // no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
 const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
 
+// C87-W4: Pipeline-generated metadata, audit, evidence, backlog, .claude, and root VCS/scanner ignore dotfiles belong to no product module.
+const PIPELINE_METADATA_PATH = /^(?:audit-bundles\/|evidence\/|backlog\/|\.claude\/|specs\/[^/]+\/evidence\/|\.(?:gitignore|gitattributes|gitleaksignore)$)/u;
+
 // C75 O1 T-AG8 (PO tile): a specs/ file a Pipeline writer produces is Pipeline-owned in class 1. Derived from the writers, not a glob: the record-only set already holds lifecycle.json,
 // result.md and everything under evidence/; the one other non-prose file the Pipeline writes there is the Critic review unit (lib/feature-package-registration-support.mjs, criticReviewUnitPath).
 // Kept here, not in lib/record-only-paths.mjs: that set also decides what a push may carry, which this tile does not widen. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
@@ -196,10 +199,11 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
   const checked = [];
 
   for (const p of candidatePaths) {
-    if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
+    const norm = String(p).replace(/\\/g, "/").replace(/^\.\//u, "");
+    if (norm.startsWith("scratch/") || norm.startsWith(".git/") || norm.endsWith(".md") || PIPELINE_CONFIG_PATH.test(norm) || PIPELINE_METADATA_PATH.test(norm)) continue;
     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
-    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p) || PIPELINE_WRITTEN_SPECS_PATH.test(p) || isDesignReviewReceiptFile(rootDir, p)) continue;
+    if (isRecordOnlyPath(norm) || isAuthorityCarryExtensionPath(norm) || PIPELINE_WRITTEN_SPECS_PATH.test(norm) || isDesignReviewReceiptFile(rootDir, norm)) continue;
     checked.push(p);
     const mod = resolveModuleForPath(p, inventory) ?? moduleDeclaringSurface(p, inventory);
     if (!mod) {

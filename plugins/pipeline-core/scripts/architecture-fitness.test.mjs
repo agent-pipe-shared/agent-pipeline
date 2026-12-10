@@ -415,6 +415,29 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
       assert.deepEqual(unresolved.violations.map((v) => v.target), ["tests/integration/shared.test.ts", "tests/integration/undeclared.test.ts"]);
     });
 
+    it("Class 1: excludes Pipeline metadata paths (audit-bundles, evidence, backlog, .claude, specs/<f>/evidence, root dotfiles) while checking product files (C87-W4)", () => {
+      const declared = [{ id: "app", ownedPaths: ["src/**"], verificationEntryPoints: [], publicContracts: [] }];
+      const metaPaths = [
+        "audit-bundles/manifest.json",
+        "evidence/verify-latest.json",
+        "backlog/notes.json",
+        ".claude/settings.json",
+        ".claude/hooks/x.mjs",
+        "specs/f/evidence/nested/report.json",
+        ".gitignore",
+        ".gitattributes",
+        ".gitleaksignore",
+      ];
+      const passed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...metaPaths, "src/a.js"] });
+      assert.equal(passed.outcome, OUTCOME_PASS, JSON.stringify(passed.violations));
+      assert.deepEqual(passed.evidence.candidatePaths, ["src/a.js"]);
+
+      const productPaths = ["other/.gitignore", "evidence-utils.js", "backlog-service.ts", ".claude-custom/x.js", "package.json", ".env", "specs/f/plan.json"];
+      const mixed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...metaPaths, ...productPaths] });
+      assert.equal(mixed.outcome, OUTCOME_FINDING);
+      assert.deepEqual(mixed.violations.map((v) => v.target), productPaths);
+    });
+
     it("Class 2: contract-presence-freshness verifies public contracts and detects missing/stale files", () => {
       const valid = evaluateContractPresenceFreshness({
         rootDir: REPO_ROOT,

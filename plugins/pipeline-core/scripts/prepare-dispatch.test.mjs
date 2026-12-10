@@ -2037,3 +2037,68 @@ test("C81-12: prepareCriticDispatch emits advisory warnings for skeleton README.
   assert.equal(clean.status, "ready");
   assert.equal(clean.warnings, undefined);
 });
+
+test("C87-W4: goldfish --print-template pre-fills detected or --runner runner while keeping --runner refused outside --print-template", () => {
+  assert.equal(runPrepareDispatch(["goldfish", "--print-template"], { env: { CODEX_THREAD_ID: "t1" } }).template.skeleton.runner, "codex");
+  assert.equal(runPrepareDispatch(["goldfish", "--print-template"], { env: { AI_AGENT: "antigravity" } }).template.skeleton.runner, "antigravity");
+  assert.equal(runPrepareDispatch(["goldfish", "--print-template"], { env: { CLAUDECODE: "1" } }).template.skeleton.runner, "claude");
+  assert.equal(runPrepareDispatch(["goldfish", "--print-template"], { env: {} }).template.skeleton.runner, "claude");
+  assert.equal(runPrepareDispatch(["goldfish", "--print-template", "--runner", "antigravity"], { env: { CLAUDECODE: "1" } }).template.skeleton.runner, "antigravity");
+  const refused = runPrepareDispatch(["goldfish", "--root", ROOT, "--runner", "claude"], {});
+  assert.equal(refused.status, "stopped");
+  assert.match(refused.stop.reason, /unknown flag --runner/u);
+});
+
+test("C87-W4: prepareCriticDispatch points CCA-REQUESTED-MODE and FPR-DELTA-NO-DIAGNOSTIC stops to critic-delta-round.mjs and warns on candidate/HEAD drift", () => {
+  for (const code of ["CCA-REQUESTED-MODE", "FPR-DELTA-NO-DIAGNOSTIC"]) {
+    const steps = stub({ "critic-dispatch-preflight.mjs": no({ status: "refused", code, reason: `refused ${code}` }, 2) });
+    const stopped = prepareCriticDispatch(
+      { root: ROOT, spec: "specs/f/spec.md", base: "1".repeat(40), candidate: CANDIDATE, evidence: ["specs/f/evidence/e.json"] },
+      { runCommand: steps.runCommand },
+    );
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.stop.code, code);
+    assert.match(stopped.stop.repair, /critic-delta-round\.mjs/u);
+  }
+  const otherHead = "f".repeat(40);
+  const preflightOk = {
+    status: "packet-ready",
+    base: { commit: "1".repeat(40), tree: "2".repeat(40) },
+    candidate: { commit: CANDIDATE, tree: "3".repeat(40) },
+    admitRequest: { packetId: "d".repeat(32), taskId: "T-drift", trigger: "T1", reviewerInput: {} },
+    dispatch: {
+      reviewerInput: {
+        baseCommit: "1".repeat(40),
+        candidateCommit: CANDIDATE,
+        rulesetSha: "4".repeat(40),
+        specPath: "specs/f/spec.md",
+        governanceConstraintPaths: [],
+        guardrailPaths: [],
+        evidencePaths: ["specs/f/evidence/e.json"],
+      },
+    },
+  };
+  const driftSteps = stub({
+    "critic-dispatch-preflight.mjs": ok(preflightOk),
+    "git rev-list": { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" },
+    "git rev-parse": { status: 0, stdout: `${otherHead}\n`, stderr: "" },
+  });
+  const drifted = prepareCriticDispatch(
+    { root: ROOT, spec: "specs/f/spec.md", base: "1".repeat(40), candidate: CANDIDATE, evidence: ["specs/f/evidence/e.json"] },
+    { exists: () => false, mkdir: () => {}, writeFile: () => {}, readFile: () => "{}", readTemplate: () => TEMPLATE, env: { CLAUDECODE: "1" }, runCommand: driftSteps.runCommand },
+  );
+  assert.equal(drifted.status, "ready");
+  assert.ok(drifted.warnings?.some((w) => w.code === "PREP-CANDIDATE-HEAD-DRIFT" && w.message.includes(CANDIDATE.slice(0, 12)) && w.message.includes(otherHead.slice(0, 12))), JSON.stringify(drifted.warnings));
+
+  const alignedSteps = stub({
+    "critic-dispatch-preflight.mjs": ok(preflightOk),
+    "git rev-list": { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" },
+    "git rev-parse": { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" },
+  });
+  const aligned = prepareCriticDispatch(
+    { root: ROOT, spec: "specs/f/spec.md", base: "1".repeat(40), candidate: CANDIDATE, evidence: ["specs/f/evidence/e.json"] },
+    { exists: () => false, mkdir: () => {}, writeFile: () => {}, readFile: () => "{}", readTemplate: () => TEMPLATE, env: { CLAUDECODE: "1" }, runCommand: alignedSteps.runCommand },
+  );
+  assert.equal(aligned.status, "ready");
+  assert.equal(aligned.warnings?.some((w) => w.code === "PREP-CANDIDATE-HEAD-DRIFT") ?? false, false);
+});

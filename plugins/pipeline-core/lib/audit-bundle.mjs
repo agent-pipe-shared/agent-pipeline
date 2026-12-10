@@ -92,6 +92,19 @@ function indexRecordFacts(base, record) {
   const time = [...INDEX_TIME_KEYS.map((key) => record[key]), record.metadata?.timestamp].find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
   return { result, time };
 }
+const CRITIC_MD_VERDICT = /^(?:[-*]\s*)?(?:\*\*)?(?:overall\s+)?verdict(?:\s*[:=]\s*\*\*|\*\*\s*[:=]|[:=])\s*[`*]*(?:([A-Za-z][A-Za-z0-9._-]{0,31}))[`*]*(?:\s*$|\s*[|(—–])/imu;
+const CRITIC_MD_TIME = /([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z)/u;
+function criticReportFacts(output, bundlePath) {
+  try {
+    const full = join(output, bundlePath);
+    const stat = lstatSync(full);
+    if (!stat.isFile() || stat.isSymbolicLink()) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
+    const text = readFileSync(full, "utf8").slice(0, 65536);
+    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null;
+    const time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
+    return { result: verdict !== null && INDEX_TOKEN.test(verdict) ? verdict : INDEX_NOT_RECORDED, time: time !== null && INDEX_TIME.test(time) ? time : INDEX_NOT_RECORDED };
+  } catch { return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED }; }
+}
 export function readableIndexSection(manifest, output) {
   if (typeof output !== "string") return "";
   const carriedJson = (path) => { try { return parseStrictJson(readFileSync(join(output, path))); } catch { return null; } };
@@ -101,7 +114,7 @@ export function readableIndexSection(manifest, output) {
     const suffixed = base === "approval-proofs" && suffix !== null ? `Signed approval proof (${suffix})` : suffix === "verdict" ? "Security verdict" : kind[0];
     const phase = base === "approval-proofs" && suffix !== null ? proofPhase(suffix) : kind[2];
     if (entry.status === "gap") { rows.push({ phase, what: suffixed, who: INDEX_NOT_RECORDED, result: `gap (${entry.code})`, time: INDEX_NOT_RECORDED, fingerprint: INDEX_NOT_RECORDED, item: entry.item }); continue; }
-    const record = carriedJson(entry.bundlePath); const facts = indexRecordFacts(base, record); const fingerprint = proofFingerprint(record);
+    const record = carriedJson(entry.bundlePath); const facts = base === "critic-report" && record === null ? criticReportFacts(output, entry.bundlePath) : indexRecordFacts(base, record); const fingerprint = proofFingerprint(record);
     rows.push({ phase, what: suffixed, who: kind[1], result: `${facts.result}${entry.code ? ` (${entry.code})` : ""}`, time: facts.time, fingerprint: base === "approval-proofs" && suffix !== null ? fingerprint ?? INDEX_NOT_RECORDED : "-", item: entry.item });
   }
   for (const entry of manifest.proofs ?? []) {

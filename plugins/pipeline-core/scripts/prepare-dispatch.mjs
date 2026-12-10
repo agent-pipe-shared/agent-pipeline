@@ -111,10 +111,11 @@ const TEMPLATE_SCHEMA = "pipeline.prepare-dispatch-template.v1";
 const CRITIC_REPEATED_FLAGS = { "--guardrail": ["<path>"], "--evidence": ["<path>"] };
 const REPEATED_FLAGS = { critic: CRITIC_REPEATED_FLAGS, "critic-round prepare": CRITIC_REPEATED_FLAGS, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
 /** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. `critic-round` names its sub-verb. */
-function printTemplate(verb, round = null) {
+function printTemplate(verb, round = null, deps = {}, runnerOverride = null) {
   const key = round === null ? verb : `${verb} ${round}`;
   const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[key]).map(([flag, name]) => [flag, `<${name}>`]));
-  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[key] ?? {}) };
+  const detected = verb === "goldfish" ? criticRunnerFromEnv(deps.env ?? process.env) : null;
+  const skeleton = verb === "goldfish" ? { ...briefingPackageSkeleton(), runner: runnerOverride ?? (detected !== "unknown" ? detected : "claude") } : { ...flags, ...(REPEATED_FLAGS[key] ?? {}) };
   const lines = PREPARE_DISPATCH_HELP.split("\n");
   const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${key} `));
   return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
@@ -246,8 +247,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   // C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits means the accepted results cannot be read (a plugin update, a stale registry); the queue's own heal is the one repair.
   const findingsOf = () => (Array.isArray(probe.value?.findings) ? probe.value.findings : []);
   const notRunnable = () => findingsOf().find((entry) => entry?.code === NOT_RUNNABLE_CODE);
-  let unreadable = false;
-  let healRan = false;
+  let unreadable = false, healRan = false;
   if (probe.value?.ready !== true && notRunnable() !== undefined) {
     unreadable = acceptedResultUnreadable(run, notRunnable());
     if (unreadable && noGoldfishRunning === true) {
@@ -403,6 +403,7 @@ export function prepareCriticDispatch(input, deps = {}) {
   if (label !== null && !LABEL.test(label)) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: "--label takes letters, digits, dot, underscore and hyphen", repair: usageRepair(verb) }, "PREP-ARGUMENT");
   const run = deps.runCommand ?? defaultRunner(root);
   const step = stepOf(run);
+  const stopCritic = (stepName, res, fallback) => { const s = stopped(verb, stepName, asReason(res), fallback); return (s.stop.code === "CCA-REQUESTED-MODE" || s.stop.code === "FPR-DELTA-NO-DIAGNOSTIC") && !s.stop.repair.includes("critic-delta-round.mjs") ? { ...s, stop: { ...s.stop, repair: `${s.stop.repair}; single-command delta route: node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <log> --out <out> --input <delta-input.json> --commit -- <command>` } } : s; };
   const exists = deps.exists ?? existsSync;
   const evidencePaths = [...evidence];
   if (label !== null) {
@@ -417,7 +418,7 @@ export function prepareCriticDispatch(input, deps = {}) {
         if (produced.exit !== 0) return stopped(verb, "diagnostic", asReason(produced), "PREP-DIAGNOSTIC-FAILED");
       }
       const registered = step("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
-      if (registered.exit !== 0 || registered.value?.status === "refused") return stopped(verb, "register", asReason(registered), "PREP-REGISTER-FAILED");
+      if (registered.exit !== 0 || registered.value?.status === "refused") return stopCritic("register", registered, "PREP-REGISTER-FAILED");
       const commitPaths = [...new Set([out, log, ...(registered.value?.commitPaths ?? [])])];
       const commit = commitStepFor({ root, commitPaths, step });
       return outcome(verb, "commit-required", { commitPaths, commit, rerun: { executable: process.execPath, argv: [SELF, ...criticArgv(input)] },
@@ -425,8 +426,7 @@ export function prepareCriticDispatch(input, deps = {}) {
     }
     evidencePaths.push(out);
   }
-  const supplementaryEvidence = [];
-  const preflightEvidence = [];
+  const supplementaryEvidence = [], preflightEvidence = [];
   if (input.auto === true && label === null) {
     for (const relPath of evidencePaths) {
       let preflightAdmitted = true;
@@ -445,7 +445,7 @@ export function prepareCriticDispatch(input, deps = {}) {
     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
     // C71 F3: a requested Critic route is judged by the preflight against the signed zones (CDP-CRITIC-HIGH-RISK-NO-ZONE, CDP-CRITIC-EFFORT-ABOVE-ROUTE); nothing is passed unless the caller names it.
     ...(criticModel === null ? [] : ["--critic-model", criticModel]), ...(criticEffort === null ? [] : ["--critic-effort", criticEffort])]);
-  if (preflight.value?.status !== "packet-ready") return stopped(verb, "preflight", asReason(preflight), "PREP-PREFLIGHT-FAILED");
+  if (preflight.value?.status !== "packet-ready") return stopCritic("preflight", preflight, "PREP-PREFLIGHT-FAILED");
   let value = preflight.value;
   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
   if (value.admitRequest === undefined) return outcome(verb, "ready", { preflight: value, next: { nextStep: value.nextStep ?? "the preflight returned packet-ready without an admit request; follow its result" } });
@@ -477,7 +477,9 @@ export function prepareCriticDispatch(input, deps = {}) {
     (deps.writeFile ?? writeFileSync)(resolve(root, splitPath), `${JSON.stringify(value.split, null, 2)}\n`, "utf8");
   }
   const safeGit = (argv) => { try { return gitOutput(run, argv); } catch { return ""; } };
-  const agyHeadCommit = briefing.runner === "antigravity" ? (safeGit(["rev-parse", "--verify", "HEAD"]) || (value.candidate?.commit ?? candidate)) : null;
+  const headCommit = safeGit(["rev-parse", "--verify", "HEAD"]);
+  const reviewedCandidate = value.candidate?.commit ?? candidate;
+  const agyHeadCommit = briefing.runner === "antigravity" ? (headCommit || reviewedCandidate) : null;
   const agyHeadTree = briefing.runner === "antigravity" ? (safeGit(["rev-parse", `${agyHeadCommit}^{tree}`]) || (value.candidate?.tree ?? "0".repeat(40))) : null;
   const agyRequiredPaths = briefing.runner === "antigravity"
     ? [...new Set([spec, ...guardrails, ...evidencePaths].map((p) => String(p).replace(/\\/gu, "/")).filter((p) => p !== ""))].sort()
@@ -571,6 +573,7 @@ export function prepareCriticDispatch(input, deps = {}) {
   if (featureId !== null && browserVerifierUnobservedForFeature({ root, featureId, runner: (exe, args) => run(exe, args) })) {
     warnings.push({ code: "PREP-BROWSER-VERIFIER-UNOBSERVED", message: "This feature touches web/UI files and no browser-verifier report was observed yet; run pipeline-core:browser-verifier before close." });
   }
+  if (COMMIT.test(headCommit) && headCommit !== reviewedCandidate) warnings.push({ code: "PREP-CANDIDATE-HEAD-DRIFT", message: `Candidate commit ${reviewedCandidate.slice(0, 12)} differs from HEAD (${headCommit.slice(0, 12)}); verify candidate/tree drift before dispatching Critic.` });
   return outcome(verb, "ready", {
     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
     ...(previousRequest === null ? {} : { previousRequest }),
@@ -916,6 +919,7 @@ export function parsePrepareDispatchArgv(argv) {
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
     if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
     if (flag === "--print-template") { options.printTemplate = true; continue; }
+    if (verb === "goldfish" && flag === "--runner" && flags.includes("--print-template")) { const v = flags[++index]; if (!v || v.startsWith("--")) return { error: `${flag} needs a value` }; options.runner = v; continue; }
     // C73 S4a: an unknown flag is refused before its value is read, and the refusal lists what the verb does accept (a guessed --runner cost a run per runner).
     if (!Object.hasOwn(SINGLE_FLAGS[flagKey] ?? {}, flag) && !(EXTRA_FLAGS[flagKey] ?? []).includes(flag)) return { error: `unknown flag ${flag}; accepted flags: ${[...Object.keys(SINGLE_FLAGS[flagKey] ?? {}), ...(EXTRA_FLAGS[flagKey] ?? []), "--print-template"].join(" ")}${flag === "--runner" && (verb === "goldfish" || verb === "wave") ? "; the runner is the \"runner\" field of the package, not a flag" : ""}` };
     const value = flags[index + 1];
@@ -967,7 +971,7 @@ export function runPrepareDispatch(argv, deps = {}) { return withFlagValues(runP
 function runPrepare(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
   if (parsed.error !== undefined) return stopped(["wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0] === "critic-round" ? `critic-round ${argv[1]}` : argv[0]) }, "PREP-ARGUMENT");
-  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null);
+  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb, parsed.options.round ?? null, deps, parsed.options.runner ?? null);
   if (parsed.options.verb === "critic-round") return (parsed.options.round === "prepare" ? prepareCriticRound : closeCriticRound)(parsed.options, deps, ROUND_HOST);
   if (parsed.options.verb === "wave") return prepareWave(parsed.options, deps);
   if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);

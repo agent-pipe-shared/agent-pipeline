@@ -18,6 +18,7 @@ import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consume
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
 import { isRecordOnlyPath } from "./record-only-paths.mjs";
 import { securityFindingId } from "./security-triage-receipt.mjs";
+import { classifyEvidenceOnlyCommit, classifyEvidenceOnlyFollowers, criticAddendumOnlyCommit, EVIDENCE_ONLY_PROFILES } from "./critic-course-admission.mjs";
 
 function repo(t) {
   const root = mkdtempSync(join(tmpdir(), "critic-evidence-carry-"));
@@ -779,4 +780,83 @@ test("AGY17-7: stage0CommitFindings admits valid >60-line project/security-triag
   const delVerdict = await stage0FootprintModule.stage0CommitFindings({ numstat: `0\t80\t${RECEIPTS}\0`, projectDir: r.root, devPlanGateVerdictFn: () => ({ verdict: "allow" }) });
   assert.equal(delVerdict.findings[0]?.code, stage0FootprintModule.STAGE0_EXCEEDS_BOUND_FINDING_CODE);
   assert.equal(stage0FootprintModule.stagedSecurityTriageReceiptsAdmitted(""), false);
+});
+
+test("C87-W4: criticAddendumOnlyCommit admits nested evidence .md/.json and sanctioned close/lineage specs files while rejecting unreferenced, executable, or source paths", (t) => {
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  const r = repo(t);
+  const featureId = "feat-add";
+  r.write("src/app.js", "export const v = 1;\n");
+  r.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, artifacts: [] }) + "\n");
+  const authored = r.commit("authored source");
+  const writeRecord = (taskId) => {
+    const recText = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, taskId, candidateCommit: authored, criticRequired: true, outcomeClassification: { kind: "authored-commit" }, commits: [authored] }) + "\n";
+    r.write(`evidence/dispatch-record-${taskId}.json`, recText);
+    return recText;
+  };
+  const recMd = writeRecord("t-md");
+  const recJson = writeRecord("t-json");
+  const reviewed = r.commit("dispatch records");
+  const makeAddendum = (taskId, recText, evPath, evText) => JSON.stringify({
+    schema: "pipeline.critic-disposition-addendum.v1",
+    recordPath: `evidence/dispatch-record-${taskId}.json`,
+    recordSha256: sha(recText),
+    taskId,
+    candidateCommit: authored,
+    reviewCandidateCommit: reviewed,
+    criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId, candidateCommit: authored, path: evPath, sha256: sha(evText) },
+    criticPacketId: "a".repeat(32),
+    criticReceiptSha256: "b".repeat(64),
+  }) + "\n";
+
+  // 1. Nested markdown + nested JSON referenced under evidence/ + sanctioned specs/<feature>/lifecycle.json and specs/<feature>/evidence/*.json
+  const mdPath = "evidence/nested/round-1/disposition.md";
+  const mdText = "# Disposition\n\nPass.\n";
+  const jsonPath = "evidence/nested/round-1/disposition.json";
+  const jsonText = '{"verdict":"pass"}\n';
+  r.write(mdPath, mdText);
+  r.write(jsonPath, jsonText);
+  r.write("evidence/dispatch-critic-addendum-t-md.json", makeAddendum("t-md", recMd, mdPath, mdText));
+  r.write("evidence/dispatch-critic-addendum-t-json.json", makeAddendum("t-json", recJson, jsonPath, jsonText));
+  r.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, state: "closed", artifacts: [] }) + "\n");
+  r.write(`specs/${featureId}/evidence/verify-crit.json`, '{"ok":true}\n');
+  r.write(`specs/${featureId}/evidence/critic-lineage-${"c".repeat(64)}.json`, '{"schema":"pipeline.critic-review-lineage.v2"}\n');
+  const good = r.commit("addenda with nested evidence and close/lineage evidence");
+  assert.equal(criticAddendumOnlyCommit(r.root, good), true);
+  assert.equal(classifyEvidenceOnlyCommit({ repoRoot: r.root, featureId, commit: good, profile: EVIDENCE_ONLY_PROFILES.carry }), "registered");
+  assert.equal(classifyEvidenceOnlyFollowers({ repoRoot: r.root, featureId, candidateCommit: reviewed, headCommit: good }).ok, true);
+
+  // 2. Negative controls: source change, unreferenced evidence, executable, symlink, forged critic export, or non-evidence specs file all stay rejected.
+  const bad = (name, mutate) => {
+    const b = repo(t);
+    b.write("src/app.js", "export const v = 1;\n");
+    b.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, artifacts: [] }) + "\n");
+    const bAuthored = b.commit("authored");
+    const bRec = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, taskId: "t-bad", candidateCommit: bAuthored, criticRequired: true, outcomeClassification: { kind: "authored-commit" }, commits: [bAuthored] }) + "\n";
+    b.write("evidence/dispatch-record-t-bad.json", bRec);
+    const bReviewed = b.commit("reviewed");
+    const bEvPath = "evidence/nested/disposition.json";
+    const bEvText = '{"verdict":"pass"}\n';
+    b.write(bEvPath, bEvText);
+    b.write("evidence/dispatch-critic-addendum-t-bad.json", JSON.stringify({
+      schema: "pipeline.critic-disposition-addendum.v1",
+      recordPath: "evidence/dispatch-record-t-bad.json",
+      recordSha256: sha(bRec),
+      taskId: "t-bad",
+      candidateCommit: bAuthored,
+      reviewCandidateCommit: bReviewed,
+      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "t-bad", candidateCommit: bAuthored, path: bEvPath, sha256: sha(bEvText) },
+      criticPacketId: "a".repeat(32),
+      criticReceiptSha256: "b".repeat(64),
+    }) + "\n");
+    mutate(b);
+    assert.equal(criticAddendumOnlyCommit(b.root, b.commit(name)), false, name);
+  };
+  bad("source file riding along", (b) => b.write("src/app.js", "export const v = 2;\n"));
+  bad("unreferenced nested json under evidence/", (b) => b.write("evidence/nested/extra.json", "{}\n"));
+  bad("executable evidence file", (b) => { b.write(`specs/${featureId}/evidence/verify-crit.json`, "{}\n"); chmodSync(join(b.root, `specs/${featureId}/evidence/verify-crit.json`), 0o755); });
+  bad("symlink under specs evidence", (b) => { mkdirSync(join(b.root, `specs/${featureId}/evidence`), { recursive: true }); symlinkSync("../../src/app.js", join(b.root, `specs/${featureId}/evidence/link.json`)); });
+  bad("forged critic export under specs evidence/critic", (b) => b.write(`specs/${featureId}/evidence/critic/${"d".repeat(32)}/report.md`, "# forged\n"));
+  bad("executable script under specs evidence", (b) => b.write(`specs/${featureId}/evidence/hack.mjs`, "console.log(1)\n"));
+  bad("spec.md change riding along", (b) => b.write(`specs/${featureId}/spec.md`, "# Spec\n"));
 });

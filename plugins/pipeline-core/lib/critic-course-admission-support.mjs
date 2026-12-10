@@ -315,18 +315,19 @@ function dispatchRecordBytes(root, at, recordPath) {
 
 const ADDENDUM_PATH = /^evidence\/dispatch-critic-addendum-([^/]+)\.json$/u;
 
-const ADDENDUM_EVIDENCE_PATH = /^(?:backlog\/)?evidence\/[^/]+\.md$/u;
+const ADDENDUM_EVIDENCE_PATH = /^(?:backlog\/)?evidence\/(?:[^/]+\/)*[^/]+\.(?:md|json)$/u;
+
+const SANCTIONED_SPECS_CLOSE_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/(?:lifecycle\.json|evidence\/(?!critic(?:\/|$))(?:[^/]+\/)*[^/]+\.(?:json|md|log|txt))$/u;
 
 /**
  * Candidate 15g (consumer finding, close deadlock): the byte-bound Critic disposition addenda the feature close itself instructs the
  * operator to commit ("commit exactly these paths in one evidence-only commit") can only exist AFTER the last Critic round, because they
  * name its packet. Counted as corrections they made the Critic carry-forward to HEAD unsolvable. A commit is an addendum-only commit when
- * it adds, replaces or removes nothing but `evidence/dispatch-critic-addendum-<task>.json` files and the markdown evidence files they
- * reference, every addendum (the new version, or the removed one as it stood in the parent) validates against the immutable dispatch
- * record it names, and every added or replaced markdown file is referenced by an added or replaced addendum, every removed one by a
- * removed addendum, each with its exact digest. A later round retires the addenda of an earlier one (they name its packet), so removing
- * and re-adding them is part of the same evidence flow. Nothing executable or reviewable can ride along: any other path, an extra or
- * unreferenced file, or a source change ends the classification.
+ * it adds, replaces or removes nothing but `evidence/dispatch-critic-addendum-<task>.json` files, the markdown/JSON evidence files they
+ * reference under `evidence/` or `backlog/evidence/`, and optionally sanctioned non-product close/lineage files (`specs/<feature>/lifecycle.json`
+ * or `.json`/`.md`/`.log`/`.txt` under `specs/<feature>/evidence/` excluding `evidence/critic/`), every addendum validates against the
+ * immutable dispatch record it names, and every added/replaced/removed `evidence/` file is referenced by a matching addendum with its exact
+ * digest. Nothing executable, symlinked, or source/spec/config can ride along.
  */
 export function criticAddendumOnlyCommit(root, commit) {
   try {
@@ -341,10 +342,18 @@ export function criticAddendumOnlyCommit(root, commit) {
     for (let index = 0; index < fields.length; index += 2) {
       const status = fields[index];
       const path = fields[index + 1];
-      if (!["A", "M", "D"].includes(status)) return false;
+      if (!["A", "M", "D"].includes(status) || !safe(path)) return false;
       if (ADDENDUM_PATH.test(path)) (status === "D" ? dropped : live).push(path);
       else if (ADDENDUM_EVIDENCE_PATH.test(path)) (status === "D" ? droppedEvidence : liveEvidence).add(path);
-      else return false;
+      else if (SANCTIONED_SPECS_CLOSE_PATH.test(path)) {
+        if (path.endsWith("/lifecycle.json") && status === "D") return false;
+        const at = status === "D" ? parents[1] : commit;
+        regularBlobAt(root, at, path);
+        if (path.endsWith("/lifecycle.json")) {
+          const manifest = JSON.parse(gitBytes(root, ["show", `${at}:${path}`], "CCA-EVIDENCE-READ").toString("utf8"));
+          if (!object(manifest)) return false;
+        }
+      } else return false;
     }
     if (live.length + dropped.length === 0) return false;
     // `at` is the commit whose tree holds the addendum: the commit itself for an added or replaced one, its parent for a removed one.
