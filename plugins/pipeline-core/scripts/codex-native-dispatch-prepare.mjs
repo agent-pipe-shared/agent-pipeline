@@ -114,12 +114,19 @@ function readBriefing(root, relativePath) {
   } catch { return { rejection: fail("the briefing file cannot be read") }; }
 }
 
+const DEFAULT_WAIT_FOR_CLAIM_CLI_MS = 4_000;
+const DEFAULT_POLL_INTERVAL_MS = 200;
+const syncSleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /**
  * Prepares ONE governed Codex Goldfish dispatch. `spawn` and `env` are seams for tests; the defaults are the real ones.
  * Returns a closed result object: status "prepared" (use result.spawn_agent), "not-applicable" (an ungoverned repository: nothing to
  * prepare) or "rejected" (the guard's or this command's code, reason and repair; no state was left).
  */
-export function prepareCodexNativeDispatch({ root, briefing, claim = false, env = process.env, spawn = spawnSync } = {}) {
+export function prepareCodexNativeDispatch({
+  root, briefing, claim = false, env = process.env, spawn = spawnSync,
+  waitForClaimMs = 0, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, sleepFn = syncSleepMs,
+} = {}) {
   let physicalRoot;
   try { physicalRoot = realpathSync(resolve(root)); } catch { return rejected("CODEX-PREPARE-ROOT", "--root is not a readable directory", "pass the repository root"); }
   const read = readBriefing(physicalRoot, briefing);
@@ -145,7 +152,21 @@ export function prepareCodexNativeDispatch({ root, briefing, claim = false, env 
   // C66 WP-6 (S2 change A, greenfield F4): the launch handshake is serial. A started child is matched to its prepared state by session, agent type, model and
   // age only (the start event carries no dispatch id), so a second unclaimed state of this session would leave a child unbound. Refuse BEFORE the admission
   // runs (a refusal leaves no state); the same dispatch prepared again is idempotent and never "another dispatch"; a state whose window passed does not block.
-  const waiting = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId }) : null;
+  const waitBudgetMs = Number.isFinite(waitForClaimMs) && waitForClaimMs > 0 ? Math.trunc(waitForClaimMs) : 0;
+  const stepMs = Number.isFinite(pollIntervalMs) && pollIntervalMs > 0 ? Math.trunc(pollIntervalMs) : DEFAULT_POLL_INTERVAL_MS;
+  const sleep = typeof sleepFn === "function" ? sleepFn : syncSleepMs;
+  const waitDeadline = Date.now() + waitBudgetMs;
+  let waitedMs = 0;
+  let waiting = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId }) : null;
+  while (waiting?.ok && waitedMs < waitBudgetMs) {
+    const remainingWall = waitDeadline - Date.now();
+    if (remainingWall <= 0) break;
+    const slice = Math.min(stepMs, waitBudgetMs - waitedMs, remainingWall);
+    if (slice <= 0) break;
+    sleep(slice);
+    waitedMs += slice;
+    waiting = findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId });
+  }
   if (waiting?.ok) {
     return rejected("CODEX-PREPARE-UNCLAIMED-PENDING",
       `this session still holds the prepared dispatch ${waiting.dispatchId}, whose child has not started yet; a child is bound to its prepared state by session, agent type and model only, so a second prepared dispatch would leave one child unbound`,
@@ -255,7 +276,7 @@ if (isDirectInvocation(import.meta.url)) {
   const result = request === null
     ? rejected("CODEX-PREPARE-ARGUMENTS", "expected exactly: prepare --root <repository-root> --briefing scratch/<briefing>.md",
       "node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md")
-    : prepareCodexNativeDispatch(request);
+    : prepareCodexNativeDispatch({ ...request, waitForClaimMs: DEFAULT_WAIT_FOR_CLAIM_CLI_MS });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exit(result.status === "rejected" ? 2 : 0);
 }

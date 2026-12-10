@@ -81,6 +81,7 @@ const NESTED_GUARD_BUDGETS = Object.freeze({
   default: { capMs: 8_000, reserveMs: 5_000 },
 });
 let completed = false;
+let unboundCodexDiag = "";
 
 function diagnostic(code, fields = {}) {
   const tokens = Object.entries(fields)
@@ -120,7 +121,7 @@ function deny(reason, debug = undefined) {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: reason,
+      permissionDecisionReason: `${reason}${unboundCodexDiag}`,
     },
   })}\n`);
   process.exit(0);
@@ -596,6 +597,13 @@ if (["Edit", "Write"].includes(toolName) && (typeof filePath !== "string" || fil
   deny(`${toolName} input has no unambiguous file_path; pipeline write guards fail closed.`);
 }
 const hookSessionId = nativeHookSessionId(input);
+const hasAgentId = typeof input?.agent_id === "string" && input.agent_id !== "";
+const isSubagentBound = hasAgentId
+  && (hasActiveSessionAttestation(projectRoot, null, input.agent_id)
+    || hasActiveCodexNativeWorkerBinding(projectRoot, input?.session_id ?? null, input.agent_id));
+if (["Edit", "Write", "apply_patch"].includes(toolName) && hasAgentId && input.agent_id !== input?.session_id && !isSubagentBound) {
+  unboundCodexDiag = "\nCODEX-SUBAGENT-UNBOUND: This Codex subagent has no active SubagentStart binding or session attestation (PIPELINE_SUBAGENT_CALL=0), so orchestrator EL-01/lifecycle bounds apply. Do not retry or bypass; checkpoint immediately with this root cause. Parent fix: run `node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md` serially per child before each `spawn_agent` call.";
+}
 
 // Share the SAME push-detection decision guard-push.mjs itself uses
 // (`commandIsGitPush` in lib/git-cmd.mjs) instead of a second, independently
@@ -643,9 +651,7 @@ for (const guardName of guardNames) {
       ...process.env,
       CLAUDE_PROJECT_DIR: projectRoot,
       PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
-      PIPELINE_SUBAGENT_CALL: (typeof input?.agent_id === "string" && input.agent_id !== ""
-        && (hasActiveSessionAttestation(projectRoot, null, input.agent_id)
-          || hasActiveCodexNativeWorkerBinding(projectRoot, input?.session_id ?? null, input.agent_id))) ? "1" : "0",
+      PIPELINE_SUBAGENT_CALL: isSubagentBound ? "1" : "0",
     },
     input: rawInput,
   }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);

@@ -25,6 +25,8 @@ import { externalPoSigningOnly } from "../lib/guard/po-commands.mjs";
 import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
 import { NATIVE_GOLDFISH_ALLOWED_ENTRY_RE } from "../lib/native-managed-authority-support.mjs";
 import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "../lib/native-goldfish-host-return.mjs";
+import { prepareCodexNativeDispatch } from "../scripts/codex-native-dispatch-prepare.mjs";
 
 const hookDir = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(hookDir, "..");
@@ -49,7 +51,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 57; // GF17-4a added omitted-timeout_ms refusal while live workers run; C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+const totalChecks = 59; // C90-2 added bounded prepare wait and CODEX-SUBAGENT-UNBOUND diagnosis checks; GF17-4a added omitted-timeout_ms refusal while live workers run; C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -2241,6 +2243,168 @@ check("GF17-4a: wait_agent omitting timeout_ms is refused with CODEX-WAIT-TIMEOU
     const deniedCritic = decision(run({ tool_name: "wait_agent", tool_input: {} }, root));
     assert.equal(deniedCritic.permissionDecision, "deny");
     assert.match(deniedCritic.permissionDecisionReason, /CODEX-WAIT-TIMEOUT-TOO-SHORT/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C90-2a: prepareCodexNativeDispatch waits up to waitForClaimMs for a sibling claim and proceeds when claimed, or returns CODEX-PREPARE-UNCLAIMED-PENDING when unclaimed", () => {
+  const root = realpathSync(readyLifecycleFixture("chat"));
+  try {
+    const parentSessionId = "01990000-0000-7000-8000-000000000081";
+    const siblingAgentId = "01990000-0000-7000-8000-000000000082";
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    for (const dir of [join(root, ".git", "agent-pipeline"), join(root, ".git", "agent-pipeline", "run"), nativeDir]) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX modes */ }
+    }
+    const siblingPending = {
+      schema: "pipeline.native-goldfish-host-state.v3",
+      runner: "codex",
+      sessionId: parentSessionId,
+      agentId: null,
+      toolUseId: `prepared-codex-${"1".repeat(64)}`,
+      binding: { dispatchId: "C90-2A-SIBLING", candidateCommit: "a".repeat(40), allowedPaths: ["src/sibling.mjs"] },
+      createdAtMs: Date.now(),
+    };
+    const siblingBytes = `${JSON.stringify(siblingPending, null, 2)}\n`;
+    const siblingPendingSha = sha256(siblingBytes);
+    const siblingPendingFile = `pending-codex-${sha256(`${parentSessionId}\0${siblingPending.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, siblingPendingFile), siblingBytes, { mode: 0o600 });
+
+    const nextBinding = {
+      schema: "pipeline.native-goldfish-host-briefing.v2",
+      dispatchId: "C90-2A-NEXT",
+      candidateCommit: "a".repeat(40),
+      candidateTree: "b".repeat(40),
+      runner: "codex",
+      role: "pipeline-core:goldfish-implementor",
+      nativeAgentType: "worker",
+      model: "gpt-6-luna",
+      effort: "high",
+      rulesetSha: "c".repeat(64),
+      allowedPaths: ["src/c90-2a.mjs"],
+      criticDecision: {
+        schema: "pipeline.critic-required-decision.v1",
+        trigger: {
+          schema: "pipeline.critic-trigger-input.v1",
+          rigorLevel: 1,
+          riskClass: "medium",
+          riskFlag: false,
+          diff: { mechanical: false, architecture: true, guardrails: false, security: false },
+        },
+        appliedRow: "T1",
+      },
+    };
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, "scratch", "c90-2a.md"), `<!-- pipeline-native-goldfish-host-commit:v2\n${JSON.stringify(nextBinding)}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}\n`);
+
+    const env = { ...process.env, CODEX_THREAD_ID: parentSessionId };
+    const unclaimedSleeps = [];
+    let spawnCount = 0;
+    const stillUnclaimed = prepareCodexNativeDispatch({
+      root,
+      briefing: "scratch/c90-2a.md",
+      env,
+      waitForClaimMs: 500,
+      pollIntervalMs: 50,
+      sleepFn: (ms) => { unclaimedSleeps.push(ms); },
+      spawn: () => { spawnCount += 1; return { status: 0, stdout: "", stderr: "" }; },
+    });
+    assert.equal(stillUnclaimed.status, "rejected", JSON.stringify(stillUnclaimed));
+    assert.equal(stillUnclaimed.code, "CODEX-PREPARE-UNCLAIMED-PENDING", JSON.stringify(stillUnclaimed));
+    assert.equal(unclaimedSleeps.length, 10, `expected 10 polls across 500ms/50ms, got ${unclaimedSleeps.length}`);
+    assert.equal(spawnCount, 0, "spawn must not run while sibling remains unclaimed");
+
+    const claimedSleeps = [];
+    const prepared = prepareCodexNativeDispatch({
+      root,
+      briefing: "scratch/c90-2a.md",
+      env,
+      waitForClaimMs: 500,
+      pollIntervalMs: 50,
+      sleepFn: (ms) => {
+        claimedSleeps.push(ms);
+        if (claimedSleeps.length === 2) {
+          writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parentSessionId}\0${siblingAgentId}`)}.json`), `${JSON.stringify({
+            schema: "pipeline.native-goldfish-host-agent-binding.v1",
+            runner: "codex",
+            sessionId: parentSessionId,
+            agentId: siblingAgentId,
+            pendingFile: siblingPendingFile,
+            pendingSha256: siblingPendingSha,
+            agentType: "worker",
+            createdAtMs: Date.now(),
+          }, null, 2)}\n`, { mode: 0o600 });
+        }
+      },
+      spawn: (_exe, _args, opts) => {
+        spawnCount += 1;
+        const hookInput = JSON.parse(opts.input);
+        const nextPending = {
+          schema: "pipeline.native-goldfish-host-state.v3",
+          runner: "codex",
+          sessionId: parentSessionId,
+          agentId: null,
+          toolUseId: hookInput.tool_use_id,
+          binding: nextBinding,
+          createdAtMs: Date.now(),
+        };
+        const nextFile = `pending-codex-${sha256(`${parentSessionId}\0${hookInput.tool_use_id}`)}.json`;
+        writeFileSync(join(nativeDir, nextFile), `${JSON.stringify(nextPending, null, 2)}\n`, { mode: 0o600 });
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(claimedSleeps.length, 2, `expected 2 sleeps before sibling claim, got ${claimedSleeps.length}`);
+    assert.equal(spawnCount, 1);
+    assert.equal(prepared.status, "prepared", JSON.stringify(prepared));
+    assert.equal(prepared.dispatchId, "C90-2A-NEXT");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C90-2b: write-tool denials for an unbound Codex child (agent_id !== session_id) report CODEX-SUBAGENT-UNBOUND and codex-native-dispatch-prepare.mjs repair", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const manifestPath = join(root, "project", "pipeline.yaml");
+    writeFileSync(
+      manifestPath,
+      readFileSync(manifestPath, "utf8").replace(/(dev-plan:[\s\S]*?mode:\s*)blocking/u, "$1off"),
+    );
+    const parentSessionId = "01990000-0000-7000-8000-000000000091";
+    const unboundAgentId = "01990000-0000-7000-8000-000000000092";
+    const longContent = Array.from({ length: 70 }, (_, idx) => `export const line_${idx} = ${idx};`).join("\n");
+    const bigPatch = [
+      "*** Begin Patch",
+      "*** Add File: src/c90-2b-patch.mjs",
+      ...Array.from({ length: 70 }, (_, idx) => `+export const p_${idx} = ${idx};`),
+      "*** End Patch",
+    ].join("\n");
+
+    for (const call of [
+      { tool_name: "Write", tool_input: { file_path: "src/c90-2b-write.mjs", content: longContent } },
+      { tool_name: "Edit", tool_input: { file_path: "src/c90-2b-edit.mjs", old_string: "x", new_string: longContent } },
+      { tool_name: "apply_patch", tool_input: { command: bigPatch } },
+    ]) {
+      const denied = decision(run({
+        session_id: parentSessionId,
+        agent_id: unboundAgentId,
+        agent_type: "worker",
+        ...call,
+      }, root));
+      assert.equal(denied.permissionDecision, "deny", call.tool_name);
+      assert.match(denied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u, call.tool_name);
+      assert.match(denied.permissionDecisionReason, /CODEX-SUBAGENT-UNBOUND/u, call.tool_name);
+      assert.match(denied.permissionDecisionReason, /codex-native-dispatch-prepare\.mjs/u, call.tool_name);
+      assert.match(denied.permissionDecisionReason, /spawn_agent/u, call.tool_name);
+    }
+
+    const orchestratorDenied = decision(run({
+      session_id: parentSessionId,
+      agent_id: parentSessionId,
+      tool_name: "Write",
+      tool_input: { file_path: "src/c90-2b-orch.mjs", content: longContent },
+    }, root));
+    assert.equal(orchestratorDenied.permissionDecision, "deny");
+    assert.match(orchestratorDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+    assert.doesNotMatch(orchestratorDenied.permissionDecisionReason, /CODEX-SUBAGENT-UNBOUND/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
