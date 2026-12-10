@@ -49,7 +49,7 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
   (effort high), `goldfish-deep` = `gemini-4-neon-high`, `goldfish-mechanic` = `gemini-4-hydrogen-low` (`read` = `gemini-4-hydrogen-medium`,
   `readiness` / `test_author` = `gemini-4-neon-high`, design / `advisory` = `gemini-4-carbon-high`), with the three Goldfish roles dispatched
   with `Model: "flash"` (Gemini 4 `neon`/`hydrogen` match `flash` and `carbon`/`argon` match `pro` in `tierOf`, including `-tiered-*` host
-  variants); the Critic inherits (pass NO `Model`; an explicit alias on a Critic is refused by guard-dispatch with the repair "omit Model").
+  variants); `critic` is dispatched with NO `Model` parameter (an explicit alias on a Critic is refused by `guard-dispatch` with the repair "omit Model") so Antigravity applies `agents/critic.md`'s runner-view `model: pro` override (`AGY_RUNNER_AGENT_MODEL_OVERRIDES`, resolving to the host's `pro` tier rather than the Elephant's session model).
   The guard compares the child's `modelName` with the registry's Antigravity cell for its duty and RECORDS the result (`modelCheck` in the
   verdict) with one stderr notice line (`agy-native-child-model-mismatch`) on a mismatch; it never denies for a model mismatch.
 - **Isolation (measured, M4b).** A code-writing child is dispatched with `Workspace: "branch"` (every other value, absent included, is

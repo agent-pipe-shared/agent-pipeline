@@ -522,7 +522,7 @@ test("C70-E G4: the Antigravity briefing use names --model-id as the way the pri
 test("C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it", () => {
   const { briefings: [{ text }] } = criticBriefingLib.renderCriticBriefings({ preflight: { ...deltaSplitPreflight(), split: undefined }, templateText: TEMPLATE, commits: [MID, HEAD], bindingsPath: BINDINGS_FILE, runner: "antigravity", root: "/repo/root", projectName: "p" });
   const row = text.split("\n").find((line) => line.startsWith("model: "));
-  assert.match(row, /^model: <FILL MODEL: the concrete model id this session runs on \(the Critic inherits it\); never the word inherit, and the call itself passes no Model>$/u);
+  assert.match(row, /^model: <FILL MODEL: the pro-tier model id \(agents\/critic\.md pins pro on Antigravity; never the word inherit, and the call itself passes no Model\)>$/u);
   const findingsFor = (value) => dispatchFindings({ subagentType: "critic", prompt: text.replace(row, `model: ${value}`), transport: "antigravity" }).findings.filter(({ code }) => code === "DISPATCH-NO-MODEL");
   const refused = findingsFor("inherit");
   assert.equal(refused.length, 1, "the word inherit names no model");

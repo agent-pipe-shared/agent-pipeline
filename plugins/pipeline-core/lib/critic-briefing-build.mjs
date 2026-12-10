@@ -450,12 +450,17 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
     else if (name === "GUARDRAIL_PATH") for (const path of facts.guardrails) lines.push(line.replace(`{{${name}}}`, abs(path)));
     // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
     else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
-    else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
+    else if (name === "TRIGGER_ROW") {
+      lines.push(line.replace(`{{${name}}}`, trigger));
+      if (isMiniActiveProfile(root)) {
+        lines.push("profile: mini (M1: direct Elephant implementation commits without Goldfish slices are permitted; check code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation)");
+      }
+    }
     else if (name === "RULESET_SHA") {
       lines.push(line.replace(`{{${name}}}`, shortId(facts.rulesetSha)));
       if (viewId !== null) lines.push(`plugin-view: ${shortId(viewId)}`);
     }
-    else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
+    else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the pro-tier model id (agents/critic.md pins pro on Antigravity; never the word inherit, and the call itself passes no Model)"))); }
     // C29e T5 + C41: one part of a split review names its scope marker and its exact absolute scope paths; the template tells the Critic to begin trajectory_evidence with the marker and review only those paths. A whole-range review has no row.
     else if (name === "SCOPE_MARKER") {
       if (entry) {

@@ -694,3 +694,61 @@ test("C87-W1B: Critic briefing includes mini M1 direct-build note for active min
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C89-1a: Antigravity Critic envelope includes mini M1 direct-implementation line right after route: for active mini profile, keeps stamp valid and clear of CRITIC_DISPATCH_PROSE, and omits it for feature profile", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const root = projectRoot("# Spec\n");
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "demo", planPath: "specs/demo/prd.md", phase: "implementation" },
+      planApproved: true,
+      planSubmission: { profile: "mini" },
+    }));
+    const rendered = briefing(root, { runner: "antigravity" });
+    const lines = rendered.split("\n");
+    const routeIdx = lines.findIndex((line) => /^route: T1$/u.test(line));
+    assert.ok(routeIdx >= 0, "envelope carries route: T1");
+    assert.equal(
+      lines[routeIdx + 1],
+      "profile: mini (M1: direct Elephant implementation commits without Goldfish slices are permitted; check code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation)",
+    );
+    assert.deepEqual(verifyAgyCriticEnvelope(rendered), { ok: true });
+    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true });
+    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false);
+    assert.deepEqual(
+      dispatchFindings({ subagentType: "critic", prompt: filled, transport: "antigravity" })
+        .findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")),
+      [],
+    );
+
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "demo", planPath: "specs/demo/prd.md", phase: "implementation" },
+      planApproved: true,
+      planSubmission: { profile: "feature" },
+    }));
+    const featureRendered = briefing(root, { runner: "antigravity" });
+    assert.equal(featureRendered.includes("profile: mini"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C89-1b: Antigravity Critic envelope MODEL hint names agents/critic.md pro override without inherit-from-session prose or CRITIC_DISPATCH_PROSE", async () => {
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const root = projectRoot("# Spec\n");
+  try {
+    const rendered = briefing(root, { runner: "antigravity" });
+    const modelRow = rendered.split("\n").find((line) => line.startsWith("model: "));
+    assert.ok(modelRow !== undefined, "envelope carries model row");
+    assert.equal(modelRow.includes("(the Critic inherits it)"), false);
+    assert.match(modelRow, /agents\/critic\.md/u);
+    assert.match(modelRow, /\bpro\b/u);
+    assert.match(modelRow, /^model: <FILL MODEL: the pro-tier model id \(agents\/critic\.md pins pro on Antigravity; never the word inherit, and the call itself passes no Model\)>$/u);
+    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
