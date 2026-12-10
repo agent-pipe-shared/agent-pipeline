@@ -257,6 +257,16 @@ function opensForWriting(flagExpression, context) {
 
 const snippet = (text) => String(text).replace(/\s+/gu, " ").slice(0, 60);
 
+const NON_FS_OPEN_RECEIVER = /(?:^|[^\w$])(?:indexedDB|window|self|globalThis|caches|document|xhr|XMLHttpRequest|db|database|req|request|socket|ws|WebSocket|port|dialog|modal|menu|drawer|panel)\s*\.\s*$/u;
+function isNonFsOpenCall(text, match, api, fsReachable) {
+  if (api !== "open") return false;
+  const rawName = match[0].replace(/\s*\($/u, "");
+  if (rawName !== "open") return false;
+  const prefix = text.slice(Math.max(0, match.index - 64), match.index);
+  if (NON_FS_OPEN_RECEIVER.test(prefix)) return true;
+  return !fsReachable && /\.\s*$/u.test(prefix);
+}
+
 /**
  * Scans a script text. @returns {{candidates:string[], notes:string[]}} the product paths (relative to the root) and the unresolved-path placeholder the script
  * would write, with one short note per finding. Empty when the text holds no write API aimed outside scratch/.
@@ -269,9 +279,13 @@ export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
     if (notes.length < 4 && !notes.includes(note)) notes.push(note);
   };
   const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel) };
+  const fsReachable = FS_REACHABLE.test(text);
   const aliases = collectAliases(text);
   const sites = [];
-  for (const match of text.matchAll(CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  for (const match of text.matchAll(CALL)) {
+    if (isNonFsOpenCall(text, match, match[1], fsReachable)) continue;
+    sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  }
   for (const match of text.matchAll(BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
   if (aliases.size > 0) {
     const names = [...aliases.keys()].map((name) => name.replace(/\$/gu, "\\$")).join("|");
@@ -352,8 +366,12 @@ export function scanScratchScriptReads(text, root, scriptRel = "scratch/x.mjs") 
   const reads = [];
   const notes = [];
   const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel), readMode: true };
+  const fsReachable = FS_REACHABLE.test(text);
   const sites = [];
-  for (const match of text.matchAll(READ_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  for (const match of text.matchAll(READ_CALL)) {
+    if (isNonFsOpenCall(text, match, match[1], fsReachable)) continue;
+    sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  }
   for (const match of text.matchAll(READ_BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
   const aliases = collectAliases(text, READ_NAMES);
   if (aliases.size > 0) {

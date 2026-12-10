@@ -334,3 +334,29 @@ test("B31 lane: `node scratch/<name>.mjs` that lists a directory outside the roo
     assert.equal(devPlanShellRefusalHit(`node ${join(dir, "scratch", "ls.mjs")}`, dir)?.verdict, "block", `${name}: the absolute spelling is read too`);
   }
 });
+
+test("C90-G2a: non-fs open() calls (indexedDB.open, window.open, caches.open, customDb.open without fs) are not misclassified as fs writes or outside-root reads", () => {
+  for (const text of [
+    `const req = indexedDB.open("tablet-app-db", 1);`,
+    `import { writeFileSync } from "node:fs";\nconst req = indexedDB.open("tablet-app-db", 1);\nwriteFileSync("scratch/out.json", "ok");`,
+    `const win = window.open("https://example.test", "_blank");`,
+    `const cache = await caches.open("v1");`,
+    `const conn = customDb.open("records", 2);`,
+  ]) {
+    assert.deepEqual(scan(text), [], `write scan must not flag non-fs open(): ${text}`);
+    assert.deepEqual(readsOf(text), [], `read scan must not flag non-fs open(): ${text}`);
+  }
+  assert.deepEqual(readsOf(`indexedDB.open("/etc/fake-db", 1);`), [], "indexedDB.open is not a filesystem read");
+});
+
+test("C90-G2b: real fs.open / openSync / bare open write calls and fs.open outside-root reads stay refused", () => {
+  for (const [text, expected] of [
+    [`import fs from "node:fs";\nfs.open("src/a.js", "w", () => {});`, ["src/a.js"]],
+    [`import { openSync } from "node:fs";\nopenSync("src/a.js", 1);`, ["src/a.js"]],
+    [`import { open } from "node:fs/promises";\nawait open("src/a.js", "a");`, ["src/a.js"]],
+    [`import fs from "node:fs";\nfs.open("src/a.js", 2, () => {});`, ["src/a.js"]],
+  ]) {
+    assert.deepEqual(scan(text), expected, `write scan must still refuse fs open: ${text}`);
+  }
+  assert.deepEqual(readsOf(`import fs from "node:fs";\nfs.open("/etc/passwd", "r", () => {});`), ["open /etc/passwd"]);
+});
