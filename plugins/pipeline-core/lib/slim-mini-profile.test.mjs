@@ -25,6 +25,12 @@ import { main as runOnboardingCli } from "../scripts/project-onboarding-v3.mjs";
 import { run as runPipelineState } from "../scripts/pipeline-state.mjs";
 import { recordToolDeferral } from "./toolchain-deferrals.mjs";
 import { finishFeature } from "../scripts/finish-feature.mjs";
+import * as criticSkipRange from "./critic-skip-coverage-range.mjs";
+import { normalizeCoordinatorOnly, packetContext } from "./critic-packet-preflight-read.mjs";
+import { deriveCriticExportView } from "./critic-export-policy.mjs";
+import { preflightCriticDispatchWithAdmitRequest, parseCriticDispatchPreflightArgs } from "../scripts/critic-dispatch-preflight.mjs";
+import { registerFeaturePackage, addCriticDiagnosticEvidence } from "./feature-package-registration.mjs";
+import { produceCriticDiagnostic } from "./critic-diagnostic-producer.mjs";
 const CLONE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../.."), CLOSE_COORDINATOR = resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/close-coordinator.mjs");
 const hash = (b) => createHash("sha256").update(b).digest("hex"), writeJson = (p, o) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify(o, null, 2)}\n`); }, writeText = (p, t) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, t); }, gitCommit = (cwd, msg) => { execFileSync("git", ["add", "."], { cwd }); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", msg], { cwd }); };
 
@@ -472,4 +478,181 @@ test("C82B-W1b: greenfield mini under default signature mode enforces Ed25519 de
     assert.equal(finalState.planApproved, true);
     assert.equal(finalState.planApproval?.approvedBy, "verified:po-key");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+function writeMiniApprovalLifecycle(dir, state, { tamper = false, featureId = "mini-feat" } = {}) {
+  const approvalBytes = Buffer.from(`${JSON.stringify({
+    schema: "pipeline.mini-plan-approval-record.v1",
+    featureId,
+    manifestPath: `specs/${featureId}/lifecycle.json`,
+    submission: state.planSubmission,
+    approval: state.planApproval ?? { schema: "pipeline.plan-approval.v9" },
+  }, null, 2)}\n`, "utf8");
+  const approvalSha = hash(approvalBytes);
+  const approvalPath = `specs/${featureId}/evidence/mini-plan-approval-${approvalSha}.json`;
+  writeText(join(dir, approvalPath), tamper ? "{\"tampered\":true}\n" : approvalBytes.toString("utf8"));
+  writeJson(join(dir, `specs/${featureId}/lifecycle.json`), {
+    schema: "pipeline.feature-package.v1",
+    feature: { id: featureId, rigor: 1 },
+    artifacts: [{ class: "candidate-evidence", path: approvalPath, sha256: approvalSha, authority: false, mutability: "immutable", retention: "retain" }],
+  });
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  return { approvalPath, approvalSha };
+}
+
+test("C87-W1B: closed 8-key mini-direct-build Critic binding admits verified mini with 0 dispatch records and keeps non-mini/tampered refused", () => {
+  const miniRepo = makeGovernedRepo("c87-w1b-mini", { profile: "mini" });
+  const featRepo = makeGovernedRepo("c87-w1b-feat", { profile: "feature" });
+  const controlRoot = mkdtempSync(join(tmpdir(), "c87-w1b-ctl-"));
+  try {
+    chmodSync(controlRoot, 0o700);
+    const specBody = "# Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | low |\n\n- AC-1: Token works.\n";
+    writeText(join(miniRepo.dir, "specs/mini-feat/spec.md"), specBody);
+    miniRepo.state.planSubmission.specSha256 = hash(Buffer.from(specBody, "utf8"));
+    miniRepo.state.planApproval.submissionSha256 = sha256CanonicalJson(miniRepo.state.planSubmission);
+    miniRepo.state.planApproval.poGateAuthority.specSha256 = miniRepo.state.planSubmission.specSha256;
+    writeJson(join(miniRepo.dir, "project/pipeline-state.json"), miniRepo.state);
+    writeText(join(miniRepo.dir, "project/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeText(join(miniRepo.dir, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeText(join(miniRepo.dir, "specs/mini-feat/acceptance.md"), "# Acceptance\n");
+    mkdirSync(join(miniRepo.dir, "evidence"), { recursive: true });
+    const reg = registerFeaturePackage({ root: miniRepo.dir, state: miniRepo.state, readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }) });
+    assert.equal(reg.status, "registered", JSON.stringify(reg));
+    const approvalPath = reg.envelopePath;
+    const approvalSha = hash(readFileSync(join(miniRepo.dir, approvalPath)));
+    gitCommit(miniRepo.dir, "docs(mini): register mini feature lifecycle");
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+    writeText(join(miniRepo.dir, "src/auth/token.mjs"), "export const token = 1;\n");
+    gitCommit(miniRepo.dir, "feat(mini): direct implementation");
+    const finalHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+    const finalTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+    const diagnostic = produceCriticDiagnostic({
+      root: miniRepo.dir,
+      candidate: finalHead,
+      specPath: "specs/mini-feat/spec.md",
+      guardrailPaths: [],
+      command: [process.execPath, "-e", "process.exit(0)"],
+      logPath: "specs/mini-feat/evidence/targeted.log",
+    });
+    writeJson(join(miniRepo.dir, "specs/mini-feat/evidence/diagnostic.json"), diagnostic);
+    const addedDiag = addCriticDiagnosticEvidence({
+      root: miniRepo.dir,
+      state: miniRepo.state,
+      path: "specs/mini-feat/evidence/diagnostic.json",
+      readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }),
+    });
+    assert.equal(addedDiag.status, "diagnostic-added", JSON.stringify(addedDiag));
+    gitCommit(miniRepo.dir, "chore(evidence): register diagnostic evidence");
+
+    assert.equal(typeof criticSkipRange.resolveMiniDirectTaskId, "function");
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(miniRepo.dir), "mini-direct-mini-feat");
+
+    const binding = criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+      baseCommit: base,
+    });
+    assert.deepEqual(Object.keys(binding).sort(), [
+      "assurance",
+      "recordPath",
+      "recordSha256",
+      "reviewCandidateCommit",
+      "schema",
+      "snapshotId",
+      "sourceCandidateCommit",
+      "taskId",
+    ]);
+    assert.equal(binding.schema, "pipeline.local-dispatch-evidence.v1");
+    assert.equal(binding.taskId, "mini-direct-mini-feat");
+    assert.equal(binding.recordPath, approvalPath);
+    assert.equal(binding.recordSha256, approvalSha);
+    assert.equal(binding.sourceCandidateCommit, finalHead);
+    assert.equal(binding.reviewCandidateCommit, finalHead);
+    assert.equal(binding.assurance, "orchestrator-attested");
+
+    const finalizerRecomputed = criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+    });
+    assert.equal(JSON.stringify(finalizerRecomputed), JSON.stringify(binding));
+
+    const normalized = normalizeCoordinatorOnly({ localDispatchEvidence: binding }, { base, commit: finalHead });
+    assert.deepEqual(normalized.localDispatchEvidence, binding);
+
+    const packetId = "a".repeat(32);
+    const packet = {
+      schema: "pipeline.critic-candidate-packet.v1",
+      packetId,
+      createdAt: "2026-12-10T00:00:00.000Z",
+      expiresAt: "2026-12-10T00:10:00.000Z",
+      request: { taskId: "mini-direct-mini-feat", projectId: "fixture", trigger: "T1" },
+      ruleset: { oid: "d".repeat(40), objectFormat: "sha1" },
+      route: { routeId: "critic-codex", runner: "codex", adapter: "codex-functional-equivalent", provider: "openai", modelTier: "review", effortTier: "high", assurance: "functional-equivalent-read-only; OS isolation not asserted", projectionDigest: "e".repeat(64) },
+      candidate: { base, commit: finalHead, tree: finalTree },
+      diff: { base, commit: finalHead, path: ".git/agent-pipeline-review.diff", bytes: 10, sha256: "4".repeat(64) },
+      diffPaths: ["src/auth/token.mjs"],
+      references: [{ kind: "spec", path: "specs/mini-feat/spec.md", candidateBlobOid: "f".repeat(40) }],
+      governance: { schema: "pipeline.critic-packet-governance.v1", governance: null, required: [{ path: "src/auth/token.mjs", candidateBlobOid: "1".repeat(40), reasons: ["changed-flow"] }] },
+      checkout: { realPath: "/not-exported", gitDir: "/not-exported/.git", commonDir: "/not-exported/.git", objectFormat: "sha1", candidateOid: finalHead, candidateTree: finalTree, creatorNonce: "2".repeat(64) },
+      cleanupCapability: "3".repeat(64),
+      coordinatorOnly: { localDispatchEvidence: binding },
+      bindings: null,
+    };
+    const canonicalDigest = (value) => hash(`${JSON.stringify(value, null, 2)}\n`);
+    packet.bindings = {
+      requestSha256: canonicalDigest(packet.request),
+      diffPathsSha256: canonicalDigest(packet.diffPaths),
+      governanceSha256: canonicalDigest(packet.governance),
+      coordinatorOnlySha256: canonicalDigest(packet.coordinatorOnly),
+    };
+    const packetDir = join(controlRoot, packetId);
+    mkdirSync(packetDir, { recursive: true, mode: 0o700 });
+    chmodSync(packetDir, 0o700);
+    const packetFile = join(packetDir, "packet.json");
+    writeFileSync(packetFile, `${JSON.stringify(packet, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(packetFile, 0o600);
+    assert.equal(packetContext(controlRoot, packetId).packet.packetId, packetId);
+    assert.notEqual(deriveCriticExportView(packet), null);
+
+    const preflightArgs = parseCriticDispatchPreflightArgs([
+      "--root", miniRepo.dir,
+      "--base", base,
+      "--candidate", finalHead,
+      "--spec", "specs/mini-feat/spec.md",
+      "--evidence", "specs/mini-feat/evidence/diagnostic.json",
+    ]);
+    const preflighted = preflightCriticDispatchWithAdmitRequest(preflightArgs);
+    assert.equal(preflighted.status, "packet-ready", JSON.stringify(preflighted));
+    assert.equal(preflighted.admitRequest?.taskId, "mini-direct-mini-feat");
+    assert.equal(preflighted.taskIdResolution, undefined);
+
+    assert.throws(() => criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-wrong",
+      reviewCandidateCommit: finalHead,
+    }), { code: "LDE-SOURCE-RECORD-MISSING" });
+
+    writeMiniApprovalLifecycle(featRepo.dir, featRepo.state);
+    const featHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: featRepo.dir, encoding: "utf8" }).trim();
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(featRepo.dir), null);
+    assert.throws(() => criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: featRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: featHead,
+    }), { code: "LDE-SOURCE-RECORD-MISSING" });
+
+    writeMiniApprovalLifecycle(miniRepo.dir, miniRepo.state, { tamper: true });
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(miniRepo.dir), null);
+    assert.throws(() => criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+    }), { code: "LDE-SOURCE-RECORD-MISSING" });
+  } finally {
+    rmSync(miniRepo.dir, { recursive: true, force: true });
+    rmSync(featRepo.dir, { recursive: true, force: true });
+    rmSync(controlRoot, { recursive: true, force: true });
+  }
 });

@@ -229,6 +229,35 @@ function unmodifiedPipelineArchitecturePaths(rootDir, featureId, { state = null,
 }
 
 /**
+ * Emit a strictly non-blocking advisory recommending the `feature` profile when
+ * `architecture/map/inventory.json` (or PRD architecture design) declares > 1 governed modules.
+ */
+export function miniMultiModuleAdvisory(rootDir, state = null) {
+  if (typeof rootDir !== "string" || rootDir === "") return null;
+  if (state !== null && state !== undefined && state?.planSubmission?.profile !== undefined && state.planSubmission.profile !== "mini") {
+    return null;
+  }
+  let moduleCount = 0;
+  const inventory = readJsonSafe(join(rootDir, "architecture", "map", "inventory.json"));
+  if (Array.isArray(inventory?.modules)) moduleCount = Math.max(moduleCount, inventory.modules.length);
+  const planPath = state?.planSubmission?.planPath ?? state?.activeFeature?.planPath;
+  if (safeRepoRelativePath(planPath)) {
+    try {
+      const design = parseArchitectureDesign(readFileSync(join(rootDir, planPath), "utf8"));
+      if (Array.isArray(design?.modules)) moduleCount = Math.max(moduleCount, design.modules.length);
+    } catch { /* no readable PRD architecture design */ }
+  }
+  if (moduleCount <= 1) return null;
+  return {
+    code: "MINI-MULTI-MODULE-ADVISORY",
+    nonBlocking: true,
+    moduleCount,
+    recommendedProfile: "feature",
+    message: `Project declares ${moduleCount} governed modules under profile mini; recommend feature profile for multi-module work (non-blocking).`,
+  };
+}
+
+/**
  * Assess whether an active `mini` feature may close without a Critic packet.
  * Reads feature-range changed paths and calibration riskZones/criticalZones.
  */
@@ -241,6 +270,7 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
       criticalZonesTouched: Boolean(criticalZonesTouched),
       skipDecision: { skip: false, allowed: false, criticStatus: "required", reason: "profile-not-mini" },
       reviewRequirement: resolvePublicationReviewRequirement(state, { rootDir }),
+      advisory: null,
     };
   }
   const id = featureId ?? state?.activeFeature?.id ?? null;
@@ -261,7 +291,7 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
   }
   const skipDecision = evaluateMiniLowRiskCriticSkip({ profile, changedPaths, criticalZonesTouched: zoneTouched });
   const reviewRequirement = resolvePublicationReviewRequirement(state, { rootDir, changedPaths, criticalZonesTouched: zoneTouched });
-  return { mini: true, changedPaths, criticalZonesTouched: zoneTouched, skipDecision, reviewRequirement };
+  return { mini: true, changedPaths, criticalZonesTouched: zoneTouched, skipDecision, reviewRequirement, advisory: miniMultiModuleAdvisory(rootDir, state) };
 }
 
 const POST_CLOSE_PUSH_SETUP_EXACT_PATHS = new Set([

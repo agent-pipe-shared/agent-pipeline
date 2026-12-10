@@ -102,6 +102,14 @@ function validPacketRequest(request, route) {
     && /^[a-f0-9]{64}$/u.test(role.receiptSha256 ?? "");
 }
 
+function validMiniDirectRecordPath(evidence) {
+  if (evidence?.assurance !== "orchestrator-attested" || typeof evidence?.taskId !== "string" || !evidence.taskId.startsWith("mini-direct-")) return false;
+  const featureId = evidence.taskId.slice("mini-direct-".length);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(featureId)) return false;
+  const match = /^specs\/([^/]+)\/evidence\/mini-plan-approval-([a-f0-9]{64})\.json$/u.exec(evidence.recordPath ?? "");
+  return match !== null && match[1] === featureId;
+}
+
 function validTimestamp(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value))
     && new Date(value).toISOString() === value;
@@ -167,7 +175,7 @@ function validPacketBoundary(packet) {
       if (!(preAssurance || (exactKeys(evidence, [...baseKeys, "assurance", "snapshotId"])
           && (evidence.assurance === null || evidence.assurance === "orchestrator-attested")))
         || evidence.schema !== "pipeline.local-dispatch-evidence.v1" || !safeTaskId || evidence.taskId !== packet.request.taskId
-        || evidence.recordPath !== `evidence/dispatch-record-${evidence.taskId}.json`
+        || (evidence.recordPath !== `evidence/dispatch-record-${evidence.taskId}.json` && !validMiniDirectRecordPath(evidence))
         || !/^[a-f0-9]{64}$/u.test(evidence.recordSha256 ?? "")
         || !validOid(evidence.sourceCandidateCommit) || evidence.sourceCandidateCommit.length !== packet.ruleset.oid.length
         || evidence.reviewCandidateCommit !== packet.candidate.commit

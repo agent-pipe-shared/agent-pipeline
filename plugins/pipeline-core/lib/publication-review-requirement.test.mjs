@@ -11,6 +11,7 @@ import { initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } f
 import { architectureDesignTargets, BASELINE_BOUNDARY_POLICY_PATH, baselineBoundaryPolicy, parseArchitectureDesign } from "./architecture-design.mjs";
 import { deriveLifecycleRigorObservation, normalizeInputs } from "./rigor-floor-core.mjs";
 import { RIGOR_JOURNAL_SCHEMA } from "./rigor-lifecycle.mjs";
+import * as prr from "./publication-review-requirement.mjs";
 import { assessMiniCloseCriticEligibility, resolvePublicationReviewRequirement as resolve } from "./publication-review-requirement.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -449,5 +450,99 @@ test("mini with report-only rigorHistory carrying non-risk threshold/expansion t
   assert.deepEqual(resolve({ ...approved("mini"), rigorHistory: [protectedTouchRow] }, source), { required: true, code: "REVIEW-RETAINED-PROFILE-REQUIRED" });
 });
 
-if (cases.length !== 17) throw new Error("publication review case count drift");
+test("C87-W1B: miniMultiModuleAdvisory fires for >1 governed module, returns null for <=1 module, and stays non-blocking on assessMiniCloseCriticEligibility", () => {
+  assert.equal(typeof prr.miniMultiModuleAdvisory, "function");
+  const { dir, state } = setupMaterializedDesignMiniRepo();
+  try {
+    assert.equal(prr.miniMultiModuleAdvisory(dir, state), null);
+    const single = assessMiniCloseCriticEligibility({ rootDir: dir, state, featureId: "feature" });
+    assert.equal(single.advisory, null);
+
+    // A 2-module materialized mini repo triggers the advisory while remaining non-blocking (skipDecision.skip === true)
+    const twoModDir = mkdtempSync(join(tmpdir(), "prr-mini-two-mod-"));
+    try {
+      const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+      const git = (...args) => execFileSync("git", args, { cwd: twoModDir, env: cleanEnv, encoding: "utf8" }).trim();
+      const put = (rel, content) => { mkdirSync(dirname(join(twoModDir, rel)), { recursive: true }); writeFileSync(join(twoModDir, rel), content); };
+      const twoModDesign = {
+        schema: "pipeline.architecture-design.v1",
+        repositoryKind: "greenfield",
+        disposition: { decision: "approved-scoped", scope: ["specs/feature/prd.md", "architecture/map/index.md", "architecture/fitness-model.json", "architecture/baseline.json", "src/app.mjs", "src/cli.mjs"], rationale: "Two modules" },
+        modules: [
+          { id: "app", responsibility: "App", nonResponsibilities: [], ownedPaths: ["src/app.mjs"], publicContracts: ["src/app.mjs"], allowedDependencies: [], authorityEffects: ["none"], verificationEntryPoints: ["src/app.test.mjs"], adrReferences: [] },
+          { id: "cli", responsibility: "CLI", nonResponsibilities: [], ownedPaths: ["src/cli.mjs"], publicContracts: ["src/cli.mjs"], allowedDependencies: [], authorityEffects: ["none"], verificationEntryPoints: ["src/cli.test.mjs"], adrReferences: [] },
+        ],
+        implementationSurface: ["src/app.mjs", "src/cli.mjs"],
+        fitnessModel: { schema: "pipeline.fitness-model.v1", revision: 1, profileId: "inherited-agent-first", allowedBoundaryCrossings: [], antiFragmentationPolicy: { maxOwnedFilesPerModule: 50, disallowSingleUsePassThroughModules: true } },
+      };
+      const prdText = `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(twoModDesign, null, 2)}\n\`\`\`\n`;
+      const specText = "# Spec\n\n- AC-1: Works.\n";
+      const parsedDesign = parseArchitectureDesign(prdText);
+      const targets = architectureDesignTargets(parsedDesign);
+      const expectedPolicy = baselineBoundaryPolicy(parsedDesign.modules, { rootDir: twoModDir });
+      git("init", "-q", "-b", "main");
+      git("config", "user.name", "Test");
+      git("config", "user.email", "test@example.invalid");
+      put("README.md", "# Demo\n");
+      put("specs/feature/prd.md", prdText);
+      for (const target of [...initialGreenfieldMapTargets("fresh"), ...initialGreenfieldDecisionRecordTargets("fresh")]) put(target.path, target.bytes);
+      git("add", ".");
+      git("commit", "-qm", "chore: initial");
+      put("specs/feature/spec.md", specText);
+      for (const target of targets) put(target.path, target.bytes);
+      put("project/architecture-decisions.compiled.json", JSON.stringify({ schema: "pipeline.architecture-decisions-compiled.v1", decisions: [] }));
+      put("architecture/design-materialization.json", JSON.stringify({
+        schema: "pipeline.architecture-design-materialization.v1",
+        featureId: "feature",
+        planPath: "specs/feature/prd.md",
+        planSha256: hash(Buffer.from(prdText, "utf8")),
+        specSha256: hash(Buffer.from(specText, "utf8")),
+        designSha256: "d".repeat(64),
+        targets: targets.map((t) => ({ path: t.path, sha256: hash(Buffer.from(t.bytes, "utf8")) })),
+      }, null, 2));
+      put(BASELINE_BOUNDARY_POLICY_PATH, `${JSON.stringify(expectedPolicy, null, 2)}\n`);
+      put("architecture/map/inventory.json", `${JSON.stringify({
+        schema: "pipeline.architecture-map-scaffold.v1",
+        origin: "greenfield-bootstrap",
+        status: "materialized",
+        coverage: "designed",
+        modules: parsedDesign.modules.map((m) => m.id),
+        designSource: "specs/feature/prd.md",
+      }, null, 2)}\n`);
+      git("add", ".");
+      git("commit", "-qm", "docs: approve and materialize two-module mini plan");
+      put("src/app.mjs", "export const ok = true;\n");
+      git("add", ".");
+      git("commit", "-qm", "feat: implement app");
+      const twoSub = { ...state.planSubmission, planSha256: hash(Buffer.from(prdText, "utf8")), specSha256: hash(Buffer.from(specText, "utf8")) };
+      const twoState = {
+        ...state,
+        planSubmission: twoSub,
+        planApproval: { ...state.planApproval, submissionSha256: sha256CanonicalJson(twoSub), poGateAuthority: { ...state.planApproval.poGateAuthority, planSha256: twoSub.planSha256, specSha256: twoSub.specSha256 } },
+      };
+
+      const multiInv = prr.miniMultiModuleAdvisory(twoModDir, twoState);
+      assert.ok(multiInv !== null && typeof multiInv === "object");
+      assert.match(JSON.stringify(multiInv), /feature/u);
+      assert.equal(prr.miniMultiModuleAdvisory(twoModDir, approved("feature")), null);
+
+      const multiEligibility = assessMiniCloseCriticEligibility({ rootDir: twoModDir, state: twoState, featureId: "feature" });
+      assert.ok(multiEligibility.advisory !== null && typeof multiEligibility.advisory === "object");
+      assert.equal(multiEligibility.skipDecision.skip, true);
+      assert.equal(multiEligibility.reviewRequirement.required, false);
+
+      // Fallback to PRD pipeline-architecture-design when inventory.json is absent
+      rmSync(join(twoModDir, "architecture/map/inventory.json"), { force: true });
+      const multiPrd = prr.miniMultiModuleAdvisory(twoModDir, twoState);
+      assert.ok(multiPrd !== null && typeof multiPrd === "object");
+      assert.match(JSON.stringify(multiPrd), /feature/u);
+    } finally {
+      rmSync(twoModDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+if (cases.length !== 18) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

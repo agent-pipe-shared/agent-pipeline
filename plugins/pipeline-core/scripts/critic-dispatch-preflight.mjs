@@ -23,6 +23,7 @@ import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCours
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
 import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { resolveMiniDirectTaskId } from "../lib/critic-skip-coverage-range.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 
@@ -720,7 +721,8 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   const found = reviewAdmissionTaskIds({ root, baseCommit: course?.fallbackFull === true ? course.courseBase : result.base.commit, candidateCommit: result.candidate.commit, given: taskId });
   if (taskId === null) {
     if (found.matching.length === 1) taskId = found.matching[0];
-    else {
+    else if (found.matching.length === 0 && found.considered.length === 0) taskId = resolveMiniDirectTaskId(root);
+    if (taskId === null) {
       const candidateTaskIds = found.matching.length > 1 ? found.matching : found.considered;
       taskIdResolution = { status: "unresolved", candidateTaskIds,
         reason: `${found.matching.length > 1 ? "several dispatch records match" : "no single dispatch record matches"} this review candidate; rerun this preflight with --task-id <id> (the review admission is then checked here, before admit) or fill taskId; candidate task ids: ${candidateTaskIds.length === 0 ? "none found" : candidateTaskIds.join(", ")}` };
@@ -863,8 +865,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
       if (Object.hasOwn(values, "taskId")) problems.push("Duplicate --task-id.");
       else if (!isSafeTaskId(value)) problems.push("--task-id is not a safe task id.");
       else values.taskId = value;
-    }
-    else if (flag === "--root") values.root = value;
+    } else if (flag === "--root") values.root = value;
     else if (flag === "--base") values.base = value;
     else if (flag === "--candidate") values.candidate = value;
     else if (flag === "--spec") values.specPath = value;
@@ -877,8 +878,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
       // C30F-G4B: the discarded predecessor of a registered successor whose manifest holds supersedes:null; a safe feature id, checked against the State by the admission.
       else if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) problems.push("--successor-of takes the feature id of the discarded predecessor.");
       else selectors[flag] = value;
-    }
-    else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+    } else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
     index += 1;
   }
   if (problems.length > 0) fail("CDP-ARGUMENT", problems.join(" "), { usage: cdpUsageLine(argv.includes("--sweep-evidence")) });

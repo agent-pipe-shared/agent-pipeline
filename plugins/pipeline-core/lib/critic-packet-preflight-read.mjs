@@ -126,6 +126,14 @@ function validatePacketShape(packet, shapeOptions = {}) {
   if (packet.diagnostics !== undefined && !validateDiagnosticBundleShape(packet.diagnostics)) fail("CPP-DIAGNOSTIC", "Invalid diagnostic bundle.");
 }
 
+function validMiniDirectRecordPath(binding) {
+  if (binding?.assurance !== "orchestrator-attested" || typeof binding?.taskId !== "string" || !binding.taskId.startsWith("mini-direct-")) return false;
+  const featureId = binding.taskId.slice("mini-direct-".length);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(featureId)) return false;
+  const match = /^specs\/([^/]+)\/evidence\/mini-plan-approval-([a-f0-9]{64})\.json$/u.exec(binding.recordPath ?? "");
+  return match !== null && match[1] === featureId;
+}
+
 export function normalizeCoordinatorOnly(value, candidate, { allowLegacyPreAssurance = false } = {}) {
   if (isObject(value) && Object.hasOwn(value,"historicalFreshReview")) {
     const {historicalFreshReview,...ordinary}=value;
@@ -169,7 +177,8 @@ export function normalizeCoordinatorOnly(value, candidate, { allowLegacyPreAssur
     if (!exactKeys(binding, ["schema", "taskId", "recordPath", "recordSha256", "sourceCandidateCommit", "reviewCandidateCommit", "assurance", "snapshotId"])
       || (binding.assurance !== null && binding.assurance !== "orchestrator-attested")
       || binding.schema !== "pipeline.local-dispatch-evidence.v1"
-      || !isSafeTaskId(binding.taskId) || binding.recordPath !== `evidence/dispatch-record-${binding.taskId}.json`
+      || !isSafeTaskId(binding.taskId)
+      || (binding.recordPath !== `evidence/dispatch-record-${binding.taskId}.json` && !validMiniDirectRecordPath(binding))
       || !SHA256.test(binding.recordSha256 ?? "") || !OID.test(binding.sourceCandidateCommit ?? "")
       || binding.sourceCandidateCommit.length !== candidate.commit.length || binding.reviewCandidateCommit !== candidate.commit
       || binding.snapshotId !== sha256Canonical({ schema: binding.schema, taskId: binding.taskId,

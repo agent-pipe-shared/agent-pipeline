@@ -255,6 +255,21 @@ function untracedRiskIds(root, specPath) {
   } catch { return []; }
 }
 
+function isMiniActiveProfile(root) {
+  if (typeof root !== "string" || root === "") return false;
+  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    const statePath = resolve(root, rel);
+    if (!existsSync(statePath)) continue;
+    try {
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      return typeof state?.activeFeature?.id === "string"
+        && state.activeFeature.id !== ""
+        && state?.planSubmission?.profile === "mini";
+    } catch { return false; }
+  }
+  return false;
+}
+
 function budgetCapForPaths({ root, facts, entry, paths }) {
   if (paths === null) return 30;
   const isSeams = isSeamsEntry(entry) || entry?.id === "seams";
@@ -333,7 +348,11 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     if (!Object.hasOwn(values, name)) refuse("CBB-TEMPLATE-PLACEHOLDER", `the template holds a placeholder this builder does not know: ${name}`);
     return values[name];
   });
-  if (rationale !== null) text = text.replace(/^(- Batch scope \(MP-07\): .*)$/mu, `$1\n- ${rationale}`);
+  const miniNote = isMiniActiveProfile(root)
+    ? "Profile mini (M1): direct Elephant implementation commits without Goldfish slices are permitted; evaluate code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation."
+    : null;
+  const batchExtras = [rationale, miniNote].filter((line) => line !== null);
+  if (batchExtras.length > 0) text = text.replace(/^(- Batch scope \(MP-07\): .*)$/mu, `$1\n${batchExtras.map((line) => `- ${line}`).join("\n")}`);
   const resolvedPluginRoot = String(pluginRoot ?? DEFAULT_PLUGIN_ROOT).replace(/\\/gu, "/").replace(/\/+$/u, "");
   text = text.replace(/<plugin-root>/gu, () => resolvedPluginRoot);
   if (/\{\{/u.test(text)) refuse("CBB-TEMPLATE-PLACEHOLDER", "an unfilled placeholder is left in the briefing");

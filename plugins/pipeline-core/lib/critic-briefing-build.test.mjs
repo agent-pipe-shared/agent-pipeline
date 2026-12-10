@@ -642,3 +642,55 @@ test("C84-W2-P1-3: renderCriticBriefings replaces all literal <plugin-root> plac
   assert.ok(renderedCustom.includes("node /custom/plugin/root/scripts/critic-correction-input-bindings.mjs derive"));
   assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: renderedCustom, transport: "codex" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), []);
 });
+
+test("C87-W1B: Critic briefing includes mini M1 direct-build note for active mini profile and keeps feature/epic briefings byte-unchanged", () => {
+  const root = projectRoot("# Spec\n");
+  try {
+    const baseClaude = briefing(root, { runner: "claude" });
+    const baseCodex = briefing(root, { runner: "codex" });
+    const baseAgy = briefing(root, { runner: "antigravity" });
+
+    for (const profile of ["feature", "epic"]) {
+      mkdirSync(join(root, "project"), { recursive: true });
+      writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+        activeFeature: { id: "demo", planPath: "specs/demo/prd.md", phase: "implementation" },
+        planApproved: true,
+        planSubmission: { profile },
+      }));
+      assert.equal(briefing(root, { runner: "claude" }), baseClaude, `${profile} claude byte-unchanged`);
+      assert.equal(briefing(root, { runner: "codex" }), baseCodex, `${profile} codex byte-unchanged`);
+      assert.equal(briefing(root, { runner: "antigravity" }), baseAgy, `${profile} antigravity byte-unchanged`);
+    }
+
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "demo", planPath: "specs/demo/prd.md", phase: "implementation" },
+      planApproved: true,
+      planSubmission: { profile: "mini" },
+    }));
+    for (const runner of ["claude", "codex"]) {
+      const miniText = briefing(root, { runner });
+      assert.match(miniText, /mini.*M1/iu);
+      assert.match(miniText, /direct Elephant/iu);
+      assert.match(miniText, /EL-01/u);
+      assert.deepEqual(
+        dispatchFindings({ subagentType: "critic", prompt: miniText, transport: runner === "codex" ? "codex" : "direct" })
+          .findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")),
+        [],
+      );
+    }
+
+    // Legacy .claude/pipeline-state.json fallback when project/pipeline-state.json is absent
+    rmSync(join(root, "project/pipeline-state.json"), { force: true });
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "demo", planPath: "specs/demo/prd.md", phase: "implementation" },
+      planApproved: true,
+      planSubmission: { profile: "mini" },
+    }));
+    const legacyMini = briefing(root, { runner: "claude" });
+    assert.match(legacyMini, /mini.*M1/iu);
+    assert.match(legacyMini, /EL-01/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
