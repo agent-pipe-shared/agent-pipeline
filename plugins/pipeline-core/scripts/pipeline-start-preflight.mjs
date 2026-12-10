@@ -4,7 +4,7 @@
 /** Report loaded distribution identity and restart-handoff presence without secrets. */
 import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { createHash } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { criticRouteStartStatus } from "../lib/critic-route-assurance.mjs";
 import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
@@ -465,21 +465,45 @@ export function grammarCardField(status) {
  * the Antigravity start hint outside an Antigravity run. Any other status, a missing scratch binding or a
  * failed write prints the full envelope unchanged.
  */
-export function compactReadyEnvelope(envelope, { rootDir = process.cwd(), writeFile = writeFileSync, makeDir = mkdirSync } = {}) {
+export function compactReadyEnvelope(
+  envelope,
+  {
+    rootDir = process.cwd(),
+    writeFile = writeFileSync,
+    makeDir = mkdirSync,
+    allowScratchFallback = false,
+    compactUnknownReadiness = false,
+  } = {},
+) {
   try {
     // `plugin-refresh-required` is the soft advisory a session proceeds on (pipeline-start SKILL.md), so it compacts like `ready`.
     if (envelope?.status !== "ready" && envelope?.status !== "plugin-refresh-required") return envelope;
-    const scratchDir = envelope.bootstrapHousekeeping?.scratchLifecycle?.binding?.scratchRelativePath;
-    if (typeof scratchDir !== "string" || !/^scratch\/[A-Za-z0-9._-]+$/u.test(scratchDir)) return envelope;
+    const rawScratchDir = envelope.bootstrapHousekeeping?.scratchLifecycle?.binding?.scratchRelativePath;
+    if (typeof rawScratchDir === "string" && !/^scratch\/[A-Za-z0-9._-]+$/u.test(rawScratchDir)) return envelope;
+    const scratchDir = typeof rawScratchDir === "string"
+      ? rawScratchDir
+      : allowScratchFallback === true && (rawScratchDir === undefined || rawScratchDir === null)
+        ? "scratch"
+        : null;
+    if (scratchDir === null) return envelope;
     const fullRelative = `${scratchDir}/preflight-full.json`;
     makeDir(resolve(rootDir, scratchDir), { recursive: true });
     writeFile(resolve(rootDir, fullRelative), `${JSON.stringify(envelope, null, 1)}\n`, "utf8");
     const compact = { ...envelope, fullEnvelope: fullRelative };
     const readiness = envelope.environmentReadiness;
     if (readiness && Array.isArray(readiness.findings)) {
-      const open = readiness.findings.filter((finding) => finding?.status !== "ok");
-      compact.environmentReadiness = { schema: readiness.schema, mutation: readiness.mutation, nonGating: readiness.nonGating, ok: readiness.ok,
-        okCount: readiness.findings.length - open.length, findings: open };
+      const okCount = readiness.findings.filter((finding) => finding?.status === "ok").length;
+      const unknownCount = readiness.findings.filter((finding) => finding?.status === "unknown").length;
+      const open = readiness.findings.filter((finding) => finding?.status !== "ok" && (!compactUnknownReadiness || finding?.status !== "unknown"));
+      compact.environmentReadiness = {
+        schema: readiness.schema,
+        mutation: readiness.mutation,
+        nonGating: readiness.nonGating,
+        ok: readiness.ok,
+        okCount,
+        ...(compactUnknownReadiness ? { unknownCount } : {}),
+        findings: open,
+      };
     }
     if (envelope.cloneProvisioning?.status === "ready") compact.cloneProvisioning = { schema: envelope.cloneProvisioning.schema, status: "ready" };
     const payload = envelope.bootstrapPayload;
@@ -514,6 +538,74 @@ export function withPrintedPayload(envelope) {
   const probe = { ...envelope, printedPayload: { metric: "utf8-byte-upper-bound", bytes: 0, maxUpperBoundUnits: limit, withinBudget: true } };
   const bytes = Buffer.byteLength(JSON.stringify(probe)) + 8;
   return { ...envelope, printedPayload: { metric: "utf8-byte-upper-bound", bytes, maxUpperBoundUnits: limit, withinBudget: bytes <= limit } };
+}
+
+const PENDING_SIGNATURE_MAX_FILES = 64;
+const PENDING_SIGNATURE_MAX_BYTES = 256 * 1024;
+const PENDING_SIGNATURE_NAME = /^[A-Za-z0-9._-]+-request-[A-Za-z0-9._-]+\.json$/u;
+
+/**
+ * C87-W5: pure, read-only scan of `scratch/` for pending Pipeline signature requests whose
+ * matching `proof` file does not yet exist on disk. Reports expiry/TTL and HEAD match so
+ * resumed sessions know immediately whether a waiting signature request is still valid.
+ */
+export function observePendingSignatures(rootDir = process.cwd(), { now = Date.now, head = null } = {}) {
+  const scratchDir = resolve(rootDir, "scratch");
+  let entries;
+  try {
+    if (!existsSync(scratchDir)) return [];
+    entries = readdirSync(scratchDir).filter((name) => PENDING_SIGNATURE_NAME.test(name)).sort().slice(0, PENDING_SIGNATURE_MAX_FILES);
+  } catch {
+    return [];
+  }
+  const nowMs = typeof now === "function" ? now() : Number(now);
+  const currentNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const pending = [];
+  for (const name of entries) {
+    const filePath = join(scratchDir, name);
+    try {
+      const stat = lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > PENDING_SIGNATURE_MAX_BYTES) continue;
+      if (existsSync(join(scratchDir, name.replace("-request-", "-proof-")))) continue;
+      const raw = JSON.parse(readFileSync(filePath, "utf8"));
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+      if (typeof raw.schema !== "string" || !raw.schema.startsWith("pipeline.")) continue;
+      const expiresAtRaw = typeof raw?.action?.expiresAt === "string" ? raw.action.expiresAt : typeof raw?.expiresAt === "string" ? raw.expiresAt : null;
+      const expiresAtMs = expiresAtRaw !== null ? Date.parse(expiresAtRaw) : Number.NaN;
+      if (!Number.isFinite(expiresAtMs)) continue;
+      const candidateCommit = [raw?.candidate?.commit, raw?.subject?.commit, raw?.approvalIntent?.value?.candidate?.commit]
+        .find((v) => typeof v === "string" && /^[a-f0-9]{7,64}$/iu.test(v)) ?? null;
+      const intentSha256 = [raw?.intentSha256, raw?.approvalIntent?.sha256]
+        .find((v) => typeof v === "string" && /^[a-f0-9]{16,64}$/iu.test(v)) ?? null;
+      if (candidateCommit === null && intentSha256 === null) continue;
+      const expiresAt = new Date(expiresAtMs).toISOString();
+      const diffMs = expiresAtMs - currentNowMs;
+      const expired = diffMs <= 0;
+      const remainingMinutes = expired ? 0 : Math.ceil(diffMs / 60_000);
+      const kind = typeof raw?.action?.kind === "string" && raw.action.kind.trim() !== ""
+        ? raw.action.kind.trim()
+        : typeof raw?.kind === "string" && raw.kind.trim() !== ""
+          ? raw.kind.trim()
+          : name.replace(/-request-[^-]+\.json$/u, "");
+      const candidate = candidateCommit ?? intentSha256;
+      const headMatches = typeof head === "string" && head !== "" && candidateCommit !== null
+        ? candidateCommit === head || candidateCommit.startsWith(head) || head.startsWith(candidateCommit)
+        : null;
+      const headTag = headMatches === true ? "matches HEAD" : headMatches === false ? "stale HEAD" : "HEAD unknown";
+      const ttlTag = expired ? "expired" : `${remainingMinutes} min left`;
+      pending.push({
+        path: `scratch/${name}`,
+        kind,
+        candidate,
+        expiresAt,
+        remainingMinutes,
+        expired,
+        headMatches,
+        statusLine: `Pending signature (${kind}): candidate ${candidate.slice(0, 7)} (${headTag}), valid until ${expiresAt} (${ttlTag})`,
+      });
+    } catch { /* ignore unreadable or malformed scratch request files */ }
+  }
+  return pending;
 }
 
 /**
@@ -555,6 +647,17 @@ export function main(options = {}) {
   const originHeadNotice = observeOriginHeadNotice({ rootDir: process.cwd() });
   let windowsLongPaths = null;
   try { windowsLongPaths = observeWindowsLongPaths({ rootDir: process.cwd() }); } catch { windowsLongPaths = null; }
+  let pendingSignatures = [];
+  if (result.status === "ready" || result.status === "plugin-refresh-required") {
+    try {
+      const scratchDir = resolve(process.cwd(), "scratch");
+      if (existsSync(scratchDir) && readdirSync(scratchDir).some((name) => PENDING_SIGNATURE_NAME.test(name))) {
+        const headOut = spawnSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: process.cwd(), encoding: "utf8", timeout: 10_000 });
+        const head = headOut?.status === 0 && typeof headOut.stdout === "string" ? headOut.stdout.trim() : null;
+        pendingSignatures = observePendingSignatures(process.cwd(), { head: head || null });
+      }
+    } catch { pendingSignatures = []; }
+  }
   const envelope = {
     ...result,
     ...(windowsLongPaths === null ? {} : { windowsLongPaths }),
@@ -563,6 +666,7 @@ export function main(options = {}) {
     ...(closeAndPushCapability === undefined ? {} : { closeAndPushCapability }),
     ...(bootstrapFacts === undefined ? {} : { bootstrapFacts }),
     ...grammarCardField(result.status),
+    ...(pendingSignatures.length > 0 ? { pendingSignatures } : {}),
     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
     ...(agyStartHint === undefined || agyStartHint === null ? {} : { agyStartHint }),
     ...(options?.nodeSandbox === undefined ? {} : { nodeSandbox: options.nodeSandbox }),
@@ -575,7 +679,7 @@ export function main(options = {}) {
   };
   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
-  (options?.write ?? ((text) => process.stdout.write(text)))(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd() })))}\n`);
+  (options?.write ?? ((text) => process.stdout.write(text)))(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd(), allowScratchFallback: true, compactUnknownReadiness: true })))}\n`);
   if (result.statusScope === "pipeline-governance-activation") return pipelineStartPreflightExitCode(result);
   // Antigravity-only: the structured field above already carries this, but a
   // human watching the terminal reads stderr, not a JSON blob -- so the same

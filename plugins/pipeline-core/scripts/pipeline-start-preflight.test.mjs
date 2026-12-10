@@ -3438,3 +3438,145 @@ test("AC-264: observeCoordinatorModelDrift detects drift against pipeline.user.y
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("AC-264 C87-W5: compactReadyEnvelope with opt-in compacts unbound scratch to scratch/preflight-full.json and summarizes unknown readiness probes", () => {
+  const root = mkdtempSync(join(tmpdir(), "c87-w5-compact-"));
+  try {
+    const full = {
+      schema: "pipeline.start-preflight.v1",
+      status: "ready",
+      bootstrapHousekeeping: {
+        scratchLifecycle: { schema: "pipeline.bootstrap-scratch-lifecycle.v1", binding: { status: "unbound-no-session-identity" }, faults: [] },
+      },
+      environmentReadiness: {
+        schema: "pipeline.environment-readiness.v1",
+        mutation: false,
+        nonGating: true,
+        ok: false,
+        findings: [
+          { findingId: "git-version", status: "ok", cause: "ok", repair: null },
+          { findingId: "bound-paths-tracked", status: "unknown", cause: "no probe", repair: { kind: "attended-prerequisite", summary: "placeholder" } },
+          { findingId: "orphan-descriptors", status: "unknown", cause: "no probe", repair: { kind: "attended-prerequisite", summary: "placeholder" } },
+          { findingId: "git-hooks", status: "attended", cause: "foreign hook", repair: { kind: "attended-prerequisite", summary: "fix hook" } },
+        ],
+      },
+    };
+    const compact = preflightModule.compactReadyEnvelope(full, { rootDir: root, allowScratchFallback: true, compactUnknownReadiness: true });
+    assert.equal(compact.fullEnvelope, "scratch/preflight-full.json");
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "scratch/preflight-full.json"), "utf8")), full);
+    assert.equal(compact.environmentReadiness.okCount, 1);
+    assert.equal(compact.environmentReadiness.unknownCount, 2);
+    assert.deepEqual(compact.environmentReadiness.findings.map((f) => f.findingId), ["git-hooks"]);
+
+    // Path traversal string in scratchRelativePath still bails out even with allowScratchFallback.
+    const climbing = { ...full, bootstrapHousekeeping: { scratchLifecycle: { binding: { scratchRelativePath: "scratch/../escape" } } } };
+    assert.equal(preflightModule.compactReadyEnvelope(climbing, { rootDir: root, allowScratchFallback: true, compactUnknownReadiness: true }), climbing);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("AC-264 C87-W5: observePendingSignatures scans scratch/ read-only for pending requests, computes TTL/HEAD match, and ignores proved or oversized files", () => {
+  assert.equal(typeof preflightModule.observePendingSignatures, "function", "observePendingSignatures must be exported");
+  const root = mkdtempSync(join(tmpdir(), "c87-w5-pending-sig-"));
+  const head = "a".repeat(40);
+  const other = "b".repeat(40);
+  const nowMs = Date.parse("2026-12-10T10:00:00.000Z");
+  try {
+    assert.deepEqual(preflightModule.observePendingSignatures(root, { now: () => nowMs, head }), []);
+    mkdirSync(join(root, "scratch", "nested"), { recursive: true });
+    // Valid critical push request matching HEAD, expires in 45 min.
+    writeFileSync(join(root, "scratch", "critical-push-request-fp.json"), JSON.stringify({
+      schema: "pipeline.critical-action-approval-request.v1",
+      candidate: { commit: head, tree: "c".repeat(40) },
+      action: { kind: "push", subjectSha256: "d".repeat(64), expiresAt: "2026-12-10T10:45:00.000Z" },
+    }));
+    // Expired acceptance push request with stale HEAD.
+    writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789abcdef.json"), JSON.stringify({
+      schema: "pipeline.feature-acceptance-push-request.v1",
+      intentSha256: "e".repeat(64),
+      candidate: { commit: other, tree: "f".repeat(40) },
+      action: { kind: "acceptance", expiresAt: "2026-12-10T09:30:00.000Z" },
+    }));
+    // Request that already has a matching proof file -> ignored.
+    writeFileSync(join(root, "scratch", "sbom-override-request-1111.json"), JSON.stringify({
+      schema: "pipeline.sbom-override-request.v1",
+      intentSha256: "1".repeat(64),
+      expiresAt: "2026-12-10T12:00:00.000Z",
+    }));
+    writeFileSync(join(root, "scratch", "sbom-override-proof-1111.json"), JSON.stringify({ schema: "pipeline.po-approval-proof.v1" }));
+    // Non-pipeline JSON -> ignored.
+    writeFileSync(join(root, "scratch", "other-request-1.json"), JSON.stringify({ schema: "foreign.v1", expiresAt: "2026-12-10T12:00:00.000Z", intentSha256: "2".repeat(64) }));
+    // Nested request -> ignored (non-recursive).
+    writeFileSync(join(root, "scratch", "nested", "nested-request-1.json"), JSON.stringify({
+      schema: "pipeline.critical-action-approval-request.v1",
+      candidate: { commit: head, tree: "c".repeat(40) },
+      action: { kind: "push", subjectSha256: "d".repeat(64), expiresAt: "2026-12-10T12:00:00.000Z" },
+    }));
+    // Oversized (>256 KB) -> ignored.
+    writeFileSync(join(root, "scratch", "huge-request-1.json"), JSON.stringify({
+      schema: "pipeline.critical-action-approval-request.v1",
+      candidate: { commit: head, tree: "c".repeat(40) },
+      action: { kind: "push", subjectSha256: "d".repeat(64), expiresAt: "2026-12-10T12:00:00.000Z" },
+      pad: "x".repeat(270 * 1024),
+    }));
+
+    const pending = preflightModule.observePendingSignatures(root, { now: () => nowMs, head });
+    assert.equal(pending.length, 2);
+    const acc = pending.find((p) => p.path === "scratch/acceptance-push-request-0123456789abcdef.json");
+    const push = pending.find((p) => p.path === "scratch/critical-push-request-fp.json");
+    assert.ok(push);
+    assert.equal(push.kind, "push");
+    assert.equal(push.candidate, head);
+    assert.equal(push.expired, false);
+    assert.equal(push.remainingMinutes, 45);
+    assert.equal(push.headMatches, true);
+    assert.doesNotMatch(push.statusLine, /\n/u);
+    assert.match(push.statusLine, /push/u);
+    assert.match(push.statusLine, /45 min/u);
+
+    assert.ok(acc);
+    assert.equal(acc.kind, "acceptance");
+    assert.equal(acc.expired, true);
+    assert.equal(acc.remainingMinutes, 0);
+    assert.equal(acc.headMatches, false);
+    assert.match(acc.statusLine, /expired/u);
+    assert.match(acc.statusLine, /stale HEAD/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("AC-264 C87-W5: main() compacts unbound ready output, strips unknown readiness probes, and attaches pendingSignatures only when pending requests exist", () => {
+  const prevCwd = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), "c87-w5-main-"));
+  try {
+    process.chdir(root);
+    let outClean = "";
+    preflightModule.main({
+      write: (text) => { outClean += text; },
+      environmentReadiness: {
+        schema: "pipeline.environment-readiness.v1",
+        mutation: false,
+        nonGating: true,
+        ok: false,
+        findings: [
+          { findingId: "git-version", status: "ok", cause: "ok", repair: null },
+          { findingId: "bound-paths-tracked", status: "unknown", cause: "no probe", repair: { kind: "attended-prerequisite", summary: "placeholder" } },
+          { findingId: "git-hooks", status: "attended", cause: "foreign hook", repair: { kind: "attended-prerequisite", summary: "fix" } },
+        ],
+      },
+    });
+    const cleanLine = JSON.parse(outClean.trim());
+    if (cleanLine.status === "ready" || cleanLine.status === "plugin-refresh-required") {
+      assert.equal(cleanLine.fullEnvelope, "scratch/preflight-full.json");
+      assert.equal(cleanLine.environmentReadiness.okCount, 1);
+      assert.equal(cleanLine.environmentReadiness.unknownCount, 1);
+      assert.deepEqual(cleanLine.environmentReadiness.findings.map((f) => f.findingId), ["git-hooks"]);
+    }
+    assert.equal(Object.hasOwn(cleanLine, "pendingSignatures"), false);
+  } finally {
+    process.chdir(prevCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

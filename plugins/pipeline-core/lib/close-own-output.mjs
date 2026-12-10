@@ -31,13 +31,34 @@ export const identityDriftIn = (out) => {
   return /^(?:Error: )?(?:SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE):? (?:windows-native-identity-drift|catalogue-source-closure)\b/mu.test(String(out?.stderr ?? ""));
 };
 
-/** A refused step whose typed refusal is COR-BINDING-HELD. */
+const AUTO_HEAL_BINDING_REASON = "auto-heal held binding during one-shot close";
+const AUTO_HEAL_CHAINED_REASON = "auto-heal chained drift during one-shot close";
+
+/** A refused step whose typed refusal is COR-BINDING-HELD or SAR-BINDING-HELD. */
 export const bindingHeldIn = (out) => {
   if (out?.status === 0) return false;
   let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
-  if (refusal !== null && typeof refusal === "object") return refusal.code === "COR-BINDING-HELD";
-  return /^(?:Error: )?COR-BINDING-HELD\b/mu.test(String(out?.stderr ?? ""));
+  if (refusal !== null && typeof refusal === "object") return refusal.code === "COR-BINDING-HELD" || refusal.code === "SAR-BINDING-HELD";
+  return /^(?:Error: )?(?:COR-BINDING-HELD|SAR-BINDING-HELD)\b/mu.test(String(out?.stderr ?? ""));
 };
+
+const healNeedsChainedDriftRepair = (out) => {
+  if (out?.status === 0) return false;
+  let parsed = null; try { parsed = JSON.parse(String(out?.stdout ?? "")); } catch { parsed = null; }
+  if (parsed !== null && typeof parsed === "object" && parsed.code === "SAR-HEAL-INCOMPLETE") return true;
+  const text = `${out?.stdout ?? ""}\n${out?.stderr ?? ""}`;
+  return text.includes("SAR-HEAL-INCOMPLETE") || text.includes("windows-native-identity-drift");
+};
+
+function runBoundedAuthorityRepair(runRepair, { root, repairScript, timeoutMs }) {
+  const repaired = runRepair(process.execPath, [repairScript, "heal", "--root", root], { timeout: timeoutMs });
+  if (repaired?.error?.code === "ETIMEDOUT" || (repaired?.status === null && repaired?.signal)) {
+    const error = new Error(`The session-authority repair did not finish within ${Math.round(timeoutMs / 1000)} s (the registry did not settle), so the close stops here instead of waiting on: run node ${repairScript} heal --root ${root} yourself once no Goldfish or other authority operation runs, then rerun the identical command.`);
+    error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
+    throw error;
+  }
+  return repaired;
+}
 
 /**
  * Wraps a command runner: the first step of the run that stops on healable authority drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
@@ -50,12 +71,7 @@ export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRI
     const out = runner(executable, argv);
     if (healed || !identityDriftIn(out)) return out;
     healed = true;
-    const repaired = run(process.execPath, [repairScript, "heal", "--root", root], { timeout: timeoutMs });
-    if (repaired?.error?.code === "ETIMEDOUT" || (repaired?.status === null && repaired?.signal)) {
-      const error = new Error(`The session-authority repair did not finish within ${Math.round(timeoutMs / 1000)} s (the registry did not settle), so the close stops here instead of waiting on: run node ${repairScript} heal --root ${root} yourself once no Goldfish or other authority operation runs, then rerun the identical command.`);
-      error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
-      throw error;
-    }
+    const repaired = runBoundedAuthorityRepair(run, { root, repairScript, timeoutMs });
     if (repaired?.status !== 0) return out;
     if (typeof onHeal === "function") onHeal("authority-drift-healed");
     return runner(executable, argv);
@@ -63,16 +79,23 @@ export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRI
 }
 
 /**
- * Wraps a command runner: the first step that stops with COR-BINDING-HELD runs `routine-repair.mjs run heal --root <root>` once and retries the step.
+ * Wraps a command runner: the first step that stops with COR-BINDING-HELD or SAR-BINDING-HELD runs `routine-repair.mjs run heal --root <root>` once
+ * (chaining one bounded `session-authority-repair.mjs heal` + one `routine-repair.mjs run heal` retry on `SAR-HEAL-INCOMPLETE` / identity drift) and retries the step.
  */
-export function withBindingHeldHeal(runner, { root, routineRepairScript = ROUTINE_REPAIR_SCRIPT, healRun = null, onHeal = null } = {}) {
+export function withBindingHeldHeal(runner, { root, routineRepairScript = ROUTINE_REPAIR_SCRIPT, repairScript = REPAIR_SCRIPT, healRun = null, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS, onHeal = null } = {}) {
   let healed = false;
-  const run = healRun ?? runner;
+  const runHeal = healRun ?? runner;
+  const runRepair = repairRun ?? ((executable, argv, options) => spawnSyncClosed(executable, argv, { cwd: root, encoding: "utf8", shell: false, outputThroughFiles: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
   return (executable, argv) => {
     const out = runner(executable, argv);
     if (healed || !bindingHeldIn(out)) return out;
     healed = true;
-    const repaired = run(process.execPath, [routineRepairScript, "run", "heal", "--root", root, "--reason", "auto-heal held binding during one-shot close"]);
+    let repaired = runHeal(process.execPath, [routineRepairScript, "run", "heal", "--root", root, "--reason", AUTO_HEAL_BINDING_REASON], { timeout: timeoutMs });
+    if (healNeedsChainedDriftRepair(repaired)) {
+      const driftRepaired = runBoundedAuthorityRepair(runRepair, { root, repairScript, timeoutMs });
+      if (driftRepaired?.status !== 0) return out;
+      repaired = runHeal(process.execPath, [routineRepairScript, "run", "heal", "--root", root, "--reason", AUTO_HEAL_CHAINED_REASON], { timeout: timeoutMs });
+    }
     if (repaired?.status !== 0) return out;
     if (typeof onHeal === "function") onHeal("binding-held-healed");
     return runner(executable, argv);

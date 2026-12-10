@@ -90,3 +90,86 @@ test("W3-CL2 C64b: only a path this run wrote under evidence/, project/ or the f
   const clean = lib.closeOwnOutputPaths({ featureId: "feature-abc", atStart: [], now: [entry("evidence/scan.json"), entry("project/receipt.json")] });
   assert.deepEqual({ paths: clean.paths, allOwn: clean.allOwn }, { paths: ["evidence/scan.json", "project/receipt.json"], allOwn: true });
 });
+
+test("AC-264 C87-W5: bindingHeldIn recognizes COR-BINDING-HELD and SAR-BINDING-HELD, and withBindingHeldHeal chains one bounded drift repair on SAR-HEAL-INCOMPLETE", async () => {
+  const lib = await ownOutput();
+  assert.equal(typeof lib.bindingHeldIn, "function", "close-own-output.mjs exports bindingHeldIn");
+  assert.equal(typeof lib.withBindingHeldHeal, "function", "close-own-output.mjs exports withBindingHeldHeal");
+
+  for (const code of ["COR-BINDING-HELD", "SAR-BINDING-HELD"]) {
+    assert.equal(lib.bindingHeldIn({ status: 2, stdout: JSON.stringify({ code }), stderr: "" }), true, `stdout ${code}`);
+    assert.equal(lib.bindingHeldIn({ status: 2, stdout: "", stderr: `${code}: binding held` }), true, `stderr ${code}`);
+    assert.equal(lib.bindingHeldIn({ status: 0, stdout: JSON.stringify({ code }), stderr: "" }), false, `status 0 ${code}`);
+  }
+  assert.equal(lib.bindingHeldIn({ status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-HELD" }), stderr: "" }), false);
+
+  const ok = { status: 0, stdout: "{}", stderr: "" };
+  const sarHeld = { status: 2, stdout: JSON.stringify({ code: "SAR-BINDING-HELD", reason: "held" }), stderr: "" };
+  const healIncomplete = { status: 2, stdout: JSON.stringify({ status: "refused", code: "SAR-HEAL-INCOMPLETE", reason: "windows-native-identity-drift" }), stderr: "" };
+
+  // Chained heal succeeds: routine-repair -> SAR-HEAL-INCOMPLETE -> session-authority-repair heal -> routine-repair retry -> step retry.
+  const steps = [sarHeld, ok];
+  const healCalls = [];
+  const repairCalls = [];
+  const events = [];
+  const wrapped = lib.withBindingHeldHeal(() => steps.shift() ?? ok, {
+    root: "/project",
+    routineRepairScript: "/plugin/routine-repair.mjs",
+    repairScript: "/plugin/session-authority-repair.mjs",
+    timeoutMs: 5000,
+    onHeal: (e) => events.push(e),
+    healRun: (_exe, argv, opts) => {
+      healCalls.push({ argv, timeout: opts?.timeout });
+      return healCalls.length === 1 ? healIncomplete : ok;
+    },
+    repairRun: (_exe, argv, opts) => {
+      repairCalls.push({ argv, timeout: opts?.timeout });
+      return ok;
+    },
+  });
+  assert.equal(wrapped("node", ["close-step.mjs"]).status, 0);
+  assert.deepEqual(events, ["binding-held-healed"]);
+  assert.equal(repairCalls.length, 1);
+  assert.deepEqual(repairCalls[0], { argv: ["/plugin/session-authority-repair.mjs", "heal", "--root", "/project"], timeout: 5000 });
+  assert.equal(healCalls.length, 2);
+  assert.deepEqual(healCalls[1].argv, ["/plugin/routine-repair.mjs", "run", "heal", "--root", "/project", "--reason", "auto-heal chained drift during one-shot close"]);
+
+  // Also triggers on stderr mention of windows-native-identity-drift when status != 0, and caps at 1 chained retry (no infinite loop).
+  const loopHealCalls = [];
+  const loopRepairCalls = [];
+  const bounded = lib.withBindingHeldHeal(() => sarHeld, {
+    root: "/project",
+    routineRepairScript: "/plugin/routine-repair.mjs",
+    repairScript: "/plugin/session-authority-repair.mjs",
+    timeoutMs: 5000,
+    healRun: (_exe, argv) => {
+      loopHealCalls.push(argv);
+      return { status: 2, stdout: "", stderr: "windows-native-identity-drift" };
+    },
+    repairRun: (_exe, argv) => { loopRepairCalls.push(argv); return ok; },
+  });
+  assert.equal(bounded("node", ["close-step.mjs"]).status, 2);
+  assert.equal(loopRepairCalls.length, 1, "chained drift repair runs at most once");
+  assert.equal(loopHealCalls.length, 2, "routine-repair runs at most twice (initial + 1 chained retry)");
+
+  // Non-healable refusal does not trigger session-authority-repair.
+  const nonHealable = lib.withBindingHeldHeal(() => sarHeld, {
+    root: "/project",
+    routineRepairScript: "/plugin/routine-repair.mjs",
+    repairScript: "/plugin/session-authority-repair.mjs",
+    healRun: () => ({ status: 2, stdout: JSON.stringify({ code: "RR-OUTSIDE-LIST", reason: "outside list" }), stderr: "" }),
+    repairRun: () => { throw new Error("must not run drift repair for RR-OUTSIDE-LIST"); },
+  });
+  assert.equal(nonHealable("node", ["close-step.mjs"]).status, 2);
+
+  // Timeout on chained session-authority-repair throws typed timeout error.
+  const timedOut = lib.withBindingHeldHeal(() => sarHeld, {
+    root: "/project",
+    routineRepairScript: "/plugin/routine-repair.mjs",
+    repairScript: "/plugin/session-authority-repair.mjs",
+    timeoutMs: 5000,
+    healRun: () => healIncomplete,
+    repairRun: () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) }),
+  });
+  assert.throws(() => timedOut("node", ["close-step.mjs"]), (error) => error.code === "ONESHOT-AUTHORITY-REPAIR-TIMEOUT");
+});
