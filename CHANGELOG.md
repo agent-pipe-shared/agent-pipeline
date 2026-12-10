@@ -11,19 +11,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 68 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 87 (`0` open
 `sprint: alfred` backlog items at Candidate 65). The last recorded clean full
-count is the Candidate 65 Full Verify, `1,239 / 1,239` GREEN on `b7ff07ea1`,
-with the security scan CLEAN; the Candidate 68 Full Verify is pending, so no
-full count is claimed for Candidates 66 to 68. Status words follow the same contract as
-`0.6.2`: **built** (committed with green unit/contract tests), **gated**
-(registered in the Verify gate), **wired** (hook/entrypoint active),
-**exercised** (observed in a live consumer/greenfield run). Round 9 greenfield
-runs completed across Claude Code, Codex, and Antigravity Desktop (Windows).
-Final `0.7.0` release qualification (`T7` reader review, SemVer `0.7.0` freeze,
-final candidate-bound Full Verify and Security Scan, Critic / `ADR-0110`
-disposition, `GS-16/GS-17` close acknowledgement, and signed PO acceptance)
-remains pending.
+count is the Candidate 65 Full Verify (`1,239 / 1,239` GREEN on `b7ff07ea1`,
+security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 87
+passed `136 / 136` direct-importer suites and `10 / 10` `post-sitting-checks`
+under Node `v26.15.0`). Status words match `0.6.2`: **built**, **gated**,
+**wired**, **exercised**. Greenfield runs completed across Claude Code, Codex,
+and Antigravity (Linux/WSL, macOS, Windows). Final `0.7.0` qualification (fresh
+`T7` reader review, `docs/doc-reconciliation.md`, SemVer `0.7.0` freeze, two
+pre-Verify blockers, Full Verify + CLEAN Security Scan, Critic / `ADR-0110`
+disposition, `GS-16/GS-17` close acknowledgement, signed PO acceptance) stays
+pending.
 
 ### Added
 
@@ -163,6 +162,22 @@ remains pending.
   `c66-tg`, `c66-tg2`): the timeline classifies signature waits and agent-side
   stalls, classifies subagents by their recorded agent type and reports tokens
   per bucket and per phase. **Built. Gated.**
+- **Slim `mini` profile & closed-schema Critic binding** (C80–C87): drops the
+  arbitrary line/file cap while keeping direct Elephant commits (`M1`),
+  single-turn Ed25519 design approval, low-risk Critic skip (`M2`), non-blocking
+  multi-module advisory, and closed 8-key `mini-direct-build` Critic binding
+  (`taskId: mini-direct-<featureId>`, `assurance: orchestrator-attested`).
+  **Built. Gated. Wired. Exercised.**
+- **PO-terminal-only global `runner-uninstall.mjs`** (C80): global uninstall for
+  Antigravity, Claude Code, and Codex with updated `SETUP.md` and `--help`.
+  **Built. Gated. Wired.**
+- **ADR-draft binding, browser-verifier close gate, live verdict validation, and
+  `wave-check`** (C80–C87): binds ADR proposals into design approval, requires
+  `browser-verifier` evidence or explicit open-check on web-UI closes, validates
+  Critic verdict JSON live in hooks, narrows `.claude` exemptions to an explicit
+  allowlist, enables `audit-proof-followup`, surfaces threat-model risk
+  acceptances verbatim, and adds atomic `slice-queue.mjs wave-check`.
+  **Built. Gated. Wired. Exercised.**
 
 ### Changed
 
@@ -237,8 +252,18 @@ remains pending.
 - **Documentation correction batches** (Candidates 66, 67F): the documents that
   the T7 reader review named were corrected in two batches. Setup step 0 now
   holds the full consent copy and the kickoff contract lives in
-  `docs/onboarding-recovery.md`. Round two of the reader review has not run.
-  **Built.**
+  `docs/onboarding-recovery.md`. Because Candidates 68–87 refreshed covered
+  Reader inputs across >32 commits, final `0.7.0` qualification starts a fresh
+  single-round T7 course on the frozen candidate. **Built.**
+- **Signing ceremony, compaction, and cross-OS hardening** (C71–C87, `ADR-0127`,
+  `ADR-0128`): retired `proof-wait` in favour of copy-safe POSIX + PowerShell
+  (`wsl.exe -d <distro> --`) signing commands with 3 h window & TTL; admitted
+  Windows elevated `BUILTIN\Administrators` ownership (`isElevated === true`)
+  and chained owner-route self-heal; compacted briefings (~20.7 → ~8.4 KiB) and
+  preflight (~15.9 → ~11.0 KiB); cut Critic tokens ~68% / time ~3.3×; converted
+  serial-depth cap to advisory; preserved SBOM across rollback & exempted
+  `repositoryMode` promotion; added `model-role-bootstrap --non-interactive` and
+  Codex child token aggregation. **Built. Gated. Wired. Exercised.**
 
 ### Fixed
 
