@@ -34,11 +34,33 @@ export function inferSignatureActionKind({ actionKind = null, proofPath = "" } =
 }
 export const signatureActionBanner = (k = "signature") => (ACTION_COPY[k] ?? ACTION_COPY.signature)[0];
 const defaultPurposeForKind = (k) => (ACTION_COPY[k] ?? ACTION_COPY.signature)[1];
-function signingCommandForms(c) {
+function wslDistro(platform = process.platform, env = process.env) {
+  if (platform === "win32") return null;
+  const name = env?.WSL_DISTRO_NAME;
+  return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(name) ? name : null;
+}
+function signingCommandForms(c, { platform = process.platform, env = process.env } = {}) {
   if (typeof c === "string" && c.trim()) return { posix: c, windows: c };
   if (!c || typeof c !== "object") return null;
-  if (c.copyCommand?.posix && c.copyCommand?.powershell) return { posix: c.copyCommand.posix, windows: c.copyCommand.powershell };
-  if (typeof c.executable === "string" && Array.isArray(c.argv)) { const cc = boundedCopySafeCommand({ executable: c.executable === process.execPath ? "node" : c.executable, argv: c.argv, forceCopyCommand: true }).copyCommand; return { posix: cc.posix, windows: cc.powershell }; }
+  const distro = wslDistro(platform, env);
+  const hasArgv = typeof c.executable === "string" && Array.isArray(c.argv);
+  if (c.copyCommand?.posix && c.copyCommand?.powershell) {
+    if (distro !== null && hasArgv && c.executable !== "wsl.exe") {
+      const exec = c.executable === process.execPath ? "node" : c.executable;
+      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", exec, ...c.argv], forceCopyCommand: true }).copyCommand;
+      return { posix: c.copyCommand.posix, windows: wsl.powershell };
+    }
+    return { posix: c.copyCommand.posix, windows: c.copyCommand.powershell };
+  }
+  if (hasArgv) {
+    const exec = c.executable === process.execPath ? "node" : c.executable;
+    const cc = boundedCopySafeCommand({ executable: exec, argv: c.argv, forceCopyCommand: true }).copyCommand;
+    if (distro !== null && exec !== "wsl.exe") {
+      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", exec, ...c.argv], forceCopyCommand: true }).copyCommand;
+      return { posix: cc.posix, windows: wsl.powershell };
+    }
+    return { posix: cc.posix, windows: cc.powershell };
+  }
   const s = typeof c.copyCommand === "string" && c.copyCommand.trim() ? c.copyCommand : (typeof c.command === "string" && c.command.trim() ? c.command : null);
   return s ? { posix: s, windows: s } : null;
 }
@@ -198,8 +220,8 @@ function signingLine(signCommand, platform = process.platform) {
  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
  * span several lines); without a known command it names the signing step instead of inventing one.
  */
-export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null } = {}) {
-  const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
+export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null, env = process.env } = {}) {
+  const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand, { platform, env }) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
   const extra = [validity, validity === null ? null : signatureRenewalHint({ actionKind: kind }), notice].filter((p) => p != null).map((p) => ` ${p}`).join(""), tail = `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back).${extra}`;
   return cmdBlock === null ? `${hdr}Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}` : `${hdr}Now from you: run the signing command for your shell in your own terminal; nothing else is needed. ${tail}\n${cmdBlock}`;
 }
@@ -213,10 +235,10 @@ export function win32ApostropheNotice(commands, platform = process.platform) {
     : null;
 }
 
-export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
-  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd), notice = win32ApostropheNotice([signCmd], platform);
+export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
+  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform);
   const signAndWaitPair = [`[${actionBanner}]`, "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", formatDualCommands(commands) ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
-  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
+  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
 }
 
 /**

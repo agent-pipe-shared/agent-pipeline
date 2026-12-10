@@ -13,6 +13,7 @@ tools: [Read, Grep, Glob, Bash, Write]
 #   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects a custom
 #   agent for this role with a workspace-write sandbox and no per-call guard (C68 D15; see Hard limits). A shell redirect from Bash is not covered by that per-call check: the contract above stands.
 # model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
+#   Dispatchers on Claude and Antigravity pass the explicit configured `read` duty model/alias (on Antigravity, `invoke_subagent` `Model` = configured `read` duty tier, `"flash"` by default per `references/antigravity-native-dispatch.md`; never omit `Model` or pass `"inherit"`, avoiding `DISPATCH-NO-MODEL` / `DISPATCH-MODEL-MISSING`).
 # maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
 ---
 

@@ -377,3 +377,35 @@ test("C80-W1-3 (6): inferSignatureActionKind narrows push detection and non-push
     assert.match(callLine, /actionKind:/u, `non-push caller in pipeline-state-c34-12.mjs must pass explicit actionKind: ${callLine}`);
   }
 });
+
+test("C87-W3: awaitSignatureFields renders WSL PowerShell commands through wsl.exe -d <distro> -- while keeping non-WSL Linux and win32 byte-identical", async () => {
+  const { boundedCopySafeCommand } = await import("./copy-safe-command.mjs");
+  const root = "/home/user/repo";
+  const proofPath = "scratch/design-approval-proof-0123456789abcdef.json";
+  const signArgs = ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", "scratch/design-approval-request-0123456789abcdef.json"];
+  const wslEnv = { WSL_DISTRO_NAME: "Ubuntu" };
+
+  // 1) Default signCommandForProof ({ executable, argv }):
+  const wslFields = awaitSignatureFields({ root, proofPath, platform: "linux", env: wslEnv });
+  assert.ok(wslFields.commands.windows.includes("wsl.exe"), wslFields.commands.windows);
+  assert.ok(wslFields.commands.windows.includes("''-d'' ''Ubuntu'' ''--''"), wslFields.commands.windows);
+  assert.ok(wslFields.poNow.includes(wslFields.commands.windows), "poNow carries the wsl.exe PowerShell block");
+  assert.ok(!wslFields.commands.posix.includes("wsl.exe"), "POSIX block stays native Linux");
+
+  // 2) Pre-rendered copyCommand object alongside executable+argv (e.g. authorizeCriticalActionCommand):
+  const rendered = boundedCopySafeCommand({ executable: "node", argv: signArgs, forceCopyCommand: true });
+  const wslCritical = awaitSignatureFields({ root, proofPath, signCommand: rendered, platform: "linux", env: wslEnv });
+  assert.ok(wslCritical.commands.windows.includes("wsl.exe"), wslCritical.commands.windows);
+  assert.ok(wslCritical.commands.windows.includes("''-d'' ''Ubuntu'' ''--'' ''node''"), wslCritical.commands.windows);
+  assert.equal(wslCritical.commands.posix, rendered.copyCommand.posix);
+
+  // 3) Non-WSL Linux and native win32 stay unchanged (no wsl.exe):
+  const plainLinux = awaitSignatureFields({ root, proofPath, signCommand: rendered, platform: "linux", env: {} });
+  assert.equal(plainLinux.commands.posix, rendered.copyCommand.posix);
+  assert.equal(plainLinux.commands.windows, rendered.copyCommand.powershell);
+  assert.doesNotMatch(plainLinux.commands.windows, /wsl\.exe/u);
+
+  const win32Fields = awaitSignatureFields({ root: "C:\\repo", proofPath, signCommand: rendered, platform: "win32", env: wslEnv });
+  assert.equal(win32Fields.commands.windows, rendered.copyCommand.powershell);
+  assert.doesNotMatch(win32Fields.commands.windows, /wsl\.exe/u);
+});

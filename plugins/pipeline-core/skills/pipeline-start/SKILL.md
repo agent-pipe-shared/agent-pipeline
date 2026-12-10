@@ -97,9 +97,13 @@ Temporary files go only in the repository's `scratch/`, never host temp or
    `references/model-role-antigravity.md` for Antigravity. A changed
    mapping needs an attended digest confirmation; absent optional evidence
    keeps the existing governed V3 route and does not degrade lifecycle.
-3. **Boundary:** one simple shell command per tool call; no `&&`, `;`,
-   redirects, heredocs or multi-line commands; pipelines only as bounded
-   `rg … | rg …`, `rg … | head -n 1..500` or `rg … | tail -n 1..500`. The full
+3. **Boundary:** one simple shell command per tool call; no `;`,
+   redirects, heredocs or multi-line commands; `&&` is admitted only up to 6
+   read-only or always-safe-write segments as documented in
+   `templates/prompts/agent-obligations.md` §1 (never arbitrary or mixed
+   read+write chains, and unavailable on Windows PowerShell 5); pipelines
+   only as bounded `rg … | rg …`, `rg … | head -n 1..500` or
+   `rg … | tail -n 1..500`. The full
    grammar and the commit-trailer rule (`AI-Assisted: true`, plus
    `Dispatch: <TASK_ID> (goldfish)` for a dispatched Goldfish, nothing else —
    GIT-03) are in `templates/prompts/agent-obligations.md` §1/§6; this binds

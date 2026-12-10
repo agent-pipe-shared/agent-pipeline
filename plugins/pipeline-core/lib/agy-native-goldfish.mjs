@@ -283,7 +283,14 @@ function physicalPath(path) {
     }
   }
 }
-const samePath = (left, right) => (process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right);
+const normalizeSlashes = (value) => String(value).replace(/\\/gu, "/").replace(/\/+$/u, "");
+const samePath = (left, right) => {
+  const l = normalizeSlashes(left);
+  const r = normalizeSlashes(right);
+  return process.platform === "win32" || /^[A-Za-z]:\//u.test(l) || /^[A-Za-z]:\//u.test(r)
+    ? l.toLowerCase() === r.toLowerCase()
+    : l === r;
+};
 
 /**
  * M4b item 5: a native child's payload names its worktree FIRST and the parent repository second. The worktree is outside the project and
@@ -428,19 +435,42 @@ export function projectNativeChildInput(input, governed) {
   return projected;
 }
 
+function extractStepText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const parts = value.map((item) => {
+      if (typeof item === "string") return item;
+      if (item !== null && typeof item === "object") return extractStepText(item.text ?? item.content ?? item.userInput ?? null);
+      return null;
+    }).filter((part) => typeof part === "string" && part !== "");
+    return parts.length > 0 ? parts.join("\n") : null;
+  }
+  if (value !== null && typeof value === "object") {
+    return extractStepText(value.content ?? value.text ?? value.items ?? value.parts ?? null);
+  }
+  return null;
+}
+
 // C68 D13 (A5, Antigravity): a browser-verifier child writes only the `Report path:` of its Prompt. The descriptor carries no Prompt, so it is read from the child's brain transcript
-// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first USER_INPUT row's `content`). NOT MEASURED that the host records it so; if not, every write is refused.
+// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first user input row). If none can be read, every write is refused.
 export function readNativeChildBriefing(input) {
   const context = brainContext(input);
   if (context === null) return null;
-  // Only the first MiB is read (the briefing is the first USER_INPUT row; the report write comes when the transcript is largest).
+  // Only the first MiB is read (the briefing is the first user row; the report write comes when the transcript is largest).
   const rows = readTranscriptPrefixRows(join(context.brainRoot, context.conversationId, ".system_generated", "logs", "transcript.jsonl"));
   if (rows === null) return null;
   for (const line of rows) {
     if (line.trim() === "") continue;
     let row;
     try { row = JSON.parse(line); } catch { return null; }
-    if (row?.type === "USER_INPUT") return typeof row.content === "string" ? row.content : null;
+    const isUserRow = row?.type === "USER_INPUT" || row?.type === "user"
+      || row?.message?.role === "user" || row?.payload?.type === "USER_INPUT" || row?.payload?.role === "user";
+    if (!isUserRow) continue;
+    for (const candidate of [row.content, row.text, row.userInput, row.parts, row.message, row.payload]) {
+      const text = extractStepText(candidate);
+      if (typeof text === "string" && text !== "") return text;
+    }
+    return null;
   }
   return null;
 }
@@ -452,21 +482,108 @@ export function readNativeChildBriefing(input) {
 export function nativeBrowserVerifierWriteRefusal(input, attributed, { toolName, filePath, root } = {}) {
   if (attributed?.typeName !== "browser-verifier" || (toolName !== "Write" && toolName !== "Edit")) return null;
   const report = briefedReportPathFromPrompt(readNativeChildBriefing(input));
-  const base = typeof root === "string" && root !== "" ? realOrNull(root) : null;
+  const workspaceRoot = [
+    root,
+    Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : null,
+    input?.cwd,
+    input?.toolCall?.args?.Cwd,
+    input?.toolCall?.args?.cwd,
+    input?.tool_input?.cwd,
+  ].find((value) => typeof value === "string" && value.trim() !== "");
+  const base = typeof workspaceRoot === "string" ? realOrNull(workspaceRoot) : null;
   if (report !== null && base !== null && typeof filePath === "string" && filePath !== "") {
-    const physical = physicalPath(isAbsolute(filePath) ? filePath : resolve(base, filePath));
-    if (samePath(relative(base, physical).split(sep).join("/"), report)) return null;
+    const normalizedFile = filePath.replace(/\\/gu, "/");
+    const absTarget = isAbsolute(normalizedFile) || /^[A-Za-z]:\//u.test(normalizedFile)
+      ? normalizedFile
+      : resolve(base, normalizedFile);
+    const physical = physicalPath(absTarget);
+    const rel = relative(base, physical).split(sep).join("/");
+    if (samePath(rel, report) || samePath(physical, resolve(base, report))) return null;
   }
   return `AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED: the child ${attributed.typeName} (conversation ${attributed.childConversationId}) tried to write ${typeof filePath === "string" && filePath !== "" ? filePath : "a file"}, which is not the Report path its briefing names, or its briefing names none the guard can read. A browser-verifier is write-free toward the repository; its one writable file is that report (Write or Edit, that exact path only). Return the report as text if its path is unavailable.`;
 }
 
 const BRAIN_REFUSAL =`AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
 const ANTIGRAVITY_CLI = /\/\.gemini\/antigravity(?:-cli)?(?=\/|$)(\/worktrees(?=\/|$))?/giu;
-const LEDGER_NODE = String.raw`(?:node(?:\.exe)?|"(?:[^"]*[\\/])?node(?:\.exe)?"|'(?:[^']*[\\/])?node(?:\.exe)?')`;
-const LEDGER_SCRIPT = String.raw`(?:"[^"]*[\\/]scripts[\\/]usage-ledger\.mjs"|'[^']*[\\/]scripts[\\/]usage-ledger\.mjs'|\S*[\\/]scripts[\\/]usage-ledger\.mjs)`;
-const LEDGER_ARG = String.raw`(?:"[^"]+"|'[^']+'|\S+)`;
-const TIMELINE_READ_RE = new RegExp(String.raw`^\s*${LEDGER_NODE}\s+${LEDGER_SCRIPT}\s+--timeline\s+${LEDGER_ARG}(?:\s+--json)?\s*$`, "u");
-const COST_ROW_READ_RE = new RegExp(String.raw`^\s*${LEDGER_NODE}\s+${LEDGER_SCRIPT}\s+--row(?:\s+(?:"[^"]*"|'[^']*'|[^\s"'-]\S*))?\s+--antigravity-transcript\s+${LEDGER_ARG}(?:\s+--model\s+${LEDGER_ARG})?\s*$`, "u");
+const LEDGER_VALUE_FLAGS = new Set([
+  "--timeline", "--root", "--runner", "--model",
+  "--antigravity-transcript", "--codex-rollout", "--session", "--prices",
+]);
+const LEDGER_OPTIONAL_VALUE_FLAGS = new Set(["--row", "--latest"]);
+const LEDGER_BOOL_FLAGS = new Set(["--run", "--json", "--metering"]);
+
+function splitSimpleCommandTokens(command) {
+  const tokens = [];
+  let current = "";
+  let started = false;
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      started = true;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (started) { tokens.push(current); current = ""; started = false; }
+      continue;
+    }
+    if (ch === "'" || ch === "\"") { quote = ch; started = true; continue; }
+    current += ch;
+    started = true;
+  }
+  if (quote !== null) return null;
+  if (started) tokens.push(current);
+  return tokens;
+}
+
+function isReadOnlyUsageLedgerCommand(ledgerCmd) {
+  if (/[<>|;&`$()]/u.test(ledgerCmd)) return false;
+  const tokens = splitSimpleCommandTokens(ledgerCmd);
+  if (tokens === null || tokens.length < 3) return false;
+  const exeBase = posix.basename(tokens[0].replace(/\\/gu, "/")).toLowerCase();
+  if (exeBase !== "node" && exeBase !== "node.exe") return false;
+  const scriptNorm = tokens[1].replace(/\\/gu, "/");
+  if (!scriptNorm.endsWith("/scripts/usage-ledger.mjs") && scriptNorm !== "scripts/usage-ledger.mjs") return false;
+  if (tokens.some((token) => /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(token))) return false;
+  const args = tokens.slice(2);
+  const seen = new Set();
+  let metering = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      if (metering) continue;
+      return false;
+    }
+    if (LEDGER_BOOL_FLAGS.has(arg)) {
+      if (seen.has(arg)) return false;
+      seen.add(arg);
+      if (arg === "--metering") metering = true;
+      continue;
+    }
+    if (LEDGER_VALUE_FLAGS.has(arg)) {
+      if (seen.has(arg)) return false;
+      const val = args[i + 1];
+      if (typeof val !== "string" || val === "" || val.startsWith("--")) return false;
+      seen.add(arg);
+      i += 1;
+      continue;
+    }
+    if (LEDGER_OPTIONAL_VALUE_FLAGS.has(arg)) {
+      if (seen.has(arg)) return false;
+      seen.add(arg);
+      const next = args[i + 1];
+      if (typeof next === "string" && next !== "" && !next.startsWith("-")) i += 1;
+      continue;
+    }
+    return false;
+  }
+  if (seen.has("--timeline") && (seen.has("--row") || seen.has("--metering") || seen.has("--run"))) return false;
+  if (seen.has("--metering") && (seen.has("--row") || seen.has("--run"))) return false;
+  return seen.size > 0;
+}
+
 /** Host-owned: brain/, config/, .system_generated/, credentials. NOT <home>/.gemini/antigravity[-cli]/worktrees/, where a branch child lives (M4b item 2). */
 function touchesHostOwnedPath(text, { isPath }) {
   let normalized = text.replace(/\\/gu, "/");
@@ -485,12 +602,8 @@ export function nativeBrainWriteRefusal({ filePath, command } = {}) {
     // C55: PowerShell invokes quoted binaries with a single leading call operator (`& "node.exe" ...`).
     // Strip at most one leading `& ` before checking that no shell operator remains anywhere in the command.
     const ledgerCmd = command.replace(/^\s*&\s+/u, "");
-    const noShellOps = !/[<>|;&`$()]/u.test(ledgerCmd);
-    // Candidate 29 (AGY run 3, R4) + C55 (quoted/PowerShell paths): read-only run timeline over the brain transcript.
-    const timelineRead = noShellOps && TIMELINE_READ_RE.test(ledgerCmd);
-    // C32 + C55: read-only close cost row over the brain transcript.
-    const costRowRead = noShellOps && COST_ROW_READ_RE.test(ledgerCmd);
-    if (!readOnly && !timelineRead && !costRowRead) return BRAIN_REFUSAL;
+    const ledgerRead = isReadOnlyUsageLedgerCommand(ledgerCmd);
+    if (!readOnly && !ledgerRead) return BRAIN_REFUSAL;
   }
   return null;
 }

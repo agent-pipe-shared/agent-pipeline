@@ -30,7 +30,7 @@ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 // AC-175C: reached through a namespace so only the handoff cases fail on code without the helpers.
 import * as exportLib from "../lib/current-session-artifact-export.mjs";
 import { prepareAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
-import { evaluateNativeChildCall, nativeBrowserVerifierWriteRefusal } from "../lib/agy-native-goldfish.mjs";
+import { evaluateNativeChildCall, nativeBrainWriteRefusal, nativeBrowserVerifierWriteRefusal, readNativeChildBriefing } from "../lib/agy-native-goldfish.mjs";
 import { ROLE_DISPATCH_REQUEST_SCHEMA } from "../lib/role-dispatch-preflight.mjs";
 import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
 import { statePath as pipelineStatePath } from "../scripts/pipeline-state.mjs";
@@ -2561,6 +2561,73 @@ check("GF16-18: admitted Edit/Write in governed Antigravity child appends PII-sa
     assert.ok(!core.recordAntigravityChildWriteWitness({ commonDir: join(commonDir, "nonexistent", "\0bad"), childId, tool: "Edit", repoRelativePath: "src/a.mjs" }).ok && criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/other.mjs"] }).assurance === "orchestrator-attested");
     assert.deepEqual(criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/app.mjs"] }), { assurance: "host-witnessed", source: "agy-child-writes", childId, entryCount: 1, witnessedPaths: ["src/app.mjs"] });
   } finally { rmSync(commonDir, { recursive: true, force: true }); }
+});
+
+// C87-W3: browser-verifier transcript variants, backslash/workspace normalization, and read-only usage-ledger flag orders.
+check("C87-W3: browser-verifier reads briefed Report path across Antigravity transcript shapes and normalizes paths/workspace", () => {
+  const shapes = [
+    ["USER_INPUT.text", (prompt) => ({ type: "USER_INPUT", step_index: 0, text: prompt })],
+    ["USER_INPUT.userInput.content", (prompt) => ({ type: "USER_INPUT", step_index: 0, userInput: { content: prompt } })],
+    ["USER_INPUT.userInput.items", (prompt) => ({ type: "USER_INPUT", step_index: 0, userInput: { items: [{ text: prompt }] } })],
+    ["USER_INPUT.parts", (prompt) => ({ type: "USER_INPUT", step_index: 0, parts: [{ text: prompt }] })],
+    ["USER_INPUT.message.content", (prompt) => ({ type: "USER_INPUT", step_index: 0, message: { content: prompt } })],
+    ["user.payload.content", (prompt) => ({ type: "user", step_index: 0, payload: { content: prompt } })],
+    ["user.message.content", (prompt) => ({ type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } })],
+  ];
+  for (const [label, makeRow] of shapes) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-c87-bv-")));
+    const brain = mkdtempSync(join(tmpdir(), "agy-c87-brain-"));
+    const parent = "c87-parent", child = "c87-child";
+    const prompt = d13Prompt();
+    try {
+      mkdirSync(join(brain, parent, ".system_generated", "subagents"), { recursive: true });
+      writeFileSync(join(brain, parent, ".system_generated", "subagents", `${child}.json`), JSON.stringify({
+        conversationId: child, subagentDescriptor: { typeName: "browser-verifier", role: "Browser Verifier" }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 1,
+      }));
+      mkdirSync(join(brain, child, ".system_generated", "logs"), { recursive: true });
+      writeFileSync(join(brain, child, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify(makeRow(prompt))}\n`);
+      const input = { conversationId: child, artifactDirectoryPath: join(brain, child), toolCall: { name: "write_file", args: { Cwd: root } } };
+      assert.equal(readNativeChildBriefing(input), prompt, `${label}: reads briefing`);
+      const bound = evaluateNativeChildCall(input);
+      assert.equal(bound.ok, true);
+      assert.equal(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: D13_REPORT, root }), null, `${label}: repo-relative report admitted`);
+      assert.equal(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: join(root, D13_REPORT), root }), null, `${label}: absolute report admitted`);
+      assert.equal(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: "evidence\\d13-browser-report.md" }), null, `${label}: backslash report + Cwd fallback admitted`);
+      assert.match(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: "src/app.js", root }) ?? "", D13_CODE, `${label}: non-report refused`);
+      assert.match(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: "evidence/other.md", root }) ?? "", D13_CODE, `${label}: other evidence path refused`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(brain, { recursive: true, force: true });
+    }
+  }
+});
+
+check("C87-W3: nativeBrainWriteRefusal admits read-only usage-ledger invocations in any valid flag order and keeps writes refused", () => {
+  const transcript = "/home/u/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555/.system_generated/logs/transcript.jsonl";
+  const ledger = "/plugins/pipeline-core/scripts/usage-ledger.mjs";
+  const repo = "/home/u/repo";
+  for (const command of [
+    `node ${ledger} --json --timeline ${transcript}`,
+    `node ${ledger} --timeline ${transcript} --root ${repo} --json`,
+    `node ${ledger} --root ${repo} --timeline ${transcript}`,
+    `node ${ledger} --run --root ${repo} --runner antigravity --antigravity-transcript ${transcript} --json`,
+    `node ${ledger} --antigravity-transcript ${transcript} --row "S1/B2" --model gemini-4-argon-medium`,
+    `node ${ledger} --model gemini-4-argon-medium --antigravity-transcript ${transcript} --row`,
+    `& "C:\\Program Files\\nodejs\\node.exe" "C:\\plugins\\pipeline-core\\scripts\\usage-ledger.mjs" --json --timeline "C:\\Users\\u\\.gemini\\antigravity\\brain\\p\\.system_generated\\logs\\transcript.jsonl"`,
+  ]) {
+    assert.equal(nativeBrainWriteRefusal({ filePath: null, command }), null, command);
+  }
+  for (const command of [
+    `node ${ledger} --timeline ${transcript} --row`,
+    `node ${ledger} --timeline ${transcript} > ${transcript}`,
+    `node ${ledger} --timeline ${transcript} --out ${transcript}`,
+    `node ${ledger} --timeline ${transcript}/../subagents/x.json`,
+    `node /tmp/other.mjs --json --timeline ${transcript}`,
+    `node ${ledger} --timeline ${transcript} && echo hi`,
+    `echo "{}" > ${transcript}`,
+  ]) {
+    assert.match(nativeBrainWriteRefusal({ filePath: null, command }) ?? "", /AGY-NATIVE-BRAIN-WRITE/u, command);
+  }
 });
 
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
