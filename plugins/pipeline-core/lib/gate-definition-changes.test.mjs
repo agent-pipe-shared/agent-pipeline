@@ -352,3 +352,54 @@ test("AC-264: CONFIGURE_VERIFY_LABEL states configure-verify is not signed and d
   assert.doesNotMatch(CONFIGURE_VERIFY_LABEL, /confirmed via runner prompt/iu);
   assert.equal(CONFIGURE_VERIFY_LABEL, "recorded via configure-verify, not signed (human prompt not verified)");
 });
+
+test("C87-W2 (AC-264): GS-10/GS-11 exact repositoryMode promotion local-only -> remote-tracked is exempt; reverse, extra key, verify change, or invalid JSON stays unproven", () => {
+  const r = repo();
+  const base = { schema: "pipeline.config.v1", repositoryMode: "local-only", verify: "npm test" };
+  r.put("project/pipeline.json", `${JSON.stringify(base, null, 2)}\n`);
+  r.put(".claude/pipeline.json", `${JSON.stringify(base, null, 2)}\n`);
+  r.commit("chore: baseline calibration", ["project/pipeline.json", ".claude/pipeline.json"]);
+  r.put("project/pipeline.json", `${JSON.stringify({ verify: "npm test", repositoryMode: "remote-tracked", schema: "pipeline.config.v1" }, null, 2)}\n`);
+  r.commit("chore: promote neutral calibration", ["project/pipeline.json"]);
+  r.put(".claude/pipeline.json", `${JSON.stringify({ ...base, repositoryMode: "remote-tracked" }, null, 2)}\n`);
+  r.commit("chore: promote legacy calibration", [".claude/pipeline.json"]);
+  const promoted = readback(r);
+  assert.equal(promoted.status, "proven");
+  assert.deepEqual(promoted.unproven, []);
+
+  // Reversing remote-tracked -> local-only is NOT exempt
+  const rev = repo();
+  rev.put("project/pipeline.json", `${JSON.stringify({ ...base, repositoryMode: "remote-tracked" })}\n`);
+  rev.commit("chore: baseline", ["project/pipeline.json"]);
+  rev.put("project/pipeline.json", `${JSON.stringify({ ...base, repositoryMode: "local-only" })}\n`);
+  rev.commit("chore: downgrade", ["project/pipeline.json"]);
+  assert.equal(readback(rev).status, "unproven");
+  assert.equal(readback(rev).unproven.length, 1);
+
+  // Promoting repositoryMode alongside changing verify or adding another key is NOT exempt
+  const extra = repo();
+  extra.put("project/pipeline.json", `${JSON.stringify(base)}\n`);
+  extra.commit("chore: baseline", ["project/pipeline.json"]);
+  extra.put("project/pipeline.json", `${JSON.stringify({ ...base, repositoryMode: "remote-tracked", verify: "true" })}\n`);
+  extra.commit("chore: promote and weaken verify", ["project/pipeline.json"]);
+  assert.equal(readback(extra).status, "unproven");
+  assert.equal(readback(extra).unproven.length, 1);
+
+  // Invalid JSON stays non-exempt
+  const badJson = repo();
+  badJson.put("project/pipeline.json", `${JSON.stringify(base)}\n`);
+  badJson.commit("chore: baseline", ["project/pipeline.json"]);
+  badJson.put("project/pipeline.json", "repositoryMode: remote-tracked\n");
+  badJson.commit("chore: non-json edit", ["project/pipeline.json"]);
+  assert.equal(readback(badJson).status, "unproven");
+  assert.equal(readback(badJson).unproven.length, 1);
+
+  // Non-GS-10/GS-11 file (GS-12 pipeline.json) is NOT exempt
+  const otherRule = repo();
+  otherRule.put("pipeline.json", `${JSON.stringify(base)}\n`);
+  otherRule.commit("chore: baseline", ["pipeline.json"]);
+  otherRule.put("pipeline.json", `${JSON.stringify({ ...base, repositoryMode: "remote-tracked" })}\n`);
+  otherRule.commit("chore: edit pipeline.json", ["pipeline.json"]);
+  assert.equal(readback(otherRule).status, "unproven");
+  assert.equal(readback(otherRule).unproven.length, 1);
+});

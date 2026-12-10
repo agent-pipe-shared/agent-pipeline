@@ -5123,5 +5123,101 @@ test("C86-W1 (AC-264): ONESHOT-BROWSER-VERIFY-UNACCOUNTED fails fast before invo
   } finally { rmSync(uiMissing.root, { recursive: true, force: true }); }
 });
 
+test("C87-W2 (AC-264): reused SBOM record and documents survive ownOutputs rollback so audit-request sbomRecordPath stays readable", async () => {
+  const { writeOneShotSbomAndAudit } = await import("./finish-feature-support.mjs");
+  const f = oneShotFixture();
+  try {
+    writeFileSync(join(f.root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/left-pad": { version: "1.3.0" } } }));
+    f.git("add", "package-lock.json"); f.git("commit", "-q", "-m", "lock");
+    const first = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(first.status, "commit-required", JSON.stringify(first).slice(0, 300));
+    rewindClose(f, { onlyOwn: true });
+    const rerun = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(rerun.status, "commit-required", JSON.stringify(rerun).slice(0, 300));
+    assert.ok(rerun.stages.includes("discard-own-leftovers"), JSON.stringify(rerun.stages));
+    const sbomRecordPath = "specs/feature-abc/evidence/sbom/record.json";
+    assert.equal(existsSync(join(f.root, sbomRecordPath)), true, "sbom/record.json must remain present on disk after rollback");
+    assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/sbom/cyclonedx.json")), true, "cyclonedx.json must remain present on disk after rollback");
+    assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/sbom/spdx.json")), true, "spdx.json must remain present on disk after rollback");
+    assert.equal(JSON.parse(readFileSync(join(f.root, sbomRecordPath), "utf8")).status, "complete");
+    assert.equal(JSON.parse(readFileSync(join(f.root, "specs/feature-abc/evidence/audit-request.json"), "utf8")).evidence.sbomRecordPath, sbomRecordPath);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const isolated = mkdtempSync(join(tmpdir(), "c87-w2-sbom-"));
+  try {
+    const record = { schema: "pipeline.sbom-close-record.v1", status: "not-applicable", code: "SBOM-NOT-APPLICABLE", reason: "no dependency manifest or lockfile is tracked in this repository", sourceInputs: [], ecosystems: [], componentCount: 0, edges: "not-recorded", documents: [], override: null };
+    writeOneShotSbomAndAudit({ root: isolated, evidenceDir: "specs/feature-abc/evidence", manifest: "specs/feature-abc/lifecycle.json", coreVersion: "0.7.0", sbom: { status: "ready", reused: true, files: [], recordPath: "specs/feature-abc/evidence/sbom/record.json", record }, criticVerifyLifecycle: "a".repeat(64), criticReports: [], releasedRoundsPath: null, dispatchProjectionPath: null, gateChangesRecordPath: null, auditRequestPath: "specs/feature-abc/evidence/audit-request.json", miniLowRiskSkip: false, stages: [] });
+    assert.equal(existsSync(join(isolated, "specs/feature-abc/evidence/sbom/record.json")), true);
+    assert.equal(JSON.parse(readFileSync(join(isolated, "specs/feature-abc/evidence/sbom/record.json"), "utf8")).status, "not-applicable");
+  } finally { rmSync(isolated, { recursive: true, force: true }); }
+});
+
+test("C87-W2 (AC-264): post-compaction --acceptance-proof reuses bound startedNote and openChecks from sibling request; moved HEAD, grown dismissals, or explicit overrides stay ACCEPTANCE-PROOF-STALE", async () => {
+  const { reuseSignedAcceptanceInputs } = await import("./finish-feature-support.mjs");
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose({ ...f.input, startedNote: "Started app locally and checked main flow", openChecks: ["Verify mobile viewport"] }, { runCommand: f.runner });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const requestPath = requestPathOf(asked.stop);
+    const signed = signAcceptance(f, requestPath);
+    // Post-compaction rerun with ONLY --acceptance-proof (no --started-note, no --open-check)
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400));
+    const rec = readAcceptanceRecord(f.root, "feature-abc");
+    assert.ok(rec.openChecks.includes("Verify mobile viewport"), JSON.stringify(rec.openChecks));
+    assert.equal(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")).startedNote, "Started app locally and checked main flow");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const g = signatureFixture();
+  try {
+    const asked = oneShotClose({ ...g.input, startedNote: "Started app locally", openChecks: ["Verify mobile viewport"] }, { runCommand: g.runner });
+    const requestPath = requestPathOf(asked.stop);
+    const signed = signAcceptance(g, requestPath);
+    // Explicit override stays ACCEPTANCE-PROOF-STALE
+    const explicitNote = oneShotClose({ ...g.input, startedNote: "Different note", acceptanceProof: signed.proofPath }, { runCommand: g.runner });
+    assert.equal(explicitNote.stop.code, "ACCEPTANCE-PROOF-STALE");
+    const explicitCheck = oneShotClose({ ...g.input, openChecks: ["Different check"], acceptanceProof: signed.proofPath }, { runCommand: g.runner });
+    assert.equal(explicitCheck.stop.code, "ACCEPTANCE-PROOF-STALE");
+    // Grown dismissals keep ACCEPTANCE-PROOF-STALE
+    const head = headOf(g);
+    const headTree = g.git("rev-parse", "HEAD^{tree}").trim();
+    const grown = reuseSignedAcceptanceInputs({ root: g.root, acceptanceProof: signed.proofPath, startedNote: null, openChecks: [], head, headTree, dismissals: ["Security finding X dismissed"] });
+    assert.equal(grown.reused, false);
+    // Moved HEAD keeps ACCEPTANCE-PROOF-STALE
+    commitFile(g, "extra.txt", "changed\n", "feat: move head");
+    const moved = oneShotClose({ ...g.input, acceptanceProof: signed.proofPath }, { runCommand: g.runner });
+    assert.equal(moved.stop.code, "ACCEPTANCE-PROOF-STALE");
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C87-W2 (AC-264): acceptance stops emit generic numbered openCheckChecklist and --po-test-note hint in chat and signature modes", () => {
+  const chat = oneShotFixture({ acceptance: false });
+  try {
+    const stopped = oneShotClose({ ...chat.input, openChecks: ["Verify keyboard navigation", "Verify error states"] }, { runCommand: chat.runner });
+    assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.deepEqual(stopped.openCheckChecklist, ["1. Verify keyboard navigation", "2. Verify error states", `3. ${STANDING_CHECK}`]);
+    assert.match(String(stopped.openCheckChecklistHint ?? ""), /--po-test-note/u);
+  } finally { rmSync(chat.root, { recursive: true, force: true }); }
+
+  const sig = signatureFixture();
+  try {
+    const stopped = oneShotClose({ ...sig.input, openChecks: ["Verify offline fallback"] }, { runCommand: sig.runner });
+    assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    assert.deepEqual(stopped.openCheckChecklist, ["1. Verify offline fallback", `2. ${STANDING_CHECK}`]);
+    assert.match(String(stopped.openCheckChecklistHint ?? ""), /--po-test-note/u);
+  } finally { rmSync(sig.root, { recursive: true, force: true }); }
+});
+
+test("C87-W2 (AC-264): FINISH-ACCEPTANCE-PROOF explicitly names the repository-relative path rule", () => {
+  const f = signatureFixture();
+  try {
+    assert.throws(
+      () => oneShotClose({ ...f.input, acceptanceProof: "/abs/path/scratch/acceptance-proof-0123456789abcdef.json" }, { runCommand: f.runner }),
+      (error) => error.code === "FINISH-ACCEPTANCE-PROOF" && /repository-relative/iu.test(error.message) && /scratch\/acceptance-proof-<16 hex>\.json/u.test(error.message),
+    );
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+
 
 

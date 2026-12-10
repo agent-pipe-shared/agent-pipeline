@@ -21,7 +21,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
-import { MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
@@ -429,14 +429,69 @@ export function registerAndAdvanceOneShotPackage({ runner, root, manifest, verif
   return { stop: null };
 }
 
+/** C87-W2 (AC-264): capture reused SBOM outputs before ownOutputs rollback so they can be restored if deleted. */
+export function preserveReusedSbomFiles(root, evidenceDir, sbom) {
+  if (sbom?.status !== "ready" || sbom.reused !== true || !Array.isArray(sbom.files) || sbom.files.length > 0) return sbom;
+  const preservedFiles = [];
+  for (const name of SBOM_OUTPUTS) {
+    const rel = `${evidenceDir}/sbom/${name}`;
+    try { preservedFiles.push({ path: rel, bytes: readFileSync(resolve(root, rel)) }); } catch { /* absent */ }
+  }
+  return { ...sbom, preservedFiles };
+}
+
+/** C87-W2 (AC-264): ensure reused SBOM record (and preserved SBOM artifacts) exist on disk after rollback. */
+export function ensureSbomFilesPresent({ root, sbom }) {
+  for (const file of sbom.files ?? []) { mkdirSync(dirname(resolve(root, file.path)), { recursive: true }); writeFileSync(resolve(root, file.path), file.text); }
+  for (const file of sbom.preservedFiles ?? []) {
+    const abs = resolve(root, file.path);
+    if (!existsSync(abs)) { mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, file.bytes); }
+  }
+  if (sbom.reused === true && (!Array.isArray(sbom.files) || sbom.files.length === 0) && typeof sbom.recordPath === "string" && sbom.record && !existsSync(resolve(root, sbom.recordPath))) {
+    writeRepoJson(root, sbom.recordPath, sbom.record);
+  }
+}
+
 /** C80: write SBOM files and (when Critic is not skipped) audit-request.json for one-shot close. */
 export function writeOneShotSbomAndAudit({ root, evidenceDir, manifest, coreVersion, sbom, criticVerifyLifecycle, criticReports, releasedRoundsPath, dispatchProjectionPath, gateChangesRecordPath, auditRequestPath, miniLowRiskSkip, stages }) {
   stages.push("sbom");
-  for (const file of sbom.files) { mkdirSync(dirname(resolve(root, file.path)), { recursive: true }); writeFileSync(resolve(root, file.path), file.text); }
+  ensureSbomFilesPresent({ root, sbom });
   if (!miniLowRiskSkip) {
     stages.push("audit-request");
     writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath: sbom.recordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root) } });
   }
+}
+
+/** C87-W2 (AC-264): reuse bound startedNote and openChecks from the sibling request when --acceptance-proof is passed after compaction without explicit overrides. */
+export function reuseSignedAcceptanceInputs({ root, acceptanceProof = null, startedNote = null, openChecks = null, head = null, headTree = null, dismissals = [] } = {}) {
+  const callerChecks = Array.isArray(openChecks) ? openChecks : [];
+  if (typeof acceptanceProof !== "string" || !/^scratch\/acceptance(?:-push)?-proof-[a-f0-9]{16}\.json$/u.test(acceptanceProof)
+    || startedNote !== null || callerChecks.length > 0 || typeof head !== "string" || typeof headTree !== "string") {
+    return { reused: false, startedNote, openChecks };
+  }
+  const request = readJsonFile(root, acceptanceProof.replace(/proof/u, "request"));
+  if (request === null || typeof request !== "object" || Array.isArray(request)) return { reused: false, startedNote, openChecks };
+  const isMerged = request.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA;
+  if (!isMerged && request.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA) return { reused: false, startedNote, openChecks };
+  const recordedChecks = isMerged ? request.subject?.acceptance?.openChecks : request.openChecks;
+  const recordedNote = isMerged ? (request.subject?.acceptance?.startedNote ?? null) : (request.startedNote ?? null);
+  if (request.candidate?.commit !== head || request.candidate?.tree !== headTree
+    || !Array.isArray(recordedChecks) || recordedChecks.length === 0 || recordedChecks.some((check) => typeof check !== "string")
+    || (recordedNote !== null && !isValidAcceptanceNote(recordedNote))) {
+    return { reused: false, startedNote, openChecks };
+  }
+  const currentDismissals = Array.isArray(dismissals) ? dismissals : [];
+  if (!currentDismissals.every((line) => recordedChecks.includes(line))) return { reused: false, startedNote, openChecks };
+  return { reused: true, startedNote: recordedNote, openChecks: recordedChecks };
+}
+
+/** C87-W2 (AC-264): generic product-agnostic numbered checklist for open manual checks at acceptance stops. */
+export function openCheckChecklistOf(checks) {
+  if (!Array.isArray(checks) || checks.length === 0) return {};
+  return {
+    openCheckChecklist: checks.map((check, index) => `${index + 1}. ${String(check)}`),
+    openCheckChecklistHint: "PO may confirm or note each numbered item above (recorded via --po-test-note \"<summary>\").",
+  };
 }
 
 /**

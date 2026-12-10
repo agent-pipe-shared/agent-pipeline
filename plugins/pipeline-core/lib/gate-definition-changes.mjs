@@ -83,6 +83,18 @@ function onlyExemptFields(git, rule, parent, commit, path) {
   return changed.length > 0 && changed.every((field) => exempt.includes(field));
 }
 
+function isRepositoryModePromotion(git, rule, parent, commit, path) {
+  if ((rule.id !== "GS-10" && rule.id !== "GS-11") || !CALIBRATION_VERIFY_TWINS.has(rule.path) || parent === null) return false;
+  const before = blobAt(git, parent, path); const after = blobAt(git, commit, path);
+  if (before === null || after === null) return false;
+  const stripBom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  let left; let right;
+  try { left = JSON.parse(stripBom(before.toString("utf8"))); right = JSON.parse(stripBom(after.toString("utf8"))); } catch { return false; }
+  if (!object(left) || !object(right) || left.repositoryMode !== "local-only" || right.repositoryMode !== "remote-tracked") return false;
+  const changed = changedGateStrengthDottedPaths(left, right);
+  return Object.keys(left).length === Object.keys(right).length && changed.length === 1 && changed[0] === "repositoryMode";
+}
+
 /**
  * Every gate-definition change of the feature range. `{ status: "listed", base, head, changes: [{ commit, parent, path, change, blobSha256,
  * ruleId }] }` or `{ status: "unavailable", reason }`. `change` is A, M or D; a deleted file has `blobSha256: null`.
@@ -117,7 +129,7 @@ export function listGateDefinitionChanges({ rootDir, featureId, head = "HEAD", r
       const rule = gateDefinitionRuleFor(match[2]);
       if (rule === null) continue;
       const [, change, path] = match;
-      if (change === "M" && onlyExemptFields(git, rule, parent, commit, path)) continue;
+      if (change === "M" && (onlyExemptFields(git, rule, parent, commit, path) || isRepositoryModePromotion(git, rule, parent, commit, path))) continue;
       const blob = change === "D" ? null : blobAt(git, commit, path);
       if (change !== "D" && blob === null) return Object.freeze({ status: "unavailable", reason: `the bytes of ${path} at ${commit.slice(0, 12)} could not be read` });
       changes.push(Object.freeze({ commit, parent, path, change, blobSha256: blob === null ? null : sha256(blob), ruleId: rule.id }));
