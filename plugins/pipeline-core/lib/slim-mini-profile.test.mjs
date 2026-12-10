@@ -678,3 +678,30 @@ test("C88-MINI-GUIDANCE: mini profile instructions and comparison state optional
   const onboardingText = readFileSync(resolve(CLONE_ROOT, "docs/onboarding-recovery.md"), "utf8");
   assert.match(onboardingText, /- `mini`: direct Elephant implementation without line\/file cap once approved \(optional Goldfish slicing\/dispatch permitted\)/iu);
 });
+
+test("C89-6: cross-runner guidance covers mini security-triage escalation, stage-0 trailers, scoped Verify, pre-close security-scan, and Codex staggered wave handshakes", () => {
+  const enMiniLine = formatProfileComparison({ language: "en" }).split("\n").find((line) => line.startsWith("- mini:"));
+  assert.ok(enMiniLine, "missing en mini line");
+  assert.match(enMiniLine, /security-triage/u);
+  assert.match(enMiniLine, /project\/security-triage-receipts\.json/u);
+
+  const deMiniLine = formatProfileComparison({ language: "de" }).split("\n").find((line) => line.startsWith("- mini:"));
+  assert.ok(deMiniLine, "missing de mini line");
+  assert.match(deMiniLine, /Security-Triage/u);
+  assert.match(deMiniLine, /project\/security-triage-receipts\.json/u);
+
+  const usageText = readFileSync(resolve(CLONE_ROOT, "docs/usage.md"), "utf8");
+  const workProfilesSection = usageText.split("## Work profiles: mini, feature, and epic")[1]?.split("\n## ")[0] ?? "";
+  assert.match(workProfilesSection, /project\/security-triage-receipts\.json/u);
+  assert.match(workProfilesSection, /independent Critic/iu);
+
+  const kickoffText = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"), "utf8");
+  assert.match(kickoffText, /mini`? direct product commits still carry `Dispatch: stage-0 \(elephant\)` and `AI-Assisted: true`/iu);
+  assert.match(kickoffText, /node --test[\s\S]{0,160}scratch\//iu);
+  assert.match(kickoffText, /\.gitignore[\s\S]{0,120}node_modules\/[\s\S]{0,40}dist\//iu);
+
+  const implText = readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md"), "utf8");
+  assert.match(implText, /SubagentStart[\s\S]{0,160}tool_use_id[\s\S]{0,200}one sibling/iu);
+  assert.match(implText, /security-scan\.mjs[\s\S]{0,120}finish-feature --one-shot/iu);
+  assert.match(implText, /Critic fix/iu);
+});

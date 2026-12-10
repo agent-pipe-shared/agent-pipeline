@@ -231,11 +231,18 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
   };
 }
 
+function commitSubject(scope, dispatchId) {
+  const id = typeof dispatchId === "string" ? dispatchId.trim() : "";
+  return id && !/\p{Cc}/u.test(id)
+    ? `feat(${scope}): deliver slice ${id}`
+    : `feat(${scope}): deliver validated Goldfish return`;
+}
+
 export function commitAdmittedAgyReturn(input = {}, dependencies = {}) {
   const { adapterVersion = 1, ...admittedInput } = input;
   if (![1, 2].includes(adapterVersion)) return { ok: false, code: "AGY-HOST-COMMIT-ADAPTER-VERSION" };
   return commitAdmittedReturn(admittedInput, dependencies, { runner: "antigravity",
-    subject: "feat(agy): deliver validated Goldfish return",
+    subject: commitSubject("agy", admittedInput.dispatchId),
     body: "Host commit after validated Agy final and exact-path admission.",
     marker: adapterVersion === 2 ? AGY_FAMILY_HOST_OBSERVED_TRAILER : AGY_HOST_OBSERVED_TRAILER, codePrefix: "AGY" });
 }
@@ -246,7 +253,7 @@ export function commitAdmittedNativeGoldfishReturn({ runner, adapterVersion = 1,
   if (!Number.isSafeInteger(adapterVersion) || (runner === "claude" && adapterVersion !== 1)
     || (runner === "codex" && ![1, 2].includes(adapterVersion))) return fail("NATIVE-HOST-COMMIT-ADAPTER-VERSION");
   return commitAdmittedReturn(input, dependencies, { runner,
-    subject: `feat(${runner}): deliver validated Goldfish return`,
+    subject: commitSubject(runner, input.dispatchId),
     body: `Host commit after validated ${runner} native Goldfish return and exact-path admission.`,
     marker: `Native-Host-Observed: v${adapterVersion} (${runner})`, codePrefix: "NATIVE" });
 }

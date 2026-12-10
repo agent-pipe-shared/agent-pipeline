@@ -7,7 +7,7 @@ import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import * as admission from "./agy-host-commit-admission.mjs";
 import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
-import { commitAdmittedAgyReturn } from "./agy-host-commit-execution.mjs";
+import { commitAdmittedAgyReturn, commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
 import { sanitizeStopFailureDetail } from "./native-goldfish-host-finalizer.mjs";
 import { redEvidencePath } from "./dispatch-briefing-build.mjs";
@@ -901,7 +901,41 @@ test("AHC45 C75 AM: the drift record is a closed, bounded field set: unknown cau
   assert.deepEqual(odd, { cause: "unknown", paths: ["src/ok.mjs"], attempts: 1 });
 });
 
-assert.equal(cases.length, 45,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+test("AHC46 C89-6: commitAdmittedAgyReturn and commitAdmittedNativeGoldfishReturn include slice dispatchId in subject when present and fall back when absent", () => {
+  fixture((context) => {
+    const baseline = capture(context);
+    writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+    const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], taskId: "C89-6" };
+    const prior = assessAgyHostCommit(input);
+    const res = commitAdmittedAgyReturn({ ...input, dispatchId: "C89-6", priorAdmission: prior });
+    assert.equal(res.ok, true, res.code);
+    assert.equal(context.git("log", "-1", "--format=%s"), "feat(agy): deliver slice C89-6");
+  });
+  for (const runner of ["claude", "codex"]) {
+    fixture((context) => {
+      const baseline = capture(context);
+      writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+      const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], taskId: "C89-6" };
+      const prior = assessAgyHostCommit(input);
+      const res = commitAdmittedNativeGoldfishReturn({ ...input, runner, dispatchId: "C89-6", priorAdmission: prior });
+      assert.equal(res.ok, true, res.code);
+      assert.equal(context.git("log", "-1", "--format=%s"), `feat(${runner}): deliver slice C89-6`);
+    });
+  }
+  for (const badId of [undefined, "", "   ", "bad\ninjection"]) {
+    fixture((context) => {
+      const baseline = capture(context);
+      writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+      const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], taskId: "C89-6" };
+      const prior = assessAgyHostCommit(input);
+      const res = commitAdmittedAgyReturn({ ...input, ...(badId !== undefined ? { dispatchId: badId } : {}), priorAdmission: prior });
+      assert.equal(res.ok, true, res.code);
+      assert.equal(context.git("log", "-1", "--format=%s"), "feat(agy): deliver validated Goldfish return");
+    });
+  }
+});
+
+assert.equal(cases.length, 46,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

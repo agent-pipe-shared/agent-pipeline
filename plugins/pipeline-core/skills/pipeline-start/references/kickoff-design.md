@@ -47,7 +47,7 @@ AI-Assisted: true
 
 Keep these two trailers together at the end of the message. Provider
 `Co-Authored-By` trailers are refused. Later dispatched work uses its actual
-dispatch attribution. Run ordinary `git commit --file <message-file>`
+dispatch attribution. Approved `mini` direct product commits still carry `Dispatch: stage-0 (elephant)` and `AI-Assisted: true` (they are simply exempt from the 3-file / 60-line Stage-0 cap once the `mini` plan is approved in implementation). Run ordinary `git commit --file <message-file>`
 through the installed hooks. A commit creates no plan approval; implementation
 paths still require the approved lifecycle, and protected authority changes
 retain their exact integration authorization.
@@ -143,6 +143,7 @@ before continuing. Give the PO the concrete differences upfront (from `lib/profi
 - `epic`: cross-package initiative; Goldfish dispatch from first edit; full PRD/Spec + Advisor/Readiness + architecture design; independent Critic mandatory; start + Close+Push signatures in signature mode; Verify & security-scan mandatory.
 Recommendation: `feature` unless the work is visibly cross-package or
 trivially small.
+When configuring the Verify command, prefer explicit test paths or globs (e.g. `node --test tests/*.test.mjs`) rather than bare `node --test` so untracked files under `scratch/` are never picked up as tests, and ensure `.gitignore` includes `node_modules/` and `dist/` early in JS/web projects.
 Never infer, silently select, or retrospectively claim a profile from the
 amount of text, an assistant's preferred route, or a model preflight. The
 profile is a PO input, not a second confirmation for an already authorized

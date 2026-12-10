@@ -28,6 +28,7 @@ parallel subagents (Claude `Agent`, Codex `spawn_agent`, Antigravity
 `invoke_subagent` with `Workspace: "branch"`) rather than serializing them;
 disjoint modular slices also keep split Critic reviews faster and within
 context budgets.
+On Codex, because `SubagentStart` carries no `tool_use_id`, launch a parallel wave via a staggered serial-launch handshake: prepare and spawn one sibling per handshake (confirming each child claims its pending dispatch before spawning the next) so all siblings execute concurrently without ambiguous-bind `EL-01` misclassifications.
 
 Vertical-Slice-Gate (`DBG-VERTICAL-SLICE-FIRST`, aligned identically across all
 runners — Claude, Codex, Antigravity): this is a technical first-slice
@@ -92,6 +93,8 @@ when needed; actual host/security denials or unavailable execution must be
 reported, never bypassed or counted as completed review. Review admission,
 isolation, correction/review budgets and expressly defined PO gates still
 apply.
+
+Before close, run `security-scan.mjs` upfront before `finish-feature --one-shot` (and again after any Critic fix commit) so any pending `security-triage` findings or `mini` security escalation are resolved upfront without wasting a duplicate Verify run.
 
 The Workflow tool and Agent tool fan-out are Elephant-only. Do not delegate
 them to a fork or `general-purpose` subagent that inherits the full parent
