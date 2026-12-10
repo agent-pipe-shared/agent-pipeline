@@ -182,6 +182,39 @@ test("P3 (G1-D3-F1 control): an ordinary in-project source copied to an in-proje
   }
 });
 
+test("C90-G1a: cp/install refuses outside session collections (~/.claude/projects, ~/.codex/sessions), ancestor credential dirs (~/.claude, ~), system pseudo roots (/etc), and existing outside dirs holding secrets", (t) => {
+  const base = scratch(t);
+  const inside = join(base, "project");
+  const secretSibling = join(base, "sibling-with-secret");
+  mkdirSync(join(inside, "scratch"), { recursive: true });
+  mkdirSync(secretSibling, { recursive: true });
+  writeFileSync(join(secretSibling, ".env"), "SECRET=1\n");
+  const dest = join(inside, "scratch", "dump").replaceAll("\\", "/");
+  for (const command of [
+    `cp -r ~/.claude/projects/other/session.jsonl ${dest}`,
+    `cp -r ~/.claude ${dest}`,
+    `cp -r ~/.codex/sessions/2026 ${dest}`,
+    `cp /etc/passwd ${dest}`,
+    `cp -r ${secretSibling.replaceAll("\\", "/")} ${dest}`,
+  ]) {
+    assert.equal(isForbiddenCrossRepositoryMutation(command, inside), true, `must refuse: ${command}`);
+  }
+});
+
+test("C90-G1b: recursive ls (-laR / -R) refuses outside-root directories while keeping in-root ls -R and refusing ls -L", async (t) => {
+  const { isReadOnlyDiagnosticCommand } = await import("../guard/shell-grammar.mjs");
+  const base = scratch(t);
+  const inside = join(base, "project");
+  const sibling = join(base, "sibling-plain");
+  mkdirSync(join(inside, "docs"), { recursive: true });
+  mkdirSync(sibling, { recursive: true });
+  writeFileSync(join(sibling, "notes.txt"), "ok\n");
+  assert.equal(isReadOnlyDiagnosticCommand("ls -R docs", inside), true, "in-root ls -R stays admitted");
+  assert.equal(isReadOnlyDiagnosticCommand("ls -laR ../sibling-plain", inside), false, "outside-root ls -laR must be refused");
+  assert.equal(isReadOnlyDiagnosticCommand("ls -R ../sibling-plain", inside), false, "outside-root ls -R must be refused");
+  assert.equal(isReadOnlyDiagnosticCommand("ls -L docs", inside), false, "ls -L symlink dereference must be refused");
+});
+
 test("P4: directory-mode and directory-symlink variants are a typed host limitation on win32", (t) => {
   if (process.platform === "win32") { t.skip(HOST_LIMITATION); return; }
   const f = pluginFixture(t);

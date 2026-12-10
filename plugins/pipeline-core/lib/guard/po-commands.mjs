@@ -4,7 +4,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+import { isAllowedPassiveReadTarget, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
@@ -698,10 +698,11 @@ const CREDENTIAL_SECRET_BASENAME = new RegExp(
   PASSIVE_READ_CREDENTIAL_ROOTS.secretBasenameRegex.source, PASSIVE_READ_CREDENTIAL_ROOTS.secretBasenameRegex.flags,
 );
 
+const SESSION_COLLECTION_COPY_ROOTS = Object.freeze([".codex/sessions", ".codex/skills", ".claude/projects"]);
 /**
- * C6g1 G1-D3-F1 (AC-179): an OUTSIDE cp/install source is a read "subject to the read policy". Lexical judgement against the
- * passive-read-policy credential declaration only (home-relative credential roots, absolute credential paths, secret basenames);
- * every other outside source, and every in-project source, keeps its previous behaviour. An unexpandable `~user` fails closed.
+ * C6g1 G1-D3-F1 (AC-179) + C90-G1: an OUTSIDE cp/install source is a read "subject to the read policy".
+ * Refuses credential roots, runner session collections, system pseudo roots, ancestors of those roots,
+ * secret basenames, and any physically existing outside source refused by isAllowedPassiveReadTarget.
  */
 function isCredentialCopySource(arg, root) {
   if (typeof arg !== "string" || arg === "" || arg.startsWith("-")) return false;
@@ -713,12 +714,21 @@ function isCredentialCopySource(arg, root) {
   const target = resolve(root, raw);
   if (pathInside(root, target)) return false;
   const fold = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
+  const foldedTarget = fold(target);
   const roots = [
     ...PASSIVE_READ_CREDENTIAL_ROOTS.homeRelativePaths.map((path) => resolve(home, path)),
+    ...SESSION_COLLECTION_COPY_ROOTS.map((path) => resolve(home, path)),
     ...PASSIVE_READ_CREDENTIAL_ROOTS.posixAbsolutePaths,
+    ...PASSIVE_READ_CREDENTIAL_ROOTS.systemPseudoRoots,
   ];
-  return roots.some((credentialRoot) => pathInside(fold(credentialRoot), fold(target)))
-    || CREDENTIAL_SECRET_BASENAME.test(basename(target));
+  if (roots.some((credentialRoot) => {
+    const foldedRoot = fold(credentialRoot);
+    return pathInside(foldedRoot, foldedTarget) || pathInside(foldedTarget, foldedRoot);
+  }) || CREDENTIAL_SECRET_BASENAME.test(basename(target))) return true;
+  if (existsSync(target) && !isAllowedPassiveReadTarget(arg, {
+    rootDir: root, recursive: true, additionalRecursiveRoots: BOUNDED_PIPELINE_ADDITIONAL_ROOTS,
+  })) return true;
+  return false;
 }
 
 /**

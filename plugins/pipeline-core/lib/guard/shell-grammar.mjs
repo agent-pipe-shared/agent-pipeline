@@ -511,7 +511,22 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     }
     if (executable === "rg") return isBoundedSingleRg(args, root, extraRoots);
     if (executable === "grep") return isSafeExactGrepArgs(args, root, extraRoots);
-    if (executable === "ls" && isNamesOnlyLsArgs(args, root, extraRoots)) return true;
+    if (executable === "ls") {
+      if (isNamesOnlyLsArgs(args, root, extraRoots)) return true;
+      let afterDashDash = false;
+      let recursiveLs = false;
+      for (const arg of args) {
+        if (!afterDashDash && arg === "--") { afterDashDash = true; continue; }
+        if (!afterDashDash && arg.startsWith("-")) {
+          if (arg === "--dereference" || /^-[A-Za-z]*L/u.test(arg)) return false;
+          if (arg === "--recursive" || /^-[A-Za-z]*R/u.test(arg)) recursiveLs = true;
+        }
+      }
+      if (recursiveLs) {
+        return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots)
+          && isApprovedSingleCommandReadArg(arg, root, extraRoots, true));
+      }
+    }
     if (["head", "tail"].includes(executable)) return isStandaloneHeadTailReadArgs(args, root, extraRoots);
     if (args.some((arg) => arg === "--files-with-matches" && executable === "grep")) return false;
     // The single-command sibling of isOutsideRootBoundedDiagnosticRead's containment check --
