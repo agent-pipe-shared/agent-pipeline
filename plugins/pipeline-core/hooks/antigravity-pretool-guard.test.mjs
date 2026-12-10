@@ -2630,4 +2630,23 @@ check("C87-W3: nativeBrainWriteRefusal admits read-only usage-ledger invocations
   }
 });
 
+check("C89-3: NESTED_GUARD_BUDGETS assigns guard-gate-strength.mjs a >=30000ms budget matching guard-push.mjs", () => {
+  const source = readFileSync(adapter, "utf8");
+  const block = source.match(/const NESTED_GUARD_BUDGETS = Object\.freeze\(\{([\s\S]*?)\}\);/u);
+  assert.ok(block, "NESTED_GUARD_BUDGETS definition not found");
+  const entry = (key) => {
+    const escaped = key.replace(/\./g, "\\.");
+    const m = block[1].match(new RegExp(`["']?${escaped}["']?\\s*:\\s*\\{\\s*capMs:\\s*([0-9_]+)\\s*,\\s*reserveMs:\\s*([0-9_]+)\\s*\\}`, "u"));
+    assert.ok(m, `NESTED_GUARD_BUDGETS missing entry for ${key}`);
+    return { capMs: Number(m[1].replace(/_/g, "")), reserveMs: Number(m[2].replace(/_/g, "")) };
+  };
+  const gateStrength = entry("guard-gate-strength.mjs");
+  const push = entry("guard-push.mjs");
+  const fallback = entry("default");
+  assert.ok(gateStrength.capMs >= 30_000, `expected guard-gate-strength.mjs capMs >= 30000, got ${gateStrength.capMs}`);
+  assert.ok(gateStrength.capMs >= push.capMs, `expected guard-gate-strength.mjs capMs (${gateStrength.capMs}) >= guard-push.mjs (${push.capMs})`);
+  assert.ok(gateStrength.capMs > fallback.capMs, `expected guard-gate-strength.mjs capMs (${gateStrength.capMs}) > default (${fallback.capMs})`);
+  assert.equal(gateStrength.reserveMs, push.reserveMs);
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

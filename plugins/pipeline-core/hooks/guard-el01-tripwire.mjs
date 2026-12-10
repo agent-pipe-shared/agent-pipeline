@@ -443,6 +443,11 @@ export function evaluatePreToolUse(input, ctx = {}) {
           entryPath = entryPath.replace(/^"|"$/g, "");
           const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
           if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+          const lowerClean = clean.toLowerCase();
+          if (code === "??" && lowerClean !== normalizedTarget.toLowerCase()
+            && (lowerClean === "node_modules" || lowerClean.startsWith("node_modules/") || lowerClean.includes("/node_modules/") || lowerClean.endsWith("/node_modules"))) {
+            continue;
+          }
           touched.add(clean);
           targetAlreadyDirty.add(clean);
           if (code === "??") {

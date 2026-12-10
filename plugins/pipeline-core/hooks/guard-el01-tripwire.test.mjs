@@ -562,6 +562,88 @@ function halfMovedDir(prefix, siblingSpec) {
   }
 }
 
+// ---- TP-14 (C89-3): untracked node_modules/ ignored in Stage-0 footprint, while direct writes & tracked node_modules/ stay counted ----
+{
+  const dirNm = freshGovernedDir("c89-3-node-modules");
+  writeJson(join(dirNm, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dirNm, "specs", "phx-example", "spec.md"), SPEC_LOW);
+  for (let i = 0; i < 10; i++) {
+    writeText(join(dirNm, "node_modules", "pkg", `mod-${i}.js`), `export const m${i} = ${i};\n`.repeat(10));
+  }
+  const smallEdit = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({
+      tool_name: "Edit",
+      tool_input: {
+        file_path: "src/app.mjs",
+        old_string: "export const a = 1;",
+        new_string: "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;",
+      },
+    }),
+    encoding: "utf8",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dirNm },
+  });
+  if (smallEdit.status !== ALLOW) {
+    failures.push(`C89-3a: expected 1-file/5-line Edit to src/app.mjs with 10 untracked node_modules files to ALLOW, got ${smallEdit.status}: ${smallEdit.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  C89-3a ALLOW: 10 untracked node_modules/pkg/ files do not block small Stage-0 Edit to src/app.mjs");
+  }
+
+  const directLargeNm = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({
+      tool_name: "Write",
+      tool_input: {
+        file_path: "node_modules/pkg/evil.js",
+        content: Array.from({ length: 65 }, (_, i) => `export const e${i} = ${i};`).join("\n"),
+      },
+    }),
+    encoding: "utf8",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dirNm },
+  });
+  if (directLargeNm.status !== BLOCK || !(directLargeNm.stderr ?? "").includes("GUARD-EL01-STAGE0-EXCEEDED") || !(directLargeNm.stderr ?? "").includes("node_modules/pkg/evil.js")) {
+    failures.push(`C89-3b: expected direct >60-line Write to node_modules/pkg/evil.js to BLOCK, got ${directLargeNm.status}: ${directLargeNm.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  C89-3b BLOCK: direct Write targeting node_modules/pkg/evil.js is still counted/blocked");
+  }
+
+  writeText(join(dirNm, "src", "p1.mjs"), "export const p1 = 1;\n");
+  writeText(join(dirNm, "src", "p2.mjs"), "export const p2 = 2;\n");
+  writeText(join(dirNm, "src", "p3.mjs"), "export const p3 = 3;\n");
+  check("C89-3c BLOCK: direct Write targeting node_modules/pkg/evil.js as 4th file is counted/blocked", "Write", "node_modules/pkg/evil.js", BLOCK, {
+    projectDir: dirNm,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED", "node_modules/pkg/evil.js"],
+  });
+  check("C89-3d BLOCK: 4 real product files still blocked when untracked node_modules present", "Edit", "src/p4.mjs", BLOCK, {
+    projectDir: dirNm,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
+  });
+
+  const dirTrackedNm = freshGovernedDir("c89-3-tracked-nm");
+  writeJson(join(dirTrackedNm, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dirTrackedNm, "specs", "phx-example", "spec.md"), SPEC_LOW);
+  writeText(join(dirTrackedNm, "node_modules", "pkg", "tracked.js"), "export const t = 1;\n");
+  spawnSync("git", ["config", "user.name", "Fixture"], { cwd: dirTrackedNm, encoding: "utf8" });
+  spawnSync("git", ["config", "user.email", "fixture@example.invalid"], { cwd: dirTrackedNm, encoding: "utf8" });
+  spawnSync("git", ["add", "node_modules/pkg/tracked.js"], { cwd: dirTrackedNm, encoding: "utf8" });
+  spawnSync("git", ["commit", "-q", "-m", "track node_modules file"], { cwd: dirTrackedNm, encoding: "utf8" });
+  writeText(join(dirTrackedNm, "node_modules", "pkg", "tracked.js"), "export const t = 2;\n");
+  writeText(join(dirTrackedNm, "src", "r1.mjs"), "export const r1 = 1;\n");
+  writeText(join(dirTrackedNm, "src", "r2.mjs"), "export const r2 = 2;\n");
+  check("C89-3e BLOCK: tracked modified node_modules/pkg/tracked.js stays counted in Stage-0 footprint", "Edit", "src/r3.mjs", BLOCK, {
+    projectDir: dirTrackedNm,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED", "node_modules/pkg/tracked.js"],
+  });
+}
+
 // ---- Cleanup (restore) -----------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

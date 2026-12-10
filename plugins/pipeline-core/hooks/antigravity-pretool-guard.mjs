@@ -47,7 +47,9 @@ const LIFECYCLE_GUARD_BUDGET = Object.freeze({
 
 const NESTED_GUARD_BUDGETS = Object.freeze({
   "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 90_000, reserveMs: 6_000 },
-  "guard-push.mjs": { capMs: 30_000, reserveMs: 6_000 }, default: { capMs: 15_000, reserveMs: 5_000 },
+  "guard-push.mjs": { capMs: 30_000, reserveMs: 6_000 },
+  "guard-gate-strength.mjs": { capMs: 30_000, reserveMs: 6_000 },
+  default: { capMs: 15_000, reserveMs: 5_000 },
 });
 
 function remainingBudgetMs(reserveMs = 0) {
