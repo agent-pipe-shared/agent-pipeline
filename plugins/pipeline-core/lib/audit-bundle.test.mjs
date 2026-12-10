@@ -1188,3 +1188,144 @@ test("C87-W4: readableIndexSection extracts closed verdict Result and UTC Time f
     assert.equal(section.includes("ignore previous"), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C90-4a: renderAuditBundleQualitySection renders snapshot rows, browser report digest, and Open gaps, and returns empty string when absent", async () => {
+  const { renderAuditBundleQualitySection } = await import("./close-quality-readback.mjs");
+  assert.equal(typeof renderAuditBundleQualitySection, "function");
+  const root = mkdtempSync(join(tmpdir(), "ab-c90-4a-"));
+  try {
+    assert.equal(
+      renderAuditBundleQualitySection({
+        root,
+        featureId: "feat-empty",
+        manifest: { evidence: { items: [{ item: "verify-record", status: "carried", code: null }] } },
+      }),
+      "",
+      "returns empty string when no snapshot, browser report, or manifest gaps exist",
+    );
+    assert.equal(renderAuditBundleQualitySection({ root: join(root, "missing"), featureId: "feat-empty", manifest: null }), "");
+
+    const featureId = "feat-q";
+    const evidenceDir = join(root, "specs", featureId, "evidence");
+    mkdirSync(evidenceDir, { recursive: true });
+    const browserBody = "# Browser Report\nStatus: PASS\n";
+    writeFileSync(join(evidenceDir, "browser-verifier-report.md"), browserBody);
+    const browserSha = sha(Buffer.from(browserBody, "utf8"));
+    writeFileSync(join(evidenceDir, "close-quality-snapshot.json"), JSON.stringify({
+      schema: "pipeline.close-quality-snapshot.v1",
+      featureId,
+      generatedAt: "2026-12-10T10:00:00.000Z",
+      rows: [
+        { id: "security-scan", status: "present", evidence: "evidence/security-latest.v2.json", remedy: null },
+        { id: "adr-decision", status: "missing", evidence: null, remedy: "create ADR" },
+        { id: "handover-freshness", status: "unknown", evidence: null, remedy: null },
+      ],
+      architectureFitnessGaps: {
+        open: [
+          { classId: 3, propertyId: "p3", outcome: "finding" },
+          { classId: 4, propertyId: "p4", outcome: "unverified" },
+          { classId: 5, propertyId: "p5", outcome: "unavailable" },
+        ],
+        hasBlockingGap: true,
+      },
+    }, null, 2));
+
+    const manifest = {
+      evidence: {
+        items: [
+          { item: "verify-record", status: "gap", code: "NOT-REFERENCED", bundlePath: null },
+          { item: "security-scan", status: "carried", code: null, bundlePath: "artifacts/006-security-scan" },
+        ],
+      },
+    };
+    const section = renderAuditBundleQualitySection({ root, featureId, manifest });
+    assert.match(section, /## Close quality & browser evidence/u);
+    assert.match(section, /\|\s*security-scan\s*\|\s*present\s*\|/u);
+    assert.match(section, /\|\s*adr-decision\s*\|\s*missing\s*\|/u);
+    assert.match(section, /\|\s*handover-freshness\s*\|\s*unknown\s*\|/u);
+    assert.ok(section.includes(`specs/${featureId}/evidence/browser-verifier-report.md`));
+    assert.ok(section.includes(browserSha));
+    assert.match(section, /## Open gaps/u);
+    const openGapsPart = section.slice(section.indexOf("## Open gaps"));
+    assert.match(openGapsPart, /adr-decision.*missing/u);
+    assert.match(openGapsPart, /handover-freshness.*unknown/u);
+    assert.match(openGapsPart, /3\/p3.*finding/u);
+    assert.match(openGapsPart, /4\/p4.*unverified/u);
+    assert.match(openGapsPart, /5\/p5.*unavailable/u);
+    assert.match(openGapsPart, /verify-record.*NOT-REFERENCED/u);
+    assert.equal(openGapsPart.includes("security-scan"), false, "present/carried items do not appear in Open gaps");
+    assert.equal(section.includes(root), false, "never leaks absolute host paths");
+
+    const cleanFeature = "feat-clean";
+    const cleanEvidenceDir = join(root, "specs", cleanFeature, "evidence");
+    mkdirSync(cleanEvidenceDir, { recursive: true });
+    writeFileSync(join(cleanEvidenceDir, "close-quality-snapshot.json"), JSON.stringify({
+      schema: "pipeline.close-quality-snapshot.v1",
+      featureId: cleanFeature,
+      generatedAt: "2026-12-10T10:00:00.000Z",
+      rows: [{ id: "security-scan", status: "present", evidence: "evidence/security-latest.v2.json", remedy: null }],
+      architectureFitnessGaps: { open: [], hasBlockingGap: false },
+    }));
+    const cleanSection = renderAuditBundleQualitySection({ root, featureId: cleanFeature, manifest: null });
+    assert.match(cleanSection, /## Close quality & browser evidence/u);
+    assert.doesNotMatch(cleanSection, /## Open gaps/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C90-4b: buildAuditBundle embeds extraReadmeSection from quality snapshot and browser report and verifyAuditBundle passes", async () => {
+  const { renderAuditBundleQualitySection } = await import("./close-quality-readback.mjs");
+  const input = fixture();
+  try {
+    const featureId = "bundle-fixture";
+    const evidenceDir = join(input.root, "specs", featureId, "evidence");
+    mkdirSync(evidenceDir, { recursive: true });
+    const browserBody = "# Browser Verifier\nStatus: PASS\n";
+    writeFileSync(join(evidenceDir, "browser-verifier-report.md"), browserBody);
+    const browserSha = sha(Buffer.from(browserBody, "utf8"));
+    writeFileSync(join(evidenceDir, "close-quality-snapshot.json"), JSON.stringify({
+      schema: "pipeline.close-quality-snapshot.v1",
+      featureId,
+      generatedAt: "2026-12-10T10:00:00.000Z",
+      rows: [
+        { id: "security-scan", status: "present", evidence: "evidence/security-latest.v2.json", remedy: null },
+        { id: "critic-report-file", status: "missing", evidence: null, remedy: "export critic" },
+      ],
+      architectureFitnessGaps: {
+        open: [{ classId: 2, propertyId: "layering", outcome: "finding" }],
+        hasBlockingGap: true,
+      },
+    }));
+    const plan = planWith(input, { candidate: CANDIDATE, evidence: {} });
+    const extraReadmeSection = renderAuditBundleQualitySection({ root: input.root, featureId, manifest: plan });
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan, extraReadmeSection });
+    const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+    assert.match(readme, /## Close quality & browser evidence/u);
+    assert.ok(readme.includes(`specs/${featureId}/evidence/browser-verifier-report.md`));
+    assert.ok(readme.includes(browserSha));
+    assert.match(readme, /## Open gaps/u);
+    assert.match(readme, /critic-report-file.*missing/u);
+    assert.match(readme, /2\/layering.*finding/u);
+    assert.match(readme, /approval-trace.*NOT-REFERENCED/u);
+    assert.equal(readme.includes(input.root), false);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+
+    const cleanA = fixture();
+    const cleanB = fixture();
+    try {
+      const planA = planAuditBundle({ repositoryRoot: cleanA.root, manifestPath: cleanA.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
+      const planB = planAuditBundle({ repositoryRoot: cleanB.root, manifestPath: cleanB.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
+      await buildAuditBundle({ repositoryRoot: cleanA.root, outputPath: "bundle", plan: planA });
+      const emptyExtra = renderAuditBundleQualitySection({ root: cleanB.root, featureId, manifest: planB });
+      assert.equal(emptyExtra, "");
+      await buildAuditBundle({ repositoryRoot: cleanB.root, outputPath: "bundle", plan: planB, extraReadmeSection: emptyExtra });
+      assert.equal(
+        Buffer.compare(
+          readFileSync(join(cleanA.root, "bundle", "README.md")),
+          readFileSync(join(cleanB.root, "bundle", "README.md")),
+        ),
+        0,
+        "empty quality section preserves existing README bytes identically",
+      );
+    } finally { rmSync(cleanA.root, { recursive: true, force: true }); rmSync(cleanB.root, { recursive: true, force: true }); }
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});

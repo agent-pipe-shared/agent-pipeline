@@ -161,7 +161,7 @@ function testFirstSection(manifest, output) {
 }
 /** The open items the build receipt names (report-only): one line when a dispatch has no RED and no recorded reason. */
 const testFirstOpenItems = (manifest, output) => { const ids = testFirstOpenIds(testFirstRowsOf(manifest, output)); return ids.length === 0 ? [] : [`TEST-FIRST-NO-REASON ${ids.join(", ")}: ${TEST_FIRST_NO_REASON} (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence`]; };
-function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output) {
+function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output, extraReadmeSection = "") {
   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
   const where = String(outputPath).replace(/\/+$/u, "");
   const artifactLines = manifest.artifacts.map((artifact) => `- \`${artifact.path}\` (source: \`${artifact.sourcePath}\`, SHA-256: \`${artifact.sha256}\`)`).join("\n");
@@ -178,7 +178,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
 ## Artifacts
 
 ${artifactLines}
-${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}
+${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}${typeof extraReadmeSection === "string" ? extraReadmeSection : ""}
 ## Offline verification
 
 Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
@@ -704,7 +704,7 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
 }
 
 /** `commitSplit` (optional, C22B) is printed in the README only, never in the manifest: see commitSplitSection. */
-export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit, runFacts } = {}) {
+export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit, runFacts, extraReadmeSection } = {}) {
   const root = resolve(repositoryRoot ?? ""); if (!planShape(plan)) fail("AB-PLAN"); const output = rootPath(root, outputPath, "AB-OUTPUT");
   try { await lstat(output); fail("AB-OUTPUT-EXISTS"); } catch (error) { if (error?.code !== "ENOENT") throw error; }
   await mkdir(output, { recursive: false }); await mkdir(join(output, "artifacts"));
@@ -712,7 +712,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
   await copyLocalRawDispatchEvidence(root, output, plan);
-  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output), "utf8");
+  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output, extraReadmeSection), "utf8");
   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
   // C75 W: the run audit manifest (the end of this file) is a file beside manifest.json, never a key of it, so the bundle manifest, the README and the receipt of the close keep their bytes.

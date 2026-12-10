@@ -22,8 +22,8 @@
 // handoverUpdatedMs()->number|null, headCommitMs()->number|null, readBytes(rel)->Buffer, promisedAdrPaths()->string[]|null. A reader that throws or is not supplied yields "unknown".
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, formatSecurityCoverageLine, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
@@ -419,4 +419,98 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
     }
     return { snapshotPath, browserReportPath };
   } catch { return null; }
+}
+
+const QUALITY_FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const QUALITY_PRIVATE_PATH = /(?<![A-Za-z0-9_%])(?:\/(?:home|Users|mnt\/[A-Za-z]|tmp|var\/tmp|var\/folders|root|private\/var)(?:\/[^\s"'`<>|]*)?(?=$|[\s"'`<>,;:)\]|])|[A-Za-z]:[\\/][^\s"'`<>|]+|\\\\[^\s"'`<>|]+)/giu;
+
+function sanitizeQualityCell(value, fallback = "-") {
+  if (value === null || value === undefined) return fallback;
+  const text = String(value).replace(QUALITY_PRIVATE_PATH, "[redacted-path]").replace(/[\r\n\t|`]+/gu, " ").replace(/\s+/gu, " ").trim();
+  return text === "" ? fallback : text;
+}
+
+function readRegularFileBytes(root, rel) {
+  if (typeof root !== "string" || root === "") return null;
+  try {
+    const base = resolve(root);
+    const target = resolve(base, rel);
+    const check = relative(base, target);
+    if (check === "" || check === ".." || check.startsWith(`..${sep}`) || isAbsolute(check)) return null;
+    let cursor = base;
+    for (const part of rel.split("/")) {
+      cursor = join(cursor, part);
+      if (lstatSync(cursor).isSymbolicLink()) return null;
+    }
+    return lstatSync(target).isFile() ? readFileSync(target) : null;
+  } catch { return null; }
+}
+
+export function renderAuditBundleQualitySection({ root = null, featureId = null, manifest = null } = {}) {
+  try {
+    const rawFeature = typeof featureId === "string" && featureId !== "" ? featureId : (typeof manifest?.bundleId === "string" ? manifest.bundleId : null);
+    const safeFeatureId = rawFeature !== null && QUALITY_FEATURE_ID.test(rawFeature) && !rawFeature.includes("..") ? rawFeature : null;
+    let snapshot = null;
+    if (safeFeatureId !== null) {
+      const bytes = readRegularFileBytes(root, `specs/${safeFeatureId}/evidence/close-quality-snapshot.json`);
+      if (bytes !== null) {
+        try {
+          const parsed = JSON.parse(bytes.toString("utf8"));
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed.schema === "pipeline.close-quality-snapshot.v1") snapshot = parsed;
+        } catch { snapshot = null; }
+      }
+    }
+    let browserReport = null;
+    if (safeFeatureId !== null) {
+      const browserRel = `specs/${safeFeatureId}/evidence/browser-verifier-report.md`;
+      const bytes = readRegularFileBytes(root, browserRel);
+      if (bytes !== null) browserReport = { path: browserRel, sha256: sha256(bytes) };
+    }
+    const manifestGaps = Array.isArray(manifest?.evidence?.items)
+      ? manifest.evidence.items.filter((entry) => entry !== null && typeof entry === "object" && entry.status === "gap" && typeof entry.item === "string")
+      : [];
+    if (snapshot === null && browserReport === null && manifestGaps.length === 0) return "";
+    const snapshotRows = Array.isArray(snapshot?.rows)
+      ? snapshot.rows.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.id === "string")
+      : [];
+    const openGaps = [];
+    for (const entry of snapshotRows) {
+      if (entry.status === "missing" || entry.status === "unknown") {
+        openGaps.push({ source: "quality-row", item: sanitizeQualityCell(entry.id), status: sanitizeQualityCell(entry.status), detail: sanitizeQualityCell(entry.remedy ?? entry.evidence, "-") });
+      }
+    }
+    const fitnessOpen = Array.isArray(snapshot?.architectureFitnessGaps?.open) ? snapshot.architectureFitnessGaps.open : [];
+    for (const entry of fitnessOpen) {
+      if (typeof entry === "string") { openGaps.push({ source: "architecture-fitness", item: sanitizeQualityCell(entry), status: "open", detail: "-" }); continue; }
+      if (entry !== null && typeof entry === "object" && entry.outcome !== "pass" && entry.outcome !== "not-applicable") {
+        const label = `${entry.classId ?? "class"}/${entry.propertyId ?? "prop"}`;
+        openGaps.push({ source: "architecture-fitness", item: sanitizeQualityCell(label), status: sanitizeQualityCell(entry.outcome, "open"), detail: sanitizeQualityCell(entry.detail ?? entry.message ?? `class ${label}`, "-") });
+      }
+    }
+    for (const entry of manifestGaps) {
+      openGaps.push({ source: "manifest-evidence", item: sanitizeQualityCell(entry.item), status: "gap", detail: sanitizeQualityCell(entry.code, "gap") });
+    }
+    const parts = ["\n## Close quality & browser evidence\n"];
+    if (snapshotRows.length > 0) {
+      parts.push("\n| Quality row | Status | Evidence |\n| --- | --- | --- |\n");
+      parts.push(snapshotRows.map((entry) => `| ${sanitizeQualityCell(entry.id)} | ${sanitizeQualityCell(entry.status, "unknown")} | ${sanitizeQualityCell(entry.evidence, "-")} |`).join("\n"));
+      parts.push("\n");
+    } else if (snapshot !== null) {
+      parts.push("\nClose quality snapshot recorded with no quality rows.\n");
+    } else {
+      parts.push("\nClose quality snapshot: not recorded.\n");
+    }
+    if (browserReport !== null) {
+      parts.push("\n| Browser evidence | Path | SHA-256 |\n| --- | --- | --- |\n");
+      parts.push(`| Browser verifier report | \`${browserReport.path}\` | \`${browserReport.sha256}\` |\n`);
+    } else {
+      parts.push("\nBrowser verifier report: not recorded.\n");
+    }
+    if (openGaps.length > 0) {
+      parts.push("\n## Open gaps\n\n| Source | Item | Status | Detail |\n| --- | --- | --- | --- |\n");
+      parts.push(openGaps.map((gap) => `| ${gap.source} | ${gap.item} | ${gap.status} | ${gap.detail} |`).join("\n"));
+      parts.push("\n");
+    }
+    return parts.join("");
+  } catch { return ""; }
 }

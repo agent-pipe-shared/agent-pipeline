@@ -4,6 +4,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readF
 import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { buildAuditBundle } from "./audit-bundle.mjs";
+import { renderAuditBundleQualitySection } from "./close-quality-readback.mjs";
 import { featureRangeCommitSplit } from "./close-commit-split.mjs";
 import { canonicalizeJson } from "./governance-event.mjs";
 import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
@@ -78,7 +79,8 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
       // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
       let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
-      const built = await buildBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }) });
+      let extraReadmeSection = ""; try { extraReadmeSection = renderAuditBundleQualitySection({ root, featureId: options.featureId, manifest: plan.bundlePlan }); } catch { extraReadmeSection = ""; }
+      const built = await buildBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }), ...(extraReadmeSection ? { extraReadmeSection } : {}) });
       openItems = Array.isArray(built?.openItems) ? built.openItems.filter((item) => typeof item === "string") : []; // C75 AJ: the build receipt's report-only open items, never a gate
     }
     fault("after-build");

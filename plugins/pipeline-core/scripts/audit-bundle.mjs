@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseStrictJson } from "../lib/governance-event.mjs";
 import { buildAuditBundle, planAuditBundle, verifyAuditBundle } from "../lib/audit-bundle.mjs";
+import { renderAuditBundleQualitySection } from "../lib/close-quality-readback.mjs";
 import { exportRunAuditManifests, readbackRunAuditManifests } from "../lib/run-audit-manifest.mjs";
 import { assessPushHookBackstop as realAssessPushHookBackstop } from "./check-clone-provisioning.mjs";
 
@@ -24,7 +25,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (backstop.blocking && !backstop.backed) fail("ABC-UNBACKED_GATE", `${backstop.message} ${backstop.remedy}`);
     if (options.packFiles.length === 0) fail("ABC-ARGUMENT", "At least one policy pack is required."); const packs = []; for (const path of options.packFiles) packs.push(await load(path)); return (deps.plan ?? planAuditBundle)({ repositoryRoot: options.repositoryRoot, manifestPath: options.manifestPath, bundleId: options.bundleId, coreVersion: options.coreVersion, packs });
   }
-  if (options.sub === "build") return (deps.build ?? buildAuditBundle)({ repositoryRoot: options.repositoryRoot, outputPath: options.outputPath, plan: await load(options.planFile) });
+  if (options.sub === "build") {
+    const plan = await load(options.planFile);
+    let extraReadmeSection = "";
+    try { extraReadmeSection = renderAuditBundleQualitySection({ root: options.repositoryRoot, featureId: plan?.bundleId, manifest: plan }); } catch { extraReadmeSection = ""; }
+    return (deps.build ?? buildAuditBundle)({ repositoryRoot: options.repositoryRoot, outputPath: options.outputPath, plan, ...(extraReadmeSection ? { extraReadmeSection } : {}) });
+  }
   return (deps.verify ?? verifyAuditBundle)({ bundleRoot: options.bundleRoot });
 }
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
