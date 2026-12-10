@@ -442,3 +442,63 @@ test("PO E2-A: acceptanceQualityGaps and browserVerifierUnobservedForFeature sur
     assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: nonUi.root, featureId: "api-feat", runner: () => { throw new Error("boom"); } }), false, "fails open to false");
   } finally { nonUi.cleanup(); }
 });
+
+test("C89-4a (AC-264): unexecuted/unavailable or empty browser-verifier reports keep browserVerifierUnobservedForFeature true; executed reports return false", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const closeMsgs = await import("./finish-feature-close-messages.mjs");
+
+  const makeUiRepo = (files) => {
+    const root = mkdtempSync(join(tmpdir(), "c89-4a-ui-"));
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git(["init", "-q"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.invalid"]);
+    for (const [rel, content] of Object.entries({ "README.md": "ok\n", ...files })) {
+      mkdirSync(join(root, rel, ".."), { recursive: true });
+      writeFileSync(join(root, rel), content);
+    }
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "feat: ui change"]);
+    const runner = (cmd, args) => spawnSync(cmd, args, { cwd: root, encoding: "utf8" });
+    return { root, runner, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  };
+
+  for (const [label, body] of [
+    ["status-unavailable", "# Browser Verification\nStatus: UNAVAILABLE\nNo headless browser installed.\n"],
+    ["browser-check-unavailable", "# Browser Verification\nBrowser check: UNAVAILABLE\n"],
+    ["result-not-executed", "# Browser Verification\nResult: NOT EXECUTED\n"],
+    ["prose-not-executed", "# Browser Verification\nNOT EXECUTED because chromium is missing.\n"],
+    ["empty-file", ""],
+    ["whitespace-only", "   \n  \n"],
+  ]) {
+    const repo = makeUiRepo({ "specs/ui-feat/spec.md": "# Spec\n", "src/App.tsx": "export const App = () => null;\n", "evidence/browser-verification.md": body });
+    try {
+      assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: repo.root, featureId: "ui-feat", runner: repo.runner }), true, `${label} must remain unobserved`);
+    } finally { repo.cleanup(); }
+  }
+
+  for (const [label, body] of [
+    ["status-pass", "# Browser Verification\nStatus: PASS\nRendered main view cleanly.\n"],
+    ["status-fail", "# Browser Verification\nStatus: FAIL\nHeader overlaps button at 375px.\n"],
+    ["plain-observations", "# Browser Verification\nOpened http://127.0.0.1:3000 and clicked Submit.\n"],
+  ]) {
+    const repo = makeUiRepo({ "specs/ui-feat/spec.md": "# Spec\n", "src/App.tsx": "export const App = () => null;\n", "evidence/browser-verification.md": body });
+    try {
+      assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: repo.root, featureId: "ui-feat", runner: repo.runner }), false, `${label} counts as executed`);
+    } finally { repo.cleanup(); }
+  }
+
+  // An unexecuted report beside a later executed report still resolves to false.
+  const mixed = makeUiRepo({
+    "specs/ui-feat/spec.md": "# Spec\n",
+    "src/App.tsx": "export const App = () => null;\n",
+    "evidence/browser-verification.md": "# Attempt 1\nStatus: UNAVAILABLE\n",
+    "specs/ui-feat/evidence/browser-verifier-report.md": "# Attempt 2\nStatus: PASS\nVerified main flow.\n",
+  });
+  try {
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: mixed.root, featureId: "ui-feat", runner: mixed.runner }), false, "executed report alongside unexecuted report clears gap");
+  } finally { mixed.cleanup(); }
+});

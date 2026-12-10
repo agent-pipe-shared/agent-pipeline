@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the dirty-tree route text of the one-shot close, the close commit facts and the evidence follow-up commit,
 // the closed-local status facts (C66 CM) and the stop-free evidence writers (released rounds, dispatch projection, gate changes). Everything the closure of the close used to supply is an explicit parameter.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
@@ -166,11 +166,31 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
 const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte)$/iu;
 const WEB_UI_EXCLUDED = /^(?:architecture|backlog|docs|specs|evidence|scratch|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
 const BROWSER_VERIFIER_REPORT = /browser[-_ ]?(?:verif|check|report)/iu;
+const BROWSER_REPORT_MAX_BYTES = 64 * 1024;
+const BROWSER_REPORT_UNEXECUTED = /^\s*(?:status|browser check|result)\s*:\s*(?:unavailable|not\s+executed)\b|\bNOT\s+EXECUTED\b/imu;
+function isExecutedBrowserVerifierReport(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const buffer = Buffer.allocUnsafe(BROWSER_REPORT_MAX_BYTES);
+    const bytesRead = readSync(fd, buffer, 0, BROWSER_REPORT_MAX_BYTES, 0);
+    if (bytesRead <= 0) return false;
+    const text = buffer.toString("utf8", 0, bytesRead);
+    if (text.trim() === "") return false;
+    return !BROWSER_REPORT_UNEXECUTED.test(text);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
 function hasBrowserVerifierReport(dir) {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory() && hasBrowserVerifierReport(join(dir, entry.name))) return true;
-      if (entry.isFile() && BROWSER_VERIFIER_REPORT.test(entry.name)) return true;
+      if (entry.isFile() && BROWSER_VERIFIER_REPORT.test(entry.name) && isExecutedBrowserVerifierReport(join(dir, entry.name))) return true;
     }
   } catch { /* directory missing or unreadable */ }
   return false;

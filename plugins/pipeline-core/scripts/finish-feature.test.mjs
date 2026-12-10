@@ -3897,7 +3897,7 @@ test("C75 AB V2: signature mode: the signing stop lists the proposed finding and
     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
     assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-41 in src/fixture-41\\.js\\): the query binds its parameters`, "u"), "the card lists id, rule, file and reason");
     assert.match(asked.stop.reason, /proposed by the agent[\s\S]*signature decides/u);
-    assert.match(asked.stop.repair, /first write awaitSignature\.poNow[^.]*into your message text[\s\S]*only then start awaitSignature\.waitAction[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the proof-wait order, as the push driver states it");
+    assert.match(asked.stop.repair, /write awaitSignature\.poNow[^.]*into your visible message text[\s\S]*end your turn and wait for the PO's chat reply[\s\S]*never launch any background wait command[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the proof-wait order, consistent with afterSigning");
     assert.equal(existsSync(join(f.root, DECISIONS_FILE)), false, "nothing is decided before the signature");
     const signed = signAcceptance(f, requestPathOf(asked.stop));
     const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
@@ -5216,6 +5216,36 @@ test("C87-W2 (AC-264): FINISH-ACCEPTANCE-PROOF explicitly names the repository-r
       (error) => error.code === "FINISH-ACCEPTANCE-PROOF" && /repository-relative/iu.test(error.message) && /scratch\/acceptance-proof-<16 hex>\.json/u.test(error.message),
     );
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C89-4b (AC-264): unexecuted browser report still stops with ONESHOT-BROWSER-VERIFY-UNACCOUNTED until --open-check, and signature stop repair never instructs launching waitAction", () => {
+  const uiUnavail = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(uiUnavail, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    commitFile(uiUnavail, "evidence/browser-verification.md", "# Browser Verification\nStatus: UNAVAILABLE\nNOT EXECUTED: no browser binary available.\n", "docs: record unavailable browser check");
+    const blocked = oneShotClose(uiUnavail.input, { runCommand: uiUnavail.runner });
+    assert.equal(blocked.status, "stopped", JSON.stringify(blocked).slice(0, 400));
+    assert.equal(blocked.stage, "acceptance");
+    assert.equal(blocked.stop.code, "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+
+    const openCheck = "Browser verification not run automatically (Status: UNAVAILABLE); manual browser check required";
+    const disclosed = oneShotClose({ ...uiUnavail.input, openChecks: [openCheck] }, { runCommand: uiUnavail.runner });
+    assert.equal(disclosed.status, "stopped", JSON.stringify(disclosed).slice(0, 400));
+    assert.equal(disclosed.stage, "acceptance");
+    assert.equal(disclosed.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.ok(disclosed.stop.reason.includes(openCheck), disclosed.stop.reason);
+  } finally { rmSync(uiUnavail.root, { recursive: true, force: true }); }
+
+  const sig = signatureFixture();
+  try {
+    const asked = oneShotClose(sig.input, { runCommand: sig.runner });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    assert.doesNotMatch(asked.stop.repair, /only then start awaitSignature\.waitAction|start awaitSignature\.waitAction/u);
+    assert.match(asked.stop.repair, /never launch any background wait command/u);
+    assert.match(asked.stop.repair, /end your turn and wait for the PO's chat reply/u);
+    assert.match(asked.stop.repair, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+    assert.match(asked.awaitSignature.afterSigning, /Never launch any background wait command/u);
+  } finally { rmSync(sig.root, { recursive: true, force: true }); }
 });
 
 

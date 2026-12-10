@@ -66,8 +66,8 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
   return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
 };
 
-// C75 AB (V4 part): the order the push driver states (scripts/push-init.mjs humanGate), in one sentence at the acceptance signing stop: one wait started before the command was in the visible text cost a GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN retry.
-export const PROOF_WAIT_ORDER = "Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
+// C75 AB (V4 part) / C89-4: aligned with signed-proof-wait.mjs afterSigning so the acceptance stop never instructs starting waitAction before ending the turn.
+export const PROOF_WAIT_ORDER = "Order matters: write awaitSignature.poNow, with both its POSIX and PowerShell command lines, verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
 
 // C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
 export const proposedFindingsStopSentence = (root) => { const sentence = proposedFindingsSentence(proposedDismissalRows(root), "en", "signature"); return sentence === "" ? "" : ` ${sentence}`; };
