@@ -24,9 +24,10 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
 ## What you do
 
 1. **Detect the browser first.** Run `node <plugin-root>/scripts/browser-evidence-preflight.mjs` (read-only; it installs and downloads nothing).
-   - A runner or machine with no headless browser (package missing, no Chromium, launch fails) is a **typed unavailable** result: write the report
+   - If Playwright is unavailable (`BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE` or Chromium missing) **and** `systemBrowserFallback.available` is `true` in the preflight JSON, use the reported system Chromium/Chrome/Edge binary headlessly (for example `<executable> --headless --disable-gpu --dump-dom <url>` against a local loopback server or `file://` entry) for rendered DOM inspection, and record clearly in the report that it ran via the **system-browser headless fallback** (static/rendered DOM inspection, not full Playwright E2E interactivity).
+   - A runner or machine with neither Playwright nor a usable system browser (`systemBrowserFallback.available` is `false` and launch fails) is a **typed unavailable** result: write the report
      with the line `Browser check: UNAVAILABLE (<the preflight state>)` and stop. Never describe an unavailable check as passed, and never fall
-     back to reading the HTML and calling that a browser check.
+     back to reading the HTML source and calling that a browser check.
 2. **Open the product** headless using the built-in read-only smoke probe: run
    `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> [--entry <file>] [--viewports 390x844,1024x768]`
    (read-only; no inline `node -e` and no `scratch/*.mjs` write needed — it starts a bounded loopback static server and stops it automatically).

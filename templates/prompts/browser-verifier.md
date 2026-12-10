@@ -23,8 +23,12 @@ USAGE (Elephant)
    refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH).
 4. Name the model explicitly in the metadata line (MP-05): the configured `read`
    duty route, never silent inheritance.
-5. A runner without a headless browser returns the check as typed UNAVAILABLE in
-   its report; it is never recorded as passed.
+5. A runner without a headless browser (neither Playwright nor `systemBrowserFallback`
+   in `browser-evidence-preflight.mjs`) returns the check as typed UNAVAILABLE in
+   its report; it is never recorded as passed. When Playwright is absent but
+   `systemBrowserFallback.available` is `true`, the verifier can inspect rendered
+   DOM headlessly via `<executable> --headless --disable-gpu --dump-dom <url>`
+   and record it as a system-browser headless fallback (never full Playwright E2E).
 
 COPY EVERYTHING BELOW THIS LINE
 -->

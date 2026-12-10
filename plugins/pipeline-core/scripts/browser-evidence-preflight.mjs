@@ -18,8 +18,9 @@ import { createServer } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
+import { detectSystemBrowser, playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+export { detectSystemBrowser };
 
 export const BROWSER_EVIDENCE_PREFLIGHT_SCHEMA = "pipeline.browser-evidence-preflight.v1";
 export const BROWSER_EVIDENCE_CLASSES = Object.freeze(["static", "offline-behaviour", "browser-e2e"]);
@@ -166,6 +167,12 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const install = observed.state === "package-missing" ? playwrightInstallCommand(resolve(rootDir)) : null;
   const installFields = install === null ? {} : { installCommand: install.command };
   const installSentence = install === null ? "" : ` Install command${install.pinned ? "" : " (this project pins no Playwright version)"}: ${install.command} (shown, never run).`;
+  const systemBrowserFallback = deps.probeSystemBrowser === false
+    ? Object.freeze({ available: false, kind: null, executable: null, command: null })
+    : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn });
+  const systemFallbackSentence = systemBrowserFallback.available
+    ? ` System ${systemBrowserFallback.kind} headless fallback available: ${systemBrowserFallback.command}.`
+    : "";
   if (fallbackEvidence !== null) {
     return Object.freeze({
       ...installFields,
@@ -179,7 +186,8 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
       selectedEvidence: fallbackEvidence,
       testExecuted: false,
       installAttempted: false,
-      detail: `Browser E2E is unavailable (${observed.state}); the caller explicitly selected ${fallbackEvidence} evidence instead.`,
+      systemBrowserFallback,
+      detail: `Browser E2E is unavailable (${observed.state}); the caller explicitly selected ${fallbackEvidence} evidence instead.${systemFallbackSentence}`,
       evidenceNote: UNAVAILABLE_NOTE,
       exitCode: 2,
     });
@@ -194,9 +202,10 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
           ? "BEP-CHROMIUM-LAUNCH-UNAVAILABLE"
           : "BEP-BROWSER-PROBE-FAILED";
   return Object.freeze({
-    ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
+    ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}${systemFallbackSentence}`, { requiredEvidence, fallbackEvidence }),
     ...installFields,
     ...uf,
+    systemBrowserFallback,
     fallbackGuidance: fallbackGuidance(resolve(rootDir)),
     exitCode: 1,
   });
@@ -249,7 +258,7 @@ export function detectUndeclaredPlaywrightImports(rootDir) {
   return { declared, importingFiles: importingFiles.sort() };
 }
 /** GF16-39: Machine-generated unavailable browser-verifier report. */
-export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
+export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(preflight?.systemBrowserFallback?.available === true ? [`- System browser fallback (${preflight.systemBrowserFallback.kind}): \`${preflight.systemBrowserFallback.command}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
 
 const PLAYWRIGHT_SMOKE_PROBE = String.raw`
 void (async () => {

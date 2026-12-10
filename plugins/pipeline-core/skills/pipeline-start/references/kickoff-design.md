@@ -144,6 +144,8 @@ before continuing. Give the PO the concrete differences upfront (from `lib/profi
 Recommendation: `feature` unless the work is visibly cross-package or
 trivially small.
 When configuring the Verify command, prefer explicit test paths or globs (e.g. `node --test tests/*.test.mjs`) rather than bare `node --test` so untracked files under `scratch/` are never picked up as tests, and ensure `.gitignore` includes `node_modules/` and `dist/` early in JS/web projects.
+- **Browser verification capability (web/UI projects):** check `browser-evidence-preflight.mjs` during Design so Playwright, the system Chromium/Chrome/Edge headless fallback (`systemBrowserFallback`), or a manual PO check is agreed upfront before implementation rather than discovered at Verify.
+- **Foundational ADR on greenfield architecture:** when materializing greenfield architecture, propose at least `ADR-0001` capturing the foundational architecture, persistence, and offline-behaviour decision.
 Never infer, silently select, or retrospectively claim a profile from the
 amount of text, an assistant's preferred route, or a model preflight. The
 profile is a PO input, not a second confirmation for an already authorized

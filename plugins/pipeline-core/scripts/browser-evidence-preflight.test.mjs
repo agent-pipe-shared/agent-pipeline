@@ -11,7 +11,7 @@ function test(name, run) {
   if (arguments.length !== 2 || typeof run !== "function") throw new TypeError("Required completion expects the preserved two-argument test registration");
   completionCases.push({ id: "RC20C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
-import { parseBrowserEvidencePreflightArgs, preflightBrowserEvidence, runBrowserSmokeProbe, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
+import { detectSystemBrowser, parseBrowserEvidencePreflightArgs, preflightBrowserEvidence, runBrowserSmokeProbe, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
 
 function fixture(launchBody) {
   const root = mkdtempSync(join(tmpdir(), "browser-host-probe-"));
@@ -352,8 +352,51 @@ test("C89-5A: runBrowserSmokeProbe starts static server, passes URL and viewport
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C91-6a: detectSystemBrowser and preflightBrowserEvidence surface systemBrowserFallback when Playwright is absent while preserving BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", () => {
+  const missing = detectSystemBrowser({ env: { PATH: "" }, platform: "linux", existsSyncFn: () => false });
+  assert.deepEqual(missing, { available: false, kind: null, executable: null, command: null });
+
+  const found = detectSystemBrowser({
+    env: { PATH: "/custom/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/custom/bin/chromium",
+  });
+  assert.equal(found.available, true);
+  assert.equal(found.kind, "chromium");
+  assert.equal(found.executable, "/custom/bin/chromium");
+  assert.match(found.command, /--headless/u);
+  assert.match(found.command, /--dump-dom/u);
+
+  const root = mkdtempSync(join(tmpdir(), "browser-sys-fallback-"));
+  try {
+    const withSys = preflightBrowserEvidence({ rootDir: root }, {
+      findSystemBrowserFn: () => ({ kind: "chromium", executable: "/usr/bin/chromium" }),
+    });
+    assert.equal(withSys.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+    assert.equal(withSys.status, "unavailable");
+    assert.equal(withSys.systemBrowserFallback.available, true);
+    assert.equal(withSys.systemBrowserFallback.kind, "chromium");
+    assert.equal(withSys.systemBrowserFallback.executable, "/usr/bin/chromium");
+    assert.match(withSys.systemBrowserFallback.command, /--headless.*--dump-dom/u);
+
+    const disabled = preflightBrowserEvidence({ rootDir: root }, { probeSystemBrowser: false });
+    assert.equal(disabled.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+    assert.equal(disabled.systemBrowserFallback.available, false);
+    assert.equal(disabled.systemBrowserFallback.kind, null);
+    assert.equal(disabled.systemBrowserFallback.executable, null);
+    assert.equal(disabled.systemBrowserFallback.command, null);
+
+    const degraded = preflightBrowserEvidence({ rootDir: root, fallbackEvidence: "static" }, {
+      findSystemBrowserFn: () => ({ kind: "chrome", executable: "/usr/bin/google-chrome" }),
+    });
+    assert.equal(degraded.status, "degraded");
+    assert.equal(degraded.systemBrowserFallback.available, true);
+    assert.equal(degraded.systemBrowserFallback.kind, "chrome");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 17) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 18) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

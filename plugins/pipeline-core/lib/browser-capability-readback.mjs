@@ -18,9 +18,9 @@
  * A malformed or foreign record is not trusted: it is replaced by a fresh observation.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { release as osRelease } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertPrivateRegularFile, ensurePrivateDirectory, writePrivateFileAtomic } from "./private-boundary.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 
@@ -117,22 +117,99 @@ export function playwrightInstallCommand(rootDir) {
   return { command: `${add} ${target} && ${download}`, pinned: version !== null };
 }
 
+const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
+
+function inferBrowserKind(executable) {
+  const name = basename(String(executable));
+  if (/edge|msedge/iu.test(name)) return "edge";
+  if (/chrome/iu.test(name)) return "chrome";
+  return "chromium";
+}
+
+function systemBrowserFallbackCommand(executable) {
+  const quoted = /\s/u.test(executable) ? `"${executable}"` : executable;
+  return `${quoted} --headless --disable-gpu --dump-dom <url>`;
+}
+
+function normalizeSystemBrowserHit(hit) {
+  if (!hit || hit.available === false) return SYSTEM_BROWSER_UNAVAILABLE;
+  const executable = typeof hit === "string" ? hit : hit.executable;
+  if (typeof executable !== "string" || executable.trim() === "") return SYSTEM_BROWSER_UNAVAILABLE;
+  const kind = typeof hit === "object" && ["chromium", "chrome", "edge"].includes(hit.kind) ? hit.kind : inferBrowserKind(executable);
+  const command = typeof hit === "object" && typeof hit.command === "string" && hit.command.trim() !== ""
+    ? hit.command
+    : systemBrowserFallbackCommand(executable);
+  return Object.freeze({ available: true, kind, executable, command });
+}
+
+/**
+ * Detect an installed system Chromium, Chrome, or Edge binary as a lightweight
+ * headless `--dump-dom` fallback when Playwright is absent. Read-only, never launches.
+ */
+export function detectSystemBrowser({
+  env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
+} = {}) {
+  if (typeof findSystemBrowserFn === "function") {
+    try { return normalizeSystemBrowserHit(findSystemBrowserFn()); } catch { return SYSTEM_BROWSER_UNAVAILABLE; }
+  }
+  const pathDirs = String(env?.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
+  const candidates = [];
+  const pushFromPath = (kind, names) => {
+    for (const dir of pathDirs) {
+      for (const name of names) candidates.push([kind, join(dir, name)]);
+    }
+  };
+  if (platform === "win32") {
+    pushFromPath("chromium", ["chromium.exe"]);
+    if (env?.LOCALAPPDATA) candidates.push(["chromium", join(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe")]);
+    pushFromPath("chrome", ["chrome.exe"]);
+    for (const base of [env?.PROGRAMFILES, env?.["PROGRAMFILES(X86)"], env?.LOCALAPPDATA].filter(Boolean)) {
+      candidates.push(["chrome", join(base, "Google", "Chrome", "Application", "chrome.exe")]);
+    }
+    pushFromPath("edge", ["msedge.exe"]);
+    for (const base of [env?.["PROGRAMFILES(X86)"], env?.PROGRAMFILES].filter(Boolean)) {
+      candidates.push(["edge", join(base, "Microsoft", "Edge", "Application", "msedge.exe")]);
+    }
+  } else {
+    pushFromPath("chromium", ["chromium", "chromium-browser"]);
+    if (platform === "darwin") candidates.push(["chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"]);
+    else if (platform === "linux" && env === process.env) candidates.push(["chromium", "/snap/bin/chromium"]);
+    pushFromPath("chrome", ["google-chrome", "google-chrome-stable", "chrome"]);
+    if (platform === "darwin") candidates.push(["chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]);
+    pushFromPath("edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]);
+    if (platform === "darwin") candidates.push(["edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]);
+  }
+  const defaultExists = existsSyncFn === existsSync;
+  for (const [kind, candidate] of candidates) {
+    try {
+      if (!existsSyncFn(candidate)) continue;
+      if (defaultExists && !statSync(candidate).isFile()) continue;
+      return Object.freeze({ available: true, kind, executable: candidate, command: systemBrowserFallbackCommand(candidate) });
+    } catch { /* ignore unreadable candidate */ }
+  }
+  return SYSTEM_BROWSER_UNAVAILABLE;
+}
+
 const hostKeyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 
 /** One plain sentence for a state that is not ready: the cause, and the existing design-time declaration route. */
-function noticeFor(state, install = null) {
+function noticeFor(state, install = null, systemBrowserFallback = null) {
   const route = `Browser evidence is unavailable here (${CAUSE[state] ?? CAUSE.unknown}); declare a non-browser evidence class (static or offline-behaviour) `
     + "or a fallback in the design now, not at Verify, through the existing route: the browser-smoke entry of verifyImpact and the "
     + "--required-evidence and --fallback-evidence classes of browser-evidence-preflight.mjs";
-  if (install === null) return `${route}.`;
-  return `${route}, or install the browser runner with ${install.command} (${install.pinned ? "the version this project pins" : "this project pins no Playwright version"}; shown, never run).`;
+  const sysNote = systemBrowserFallback?.available === true
+    ? `; system ${systemBrowserFallback.kind} headless fallback is available (${systemBrowserFallback.command})`
+    : "";
+  if (install === null) return `${route}${sysNote}.`;
+  return `${route}, or install the browser runner with ${install.command} (${install.pinned ? "the version this project pins" : "this project pins no Playwright version"}; shown, never run)${sysNote}.`;
 }
 
-function shaped({ state, code, observedAt, hostKey, cached, install = null }) {
+function shaped({ state, code, observedAt, hostKey, cached, install = null, systemBrowserFallback = null }) {
   return {
     schema: BROWSER_CAPABILITY_READBACK_SCHEMA, state, code, observedAt, hostKey, cached,
-    ...(state === "ready" ? {} : { notice: noticeFor(state, install) }),
+    ...(state === "ready" ? {} : { notice: noticeFor(state, install, systemBrowserFallback) }),
     ...(install === null ? {} : { installCommand: install.command }),
+    ...(state !== "ready" && systemBrowserFallback !== null ? { systemBrowserFallback } : {}),
   };
 }
 
@@ -160,18 +237,31 @@ export function observeBrowserCapability({
 } = {}) {
   let hostKey = "0000000000000000";
   const unknown = (code) => shaped({ state: "unknown", code, observedAt: now(), hostKey, cached: false });
+  const systemFallback = () => (dependencies?.probeSystemBrowser === false
+    ? SYSTEM_BROWSER_UNAVAILABLE
+    : detectSystemBrowser({ env: dependencies?.env, platform, existsSyncFn: dependencies?.existsSyncFn, findSystemBrowserFn: dependencies?.findSystemBrowserFn }));
   try {
     if (typeof rootDir !== "string" || !isAbsolute(rootDir)) return unknown("BCR-ROOT");
     const playwright = resolvePlaywrightVersion(rootDir);
     const kernelClass = /microsoft/iu.test(String(release)) ? "wsl" : "native";
     hostKey = hostKeyOf([String(runner), String(platform), kernelClass, String(nodeVersion), playwright ?? "none"]);
-    if (playwright === null) return shaped({ state: "package-missing", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", observedAt: now(), hostKey, cached: false, install: playwrightInstallCommand(resolve(rootDir)) });
+    if (playwright === null) {
+      return shaped({
+        state: "package-missing", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", observedAt: now(), hostKey, cached: false,
+        install: playwrightInstallCommand(resolve(rootDir)), systemBrowserFallback: systemFallback(),
+      });
+    }
     let common = null;
     try { common = resolveGitCommonDir(rootDir, dependencies); } catch { common = null; }
     if (typeof common !== "string" || common === "") return unknown("BCR-NO-PRIVATE-STORE");
     const path = join(common, STORE_DIRECTORY, `${hostKey}.json`);
     const cached = readCached(path, hostKey);
-    if (cached !== null) return shaped({ state: cached.state, code: cached.code, observedAt: cached.observedAt, hostKey, cached: true });
+    if (cached !== null) {
+      return shaped({
+        state: cached.state, code: cached.code, observedAt: cached.observedAt, hostKey, cached: true,
+        ...(cached.state === "ready" ? {} : { systemBrowserFallback: systemFallback() }),
+      });
+    }
     if (typeof probe !== "function") return unknown("BCR-NO-PROBE");
     // The store must be writable BEFORE the browser launches: a result that cannot be kept would launch again at every bootstrap.
     try { ensurePrivateDirectory(dirname(path)); } catch { return unknown("BCR-CACHE-WRITE-FAILED"); }
@@ -182,6 +272,9 @@ export function observeBrowserCapability({
     try {
       writePrivateFileAtomic(path, `${JSON.stringify({ schema: BROWSER_CAPABILITY_CACHE_SCHEMA, hostKey, state, code, observedAt })}\n`);
     } catch { return shaped({ state: "unknown", code: "BCR-CACHE-WRITE-FAILED", observedAt, hostKey, cached: false }); }
-    return shaped({ state, code, observedAt, hostKey, cached: false });
+    return shaped({
+      state, code, observedAt, hostKey, cached: false,
+      ...(state === "ready" ? {} : { systemBrowserFallback: systemFallback() }),
+    });
   } catch { return unknown("BCR-READBACK-FAILED"); }
 }

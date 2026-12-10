@@ -239,3 +239,42 @@ test("T-14 a malformed manifest or a hostile version string yields the unpinned 
   assert.equal("installCommand" in mod.observeBrowserCapability(installed.options("browser-missing")), false);
 });
 
+test("C91-6a observeBrowserCapability and detectSystemBrowser surface systemBrowserFallback when Playwright is absent without launching", (t) => {
+  assert.equal(typeof mod.detectSystemBrowser, "function");
+  const missing = mod.detectSystemBrowser({ env: { PATH: "" }, platform: "linux", existsSyncFn: () => false });
+  assert.deepEqual(missing, { available: false, kind: null, executable: null, command: null });
+
+  const edge = mod.detectSystemBrowser({
+    env: { PATH: "/opt/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/opt/bin/microsoft-edge",
+  });
+  assert.equal(edge.available, true);
+  assert.equal(edge.kind, "edge");
+  assert.equal(edge.executable, "/opt/bin/microsoft-edge");
+  assert.match(edge.command, /--headless.*--dump-dom/u);
+
+  const f = fixture(t, { playwright: null });
+  const withSys = mod.observeBrowserCapability(f.options("ready", {
+    dependencies: {
+      gitCommonDirFn: () => f.common,
+      findSystemBrowserFn: () => ({ kind: "chromium", executable: "/usr/bin/chromium" }),
+    },
+  }));
+  assert.equal(withSys.state, "package-missing");
+  assert.equal(withSys.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+  assert.equal(withSys.systemBrowserFallback.available, true);
+  assert.equal(withSys.systemBrowserFallback.kind, "chromium");
+  assert.equal(withSys.systemBrowserFallback.executable, "/usr/bin/chromium");
+  assert.match(withSys.systemBrowserFallback.command, /--headless.*--dump-dom/u);
+  assert.equal(f.calls.length, 0);
+
+  const disabled = mod.observeBrowserCapability(f.options("ready", {
+    dependencies: { gitCommonDirFn: () => f.common, probeSystemBrowser: false },
+  }));
+  assert.equal(disabled.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+  assert.equal(disabled.systemBrowserFallback.available, false);
+  assert.equal(disabled.systemBrowserFallback.kind, null);
+  assert.equal(disabled.systemBrowserFallback.executable, null);
+});
+
