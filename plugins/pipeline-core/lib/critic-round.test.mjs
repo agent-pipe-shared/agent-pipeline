@@ -897,6 +897,7 @@ test("C95-1 close-commit-split: isCriticRangeProductPath, earliestCommitByAncest
     ".codex/agents/critic-high-risk.toml",
     ".codex/agents/browser-verifier.toml",
     ".codex/agents/consult-advisor.toml",
+    "pipeline.user.yaml",
     `specs/${fid}/spec.md`,
     `specs/${fid}/lifecycle.json`,
     "evidence/r1.json",
@@ -916,7 +917,6 @@ test("C95-1 close-commit-split: isCriticRangeProductPath, earliestCommitByAncest
     "README.md",
     "docs/contracts/api.md",
     "project/consumer-verify.mjs",
-    "pipeline.user.yaml",
   ]) {
     assert.equal(ccs.isCriticRangeProductPath(productPath, fid), true, `expected product true: ${productPath}`);
   }
@@ -1044,4 +1044,18 @@ test("C95-1 deriveAutoRoundInputs uses deriveFeatureRoundOneBase for Round 1 ins
     assert.equal(derived.base, setupCommit, "Round 1 auto base uses pre-product setup commit, not HEAD~1");
     assert.notEqual(derived.base, headParent);
   } finally { cleanup(fx); }
+});
+
+test("C95-4 close-commit-split: governance/security-controls/, .codex/, and pipeline.user.yaml are setup paths while product paths stay flagged", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const fid = "feat-a";
+  for (const setupPath of [
+    "governance/security-controls/catalog.json",
+    "pipeline.user.yaml",
+    ".codex/agents/implementor.toml",
+    ".codex/agents/custom.toml",
+  ]) {
+    assert.equal(ccs.isCriticRangeProductPath(setupPath, fid), false, `expected setup false: ${setupPath}`);
+  }
+  assert.equal(ccs.isCriticRangeProductPath("src/app.mjs", fid), true, "expected product true: src/app.mjs");
 });

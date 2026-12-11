@@ -595,8 +595,13 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
             const record = readAcceptanceRecord(fx.root, FEATURE_ID);
             assert.equal(record?.answer, answer, `${identity.runner}: the literal answer is recorded: ${JSON.stringify(last.result).slice(0, 800)}`);
             assert.equal(record.candidate, candidateAsked, "the acceptance binds the HEAD it was given at");
-            assert.equal(last.code, "commit-required", JSON.stringify(last.result).slice(0, 800));
-            assert.ok(last.result.commit.paths.includes(record.path), `the close commit carries the acceptance record ${record.path}: ${last.result.commit.paths}`);
+            if (noAutoCommit) {
+              assert.equal(last.code, "commit-required", JSON.stringify(last.result).slice(0, 800));
+              assert.ok(last.result.commit.paths.includes(record.path), `the close commit carries the acceptance record ${record.path}: ${last.result.commit.paths}`);
+            } else {
+              assert.equal(last.code, "closed-local", JSON.stringify(last.result).slice(0, 800));
+              assert.equal(git(log, fx.root, ["ls-files", "--", record.path]), record.path, `the auto-commit tracked the acceptance record ${record.path}`);
+            }
             assert.equal(stateOf().closedFeatures.at(-1).id, FEATURE_ID, "the State close happened once, before the commit");
           }
           if (last.code !== "commit-required") break;

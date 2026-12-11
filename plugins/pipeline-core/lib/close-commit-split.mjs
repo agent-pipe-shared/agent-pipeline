@@ -121,6 +121,8 @@ const CRITIC_RANGE_SETUP_PREFIXES = Object.freeze([
   "docs/adr/",
   "architecture/",
   ".claude/",
+  ".codex/",
+  "governance/security-controls/",
   "project/evidence/",
   "project/design-approval-evidence/",
   "project/architecture-chat-selections/",
@@ -143,16 +145,11 @@ const CRITIC_RANGE_SETUP_EXACT_PATHS = new Set([
   "project/.resume-hint-input.json",
   "project/aggregate-design-model-policy-reference.json",
   "project/model-role-approved-policy.v1.json",
+  "pipeline.user.yaml",
   "AGENTS.md",
   "CLAUDE.md",
   "GEMINI.md",
   "telemetry/costs.md",
-  ".codex/config.toml",
-  ".codex/agents/implementor.toml",
-  ".codex/agents/critic.toml",
-  ".codex/agents/critic-high-risk.toml",
-  ".codex/agents/browser-verifier.toml",
-  ".codex/agents/consult-advisor.toml",
 ]);
 
 const gitRunner = (rootDir, runGit) => runGit ?? ((args) => spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] }));
