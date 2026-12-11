@@ -328,14 +328,14 @@ export function architectureDraftRepairGuidance(designDraft) {
     : generic;
 }
 
-export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlanSha256, profile } = {}) {
+export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlanSha256, profile, requireBlockOnReceipt = true } = {}) {
   const root = resolve(rootDir);
   try {
     const prdBytes = readFileSync(physical(root, planPath));
     if (hash(prdBytes) !== expectedPlanSha256) return { ok: false, code: "ARCHITECTURE-DESIGN-PRD-DIGEST-STALE", prdPath: planPath };
     const prd = prdBytes.toString("utf8");
     const followup = inspectFollowupArchitectureDesignDraft({
-      root, planPath, prd, profile,
+      root, planPath, prd, profile, requireBlockOnReceipt,
       helpers: {
         parseArchitectureDesign, requireScopeCoverage, requireModuleChecks, architectureDesignTargets,
         replaceOverRecorded, driftedDesignTargets, selectedArchitectureState, physical, bytes, hash, json,

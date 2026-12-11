@@ -274,7 +274,7 @@ export function inspectAdoptedAdditiveDesign({
  * and adopted repositories (`adoption-state.json` present with explicit design block). Returns `null` when fresh-scaffold
  * checking should run instead.
  */
-export function inspectFollowupArchitectureDesignDraft({ root, planPath, prd, profile, helpers }) {
+export function inspectFollowupArchitectureDesignDraft({ root, planPath, prd, profile, requireBlockOnReceipt = true, helpers }) {
   const {
     parseArchitectureDesign, requireScopeCoverage, requireModuleChecks,
     architectureDesignTargets, replaceOverRecorded, driftedDesignTargets,
@@ -379,7 +379,9 @@ export function inspectFollowupArchitectureDesignDraft({ root, planPath, prd, pr
 
     if (profile === undefined) return { ok: true, required: false };
     if (profile === "feature" || profile === "epic") {
-      return { ok: false, required: true, code: "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", prdPath: planPath };
+      return requireBlockOnReceipt
+        ? { ok: false, required: true, code: "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", prdPath: planPath }
+        : { ok: true, required: false };
     }
     if (profile === "mini") {
       const inClosed = typeof predecessor.featureId === "string" && predecessor.featureId !== activeFeatureId

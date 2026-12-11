@@ -200,7 +200,7 @@ export function handleStateVerb_5(sCtx) {
         || /^```pipeline-architecture-design\r?\n/mu.test((() => { try { return (deps.readFile ?? readFileSync)(join(dir, authority.value.planPath), "utf8"); } catch { return ""; } })()));
       let submitDesignDraft = null;
       if (["epic", "feature"].includes(profileName) || miniGreenfield) {
-        const designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir, planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256, profile: profileName });
+        const designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir, planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256, profile: profileName, requireBlockOnReceipt: false });
         if (!designDraft.ok) {
           // Candidate 19 (Q7): the inspection already carries the invalid field and what it expects; the message dropped them.
           const designDraftDetail = typeof designDraft.field === "string"
