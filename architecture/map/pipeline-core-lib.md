@@ -164,6 +164,7 @@ publicContracts:
   - plugins/pipeline-core/lib/protected-test-paths.mjs
   - plugins/pipeline-core/lib/checkpoint-push-approval.mjs
   - plugins/pipeline-core/lib/critical-human-proof-policy.mjs
+  - plugins/pipeline-core/lib/mini-express-plan.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
