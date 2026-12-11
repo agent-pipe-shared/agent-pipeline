@@ -186,3 +186,36 @@ export function criticCourseRangeGap({ root, featureId, candidateHead, deps = {}
   const repair = `nothing was written; close and acceptance are blocked until the uncovered work before genesisCandidate.base (${genesisBase}) is reviewed (${[...recordNames, ...commitNames].join("; ")}). Run an append-only backfill Critic over the uncovered range: ${backfillCmd} (for uncovered records already covered by Critic evidence, record --critic-addendum with node ${addendumScript} --repo-root ${root} --critic-addendum <request.json>; if a fix was needed after a backfill finding, pass --candidate ${candidateHead}) before rerunning: ${rerunCmd}`;
   return { reason, repair, detail: { genesisBase, featureBase, lowerBound, recommendedBase, uncoveredRecords, uncoveredCommits } };
 }
+
+/**
+ * C95-3: best-effort push-ready Verify (and Security snapshot when followUp committed) at closed-local when autoCommit=true.
+ * Never throws and never fails closed-local.
+ */
+export function refreshPushEvidenceAtClosedLocal({ runner, root, closedFeatureId, criticPacketId, packetOfAuditRequest, verifyProducer, securityScan, closedCriticStatus, followUpStatus, stages } = {}) {
+  try {
+    const packet = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
+    let mode;
+    let argv;
+    if (packet !== null) {
+      mode = "release";
+      argv = [verifyProducer, "--root", root, "--mode", "release", "--critic-packet-id", packet, "--critic-evidence-feature-id", closedFeatureId, "--out", "evidence/verify-latest.json", "--reuse-product"];
+    } else if (closedCriticStatus !== null) {
+      mode = "push";
+      argv = [verifyProducer, "--root", root, "--mode", "push", "--out", "evidence/verify-latest.json", "--reuse-product"];
+    } else {
+      return { status: "skipped", reason: "no-push-evidence-route" };
+    }
+    const verify = runner(process.execPath, argv);
+    if (verify?.status !== 0) {
+      const reason = String(verify?.stderr ?? "").trim() || String(verify?.stdout ?? "").trim() || `exit ${verify?.status ?? "unknown"}`;
+      return { status: "unavailable", reason: reason.slice(0, 300) };
+    }
+    if (followUpStatus === "committed") {
+      try { runner(process.execPath, [securityScan, "--root", root, "--scan-mode", "snapshot"]); } catch { /* best-effort snapshot refresh */ }
+    }
+    if (Array.isArray(stages)) stages.push("push-evidence-auto-refreshed");
+    return { status: "ready", mode, out: "evidence/verify-latest.json" };
+  } catch (error) {
+    return { status: "unavailable", reason: String(error?.message ?? error).slice(0, 300) };
+  }
+}

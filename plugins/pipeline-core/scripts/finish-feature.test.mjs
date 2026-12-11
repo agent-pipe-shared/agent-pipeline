@@ -5942,6 +5942,122 @@ test("C95-2: criticCourseRangeGap (in finish-feature-verify-reuse.mjs) skips set
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C95-3: CLI --one-shot defaults autoCommit=true through closed-local + pushEvidenceAuto (feature & mini) and respects --no-auto-commit / --stage / staged-conflict fallback", async () => {
+  const { FINISH_HELP, autoCommitCloseOutputs, parseOneShot, splitOneShotArgv } = await import("./finish-feature-support.mjs");
+  const reuse = await import("../lib/finish-feature-verify-reuse.mjs");
+  assert.equal(typeof reuse.refreshPushEvidenceAtClosedLocal, "function");
+  assert.match(FINISH_HELP, /--no-auto-commit/u);
+  assert.equal(parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact"]).autoCommit, true);
+  assert.equal(parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--no-auto-commit"]).autoCommit, false);
+  assert.equal(parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--stage"]).autoCommit, false);
+  assert.equal(splitOneShotArgv(["--one-shot", "--by", "PO", "--no-auto-commit"]).noAutoCommit, true);
+  assert.throws(() => splitOneShotArgv(["--one-shot", "--no-auto-commit", "--no-auto-commit"]), (err) => err.code === "FINISH-USAGE");
+
+  // 1. autoCommitCloseOutputs allows tracked deletions safely
+  const delRoot = realpathSync(mkdtempSync(join(tmpdir(), "c95-3-del-")));
+  try {
+    const dGit = (...args) => execFileSync("git", ["-C", delRoot, ...args], { encoding: "utf8" });
+    dGit("init", "-q"); dGit("config", "user.name", "Test"); dGit("config", "user.email", "test@example.invalid");
+    writeFileSync(join(delRoot, "obsolete.txt"), "remove me\n");
+    dGit("add", "--", "obsolete.txt");
+    dGit("commit", "-q", "-m", "chore: seed file");
+    rmSync(join(delRoot, "obsolete.txt"));
+    const stages = [];
+    const committed = autoCommitCloseOutputs({
+      runner: (cmd, args) => spawnSync(cmd, args, { cwd: delRoot, encoding: "utf8" }),
+      root: delRoot,
+      paths: ["obsolete.txt"],
+      message: "chore: delete tracked file",
+      stages,
+      stageName: "close-auto-committed",
+    });
+    assert.equal(committed, true, "tracked deletion should auto-commit cleanly");
+    assert.deepEqual(stages, ["close-auto-committed"]);
+    assert.equal(dGit("status", "--porcelain").trim(), "");
+  } finally { rmSync(delRoot, { recursive: true, force: true }); }
+
+  // 2. feature profile: oneShotClose with autoCommit: true reaches closed-local + release pushEvidenceAuto
+  const feat = oneShotFixture({ handover: true });
+  try {
+    const res = oneShotClose({ ...feat.input, autoCommit: true }, { runCommand: feat.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.ok(res.stages.includes("close-auto-committed"), JSON.stringify(res.stages));
+    assert.ok(res.stages.includes("push-evidence-auto-refreshed"), JSON.stringify(res.stages));
+    assert.deepEqual(res.pushEvidenceAuto, { status: "ready", mode: "release", out: "evidence/verify-latest.json" });
+    assert.equal(res.next, "The feature is closed locally and push evidence (evidence/verify-latest.json) is ready at HEAD. Run push-init to prepare the push.");
+    const latest = JSON.parse(readFileSync(join(feat.root, "evidence/verify-latest.json"), "utf8"));
+    assert.equal(latest.mode, "release");
+    assert.equal(latest.commit, feat.git("rev-parse", "HEAD").trim());
+  } finally { rmSync(feat.root, { recursive: true, force: true }); }
+
+  // 3. mini low-risk (skipped-mini-low-risk): autoCommit: true reaches closed-local + push mode pushEvidenceAuto
+  const miniLow = makeRealMiniWaiverRepo("auto-low-risk", { profile: "mini", mode: "chat", criticalFile: null });
+  try {
+    const res = oneShotClose({ rootDir: miniLow.root, by: "PO", architectureImpact: "no-architecture-impact", humanAcceptance: "yes", autoCommit: true }, { runCommand: miniLow.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.criticStatus, "skipped-mini-low-risk");
+    assert.ok(res.stages.includes("close-auto-committed"), JSON.stringify(res.stages));
+    assert.ok(res.stages.includes("push-evidence-auto-refreshed"), JSON.stringify(res.stages));
+    assert.deepEqual(res.pushEvidenceAuto, { status: "ready", mode: "push", out: "evidence/verify-latest.json" });
+    const latest = JSON.parse(readFileSync(join(miniLow.root, "evidence/verify-latest.json"), "utf8"));
+    assert.equal(latest.mode, "push");
+    assert.equal(latest.commit, miniLow.git("rev-parse", "HEAD").trim());
+  } finally { rmSync(miniLow.root, { recursive: true, force: true }); }
+
+  // 4. mini PO-waived (waived-by-po-mini): autoCommit: true reaches closed-local + push mode pushEvidenceAuto
+  const miniWaived = makeRealMiniWaiverRepo("auto-waived", { profile: "mini", mode: "chat" });
+  try {
+    const res = oneShotClose({ rootDir: miniWaived.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true, humanAcceptance: "yes", autoCommit: true }, { runCommand: miniWaived.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.criticStatus, "waived-by-po-mini");
+    assert.ok(res.stages.includes("close-auto-committed"), JSON.stringify(res.stages));
+    assert.ok(res.stages.includes("push-evidence-auto-refreshed"), JSON.stringify(res.stages));
+    assert.deepEqual(res.pushEvidenceAuto, { status: "ready", mode: "push", out: "evidence/verify-latest.json" });
+  } finally { rmSync(miniWaived.root, { recursive: true, force: true }); }
+
+  // 5. unrelated staged changes fall back cleanly to commit-required
+  const conflict = oneShotFixture({ handover: true });
+  try {
+    writeFileSync(join(conflict.root, "unrelated.txt"), "staged before close\n");
+    conflict.git("add", "--", "unrelated.txt");
+    const res = oneShotClose({ ...conflict.input, autoCommit: true }, { runCommand: conflict.runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res));
+    assert.equal(res.stages.includes("close-auto-committed"), false);
+  } finally { rmSync(conflict.root, { recursive: true, force: true }); }
+
+  // 6. refreshPushEvidenceAtClosedLocal best-effort edge cases
+  const skipped = reuse.refreshPushEvidenceAtClosedLocal({
+    runner: () => { throw new Error("must not run"); },
+    root: "/tmp/unused",
+    closedFeatureId: "feature-abc",
+    criticPacketId: null,
+    packetOfAuditRequest: () => null,
+    verifyProducer: "v.mjs",
+    securityScan: "s.mjs",
+    closedCriticStatus: null,
+    followUpStatus: "committed",
+    stages: [],
+  });
+  assert.deepEqual(skipped, { status: "skipped", reason: "no-push-evidence-route" });
+  const stagesFail = [];
+  const unavailable = reuse.refreshPushEvidenceAtClosedLocal({
+    runner: () => ({ status: 2, stdout: "", stderr: "verify red" }),
+    root: "/tmp/unused",
+    closedFeatureId: "feature-abc",
+    criticPacketId: "a".repeat(32),
+    packetOfAuditRequest: () => null,
+    verifyProducer: "v.mjs",
+    securityScan: "s.mjs",
+    closedCriticStatus: null,
+    followUpStatus: "committed",
+    stages: stagesFail,
+  });
+  assert.equal(unavailable.status, "unavailable");
+  assert.match(unavailable.reason, /verify red/u);
+  assert.deepEqual(stagesFail, []);
+});
+
+
 
 
 

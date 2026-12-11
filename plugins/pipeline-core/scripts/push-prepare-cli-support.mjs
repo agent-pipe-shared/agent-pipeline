@@ -2,7 +2,7 @@
 // Guard module "push-prepare-cli-support" (layer 0), split out of push-prepare.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
@@ -24,6 +24,49 @@ export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --de
 export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
 
 export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
+
+const INCOMPLETE_CLOSE_PHASES = new Set(["feature-close-prepared", "tracked-close-finalized", "candidate-frozen", "final-verify-green", "cleanup-complete"]);
+const TERMINAL_CLOSE_PHASES = new Set(["closed-local", "delivered", "release-eligible", "promoted"]);
+
+/** Blocks non-checkpoint pushes when a coordinator close lifecycle for the current/last feature is stuck before closed-local. */
+export function checkIncompleteFeatureClose(dir, { commonDir, by, stateRead } = {}) {
+  if (typeof commonDir !== "string" || commonDir === "") return null;
+  const state = stateRead?.status === "ok" ? stateRead.state : null;
+  const targetFeatureId = state?.activeFeature?.id ?? state?.closedFeatures?.at(-1)?.id ?? null;
+  if (typeof targetFeatureId !== "string" || targetFeatureId === "") return null;
+  const lastClosedLifecycleId = !state.activeFeature ? (state.closedFeatures?.at(-1)?.coordinatorClose?.lifecycleId ?? null) : null;
+  const closeRoot = join(commonDir, "agent-pipeline", "publication-close");
+  let dirs;
+  try { dirs = readdirSync(closeRoot).slice(0, 256); } catch { return null; }
+  const entries = [];
+  for (const entry of dirs) {
+    let coord = null;
+    try { coord = JSON.parse(readFileSync(join(closeRoot, entry, "coordinator.json"), "utf8")); } catch { continue; }
+    if (coord && typeof coord === "object" && coord.featureId === targetFeatureId) {
+      const lifecycleId = typeof coord.lifecycleId === "string" && coord.lifecycleId !== "" ? coord.lifecycleId : entry;
+      entries.push({ lifecycleId, coord });
+    }
+  }
+  for (const { lifecycleId, coord } of entries) {
+    if (!INCOMPLETE_CLOSE_PHASES.has(coord.phase)) continue;
+    if (lastClosedLifecycleId !== null) {
+      if (lifecycleId !== lastClosedLifecycleId) continue;
+    } else if (entries.some((other) => other.lifecycleId !== lifecycleId && TERMINAL_CLOSE_PHASES.has(other.coord.phase))) {
+      continue;
+    }
+    return {
+      id: "feature-close-complete",
+      ok: false,
+      code: "PUSH-FEATURE-CLOSE-INCOMPLETE",
+      featureId: coord.featureId,
+      lifecycleId,
+      phase: coord.phase,
+      message: `Feature "${coord.featureId}" close lifecycle ${lifecycleId} is incomplete (phase "${coord.phase}", not "closed-local").`,
+      remedy: `Finish closing the feature before pushing: node \${PIPELINE_PLUGIN_ROOT}/scripts/finish-feature.mjs --one-shot --root ${dir} --by ${by || "<name>"} --architecture-impact ${coord.architectureImpact || "no-architecture-impact"} --resume-lifecycle-id ${lifecycleId}`,
+    };
+  }
+  return null;
+}
 
 /** Builds a non-blocking push-prepare notice when agent-proposed risk acceptances appear in `project/push-threat-model.md`. */
 export function threatModelRiskAcceptanceNotice(root, threatModelPath = PUSH_THREAT_MODEL_PATH) {

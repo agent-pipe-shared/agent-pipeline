@@ -36,7 +36,7 @@ import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/securi
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { wrapSignaturePurposeLines } from "../lib/critical-action-approval-card.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, sealedMiniCloseStatus, threatModelRiskAcceptanceNotice } from "./push-prepare-cli-support.mjs";
+import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkIncompleteFeatureClose, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, sealedMiniCloseStatus, threatModelRiskAcceptanceNotice } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -698,8 +698,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   // The slim profile pushes the exact checked-out branch; resolved once, for the PF-32 check and the push line.
   let slimSourceRef;
   const checkpointSourceRef = () => slimSourceRef ??= options.sourceRef ?? gitOutput(dir, ["symbolic-ref", "-q", "HEAD"], deps) ?? "HEAD";
-  const checks = [];
-  checks.push(checkWorkingTreeClean(dir, deps));
+  const checks = [checkWorkingTreeClean(dir, deps)];
   const securityGateActive = isSecurityGateActive(dir, deps);
   const evidenceDir = resolveEvidenceProjectDir(dir, deps);
   if (slim) {
@@ -712,6 +711,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     checks.push(checkEvidenceFreshness("verify-evidence", VERIFY_EVIDENCE_DEFAULT_PATH, evidenceDir, headCommit, withVerifyTreeReuse(dir, deps)));
     const readSource = deps.readCandidateSource ?? (path => readCandidateSource(dir, headCommit, path));
     const stateRead = deps.readState ? deps.readState(dir) : readCandidateState(dir, headCommit, readSource);
+    const incompleteClose = checkIncompleteFeatureClose(dir, { commonDir: resolveGitCommonDirPath(dir, deps), by, stateRead }); if (incompleteClose !== null) checks.push(incompleteClose);
     if ((deps.requiresPublicationReview ?? requiresPublicationReview)(stateRead?.status === "ok" ? stateRead.state : null,
       { readSource })) {
       const review = (deps.checkCriticBoundVerify ?? checkCurrentCriticBoundVerify)(dir);

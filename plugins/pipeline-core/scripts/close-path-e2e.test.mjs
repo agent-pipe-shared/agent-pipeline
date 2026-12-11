@@ -270,7 +270,7 @@ const WALKS = Object.freeze([
 ]);
 
 // C22 (CGF-04): the walk body is one function so the same fixture, Critic course and close prerequisites serve the manual coordinator walks (below) and the one-shot close walk.
-async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = false, decline = false, route = "push-then-release", selfExport = false }) {
+async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = false, noAutoCommit = false, decline = false, route = "push-then-release", selfExport = false }) {
   {
     const log = [];
     const fx = consumerFixture(log, identity);
@@ -427,7 +427,7 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
       if (!oneShot) transition("checkpointed");
       // C22 (CGF-04): the real one-shot CLI, one call per stop. Its result is typed JSON on stdout (exit 0 for a result, 2 for a stop); every assertion below reads stored state or a typed code.
       const oneShotCli = (extra = []) => {
-        const out = spawnSync(process.execPath, [script("finish-feature.mjs"), "--one-shot", "--root", fx.root, "--by", "Fixture PO", "--architecture-impact", "architecture-conforms", "--critic-packet-id", packetId, ...extra],
+        const out = spawnSync(process.execPath, [script("finish-feature.mjs"), "--one-shot", "--root", fx.root, "--by", "Fixture PO", "--architecture-impact", "architecture-conforms", "--critic-packet-id", packetId, ...(noAutoCommit ? ["--no-auto-commit"] : []), ...extra],
           { cwd: fx.root, env: walkEnv, encoding: "utf8", shell: false, windowsHide: true, timeout: 300_000, maxBuffer: 1 << 26 });
         log.push({ label: `${identity.runner}: finish-feature --one-shot ${extra.join(" ")}`.trim(), status: out.status });
         let result;
@@ -612,7 +612,15 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
         assert.ok(!seen.includes("FCA-PACKAGE"), `${identity.runner}: the close never becomes unresolvable through its own evidence commits: ${seen}`);
         assert.equal(seen.filter((code) => code === "ONESHOT-ACCEPTANCE-REQUIRED").length, 1, `the human is asked once: ${seen}`);
         assert.equal(seen.filter((code) => code === "ONESHOT-COMMIT-PENDING").length, 0, `no close output is left uncommitted after its commit: ${seen}`);
-        assert.deepEqual(seen, ["ONESHOT-ACCEPTANCE-REQUIRED", "commit-required", "closed-local"], `${identity.runner}: the whole close is one question, one commit request and the end at closed-local: ${JSON.stringify(last.result).slice(0, 800)}`);
+        if (noAutoCommit) {
+          assert.deepEqual(seen, ["ONESHOT-ACCEPTANCE-REQUIRED", "commit-required", "closed-local"], `${identity.runner}: --no-auto-commit keeps one question, one commit request and the end at closed-local: ${JSON.stringify(last.result).slice(0, 800)}`);
+        } else {
+          assert.deepEqual(seen, ["ONESHOT-ACCEPTANCE-REQUIRED", "closed-local"], `${identity.runner}: default --one-shot closes to closed-local in one call after acceptance: ${JSON.stringify(last.result).slice(0, 800)}`);
+          for (const stage of ["close-auto-committed", "push-evidence-auto-refreshed"]) assert.ok(last.result.stages.includes(stage), `${identity.runner}: default --one-shot ran ${stage}: ${last.result.stages}`);
+          assert.equal(last.result.pushEvidenceAuto?.status, "ready", JSON.stringify(last.result.pushEvidenceAuto));
+          const verifyLatest = JSON.parse(readFileSync(join(fx.root, "evidence", "verify-latest.json"), "utf8"));
+          assert.equal(verifyLatest.commit, git(log, fx.root, ["rev-parse", "HEAD"]), "evidence/verify-latest.json binds HEAD");
+        }
         for (const stage of ["verify-candidate-frozen", "security-scan", "final-verify-green", "cleanup-complete", "closed-local"]) assert.ok(last.result.stages.includes(stage), `${identity.runner}: the resumed close ran ${stage}: ${last.result.stages}`);
         assert.match(last.result.pushEvidence?.command ?? "", /--mode release --critic-packet-id/u, "the push boundary names the Critic-bound Verify, which the close never writes itself");
         // C29e T4: the private final record says what the green security result covers, one closed word.
@@ -938,6 +946,10 @@ test("C28 AC-108: the same declined-acceptance chain in a project with a session
 
 test("C23 F25: in a project with a catalogue from the start the one-shot close binds the Result on the owner route and closes without a detour", { timeout: 600_000 }, async () => {
   await walkTheClosePath({ identity: RUNNER_IDENTITIES[0], criticReturn: "stop-hook", oneShot: true, catalogue: true });
+});
+
+test("C95-3: explicit --no-auto-commit keeps commit-required -> manual commit + post-close-note.md -> --resume-lifecycle-id -> closed-local", { timeout: 600_000 }, async () => {
+  await walkTheClosePath({ identity: RUNNER_IDENTITIES[0], criticReturn: "stop-hook", oneShot: true, noAutoCommit: true });
 });
 
 // C28e (Claude test run, PO 2026-11-13): the real approve -> materialize -> set-phase route, then every planned surface written and

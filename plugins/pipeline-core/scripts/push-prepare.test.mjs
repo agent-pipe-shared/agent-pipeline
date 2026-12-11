@@ -3041,3 +3041,88 @@ test("C94-1: sealed waived-by-po-mini close passes critic-bound-verify directly 
     rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test("C95-3: checkIncompleteFeatureClose blocks non-checkpoint push when coordinator lifecycle is incomplete and allows closed-local or --checkpoint", () => {
+  assert.equal(typeof pushSupport.checkIncompleteFeatureClose, "function");
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-c95-inc-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => {
+    const res = spawnSync("git", args, { cwd: repoDir, env: cleanEnv, encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const put = (rel, content) => {
+    mkdirSync(dirname(join(repoDir, rel)), { recursive: true });
+    writeFileSync(join(repoDir, rel), content);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    put("src/app.mjs", "export const ok = true;\n");
+    put("project/pipeline.yaml", "mode: local-only\n");
+    put("project/push-threat-model.md", "# Push Threat Model\n\nScoped entry.\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: commit");
+    const headCommit = git("rev-parse", "HEAD");
+    const commonDir = join(repoDir, ".git");
+    const lcDir = join(commonDir, "agent-pipeline", "publication-close", "lc-c95-inc");
+    mkdirSync(lcDir, { recursive: true });
+    const writeCoord = (phase) => writeFileSync(join(lcDir, "coordinator.json"), JSON.stringify({
+      featureId: "feature-c95",
+      lifecycleId: "lc-c95-inc",
+      phase,
+      architectureImpact: "architecture-conforms",
+    }));
+
+    const baseDeps = {
+      dir: repoDir,
+      gitHead: () => headCommit,
+      gitCommonDir: () => commonDir,
+      readFile: (path) => {
+        if (path.endsWith("verify-latest.json")) return JSON.stringify(pushVerifyEvidence(headCommit));
+        return readyDeps().readFile(path);
+      },
+      readState: () => ({ status: "ok", state: { activeFeature: { id: "feature-c95", planPath: "specs/feature-c95/prd.md" } } }),
+      requiresPublicationReview: () => false,
+      isSecurityGateActive: () => false,
+    };
+
+    for (const phase of ["tracked-close-finalized", "candidate-frozen"]) {
+      writeCoord(phase);
+      const blocked = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps(baseDeps));
+      assert.equal(blocked.report.ready, false, `phase ${phase} should block push`);
+      const check = blocked.report.checks.find((entry) => entry.id === "feature-close-complete");
+      assert.equal(check?.ok, false, JSON.stringify(blocked.report.checks));
+      assert.equal(check?.code, "PUSH-FEATURE-CLOSE-INCOMPLETE");
+      assert.equal(check?.featureId, "feature-c95");
+      assert.equal(check?.lifecycleId, "lc-c95-inc");
+      assert.equal(check?.phase, phase);
+      assert.match(check?.remedy ?? "", /finish-feature\.mjs --one-shot --root .* --by tester --architecture-impact architecture-conforms --resume-lifecycle-id lc-c95-inc/u);
+
+      const checkpoint = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main", "--checkpoint"], readyDeps({ ...baseDeps, checkCheckpointDestination: () => ({ id: "checkpoint-destination", ok: true, message: "ok" }) }));
+      assert.equal(checkpoint.report.checks.some((entry) => entry.code === "PUSH-FEATURE-CLOSE-INCOMPLETE"), false, "--checkpoint must not be blocked by incomplete close");
+    }
+
+    writeCoord("closed-local");
+    const ready = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps(baseDeps));
+    assert.equal(ready.report.checks.some((entry) => entry.code === "PUSH-FEATURE-CLOSE-INCOMPLETE"), false);
+    assert.equal(ready.report.ready, true, JSON.stringify(ready.report.checks));
+
+    // When closedFeatures[-1] names a terminal lifecycle, an unrelated older incomplete lifecycle does not block
+    writeCoord("tracked-close-finalized");
+    const doneDir = join(commonDir, "agent-pipeline", "publication-close", "lc-c95-done");
+    mkdirSync(doneDir, { recursive: true });
+    writeFileSync(join(doneDir, "coordinator.json"), JSON.stringify({ featureId: "feature-c95", lifecycleId: "lc-c95-done", phase: "closed-local" }));
+    assert.equal(
+      pushSupport.checkIncompleteFeatureClose(repoDir, {
+        commonDir,
+        by: "tester",
+        stateRead: { status: "ok", state: { closedFeatures: [{ id: "feature-c95", coordinatorClose: { lifecycleId: "lc-c95-done" } }] } },
+      }),
+      null,
+    );
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
