@@ -1571,3 +1571,38 @@ test("C93-5 P2-1d: Auditor executive summary preserves supplied pipeline.close-c
     assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
+
+test("C93-W2-2B: collectAuditProofs collects state.miniPlanApproval.proof when designApproval is absent", async () => {
+  const { collectAuditProofs } = await import("./audit-proof-collection.mjs");
+  const miniProof = signedProof("a".repeat(64));
+  const designProof = signedProof("b".repeat(64));
+  const miniOnly = collectAuditProofs({
+    state: {
+      planApproval: { schema: "pipeline.plan-approval.v8", approvedBy: "verified:mini-po-key" },
+      miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1", mode: "signature", proof: miniProof },
+    },
+  });
+  assert.deepEqual(miniOnly.proofs.map((entry) => `${entry.kind}:${entry.proof.intentSha256}`), [`plan-approval:${"a".repeat(64)}`]);
+  assert.deepEqual(miniOnly.gaps, []);
+
+  const designWins = collectAuditProofs({
+    state: {
+      planApproval: { designApproval: { mode: "signature", proof: designProof } },
+      miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1", mode: "signature", proof: miniProof },
+    },
+  });
+  assert.deepEqual(designWins.proofs.map((entry) => `${entry.kind}:${entry.proof.intentSha256}`), [`plan-approval:${"b".repeat(64)}`]);
+
+  const invalidMini = collectAuditProofs({
+    state: {
+      planApproval: { schema: "pipeline.plan-approval.v8" },
+      miniPlanApproval: {
+        schema: "pipeline.mini-plan-approval.v1",
+        mode: "signature",
+        proof: { ...miniProof, signatureBase64: Buffer.alloc(64, 1).toString("base64") },
+      },
+    },
+  });
+  assert.deepEqual(invalidMini.proofs, []);
+  assert.deepEqual(invalidMini.gaps.map((gap) => gap.code.split(":")[0]), ["PROOF-NOT-CARRIABLE"]);
+});

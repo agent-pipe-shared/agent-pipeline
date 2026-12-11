@@ -11,7 +11,7 @@ import { readAuthoritySeal } from "../lib/authority-seal-reader.mjs";
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
 import { architectureDraftRepairGuidance, inspectArchitectureDesign, inspectArchitectureDesignDraft } from "../lib/architecture-design.mjs";
 import { initialGreenfieldMapTargets } from "../lib/architecture-map-scaffold.mjs";
-import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
+import { boundedCopySafeCommand, placeholder, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
@@ -66,9 +66,10 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
   }
   if (lifecycle.nextAction === 'reopen-design') {
     const by = resolveRecordedActorName(dir, deps);
-    const rendered = boundedCopySafeCommand({ executable: process.execPath,
-      argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), 'reopen-design', '--by', by ?? placeholder("<recovery actor's name>")] });
-    const action = { kind: 'command', ...rendered, mutation: true, requiresConfirmation: true };
+    const argv = [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), 'reopen-design', '--by', by ?? placeholder("<recovery actor's name>")];
+    const rendered = boundedCopySafeCommand({ executable: process.execPath, argv });
+    const poCommand = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: 'PO reopens design', executable: process.execPath, argv }).text;
+    const action = { kind: 'command', ...rendered, poCommand, mutation: true, requiresConfirmation: true };
     return by !== null ? action : {
       kind: 'collect-input', inputs: [{ name: 'by', encoding: 'utf8', trim: true, minBytes: 1, maxBytes: 128, singleLine: true, rejectNul: true }],
       mutation: false, requiresConfirmation: false,

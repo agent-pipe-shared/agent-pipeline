@@ -370,6 +370,7 @@ export function handleStateVerb_0(sCtx) {
         updatedAt: timestamp,
       };
       delete next.planApproval;
+      delete next.miniPlanApproval;
       delete next.planRevocation;
       delete next.planSubmission;
       delete next.planInvalidation;

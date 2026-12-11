@@ -4942,3 +4942,263 @@ console.log("C66 TE1 readiness reviewer request-coverage and in-spec contradicti
   }
 }
 console.log("C93-1 follow-up design-gate planning fitness and mini preview complete.");
+
+// C93-W2-2B: persist mini-plan Ed25519 proof for audit bundles, clear miniPlanApproval on lifecycle resets,
+// log reopen-design manifest rebind hint, and attach poCommand to inspect reopen-design action.
+{
+  const {
+    buildMiniPlanApprovalRecord,
+    observeMiniPlanApproval,
+    reopenDesignManifestHint,
+  } = await import("../lib/pipeline-state-plan-approval-core.mjs");
+  const { collectAuditProofs } = await import("../lib/audit-proof-collection.mjs");
+  const { renderPoTerminalCommand } = await import("../lib/copy-safe-command.mjs");
+  const {
+    cancelMixedPlanState,
+    cancelSubmittedPlan,
+    reopenPlanDesign,
+    retireEnrollmentPlan,
+    submitPlan,
+  } = await import("../lib/plan-spec-state-v2.mjs");
+
+  // 1. Mini-plan approval persists state.miniPlanApproval (preserving plan-approval.v8 keys) and is collected by collectAuditProofs.
+  {
+    const { root, deps } = awaitingApprovalFixture();
+    try {
+      const pair = generateKeyPairSync("ed25519");
+      const pubPem = pair.publicKey.export({ type: "spki", format: "pem" });
+      const pubSha = createHash("sha256").update(pubPem).digest("hex");
+      mkdirSync(join(root, "project"), { recursive: true });
+      writeFileSync(join(root, "project", "critical-human-proof.json"), `${JSON.stringify({
+        schema: "pipeline.critical-human-proof-policy.v3",
+        requiredKinds: ["push"],
+        waivedKinds: [],
+        trustAnchors: [{ keyReference: "mini-po-key", publicKeySha256: pubSha }],
+      }, null, 2)}\n`);
+      const sigDeps = {
+        ...deps,
+        readCriticalHumanProofPolicy: undefined,
+        readHumanApprovalMode: () => ({ mode: "signature", source: "pipeline.user.yaml", key: "human_approval", scope: "global" }),
+        observeOnboardingBootstrapPlanApproval: () => ({ status: "unavailable" }),
+      };
+      const presented = capturedStdout(() => run(["present-plan", "--by", "Presenter"], sigDeps));
+      assert.equal(presented.result, 0, presented.lines.join("\n"));
+      const requestRel = presented.lines.join("\n").match(/scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json/u)[0];
+      const requestObj = JSON.parse(readFileSync(join(root, requestRel), "utf8"));
+      const proofRel = requestRel.replace("request-", "proof-");
+      const proofPayload = {
+        schema: "pipeline.po-approval-proof.v1",
+        intentSha256: requestObj.intentSha256,
+        keyReference: "mini-po-key",
+        publicKey: pubPem,
+        signatureBase64: sign(null, Buffer.from(requestObj.intentSha256, "utf8"), pair.privateKey).toString("base64"),
+      };
+      writeFileSync(join(root, proofRel), `${JSON.stringify(proofPayload, null, 2)}\n`);
+
+      const currentState = JSON.parse(readFileSync(statePath(root), "utf8"));
+      const miniObs = observeMiniPlanApproval({
+        dir: root,
+        submission: currentState.planSubmission,
+        requestPath: requestRel,
+        deps: sigDeps,
+        signature: true,
+      });
+      assert.equal(miniObs.status, "verified");
+      assert.deepEqual(miniObs.proof, proofPayload);
+      const builtRecord = buildMiniPlanApprovalRecord({ mini: miniObs, by: "verified:mini-po-key", approvedAt: "2026-12-10T10:00:00.000Z" });
+      assert.equal(builtRecord.schema, "pipeline.mini-plan-approval.v1");
+      assert.equal(builtRecord.mode, "signature");
+      assert.deepEqual(builtRecord.proof, proofPayload);
+
+      const approved = capturedStdout(() => run(["approve-plan", "--mini-plan-approval-request", requestRel], sigDeps));
+      assert.equal(approved.result, 0, approved.lines.join("\n"));
+      const finalState = JSON.parse(readFileSync(statePath(root), "utf8"));
+      assert.equal(finalState.planApproval.schema, "pipeline.plan-approval.v8");
+      assert.equal(finalState.planApproval.designApproval, null);
+      assert.equal(finalState.miniPlanApproval.schema, "pipeline.mini-plan-approval.v1");
+      assert.equal(finalState.miniPlanApproval.mode, "signature");
+      assert.equal(finalState.miniPlanApproval.approvedBy, "verified:mini-po-key");
+      assert.equal(finalState.miniPlanApproval.requestPath, requestRel);
+      assert.equal(finalState.miniPlanApproval.intentSha256, requestObj.intentSha256);
+      assert.equal(finalState.miniPlanApproval.proofSha256, miniObs.proofSha256);
+      assert.deepEqual(finalState.miniPlanApproval.proof, proofPayload);
+
+      const collected = collectAuditProofs({ state: finalState });
+      assert.deepEqual(collected.proofs.map((entry) => entry.kind), ["plan-approval"]);
+      assert.deepEqual(collected.proofs[0].proof, proofPayload);
+
+      // 2. reopen-design clears miniPlanApproval and prints manifest rebind hint when specs/<id>/lifecycle.json exists.
+      const featureId = finalState.activeFeature.id;
+      assert.equal(reopenDesignManifestHint(root, featureId), null);
+      const noManifestReopen = capturedStdout(() => run(["reopen-design", "--by", "po-test"], sigDeps));
+      assert.equal(noManifestReopen.result, 0, noManifestReopen.lines.join("\n"));
+      assert.doesNotMatch(noManifestReopen.lines.join("\n"), /feature-package-rebind-mutable/u);
+      const reopenedState = JSON.parse(readFileSync(statePath(root), "utf8"));
+      assert.equal(reopenedState.miniPlanApproval, undefined, "reopen-design must clear miniPlanApproval");
+
+      mkdirSync(join(root, "specs", featureId), { recursive: true });
+      writeFileSync(join(root, "specs", featureId, "lifecycle.json"), "{}\n");
+      const hint = reopenDesignManifestHint(root, featureId);
+      assert.ok(typeof hint === "string" && hint.includes("feature-package-rebind-mutable"), hint);
+      // Replay reopen-design with manifest present -> logs hint naming feature-package-rebind-mutable.
+      const withManifestReopen = capturedStdout(() => run(["reopen-design", "--by", "po-test"], sigDeps));
+      assert.equal(withManifestReopen.result, 0, withManifestReopen.lines.join("\n"));
+      assert.match(withManifestReopen.lines.join("\n"), /feature-package-rebind-mutable/u);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  // 3. Clearing miniPlanApproval across all transitions & CLI verbs (submitPlan, cancelSubmittedPlan, cancelMixedPlanState, retireEnrollmentPlan, close-feature, discard-feature, set-feature).
+  {
+    const { root, deps } = awaitingApprovalFixture();
+    try {
+      const baseState = JSON.parse(readFileSync(statePath(root), "utf8"));
+      const withMini = {
+        ...baseState,
+        miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1", mode: "signature", proof: { intentSha256: "1".repeat(64) } },
+      };
+      const cancelled = cancelSubmittedPlan({
+        state: withMini,
+        expectedStateSha256: sha256CanonicalJson(withMini),
+        expectedSubmissionSha256: sha256CanonicalJson(withMini.planSubmission),
+        by: "PO",
+        at: "2026-12-10T10:05:00.000Z",
+      });
+      assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+      assert.equal(cancelled.state.miniPlanApproval, undefined);
+
+      // retireEnrollmentPlan
+      const approvedForRetire = {
+        schema: SCHEMA_ID,
+        activeFeature: { id: "retire-mini", planPath: "specs/retire-mini/prd.md", phase: "implementation" },
+        planApproved: true,
+        planApproval: { approvedBy: "verified:po", approvedAt: "2026-12-10T10:00:00.000Z" },
+        miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1", mode: "signature", proof: { intentSha256: "2".repeat(64) } },
+      };
+      const retired = retireEnrollmentPlan({
+        state: approvedForRetire,
+        expectedStateSha256: sha256CanonicalJson(approvedForRetire),
+        by: "PO",
+        at: "2026-12-10T10:10:00.000Z",
+      });
+      assert.equal(retired.ok, true, JSON.stringify(retired));
+      assert.equal(retired.state.miniPlanApproval, undefined);
+
+      // submitPlan with retained invalidated approval + miniPlanApproval
+      const authorityVal = deps.poGateAuthority().value;
+      const submittedState = submitPlan({
+        state: baseState,
+        expectedStateSha256: sha256CanonicalJson(baseState),
+        poGateAuthority: authorityVal,
+        profile: "mini",
+        profileSha256: baseState.planSubmission.profileSha256,
+        by: "coordinator",
+        at: "2026-12-10T10:00:00.000Z",
+      });
+      // Instead test submitPlan on a reopened state carrying miniPlanApproval
+      const reopenedForSubmit = reopenPlanDesign({
+        state: { ...baseState, miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1" } },
+        expectedStateSha256: sha256CanonicalJson({ ...baseState, miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1" } }),
+        by: "PO",
+        at: "2026-12-10T10:01:00.000Z",
+      });
+      assert.equal(reopenedForSubmit.ok, true);
+      assert.equal(reopenedForSubmit.state.miniPlanApproval, undefined);
+      const resubmitted = submitPlan({
+        state: { ...reopenedForSubmit.state, planApproval: { schema: "pipeline.plan-approval.v4", approvedBy: "PO", approvedAt: "2026-12-10T09:59:00.000Z", submissionSha256: sha256CanonicalJson(baseState.planSubmission), profileSha256: baseState.planSubmission.profileSha256, poGateAuthority: authorityVal, priorInvalidationSha256: null }, planInvalidation: { ...reopenedForSubmit.state.planInvalidation, invalidatedApprovalSha256: sha256CanonicalJson({ schema: "pipeline.plan-approval.v4", approvedBy: "PO", approvedAt: "2026-12-10T09:59:00.000Z", submissionSha256: sha256CanonicalJson(baseState.planSubmission), profileSha256: baseState.planSubmission.profileSha256, poGateAuthority: authorityVal, priorInvalidationSha256: null }) }, miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1" } },
+        expectedStateSha256: sha256CanonicalJson({ ...reopenedForSubmit.state, planApproval: { schema: "pipeline.plan-approval.v4", approvedBy: "PO", approvedAt: "2026-12-10T09:59:00.000Z", submissionSha256: sha256CanonicalJson(baseState.planSubmission), profileSha256: baseState.planSubmission.profileSha256, poGateAuthority: authorityVal, priorInvalidationSha256: null }, planInvalidation: { ...reopenedForSubmit.state.planInvalidation, invalidatedApprovalSha256: sha256CanonicalJson({ schema: "pipeline.plan-approval.v4", approvedBy: "PO", approvedAt: "2026-12-10T09:59:00.000Z", submissionSha256: sha256CanonicalJson(baseState.planSubmission), profileSha256: baseState.planSubmission.profileSha256, poGateAuthority: authorityVal, priorInvalidationSha256: null }) }, miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1" } }),
+        poGateAuthority: authorityVal,
+        profile: "mini",
+        profileSha256: baseState.planSubmission.profileSha256,
+        by: "coordinator",
+        at: "2026-12-10T10:02:00.000Z",
+      });
+      assert.equal(resubmitted.ok, true, JSON.stringify(resubmitted));
+      assert.equal(resubmitted.state.miniPlanApproval, undefined);
+      void submittedState;
+
+      // cancelMixedPlanState
+      const oldApproval = {
+        schema: "pipeline.plan-approval.v4",
+        approvedBy: "PO", approvedAt: "2026-12-10T09:00:00.000Z",
+        submissionSha256: "a".repeat(64), profileSha256: "b".repeat(64),
+        poGateAuthority: { ...authorityVal, planSha256: "c".repeat(64), specSha256: "d".repeat(64) },
+        priorInvalidationSha256: null,
+      };
+      const mixedState = {
+        ...baseState,
+        planApproval: oldApproval,
+        planInvalidation: {
+          schema: "pipeline.plan-invalidation.v1",
+          featureId: baseState.activeFeature.id,
+          invalidatedSubmissionSha256: "e".repeat(64),
+          invalidatedApprovalSha256: sha256CanonicalJson(oldApproval),
+          invalidatedBy: "PO", invalidatedAt: "2026-12-10T09:30:00.000Z", reason: "reopen-design",
+        },
+        miniPlanApproval: { schema: "pipeline.mini-plan-approval.v1" },
+      };
+      const mixedCleared = cancelMixedPlanState({
+        state: mixedState,
+        expectedStateSha256: sha256CanonicalJson(mixedState),
+        expectedSubmissionSha256: sha256CanonicalJson(mixedState.planSubmission),
+        expectedApprovalSha256: sha256CanonicalJson(oldApproval),
+        expectedInvalidationSha256: sha256CanonicalJson(mixedState.planInvalidation),
+        by: "PO",
+        at: "2026-12-10T10:03:00.000Z",
+        reason: "Clean mixed mini state",
+      });
+      assert.equal(mixedCleared.ok, true, JSON.stringify(mixedCleared));
+      assert.equal(mixedCleared.state.miniPlanApproval, undefined);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+
+    // close-feature, discard-feature, set-feature clear miniPlanApproval
+    for (const verb of ["close-feature", "discard-feature", "set-feature"]) {
+      const fx = awaitingApprovalFixture();
+      try {
+        const st = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+        delete st.continuity;
+        st.miniPlanApproval = { schema: "pipeline.mini-plan-approval.v1", mode: "signature", proof: { intentSha256: "3".repeat(64) } };
+        writeFileSync(statePath(fx.root), `${JSON.stringify(st, null, 2)}\n`);
+        const args = verb === "close-feature"
+          ? ["close-feature", "--by", "PO", "--architecture-impact", "no-architecture-impact"]
+          : verb === "discard-feature"
+            ? ["discard-feature", "--by", "PO", "--reason", "abandoned"]
+            : ["set-feature", "--id", "next-mini", "--plan-path", st.activeFeature.planPath];
+        const res = capturedStdout(() => run(args, verb === "close-feature" ? { ...fx.deps, allowLegacyClose: true } : fx.deps));
+        assert.equal(res.result, 0, `${verb} failed: ${res.lines.join("\n")}`);
+        const after = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+        assert.equal(after.miniPlanApproval, undefined, `${verb} must clear miniPlanApproval`);
+      } finally { rmSync(fx.root, { recursive: true, force: true }); }
+    }
+  }
+
+  // 4. inspect reopen-design action includes poCommand via renderPoTerminalCommand while keeping boundedCopySafeCommand fields intact.
+  {
+    const featureId = "reopen-pocommand";
+    const planPath = `specs/${featureId}/prd_${featureId}.md`;
+    const specPath = `specs/${featureId}/spec.md`;
+    const { root, deps } = planAuthorityFixture({ featureId, planPath, specPath });
+    try {
+      assert.equal(capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], deps)).result, 0);
+      writeFileSync(join(root, planPath), `${readFileSync(join(root, planPath), "utf8")}\nDrifted.\n`);
+      const noOperator = capturedStdout(() => run(["inspect"], deps));
+      assert.equal(noOperator.result, 0, noOperator.lines.join("\n"));
+      const parsedNoOp = JSON.parse(noOperator.lines.join("\n"));
+      assert.equal(parsedNoOp.lifecycle.code, "PLAN-LIFECYCLE-DIGEST-DRIFT");
+      const action = parsedNoOp.nextAction.kind === "collect-input"
+        ? parsedNoOp.nextAction.applyAction
+        : parsedNoOp.nextAction;
+      assert.equal(action.kind, "command");
+      assert.equal(action.argv[1], "reopen-design");
+      assert.ok(action.copyCommand, "boundedCopySafeCommand fields must stay intact");
+      assert.equal(
+        action.poCommand,
+        renderPoTerminalCommand({
+          label: "PO reopens design",
+          executable: action.executable,
+          argv: action.argv,
+        }).text,
+      );
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+}
+console.log("C93-W2-2B mini-proof persistence, reopen hint, and poCommand complete.");

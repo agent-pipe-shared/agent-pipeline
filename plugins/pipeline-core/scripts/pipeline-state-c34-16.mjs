@@ -261,6 +261,7 @@ export function handleStateVerb_22(sCtx) {
       };
       delete next.activeFeature;
       delete next.planApproval;
+      delete next.miniPlanApproval;
       delete next.planRevocation;
       delete next.planSubmission;
       delete next.planInvalidation;
@@ -388,6 +389,7 @@ export function handleStateVerb_23(sCtx) {
       };
       delete discardNext.activeFeature;
       delete discardNext.planApproval;
+      delete discardNext.miniPlanApproval;
       delete discardNext.planRevocation;
       delete discardNext.planSubmission;
       delete discardNext.planInvalidation;

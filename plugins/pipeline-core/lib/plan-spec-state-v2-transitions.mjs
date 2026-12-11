@@ -110,6 +110,7 @@ export function submitPlan({
     delete next.planPresentation;
     delete next.planApprovalBriefing;
   }
+  delete next.miniPlanApproval;
   if (!validateContinuityState(next.continuity, state.activeFeature.id).ok) {
     return fail("PLAN-SUBMIT-CONTINUITY-POSTIMAGE");
   }
@@ -158,6 +159,7 @@ export function cancelSubmittedPlan({
       && state.planApproval === undefined
       && state.planPresentation === undefined
       && state.planApprovalBriefing === undefined
+      && state.miniPlanApproval === undefined
       && state.planApproved === false;
     if (exactReplay) return { ok: true, replay: true, state, cancellation: state.planCancellation };
     // Historic receipts cannot cancel a newer submission, but they must not
@@ -204,6 +206,7 @@ export function cancelSubmittedPlan({
   delete next.planApproval;
   delete next.planPresentation;
   delete next.planApprovalBriefing;
+  delete next.miniPlanApproval;
   if (!validateContinuityState(next.continuity, state.activeFeature.id).ok) {
     return fail("PLAN-CANCEL-CONTINUITY-POSTIMAGE");
   }
@@ -252,6 +255,7 @@ export function cancelMixedPlanState({
       && state.planApproval === undefined
       && state.planPresentation === undefined
       && state.planApprovalBriefing === undefined
+      && state.miniPlanApproval === undefined
       && validPlanInvalidation(state.planInvalidation)
       && state.planInvalidation.featureId === state.activeFeature.id
       && sha256CanonicalJson(state.planInvalidation) === expectedInvalidationSha256
@@ -310,6 +314,7 @@ export function cancelMixedPlanState({
   delete next.planApproval;
   delete next.planPresentation;
   delete next.planApprovalBriefing;
+  delete next.miniPlanApproval;
   if (!validateContinuityState(next.continuity, state.activeFeature.id).ok) {
     return fail("PLAN-MIXED-CANCEL-CONTINUITY-POSTIMAGE");
   }
@@ -462,7 +467,8 @@ export function reopenPlanDesign({
       if (validPlanInvalidation(prior) && prior.reason === reason
         && prior.featureId === state.activeFeature.id
         && prior.invalidatedApprovalSha256 === approvalSha256
-        && state.activeFeature.phase === "design" && state.planApproved === false) {
+        && state.activeFeature.phase === "design" && state.planApproved === false
+        && state.miniPlanApproval === undefined) {
         return { ok: true, replay: true, state, invalidation: prior };
       }
       // Match exactly the canonical reader's compatibility surface. This
@@ -481,16 +487,15 @@ export function reopenPlanDesign({
         invalidatedAt: at,
         reason,
       };
-      return {
-        ok: true, replay: false, invalidation,
-        state: {
-          ...state,
-          activeFeature: { ...state.activeFeature, phase: "design",
-            phaseHistory: appendPhaseHistory(state.activeFeature, "design", at) },
-          planApproved: false,
-          planInvalidation: invalidation,
-        },
+      const next = {
+        ...state,
+        activeFeature: { ...state.activeFeature, phase: "design",
+          phaseHistory: appendPhaseHistory(state.activeFeature, "design", at) },
+        planApproved: false,
+        planInvalidation: invalidation,
       };
+      delete next.miniPlanApproval;
+      return { ok: true, replay: false, invalidation, state: next };
     }
     // Pre-submission V2 approvals are a bounded compatibility state. They have
     // an authority-bound approval but no submission digest to invalidate, so a
@@ -515,6 +520,7 @@ export function reopenPlanDesign({
         planApproved: false,
       };
       delete next.planApproval;
+      delete next.miniPlanApproval;
       return {
         ok: true,
         replay: false,
@@ -543,7 +549,8 @@ export function reopenPlanDesign({
         && state.planInvalidation.invalidatedSubmissionSha256 === null
         && state.planInvalidation.invalidatedApprovalSha256 === null
         && state.activeFeature.phase === "design"
-        && state.planApproved !== true;
+        && state.planApproved !== true
+        && state.miniPlanApproval === undefined;
       if (alreadyReleased) {
         return { ok: true, replay: true, state, invalidation: state.planInvalidation };
       }
@@ -559,21 +566,18 @@ export function reopenPlanDesign({
         invalidatedAt: at,
         reason: REOPEN_UNSUBMITTED_BINDING_REASON,
       };
-      return {
-        ok: true,
-        replay: false,
-        state: {
-          ...state,
-          activeFeature: {
-            ...state.activeFeature,
-            phase: "design",
-            phaseHistory: appendPhaseHistory(state.activeFeature, "design", at),
-          },
-          planApproved: false,
-          planInvalidation: invalidation,
+      const next = {
+        ...state,
+        activeFeature: {
+          ...state.activeFeature,
+          phase: "design",
+          phaseHistory: appendPhaseHistory(state.activeFeature, "design", at),
         },
-        invalidation,
+        planApproved: false,
+        planInvalidation: invalidation,
       };
+      delete next.miniPlanApproval;
+      return { ok: true, replay: false, state: next, invalidation };
     }
     if (state.activeFeature.phase === "design" && state.planApproved !== true) {
       return { ok: true, replay: true, state, invalidation: state.planInvalidation ?? null };
@@ -592,24 +596,22 @@ export function reopenPlanDesign({
   if (validPlanInvalidation(state.planInvalidation)
     && equalCanonical(state.planInvalidation, invalidation)
     && state.activeFeature.phase === "design"
-    && state.planApproved === false) {
+    && state.planApproved === false
+    && state.miniPlanApproval === undefined) {
     return { ok: true, replay: true, state, invalidation };
   }
-  return {
-    ok: true,
-    replay: false,
-    state: {
-      ...state,
-      activeFeature: {
-        ...state.activeFeature,
-        phase: "design",
-        phaseHistory: appendPhaseHistory(state.activeFeature, "design", at),
-      },
-      planApproved: false,
-      planInvalidation: invalidation,
+  const next = {
+    ...state,
+    activeFeature: {
+      ...state.activeFeature,
+      phase: "design",
+      phaseHistory: appendPhaseHistory(state.activeFeature, "design", at),
     },
-    invalidation,
+    planApproved: false,
+    planInvalidation: invalidation,
   };
+  delete next.miniPlanApproval;
+  return { ok: true, replay: false, state: next, invalidation };
 }
 
 /** Closed retirement request; granting remains exclusively in approval writers. */
@@ -620,7 +622,7 @@ export function retireEnrollmentPlan({ state, expectedStateSha256, by, at }) {
   if (!lifecycle.ok) return fail("PLAN-RETIRE-LIFECYCLE-INVALID");
   if (state.activeFeature === undefined || state.activeFeature === null) {
     // An orphan authority object is not an inactive draft.
-    if (state.planApproved === true || state.planApproval !== undefined || state.planSubmission !== undefined) {
+    if (state.planApproved === true || state.planApproval !== undefined || state.planSubmission !== undefined || state.miniPlanApproval !== undefined) {
       return fail("PLAN-RETIRE-ORPHAN-AUTHORITY");
     }
     return { ok: true, replay: true, state, invalidation: null };
@@ -631,6 +633,11 @@ export function retireEnrollmentPlan({ state, expectedStateSha256, by, at }) {
         && state.planInvalidation.reason === "enrollment-retirement"
         && state.planInvalidation.invalidatedApprovalSha256 === sha256CanonicalJson(state.planApproval))) {
       return fail("PLAN-RETIRE-MALFORMED-AUTHORITY");
+    }
+    if (state.miniPlanApproval !== undefined) {
+      const next = { ...state };
+      delete next.miniPlanApproval;
+      return { ok: true, replay: false, state: next, invalidation: next.planInvalidation ?? null };
     }
     return { ok: true, replay: true, state, invalidation: state.planInvalidation ?? null };
   }

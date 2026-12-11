@@ -41,6 +41,7 @@ export function collectAuditProofs({ common, candidate, state, criticPacketId = 
   const design = state?.planApproval?.designApproval;
   if (object(design) && design.mode === "signature") take("plan-approval", design.proof, "state:planApproval");
   else if (object(design) && design.mode === "chat") gaps.push({ kind: "plan-approval", code: "CHAT-ATTRIBUTION-ONLY" }); // C30K-K15: a chat approval is an attribution record, never a proof; only the absence is named
+  else if (!object(design) && object(state?.miniPlanApproval) && state.miniPlanApproval.mode === "signature") take("plan-approval", state.miniPlanApproval.proof, "state:miniPlanApproval");
   if (typeof common === "string" && common !== "") {
     // C30K-K15: a human-guard override capability retains no proof (the trace reports it PROOF-NOT-RETAINED-IN-CAPABILITY, or attribution-only for a chat one). Only the NAME of the absence is carried, one gap for the kind; nothing of the capability is read beyond its approval mode.
     // C73 G6 AG2: a signed override whose verified PUBLIC proof the override ledger retained is carried like a plan-approval proof (the latest MAX_OVERRIDE_PROOFS of the ledger, so the

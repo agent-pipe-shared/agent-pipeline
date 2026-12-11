@@ -309,7 +309,28 @@ export function observeMiniPlanApproval({ dir, submission, authority = null, req
     intentSha256: built.intentSha256,
     proofSha256: verified.proofSha256,
     signer: verified.signer,
+    proof: { ...proof },
   };
+}
+
+export function buildMiniPlanApprovalRecord({ mini, by, approvedAt }) {
+  return {
+    schema: "pipeline.mini-plan-approval.v1",
+    mode: "signature",
+    approvedBy: by,
+    approvedAt,
+    requestPath: mini.requestPath,
+    intentSha256: mini.intentSha256,
+    proofSha256: mini.proofSha256,
+    proof: mini.proof,
+  };
+}
+
+export function reopenDesignManifestHint(dir, featureId) {
+  if (typeof dir !== "string" || typeof featureId !== "string" || !featureId || /[/\\]|\.\./u.test(featureId)) return null;
+  const manifestPath = `specs/${featureId}/lifecycle.json`;
+  if (!existsSync(join(dir, manifestPath))) return null;
+  return `Next (agent): if you edit the PRD or Spec, run \`pipeline-state.mjs feature-package-rebind-mutable --manifest ${manifestPath}\` before \`submit-plan\`.`;
 }
 
 export function readPhysicalScratchJson(dir, relativePath) {

@@ -31,7 +31,7 @@ import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-contin
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -500,6 +500,7 @@ export function handleStateVerb_9(sCtx) {
       if (isDraftAuthority(written.transition.state.continuity) && removeSealPlanFile(dir)) {
         console.log("The prepared seal plan was voided; run prepare-seal again before the next present-plan.");
       }
+      const manifestHint = reopenDesignManifestHint(dir, written.transition.state?.activeFeature?.id); if (manifestHint) console.log(manifestHint);
       return 0;
     }
 
@@ -723,7 +724,7 @@ export function handleStateVerb_12(sCtx) {
           });
         } catch { defaultBootstrapAcknowledgement = { status: "unavailable" }; }
       }
-      let by = approvalFlags.by;
+      let by = approvalFlags.by, verifiedMini = null;
       const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
       const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
       const miniChatStartAllowed = !advisorRequired && approvalMode?.mode !== "signature" && receiptFlag === undefined && miniRequestFlag === undefined && !isBlank(by);
@@ -756,7 +757,7 @@ export function handleStateVerb_12(sCtx) {
             console.error(`Error: approve-plan requires a verified Ed25519 signature for the exact mini-plan approval request (MINI-PLAN-APPROVAL-${String(mini.status ?? "unavailable").toUpperCase()}).`);
             return 2;
           }
-          by = `verified:${mini.signer.keyReference}`;
+          verifiedMini = mini; by = `verified:${mini.signer.keyReference}`;
         } else {
           let acknowledgement = defaultBootstrapAcknowledgement;
           if (!acknowledgement) try { acknowledgement = (deps.observeOnboardingBootstrapPlanApproval ?? observeOnboardingBootstrapPlanApproval)({ rootDir: dir, authority: { planPath: authority.value.planPath, specPath: authority.value.specPath }, deps }); } catch { acknowledgement = { status: "unavailable" }; }
@@ -865,6 +866,7 @@ export function handleStateVerb_12(sCtx) {
                 ...(recordMiniChatAttribution
                   ? { planApprovalAttribution: chatAttributionRecord({ kind: "plan", by }) }
                   : {}),
+                ...(verifiedMini ? { miniPlanApproval: buildMiniPlanApprovalRecord({ mini: verifiedMini, by, approvedAt }) } : {}),
               },
             }
             : transition;
