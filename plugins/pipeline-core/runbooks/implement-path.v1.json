@@ -21,6 +21,7 @@
       "producer": "read-only JSON: lifecycle status, the structural nextAction and the continuity drift",
       "humanGate": false,
       "next": [
+        "enter-implementation",
         "set-phase",
         "materialize-push-threat-model"
       ],
@@ -30,6 +31,29 @@
         "verb": "inspect",
         "argv": [
           "inspect"
+        ],
+        "closed": true
+      }
+    },
+    {
+      "id": "enter-implementation",
+      "who": "agent",
+      "command": "node <plugin-root>/scripts/pipeline-state.mjs enter-implementation",
+      "needs": [
+        "the plan is approved (inspect status approved)"
+      ],
+      "evidenceSchema": null,
+      "producer": "materializes architecture if pending, sets phase to implementation, materializes push threat model if absent, and emits commit plan",
+      "humanGate": false,
+      "next": [
+        "dispatch-briefing"
+      ],
+      "commit": null,
+      "catalogue": {
+        "script": "pipeline-state.mjs",
+        "verb": "enter-implementation",
+        "argv": [
+          "enter-implementation"
         ],
         "closed": true
       }
