@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the one-Verify-per-candidate decision of the one-shot close (C66 WP-9), the Critic packet /
 // lifecycle receipt lookups it rests on, the Critic report collection and the push-evidence step. Everything the closure of the close used to supply is an explicit parameter.
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
+import { earliestCommitByAncestry, featureRangeBase, findPreBaseUncoveredProductCommits } from "./close-commit-split.mjs";
+import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
+import { listUncoveredCriticRecords, walkDispatchRecords } from "./review-admission-read.mjs";
+import { criticDisposition } from "./critic-skip-decision.mjs";
+import { canonicalJson, readConsumedCandidateResult, sha256 } from "./critic-packet-preflight-read.mjs";
 
 const HEX32 = /^[a-f0-9]{32}$/u;
+const HEX40 = /^[a-f0-9]{40}$/u;
+const HEX64 = /^[a-f0-9]{64}$/u;
 
 export const RERUN_KEEPS_VERIFY = // C66 WP-9 (S7): what the rerun after the acceptance stop really does with the Verify
  "The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate),";
@@ -78,4 +86,103 @@ export function collectCriticReports({ root, evidenceDir, packet, exportCriticRo
     try { exportCriticRoundFn({ root, packetId, outDir }); rounds.set(packetId, `${outDir}/report.md`); } catch { /* named in the bundle README as not exported */ }
   }
   return [...rounds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([packetId, path]) => ({ packetId, path }));
+}
+
+function verifiedRangeGapBackfills({ root, featureId, genesisBase, candidateHead, gitRead, deps = {} }) {
+  const commonOut = gitRead(["rev-parse", "--git-common-dir"]);
+  if (commonOut?.status !== 0) return [];
+  const commonDir = resolve(root, String(commonOut.stdout ?? "").trim());
+  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
+  if (!existsSync(controlRoot)) return [];
+  let entries = [];
+  try { entries = readdirSync(controlRoot).filter((name) => HEX32.test(name)).sort(); } catch { return []; }
+  const readConsumed = deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult;
+  const verified = [];
+  for (const packetId of entries) {
+    const markerPath = join(controlRoot, packetId, "range-gap-backfill.json");
+    if (!existsSync(markerPath)) continue;
+    let marker;
+    try { marker = JSON.parse(readFileSync(markerPath, "utf8")); } catch { continue; }
+    if (!marker || typeof marker !== "object" || Array.isArray(marker)) continue;
+    if (marker.schema !== "pipeline.critic-range-gap-backfill-receipt.v1" || marker.packetId !== packetId
+      || marker.featureId !== featureId || marker.genesisBase !== genesisBase || marker.reviewPass !== true
+      || !HEX40.test(marker.baseCommit ?? "") || !HEX40.test(marker.candidateCommit ?? "")
+      || !HEX64.test(marker.receiptSha256 ?? "") || marker.baseCommit === marker.candidateCommit) continue;
+    if (gitRead(["merge-base", "--is-ancestor", marker.baseCommit, marker.candidateCommit])?.status !== 0) continue;
+    const candidateOk = marker.candidateCommit === genesisBase
+      || (gitRead(["merge-base", "--is-ancestor", genesisBase, marker.candidateCommit])?.status === 0
+        && gitRead(["merge-base", "--is-ancestor", marker.candidateCommit, candidateHead])?.status === 0);
+    if (!candidateOk) continue;
+    let consumed;
+    try { consumed = readConsumed({ controlRoot, packetId }); } catch { continue; }
+    if (consumed?.packet?.candidate?.base !== marker.baseCommit || consumed?.packet?.candidate?.commit !== marker.candidateCommit
+      || consumed?.packet?.diff?.base !== marker.baseCommit || consumed?.receipt?.reviewPass !== true
+      || consumed?.result?.verdict?.pass !== true) continue;
+    const findings = Array.isArray(consumed?.result?.verdict?.findings) ? consumed.result.verdict.findings : null;
+    if (findings === null || findings.some((entry) => entry?.severity === "blocker" || entry?.severity === "major")) continue;
+    if (sha256(canonicalJson(consumed.receipt)) !== marker.receiptSha256) continue;
+    verified.push({ packetId, baseCommit: marker.baseCommit, candidateCommit: marker.candidateCommit });
+  }
+  return verified;
+}
+
+function inBackfillRange(commit, backfills, gitRead) {
+  if (typeof commit !== "string" || !HEX40.test(commit)) return false;
+  return backfills.some(({ baseCommit, candidateCommit }) =>
+    (commit === candidateCommit || gitRead(["merge-base", "--is-ancestor", commit, candidateCommit])?.status === 0)
+    && commit !== baseCommit && gitRead(["merge-base", "--is-ancestor", commit, baseCommit])?.status !== 0);
+}
+
+/** P0-2: fail-closed check for uncovered Critic-required records or authored product commits before the registered Critic course's genesisCandidate.base. */
+export function criticCourseRangeGap({ root, featureId, candidateHead, deps = {}, rerunCmd, resolvePriorClosedLowerBoundFn = null, stateWriter = null, prepareDispatch = null, specPath = null }) {
+  const gitRead = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
+  let resolved;
+  try { resolved = (deps.resolveCriticCourseFn ?? resolveRetainedCriticCourseRecords)({ repoRoot: root, featureId, candidateCommit: candidateHead }); }
+  catch { return null; }
+  const history = Array.isArray(resolved?.history) ? resolved.history : [];
+  if (history.length === 0) return null;
+  const genesisBase = history[0]?.courseBinding?.genesisCandidate?.base ?? history[0]?.diff?.base ?? null;
+  if (!HEX40.test(genesisBase ?? "")) return null;
+  const kind = gitRead(["cat-file", "-t", genesisBase]);
+  if (kind?.status !== 0 || String(kind.stdout ?? "").trim() !== "commit") return null;
+  if (gitRead(["merge-base", "--is-ancestor", genesisBase, candidateHead])?.status !== 0) return null;
+  let uncoveredRecords = listUncoveredCriticRecords({ root, range: { base: null, head: genesisBase } })?.records ?? [];
+  const uncoveredTaskIds = new Set(uncoveredRecords.map((entry) => entry.taskId));
+  const coveredCommits = new Set();
+  try {
+    for (const { record } of walkDispatchRecords(root).records) {
+      if (typeof record?.candidateCommit !== "string" || gitRead(["merge-base", "--is-ancestor", record.candidateCommit, genesisBase])?.status !== 0) continue;
+      let disp = null; try { disp = criticDisposition(record); } catch { disp = null; }
+      if (disp === "evidenced" || (disp === "required" && !uncoveredTaskIds.has(record.taskId))) {
+        coveredCommits.add(record.candidateCommit);
+        for (const commit of Array.isArray(record.commits) ? record.commits : []) coveredCommits.add(commit);
+      }
+    }
+  } catch { /* unreadable dispatch records leave coveredCommits empty */ }
+  const range = featureRangeBase({ rootDir: root, featureId, head: candidateHead, runGit: gitRead });
+  const featureBase = range.status === "found" ? (range.base ?? range.first) : null;
+  const lowerBound = featureBase === null ? null : ((typeof resolvePriorClosedLowerBoundFn === "function" ? resolvePriorClosedLowerBoundFn({ root, featureId, featureBase, gitRead, deps }) : null) ?? featureBase);
+  let uncoveredCommits = [];
+  if (range.status === "found" && lowerBound !== null && gitRead(["merge-base", "--is-ancestor", lowerBound, genesisBase])?.status === 0) {
+    uncoveredCommits = findPreBaseUncoveredProductCommits({ rootDir: root, featureId, lowerBound, genesisBase, coveredCommits, runGit: gitRead });
+  }
+  if (uncoveredRecords.length === 0 && uncoveredCommits.length === 0) return null;
+  const backfills = verifiedRangeGapBackfills({ root, featureId, genesisBase, candidateHead, gitRead, deps });
+  if (backfills.length > 0) {
+    uncoveredCommits = uncoveredCommits.filter((entry) => !inBackfillRange(entry.commit, backfills, gitRead));
+    uncoveredRecords = uncoveredRecords.filter((entry) => !inBackfillRange(entry.candidateCommit, backfills, gitRead));
+    if (uncoveredRecords.length === 0 && uncoveredCommits.length === 0) return null;
+  }
+  const recordNames = uncoveredRecords.map((entry) => `${entry.taskId}@${String(entry.candidateCommit).slice(0, 12)}`);
+  const commitNames = uncoveredCommits.map((entry) => `${entry.commit.slice(0, 12)} (${entry.paths.slice(0, 3).join(", ")}${entry.paths.length > 3 ? ", ..." : ""})`);
+  const summary = [...(recordNames.length ? [`uncovered Critic-required record(s): ${recordNames.join(", ")}`] : []), ...(commitNames.length ? [`uncovered authored product commit(s): ${commitNames.join(", ")}`] : [])].join("; ");
+  const earliest = earliestCommitByAncestry([...uncoveredCommits.map((entry) => entry.commit), ...uncoveredRecords.map((entry) => entry.candidateCommit)], gitRead);
+  const parentOut = earliest ? gitRead(["rev-parse", "--verify", "--quiet", `${earliest}^`]) : null;
+  const recommendedBase = parentOut?.status === 0 && HEX40.test(String(parentOut.stdout ?? "").trim()) ? String(parentOut.stdout).trim() : (lowerBound ?? featureBase ?? "<base-before-uncovered-work>");
+  const resolvedSpecPath = specPath ?? `specs/${featureId}/spec.md`;
+  const addendumScript = stateWriter ? join(dirname(stateWriter), "dispatch-record-write.mjs") : "dispatch-record-write.mjs";
+  const backfillCmd = `node ${prepareDispatch ?? "prepare-dispatch.mjs"} critic --root ${root} --spec ${resolvedSpecPath} --base ${recommendedBase} --candidate ${genesisBase} --range-gap-backfill --evidence <evidence-json>`;
+  const reason = `The registered Critic course starts at genesisCandidate.base ${genesisBase.slice(0, 12)}, leaving earlier feature work outside the reviewed range: ${summary}.`;
+  const repair = `nothing was written; close and acceptance are blocked until the uncovered work before genesisCandidate.base (${genesisBase}) is reviewed (${[...recordNames, ...commitNames].join("; ")}). Run an append-only backfill Critic over the uncovered range: ${backfillCmd} (for uncovered records already covered by Critic evidence, record --critic-addendum with node ${addendumScript} --repo-root ${root} --critic-addendum <request.json>; if a fix was needed after a backfill finding, pass --candidate ${candidateHead}) before rerunning: ${rerunCmd}`;
+  return { reason, repair, detail: { genesisBase, featureBase, lowerBound, recommendedBase, uncoveredRecords, uncoveredCommits } };
 }

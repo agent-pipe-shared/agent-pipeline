@@ -4,7 +4,7 @@
 import { readDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-launch-observation.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { criticRoundDisplay } from "../lib/critic-round-pass.mjs";
 import { isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -46,11 +46,13 @@ function validateCliRequest(value) {
   const hasConfirmFullRound = record(value) && Object.hasOwn(value, "confirmFullRound");
   // C66 TF1B: the optional explicit opt-in to finalize a split round whose children partly returned (a boolean; the unreviewed entries are then recorded, never a pass).
   const hasAcceptPartial = record(value) && Object.hasOwn(value, "acceptPartial");
+  const hasRangeGapBackfill = !version2 && !version3 && record(value.review) && Object.hasOwn(value.review, "rangeGapBackfill");
   if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : []), ...(hasAcceptPartial ? ["acceptPartial"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || (hasAcceptPartial && typeof value.acceptPartial !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
     || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
     || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
     || !["T0", "T1", "T2", "T3"].includes(value.trigger)
-    || !exact(value.route, ROUTE_KEYS) || !exact(value.review, [...(version2 ? [...REVIEW_KEYS, "courseContext"] : version3 ? [...REVIEW_KEYS, "genericBatchRef"] : REVIEW_KEYS), ...(record(value.review) && Object.hasOwn(value.review, "correctionInputBindings") ? ["correctionInputBindings"] : [])])
+    || !exact(value.route, ROUTE_KEYS) || !exact(value.review, [...(version2 ? [...REVIEW_KEYS, "courseContext"] : version3 ? [...REVIEW_KEYS, "genericBatchRef"] : REVIEW_KEYS), ...(record(value.review) && Object.hasOwn(value.review, "correctionInputBindings") ? ["correctionInputBindings"] : []), ...(hasRangeGapBackfill ? ["rangeGapBackfill"] : [])])
+    || (hasRangeGapBackfill && value.review.rangeGapBackfill !== true)
     || (Object.hasOwn(value.review, "correctionInputBindings") && (typeof value.review.correctionInputBindings !== "string" || value.review.correctionInputBindings === ""))
     || typeof value.review.base !== "string" || typeof value.review.candidate !== "string"
     || typeof value.review.specPath !== "string" || !Array.isArray(value.review.guardrailPaths)
@@ -99,6 +101,14 @@ function courseDigestsFor(preflight) {
   if (course !== null && course !== undefined) {
     if (!SHA256.test(course.sourceSha256) || !SHA256.test(course.decisionSha256)) fail("SCF-COURSE");
     return { courseSourceSha256: course.sourceSha256, courseDecisionSha256: course.decisionSha256 };
+  }
+  const backfill = preflight.coordinatorOnly?.rangeGapBackfill;
+  if (backfill !== null && backfill !== undefined) {
+    const subject = { kind: "range-gap-backfill", ...backfill };
+    return {
+      courseSourceSha256: sha256(canonicalJson(subject)),
+      courseDecisionSha256: sha256(canonicalJson({ ...subject, decision: "range-gap-backfill" })),
+    };
   }
   // Legacy non-feature-package reviews have no Nova A5 course authority.
   // Bind that explicit absence to this exact candidate; never call it PASS.
@@ -233,7 +243,7 @@ export function admitSessionCriticReview(options, deps = {}) {
   if (!reboundRoute && existsSync(join(controlRoot, packetId))) {
     const retained = genericBatch === null ? featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256)
       : readReservedGenericCriticBatchAdmission({ controlRoot, packetId, preflightSha256, ...genericBatch });
-    const course = genericCourseFor(retained.reservation);
+    const course = retained === null ? courseDigestsFor(preflight) : genericCourseFor(retained.reservation);
     let current;
     try { current = inspectClaimedSessionAdmission({ controlRoot, packetId }, deps.packetDependencies); }
     catch (error) {
@@ -522,13 +532,32 @@ export function finalizeSessionCriticReview(options, deps = {}) {
   if (canonicalJson(receipt) !== canonicalJson(expectedReceipt)) fail("SCF-RECEIPT-BINDING");
   const display = exception === null ? criticRoundDisplay(effectiveVerdict)
     : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(effectiveVerdict));
-  // A PO exception round registers no course lineage (its receipt digest is the request digest, not that of a verdict).
-  const lineageOf = () => (exception === null ? writeCriticRoundLineage({ root, packetId }, deps)
-    : Object.freeze({ status: "not-written", code: "SCF-PO-EXCEPTION-NO-LINEAGE", detail: "a PO exception round registers no review lineage; the receipt and its approval are the record", packetId }));
+  // A PO exception or backfill round registers no course lineage.
+  const backfill = preflight.coordinatorOnly?.rangeGapBackfill ?? null;
+  const lineageOf = () => (exception !== null
+    ? Object.freeze({ status: "not-written", code: "SCF-PO-EXCEPTION-NO-LINEAGE", detail: "a PO exception round registers no review lineage; the receipt and its approval are the record", packetId })
+    : backfill !== null
+      ? Object.freeze({ status: "not-written", code: "SCF-BACKFILL-NO-LINEAGE", detail: "a range-gap backfill round is append-only and seals range-gap-backfill.json instead of modifying course lineage", packetId })
+      : writeCriticRoundLineage({ root, packetId }, deps));
   const consumed =(deps.consumeCandidatePacketFn ?? consumeCandidatePacket)({ controlRoot: controlRootFor(root), packetId, receipt }, deps.packetDependencies);
   if (consumed.replay === true) fail("SCF-FIRST-CONSUME-REPLAY");
   const readback = (deps.consumeCandidatePacketFn ?? consumeCandidatePacket)({ controlRoot: controlRootFor(root), packetId, receipt }, deps.packetDependencies);
   if (readback.replay !== true || canonicalJson(readback.record.body) !== canonicalJson(receipt)) fail("SCF-RECEIPT-READBACK");
+  if (backfill !== null) {
+    const markerPath = join(controlRootFor(root), packetId, "range-gap-backfill.json");
+    const marker = {
+      schema: "pipeline.critic-range-gap-backfill-receipt.v1",
+      packetId,
+      featureId: backfill.featureId,
+      genesisBase: backfill.genesisBase,
+      baseCommit: backfill.baseCommit,
+      candidateCommit: backfill.candidateCommit,
+      reviewPass: receipt.reviewPass,
+      receiptSha256: sha256(canonicalJson(receipt)),
+    };
+    writeFileSync(markerPath, canonicalJson(marker), { flag: "wx", mode: 0o600 });
+    if (process.platform !== "win32") chmodSync(markerPath, 0o600);
+  }
 
   if (eventRequested) {
     event = (deps.buildGovernanceReviewActionFn ?? buildGovernanceReviewAction)({
@@ -856,6 +885,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
         priorCriticEvidencePath: request.review.priorCriticEvidencePath,
         ...(request.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA ? { courseContext: request.review.courseContext } : {}),
         ...(request.review.correctionInputBindings === undefined ? {} : { correctionInputBindings: request.review.correctionInputBindings }),
+        ...(request.review.rangeGapBackfill === true ? { rangeGapBackfill: true } : {}),
       },
       ...(request.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA ? { genericBatchRef: request.review.genericBatchRef } : {}),
       taskId: request.taskId,

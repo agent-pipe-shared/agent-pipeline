@@ -3561,4 +3561,102 @@ test("C95-1 Round 1 early range-gap preflight refuses with CDP-CRITIC-RANGE-GAP 
   } finally { rmSync(synthRoot, { recursive: true, force: true }); }
 });
 
+test("C95-2 --range-gap-backfill CLI parsing, fail-closed preconditions, and v1 admitRequest emission", () => {
+  const featureId = "backfill-feat", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+  const root = mkdtempSync(join(tmpdir(), "cdp-backfill-"));
+  try {
+    git(root, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n/scratch/\n");
+    commit(root, "init");
+
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "anchor.mjs"), "export const anchor = 0;\n");
+    const recommendedBase = commit(root, "anchor before pre-package work");
+
+    writeFileSync(join(root, "src", "pre.mjs"), "export const pre = 1;\n");
+    commit(root, "pre-base product commit");
+
+    mkdirSync(join(root, prefix, "design"), { recursive: true });
+    mkdirSync(join(root, prefix, "evidence"), { recursive: true });
+    writeFileSync(join(root, specPath), "# Backfill behavior\nAC-1: backfill\n");
+    writeFileSync(join(root, unitPath), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Backfill", specPath, logicalWorkIds: ["bf-scope-1", "bf-scope-2"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+    const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${prefix}/${rel}`;
+      writeFileSync(join(root, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: sha256(readFileSync(join(root, p))), authority, mutability, retention };
+    });
+    const manifest = { schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+      { class: "spec", path: specPath, sha256: sha256(readFileSync(join(root, specPath))), authority: true, mutability: "mutable", retention: "active" },
+      { class: "design", path: unitPath, sha256: sha256(readFileSync(join(root, unitPath))), authority: false, mutability: "immutable", retention: "retain" },
+      ...topo,
+    ] };
+    writeFileSync(join(root, manifestPath), JSON.stringify(manifest));
+    const preCommit = commit(root, "introduce package (genesisBase)");
+
+    // Register a retained Critic course starting at preCommit (genesisBase = preCommit)
+    writeFileSync(join(root, "src", "main.mjs"), "export const main = 2;\n");
+    const cMain = commit(root, "main product commit");
+    const dMain = parentRegisterDiagnostic(root, featureId, cMain, "r1");
+    const r1 = parentRound(root, {
+      featureId, taskId: "TASK-MAIN-1", packetId: "ab".repeat(16),
+      base: preCommit, candidate: cMain, registrationCommit: dMain.registration,
+      deltaRequestPath: null, diagnosticPath: dMain.diagnosticPath,
+      verdict: PARENT_PASS,
+    });
+    parentWrittenLineage(root, "ab".repeat(16), r1);
+    parentCommitPaths(root, r1.lineage.commitPaths, "commit r1 lineage");
+
+    // Produce verify evidence for genesisBase (= preCommit)
+    const bfEvidencePath = "evidence/backfill-verify.json";
+    writeFileSync(join(root, bfEvidencePath), `${JSON.stringify(verifyValue(preCommit, git(root, ["rev-parse", `${preCommit}^{tree}`])))}\n`);
+
+    // 1. CLI parsing: boolean switch does not eat next flag, skips auto registrationCommit, refuses mixing
+    const parsed = parseCriticDispatchPreflightArgs(["--range-gap-backfill", "--root", root, "--base", recommendedBase, "--candidate", preCommit, "--spec", specPath, "--evidence", bfEvidencePath]);
+    assert.equal(parsed.rangeGapBackfill, true);
+    assert.equal(parsed.root, root);
+    assert.equal(parsed.courseContext, undefined);
+    for (const conflict of [
+      ["--delta-request", "specs/f/d.json"],
+      ["--registration-commit", cMain],
+      ["--accepted-contract", "specs/f/c.json"],
+      ["--criterion-locator", "specs/f/l.json"],
+      ["--successor-of", "other-feat"],
+      ["--sweep-evidence", "TASK-1"],
+    ]) {
+      cdpRefusal(() => parseCriticDispatchPreflightArgs(["--range-gap-backfill", "--root", root, "--base", recommendedBase, "--candidate", preCommit, "--spec", specPath, ...conflict]), "CDP-ARGUMENT");
+    }
+
+    // 2. Preflight succeeds for recommendedBase..genesisBase without CCA/CGB blocks
+    const bfResult = preflightModule.preflightCriticDispatchWithAdmitRequest({
+      root, base: recommendedBase, candidate: preCommit, specPath, guardrailPaths: [], evidencePaths: [bfEvidencePath], priorCriticEvidencePath: null, rangeGapBackfill: true,
+    }, { env: {} });
+    assert.equal(bfResult.status, "packet-ready");
+    assert.equal(bfResult.coordinatorOnly.courseAdmission, null);
+    assert.deepEqual(bfResult.coordinatorOnly.rangeGapBackfill, {
+      schema: "pipeline.critic-range-gap-backfill.v1",
+      featureId, genesisBase: preCommit, baseCommit: recommendedBase, candidateCommit: preCommit,
+    });
+    assert.equal(bfResult.admitRequest.schema, "pipeline.session-critic-finalization-request.v1");
+    assert.equal(bfResult.admitRequest.review.rangeGapBackfill, true);
+    assert.equal(Object.hasOwn(bfResult.admitRequest.review, "courseContext"), false);
+    assert.equal(Object.hasOwn(bfResult.admitRequest.review, "genericBatchRef"), false);
+
+    // 3. Fail-closed preconditions -> CDP-RANGE-GAP-BACKFILL
+    cdpRefusal(() => preflightCriticDispatch({
+      root, base: preCommit, candidate: cMain, specPath, guardrailPaths: [], evidencePaths: [dMain.diagnosticPath], rangeGapBackfill: true,
+    }), "CDP-RANGE-GAP-BACKFILL");
+    const headCommitNow = git(root, ["rev-parse", "HEAD"]);
+    writeFileSync(join(root, "evidence", "head-verify.json"), `${JSON.stringify(verifyValue(headCommitNow, git(root, ["rev-parse", `${headCommitNow}^{tree}`])))}\n`);
+    cdpRefusal(() => preflightCriticDispatch({
+      root, base: cMain, candidate: headCommitNow, specPath, guardrailPaths: [], evidencePaths: ["evidence/head-verify.json"], rangeGapBackfill: true,
+    }), "CDP-RANGE-GAP-BACKFILL");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

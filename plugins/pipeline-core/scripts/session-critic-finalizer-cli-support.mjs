@@ -390,7 +390,8 @@ export function readPhysicalRequest(root, value) {
 
 export function genericBatchFor(options, preflight) {
   const feature = preflight.coordinatorOnly.courseAdmission !== null && preflight.coordinatorOnly.courseAdmission !== undefined;
-  if (feature) { if (options.genericBatchRef !== undefined) fail("SCF-GENERIC-BATCH-FEATURE"); return null; }
+  const backfill = preflight.coordinatorOnly.rangeGapBackfill !== null && preflight.coordinatorOnly.rangeGapBackfill !== undefined;
+  if (feature || backfill) { if (options.genericBatchRef !== undefined) fail("SCF-GENERIC-BATCH-FEATURE"); return null; }
   const reference = options.genericBatchRef;
   if (!exact(reference, ["batchId", "registrationSha256", "memberSha256"])
     || !PACKET_ID.test(reference.batchId) || !SHA256.test(reference.registrationSha256) || !SHA256.test(reference.memberSha256)) fail("SCF-GENERIC-BATCH-REQUIRED");
@@ -414,6 +415,7 @@ export function featureCourseInputFor(options,course,preflight,root) {
 }
 
 export function featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256) {
+  if (preflight.coordinatorOnly?.rangeGapBackfill != null) return null;
   const course=preflight.coordinatorOnly.courseAdmission;
   const courseInput=featureCourseInputFor(options,course,preflight,root);
   return reserveFeatureCriticReviewUnitOwnership({repoRoot:root,controlRoot,packetId,preflightSha256,courseInput,

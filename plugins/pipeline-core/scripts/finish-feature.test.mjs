@@ -5838,6 +5838,110 @@ test("C94-2 (d)+(e): signature-mode and chat-mode mini closes with --waive-mini-
   } finally { rmSync(chat.root, { recursive: true, force: true }); }
 });
 
+test("C95-2: criticCourseRangeGap (in finish-feature-verify-reuse.mjs) skips setup commits, uses --reverse + earliestCommitByAncestry, runs before result-bootstrap, prints --range-gap-backfill, and accepts verified passing backfill packets", async () => {
+  const reuse = await import("../lib/finish-feature-verify-reuse.mjs");
+  assert.equal(typeof reuse.criticCourseRangeGap, "function", "criticCourseRangeGap must be exported from lib/finish-feature-verify-reuse.mjs");
+
+  const f = oneShotFixture({ continuity: true, resultBound: false, acceptance: false });
+  try {
+    mkdirSync(join(f.root, "docs/adr"), { recursive: true });
+    mkdirSync(join(f.root, "architecture/map"), { recursive: true });
+    mkdirSync(join(f.root, "src"), { recursive: true });
+    writeFileSync(join(f.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(f.root, "specs/feature-abc/spec.md"), "# Spec\n");
+    writeFileSync(join(f.root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, state: "implementing", artifacts: [] })}\n`);
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "docs: feature package");
+    const pkgBase = f.git("rev-parse", "HEAD").trim();
+
+    // Setup-only commit should NOT be flagged by criticCourseRangeGap
+    writeFileSync(join(f.root, "docs/adr/0001-design.md"), "# ADR\n");
+    writeFileSync(join(f.root, "architecture/map/index.md"), "# Map\n");
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "chore: setup design and map");
+    const setupCommit = f.git("rev-parse", "HEAD").trim();
+
+    // Two uncovered product commits in chronological order: prod1 (oldest) then prod2
+    writeFileSync(join(f.root, "src/p1.mjs"), "export const p1 = 1;\n");
+    f.git("add", "--", "src/p1.mjs");
+    f.git("commit", "-q", "-m", "feat: prod 1");
+    const prod1 = f.git("rev-parse", "HEAD").trim();
+
+    writeFileSync(join(f.root, "src/p2.mjs"), "export const p2 = 2;\n");
+    f.git("add", "--", "src/p2.mjs");
+    f.git("commit", "-q", "-m", "feat: prod 2");
+    const prod2 = f.git("rev-parse", "HEAD").trim();
+    const genesisBase = prod2;
+
+    writeFileSync(join(f.root, "src/reviewed.mjs"), "export const r = 3;\n");
+    f.git("add", "--", "src/reviewed.mjs");
+    f.git("commit", "-q", "-m", "feat: reviewed commit");
+    const candidateHead = f.git("rev-parse", "HEAD").trim();
+
+    // Verify setupCommit alone before genesisBase produces NO range gap
+    const noGapSetupOnly = reuse.criticCourseRangeGap({
+      root: f.root, featureId: "feature-abc", candidateHead,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: setupCommit, commit: candidateHead } }, diff: { base: setupCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      stateWriter: "pipeline-state.mjs", prepareDispatch: "prepare-dispatch.mjs", specPath: "specs/feature-abc/spec.md",
+    });
+    // Wait: setupCommit has prod1, prod2 after it so use setupCommit..setupCommit -> check with genesis=setupCommit!
+    const cleanSetup = reuse.criticCourseRangeGap({
+      root: f.root, featureId: "feature-abc", candidateHead,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: setupCommit, commit: prod1 } }, diff: { base: setupCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      stateWriter: "pipeline-state.mjs", prepareDispatch: "prepare-dispatch.mjs", specPath: "specs/feature-abc/spec.md",
+    });
+    assert.equal(cleanSetup, null, "setup-only commits before genesisBase must NOT trigger range gap");
+
+    // 1. oneShotClose on continuity feature with resultBound=false stops BEFORE result-bootstrap with zero mutations
+    const pubCloseDir = join(f.root, ".git", "agent-pipeline", "publication-close");
+    const beforePubClose = existsSync(pubCloseDir) ? readdirSync(pubCloseDir) : [];
+    const stopped = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, {
+      runCommand: f.runner,
+      resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: genesisBase, commit: candidateHead } }, diff: { base: genesisBase } }] }),
+    });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+    assert.equal(stopped.stage, "critic-range");
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-RANGE-GAP");
+    assert.equal(stopped.resultBootstrap, undefined, "must stop BEFORE result-bootstrap");
+    assert.equal(f.git("rev-parse", "HEAD").trim(), candidateHead, "HEAD must not move (zero repo mutation)");
+    assert.equal(f.git("status", "--porcelain"), "", "working tree must remain clean");
+    const afterPubClose = existsSync(pubCloseDir) ? readdirSync(pubCloseDir) : [];
+    assert.deepEqual(afterPubClose, beforePubClose, "no orphan coordinator lifecycle created");
+    assert.doesNotMatch(stopped.stop.repair, /supersede the incomplete Critic course/u);
+    assert.match(stopped.stop.repair, /--range-gap-backfill/u);
+    assert.ok(stopped.stop.repair.includes(`--base ${setupCommit}`), `recommendedBase should be parent of oldest uncovered commit (setupCommit ${setupCommit}), got: ${stopped.stop.repair}`);
+    assert.ok(stopped.stop.repair.includes(`--candidate ${genesisBase}`), stopped.stop.repair);
+
+    // 2. Consumed passing backfill packet covering (setupCommit..genesisBase] resolves the gap; tampered marker does not!
+    const { canonicalJson, sha256 } = await import("../lib/critic-packet-preflight-read.mjs");
+    const controlRoot = join(f.root, ".git", "agent-pipeline", "critic-packets");
+    const bfPacketId = "aa".repeat(16);
+    const bfDir = join(controlRoot, bfPacketId);
+    mkdirSync(bfDir, { recursive: true });
+    const bfPacket = { schema: "pipeline.critic-candidate-packet.v1", packetId: bfPacketId, candidate: { base: setupCommit, commit: genesisBase, tree: f.git("rev-parse", `${genesisBase}^{tree}`).trim() }, diff: { base: setupCommit, commit: genesisBase } };
+    const bfReceipt = { schema: "pipeline.session-critic-receipt.v1", packetId: bfPacketId, reviewPass: true };
+    const bfResult = { verdict: { pass: true, findings: [] } };
+    const bfMarker = { schema: "pipeline.critic-range-gap-backfill-receipt.v1", packetId: bfPacketId, featureId: "feature-abc", genesisBase, baseCommit: setupCommit, candidateCommit: genesisBase, reviewPass: true, receiptSha256: sha256(canonicalJson(bfReceipt)) };
+    writeFileSync(join(bfDir, "range-gap-backfill.json"), canonicalJson({ ...bfMarker, receiptSha256: "f".repeat(64) }), { mode: 0o600 });
+    const tampered = reuse.criticCourseRangeGap({
+      root: f.root, featureId: "feature-abc", candidateHead,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: genesisBase, commit: candidateHead } }, diff: { base: genesisBase } }] }), readConsumedCandidateResultFn: () => ({ packet: bfPacket, receipt: bfReceipt, result: bfResult }) },
+      rerunCmd: "node finish-feature.mjs --one-shot", stateWriter: "pipeline-state.mjs", prepareDispatch: "prepare-dispatch.mjs", specPath: "specs/feature-abc/spec.md",
+    });
+    assert.notEqual(tampered, null, "tampered backfill receiptSha256 must NOT close the range gap");
+
+    writeFileSync(join(bfDir, "range-gap-backfill.json"), canonicalJson(bfMarker), { mode: 0o600 });
+    const covered = reuse.criticCourseRangeGap({
+      root: f.root, featureId: "feature-abc", candidateHead,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: genesisBase, commit: candidateHead } }, diff: { base: genesisBase } }] }), readConsumedCandidateResultFn: () => ({ packet: bfPacket, receipt: bfReceipt, result: bfResult }) },
+      rerunCmd: "node finish-feature.mjs --one-shot", stateWriter: "pipeline-state.mjs", prepareDispatch: "prepare-dispatch.mjs", specPath: "specs/feature-abc/spec.md",
+    });
+    assert.equal(covered, null, "verified passing backfill packet covering setupCommit..genesisBase must clear the range gap");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 
 
 

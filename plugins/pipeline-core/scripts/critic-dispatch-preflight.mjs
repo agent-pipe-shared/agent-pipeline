@@ -5,7 +5,7 @@ import { readDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-laun
 import { CriticCorrectionInputBindingsError, PROJECT_STATE_CONVENTION_DIRECTORIES, PROJECT_STATE_CONVENTION_FILES, deriveCriticCorrectionInputBindings, historyPathsInBindings } from "../lib/critic-correction-input-bindings.mjs";
 import { randomBytes } from "node:crypto";
 import { CRITIC_DIAGNOSTIC_SCHEMA, inspectCriticVerifyDiagnostic, validateCriticDiagnostic } from "../lib/critic-diagnostic-evidence.mjs";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
@@ -22,10 +22,10 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
-export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, enumerateEvidenceArtifacts } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 const DELTA_INPUT_SHAPE = '{"coordinatorImpactConfirmed":true,"impactAmbiguous":false,"pathInvariantMap":{"<changed path>":["<invariant-id>"]}}';
 function checkCorrectionInputBindings(root, baseCommit, candidateCommit, reference, hint = CCI_COMMAND_HINT) {
   let derived;
@@ -201,7 +201,7 @@ function requiredCandidateReadback(root, candidate, byPath, paths, label) {
  * state. Evidence is a local, bounded JSON observation that binds the frozen
  * candidate; Spec and guardrails are always read from that candidate tree.
  */
-export function preflightCriticDispatch({ root, base = null, candidate, specPath, guardrailPaths, evidencePaths, priorCriticEvidencePath = null, reviewScope = null, courseContext = null, correctionInputBindings = null, taskId = null }, observer = null) {
+export function preflightCriticDispatch({ root, base = null, candidate, specPath, guardrailPaths, evidencePaths, priorCriticEvidencePath = null, reviewScope = null, courseContext = null, correctionInputBindings = null, rangeGapBackfill = false, taskId = null }, observer = null) {
   let stage = "request", sourceCandidate = null, sourceSpecSha256 = null;
   try {
   if (typeof root !== "string" || root.length === 0 || typeof candidate !== "string") {
@@ -342,10 +342,14 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   // declared round number, controls whether another model invocation is due.
   // Keep this read-only: the later session gate still owns packet/launch.
   let courseAdmission = null;
+  let rangeGapBackfillBinding = null;
   let reviewBase = { commit: baseCommit, tree: baseTree };
   // K-30: the package may live under the feature id while the approved Spec stays in its earlier dated folder.
   const featureId = packageFeatureIdForSpec(realRoot, candidateCommit, spec, isObject(courseContext) && typeof courseContext.featureId === "string" ? [courseContext.featureId] : []);
-  if (featureId !== null && byPath.has(`specs/${featureId}/lifecycle.json`)) {
+  if (rangeGapBackfill === true) {
+    stage = "range-gap-backfill";
+    rangeGapBackfillBinding = validateRangeGapBackfill({ realRoot, scope, baseCommit, candidateCommit, featureId, courseContext });
+  } else if (featureId !== null && byPath.has(`specs/${featureId}/lifecycle.json`)) {
     stage = "critic-course";
     if (scope !== null) fail("CDP-COURSE-SCOPE", "A versioned feature Critic review requires an exact base-to-candidate range.");
     if (courseContext !== null && (!isObject(courseContext)
@@ -484,7 +488,7 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
     governance,
     requirementTraceability,
     evidence: evidenceReadback,
-    coordinatorOnly: { priorCriticEvidence: priorReadback, courseAdmission },
+    coordinatorOnly: { priorCriticEvidence: priorReadback, courseAdmission, ...(rangeGapBackfillBinding === null ? {} : { rangeGapBackfill: rangeGapBackfillBinding }) },
     dispatch: {
       mode: "path-only", childCreated: false, packetCreated: false, stateMutated: false,
       spawnAuthorized: false, requiredNextGate: "session-critic-dispatch",
@@ -535,6 +539,7 @@ export function preflightCriticDispatchWithCoverage(input, observer = null) {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 const ADMIT_SCRIPT = "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs";
+const ADMIT_REQUEST_V1 = "pipeline.session-critic-finalization-request.v1";
 const ADMIT_REQUEST_V2 = "pipeline.session-critic-finalization-request.v2";
 const ADMIT_REQUEST_V3 = "pipeline.session-critic-finalization-request.v3";
 const TASK_ID_CANDIDATE_LIMIT = 25;
@@ -714,6 +719,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   if (result?.status !== "packet-ready" || result.reviewScope !== undefined || typeof result.candidate?.commit !== "string") return result;
   const root = realpathSync(input.root);
   const course = result.coordinatorOnly.courseAdmission;
+  const backfill = result.coordinatorOnly.rangeGapBackfill ?? null;
   // admit re-runs the preflight over the range the CALLER gave; an effective full round reports the course genesis as its base instead.
   const requestBase = course?.fallbackFull === true ? course.courseBase : (result.base.commit ?? result.base.tree);
   const reviewer = result.dispatch.reviewerInput;
@@ -737,7 +743,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   // C72 W1-D (B5): the tier hint follows the signed Spec like the duty does (criticDutyForPreflight): review tier by default, high-risk tier only for a touched signed zone, never opus otherwise.
   const tierHint = selection.highRisk ? "opus, the high-risk tier: the signed Spec declares a critical zone this diff touches" : "sonnet at effort high, the review tier (a higher tier only for a touched signed critical zone)";
   const request = {
-    schema: course ? ADMIT_REQUEST_V2 : ADMIT_REQUEST_V3,
+    schema: backfill !== null ? ADMIT_REQUEST_V1 : course ? ADMIT_REQUEST_V2 : ADMIT_REQUEST_V3,
     taskId: taskId ?? fillPlaceholder("taskId", "the dispatch record task id, see taskIdResolution"),
     projectId: calibrationProjectId(root) ?? fillPlaceholder("projectId", "a lower-case project id, for example the calibration project name"),
     sessionId: fillPlaceholder("sessionId", "id of the fresh Critic session, lower case [a-z0-9._-]"),
@@ -752,10 +758,12 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
       guardrailPaths: reviewer.guardrailPaths,
       evidencePaths: reviewer.evidencePaths,
       priorCriticEvidencePath: result.coordinatorOnly.priorCriticEvidence?.path ?? null,
-      ...(course
-        ? { courseContext: input.courseContext ?? null }
-        : { genericBatchRef: Object.fromEntries([["batchId", "batchRef.batchId printed by register-batch"], ["registrationSha256", "batchRef.registrationSha256 printed by register-batch"], ["memberSha256", "memberSha256 printed by register-batch"]]
-          .map(([key, hint]) => [key, fillPlaceholder(`review.genericBatchRef.${key}`, hint)])) }),
+      ...(backfill !== null
+        ? { rangeGapBackfill: true }
+        : course
+          ? { courseContext: input.courseContext ?? null }
+          : { genericBatchRef: Object.fromEntries([["batchId", "batchRef.batchId printed by register-batch"], ["registrationSha256", "batchRef.registrationSha256 printed by register-batch"], ["memberSha256", "memberSha256 printed by register-batch"]]
+            .map(([key, hint]) => [key, fillPlaceholder(`review.genericBatchRef.${key}`, hint)])) }),
       ...(typeof result.correctionInputBindings?.path === "string" ? { correctionInputBindings: result.correctionInputBindings.path } : {}),
     },
     verdictPath: fillPlaceholder("verdictPath", "repository-relative path of the JSON verdict the fresh Critic returns"),
@@ -791,7 +799,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     `Write admitRequest verbatim as ${ADMIT_REQUEST_FILE} (JSON), replace only its placeholders (${admitRequestPlaceholderPaths(request).join(", ")}), then run admitCommand; admit refuses an unfilled placeholder by name.`,
     `trigger ${trigger} is ${trigger === appliedRow ? "the applied Critic row of the matched dispatch record" : "the strictest default (no matched record row of T1 to T3)"}; change it only if your Critic-required decision says otherwise.`,
     ...(taskIdResolution === null ? [] : [`taskId: ${taskIdResolution.reason}.`]),
-    ...(course ? [] : ["This review is no feature package, so it needs a registered generic batch: run session-critic-finalizer.mjs register-batch first and copy its batchRef and memberSha256 into review.genericBatchRef."]),
+    ...(course || backfill !== null ? [] : ["This review is no feature package, so it needs a registered generic batch: run session-critic-finalizer.mjs register-batch first and copy its batchRef and memberSha256 into review.genericBatchRef."]),
     ...(promptLines === null ? [] : ["The Critic route is Opus: the Critic dispatch prompt carries criticDispatchPromptLines (MP-07), or the dispatch policy refuses it; the briefing files of prepare-dispatch.mjs critic already hold them."]),
     ...(split === null ? [] : [`SPLIT: this range has ${split.changedFileCount} changed files, above the bound of ${split.maxChangedFiles} one Critic can read, so it is split (split.entries, ${split.entries.length} entries, plan ${split.plan.status}; bound exclusions and the delivery records named in the review protocol §2.2 are in no entry). Dispatch one Critic per split entry from the template, each with its entry's reviewerInput, its entry's batchScopeLine as the Batch scope (MP-07) line${promptLines === null ? "" : " (in place of criticDispatchPromptLines[0]; keep the rationale line)"} and the instruction to begin trajectory_evidence with its scopeMarker; run each entry's Critic once (a second run for an entry makes finalize refuse the round). When every child has returned, merge them without copying any verdict: node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-split-merge.mjs --root <repo> --packet <packetId> --out <merged verdict file>; only for a child without a Source return, save split as a JSON file under scratch/ and pass --split <split file> and --child <entryId>=<verdict file> (one per entry) instead of --packet; admit binds the split, finalize takes the merged verdict as verdictPath and labels it source-issued only when every child returned through the Critic stop.`]),
     ...sizingParts.filter((part) => part.aboveBound).map((part) => `SIZE: ${part.notice}`),
@@ -803,60 +811,13 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance };
 }
 
-/**
- * Advisory, non-failing enumeration of evidence-shaped artifacts for a given
- * task id, across every location ADR-0063 names as an evidence home. This is
- * NOT part of `preflightCriticDispatch()` and never affects its pass/fail
- * outcome: `matchingCandidateEvidence()` still refuses anything that does not
- * bind the exact candidate, unchanged. This function only answers "what
- * exists", so a dispatcher can cite it instead of asserting an absence.
- *
- * Matching is case-insensitive substring matching of the task id against each
- * candidate file's basename. Substring matching -- rather than an exact or
- * anchored match -- is deliberate: the regression case that motivated this
- * (2026-09-06, NVA-B-DENIALCODE-1) is a file named
- * `2026-09-06-nva-b-denialcode-1-red.txt`, which carries a date prefix before
- * the task id and a role suffix after it. Lower-casing both sides absorbs the
- * case difference; substring containment absorbs the surrounding text. A
- * task id is never treated as a regular expression.
- */
-export function enumerateEvidenceArtifacts({ root, taskId }) {
-  if (typeof root !== "string" || root.length === 0) fail("CDP-SWEEP-INPUT", "root is required.");
-  if (typeof taskId !== "string" || taskId.length === 0) fail("CDP-SWEEP-INPUT", "taskId is required.");
-  const realRoot = realpathSync(root);
-  const needle = taskId.toLowerCase();
-
-  const locations = [...FIXED_EVIDENCE_LOCATIONS];
-  const specsDir = resolve(realRoot, "specs");
-  let specEntries = [];
-  try { specEntries = readdirSync(specsDir, { withFileTypes: true }); } catch { specEntries = []; }
-  for (const entry of specEntries) {
-    if (!entry.isDirectory()) continue;
-    const dir = `specs/${entry.name}/evidence`;
-    locations.push({ dir, locationClass: `durable citation target (tracked, ${dir}/)` });
-  }
-
-  const matches = [];
-  for (const { dir, locationClass } of locations) {
-    let entries = [];
-    try { entries = readdirSync(resolve(realRoot, dir), { withFileTypes: true }); } catch { entries = []; }
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      if (!entry.name.toLowerCase().includes(needle)) continue;
-      matches.push({ path: `${dir}/${entry.name}`, locationClass });
-    }
-  }
-  matches.sort((left, right) => compare(left.path, right.path));
-
-  return { schema: EVIDENCE_SWEEP_SCHEMA, taskId, matches };
-}
-
 export function parseCriticDispatchPreflightArgs(argv) {
   const values = { guardrailPaths: [], evidencePaths: [], priorCriticEvidencePath: null, sweepEvidenceTaskId: null };
   const selectors = {};
   const problems = []; // C71-P: every argument fault of one call is collected and refused together, with the usage line of the form that was called
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
+    if (flag === "--range-gap-backfill") { values.rangeGapBackfill = true; continue; }
     const value = argv[index + 1];
     if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) { problems.push(`${flag} requires a value.`); break; }
     if (flag === "--correction-input-bindings") values.correctionInputBindings = value;
@@ -879,15 +840,19 @@ export function parseCriticDispatchPreflightArgs(argv) {
       // C30F-G4B: the discarded predecessor of a registered successor whose manifest holds supersedes:null; a safe feature id, checked against the State by the admission.
       else if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) problems.push("--successor-of takes the feature id of the discarded predecessor.");
       else selectors[flag] = value;
-    } else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+    } else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value, plus --range-gap-backfill${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
     index += 1;
   }
   if (problems.length > 0) fail("CDP-ARGUMENT", problems.join(" "), { usage: cdpUsageLine(argv.includes("--sweep-evidence")) });
+  if (values.rangeGapBackfill === true) {
+    if (values.sweepEvidenceTaskId !== null) fail("CDP-ARGUMENT", "--range-gap-backfill cannot be mixed with --sweep-evidence.");
+    if (Object.keys(selectors).length !== 0) fail("CDP-ARGUMENT", "--range-gap-backfill cannot be mixed with course selectors (--delta-request, --registration-commit, --accepted-contract, --criterion-locator, --successor-of).");
+  }
   // D223 (slice 3): no --registration-commit given. The registration commit is the ONE commit after the candidate (an evidence-only chain, as
   // the admission's own transport check requires) at which the existing course admission admits the request; derived here, at parse time, so
   // every later step (admit, finalize, the reservation) sees the same explicit commit. None qualifying keeps today's behaviour; more than one
   // is refused, nothing is guessed. A caller-given commit (or --accepted-contract, hashed at that commit) is never replaced.
-  if (selectors["--registration-commit"] === undefined && selectors["--accepted-contract"] === undefined && values.sweepEvidenceTaskId === null
+  if (values.rangeGapBackfill !== true && selectors["--registration-commit"] === undefined && selectors["--accepted-contract"] === undefined && values.sweepEvidenceTaskId === null
     && typeof values.root === "string" && typeof values.base === "string" && typeof values.candidate === "string") {
     const featureMatch = /^specs\/([^/]+)\//u.exec(values.specPath ?? "");
     const baseCommit = featureMatch === null ? null : gitOrNull(values.root, ["rev-parse", "--verify", `${values.base}^{commit}`]);
@@ -929,7 +894,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
   return values;
 }
 
-const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>] [--critic-model <model> --critic-effort <effort>]
+const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>] [--critic-model <model> --critic-effort <effort>] [--range-gap-backfill]
        critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>
        critic-dispatch-preflight.mjs --help | -h
 

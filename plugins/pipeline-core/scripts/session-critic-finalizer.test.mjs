@@ -4408,3 +4408,128 @@ test("COD18-5: passing closeCriticRound best-effort auto-derives missing Critic 
     assert.deepEqual(evaluateRepositoryCriticSkipCoverage({ root: fx.root, taskIds: [sliceId] }).requiredTaskIds, [], "slice is now covered");
   } finally { cleanup(fx); }
 });
+
+test("C95-2: range-gap backfill admit/finalize skips CGB reservation, seals range-gap-backfill.json, and validates v1 review.rangeGapBackfill", async () => {
+  const fx = featureCourseFixture("bf-course", ["bf-scope-1", "bf-scope-2"], "TASK-BF-MAIN");
+  try {
+    // 1. Admit and finalize main round 1 on the feature course so CGB batch owns the review unit
+    const mainAdmit = admitSessionCriticReview(fx.request);
+    assert.equal(mainAdmit.status, "admitted");
+    const mainFinal = finalizeSessionCriticReview({ ...fx.request, verdict: verdict() });
+    assert.equal(mainFinal.status, "completed");
+
+    // 2. Introduce a pre-base product commit before genesisBase (using a separate git root for clean backfill ancestry)
+    const root2 = mkdtempSync(join(tmpdir(), "scf-backfill-"));
+    try {
+      git(root2, ["init", "-q", "-b", "main"]);
+      mkdirSync(join(root2, ".claude"), { recursive: true });
+      mkdirSync(join(root2, "governance", "guidelines"), { recursive: true });
+      mkdirSync(join(root2, "governance", "policies"), { recursive: true });
+      mkdirSync(join(root2, "src"), { recursive: true });
+      writeFileSync(join(root2, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+      writeFileSync(join(root2, "governance", "guidelines", "review.md"), "Review.\n");
+      writeFileSync(join(root2, "governance", "policies", "checklist.md"), "- ok\n");
+      writeFileSync(join(root2, ".gitignore"), "/evidence/\n");
+      writeFileSync(join(root2, "src", "anchor.mjs"), "export const a = 0;\n");
+      const recommendedBase = commit(root2, "init");
+
+      writeFileSync(join(root2, "src", "early.mjs"), "export const e = 1;\n");
+      const earlyCommit = commit(root2, "early product commit");
+
+      const featureId = "bf-real", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+      mkdirSync(join(root2, prefix, "design"), { recursive: true });
+      mkdirSync(join(root2, prefix, "evidence"), { recursive: true });
+      writeFileSync(join(root2, specPath), "# BF\nAC-1: ok\n");
+      writeFileSync(join(root2, unitPath), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "BF", specPath, logicalWorkIds: ["bf-w1", "bf-w2"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(root2, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+      const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+        const p = `${prefix}/${rel}`;
+        writeFileSync(join(root2, p), `${klass}\n`);
+        return { class: klass, path: p, sha256: sha(readFileSync(join(root2, p))), authority, mutability, retention };
+      });
+      const manifest = { schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+        { class: "spec", path: specPath, sha256: sha(readFileSync(join(root2, specPath))), authority: true, mutability: "mutable", retention: "active" },
+        { class: "design", path: unitPath, sha256: sha(readFileSync(join(root2, unitPath))), authority: false, mutability: "immutable", retention: "retain" },
+        ...topo,
+      ] };
+      writeFileSync(join(root2, manifestPath), JSON.stringify(manifest));
+      const genesisBase = commit(root2, "feature pkg");
+
+      writeFileSync(join(root2, "src", "main.mjs"), "export const m = 2;\n");
+      const mainCandidate = commit(root2, "main product commit");
+      const logPath = `${prefix}/evidence/t.log`, diagPath = `${prefix}/evidence/d.json`, capPath = "evidence/cap.log";
+      const diag = produceCriticDiagnostic({ root: root2, candidate: mainCandidate, specPath, guardrailPaths: [".claude/pipeline.yaml", "governance/guidelines/review.md", "governance/policies/checklist.md"], command: [process.execPath, "-e", "process.exit(0)"], logPath: capPath });
+      writeFileSync(join(root2, logPath), readFileSync(join(root2, capPath)));
+      diag.targeted.log.path = logPath;
+      writeFileSync(join(root2, diagPath), JSON.stringify(diag));
+      for (const p of [logPath, diagPath]) manifest.artifacts.push({ class: "candidate-evidence", path: p, sha256: sha(readFileSync(join(root2, p))), authority: false, mutability: "immutable", retention: "retain" });
+      writeFileSync(join(root2, manifestPath), JSON.stringify(manifest));
+      const regCommit = commit(root2, "register main diag");
+
+      const recMain = { schema: "pipeline.dispatch-record.v3", taskId: "TASK-BF-R1", agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "a".repeat(40), dispatcher: "elephant", outcome: "completed", commits: [mainCandidate], candidateCommit: mainCandidate, resultSha256: "a".repeat(64), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: ["src/main.mjs"] }, criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
+      writeFileSync(join(root2, "evidence/dispatch-record-TASK-BF-R1.json"), JSON.stringify(recMain));
+      const r1Req = {
+        preflightInput: { root: root2, base: genesisBase, candidate: mainCandidate, specPath, guardrailPaths: [], evidencePaths: [diagPath], priorCriticEvidencePath: null, courseContext: { featureId, registrationCommit: regCommit, acceptedReference: null, criterionLocator: null, deltaRequestPath: null } },
+        taskId: "TASK-BF-R1", projectId: "pipeline", sessionId: "bf-r1", packetId: "1c".repeat(16), route: options(fx).route, verdict: verdict(),
+      };
+      assert.equal(admitSessionCriticReview(r1Req).status, "admitted");
+      const r1Fin = finalizeSessionCriticReview(r1Req);
+      assert.equal(r1Fin.status, "completed");
+      git(root2, ["add", "-f", "--", ...r1Fin.lineage.commitPaths]);
+      git(root2, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "commit r1 lineage"]);
+
+      // Backfill dispatch record & diagnostic at genesisBase
+      const recEarly = { ...recMain, taskId: "TASK-BF-EARLY", commits: [earlyCommit], candidateCommit: earlyCommit, report: { text: "early", changedFiles: ["src/early.mjs"] } };
+      writeFileSync(join(root2, "evidence/dispatch-record-TASK-BF-EARLY.json"), JSON.stringify(recEarly));
+      const bfDiagPath = "evidence/bf-verify.json";
+      const { planVerifySelection } = await import("../lib/verify-selection.mjs");
+      const genesisTree = git(root2, ["rev-parse", `${genesisBase}^{tree}`]);
+      writeFileSync(join(root2, bfDiagPath), JSON.stringify({
+        schema: "pipeline.verify-evidence.v0", commit: genesisBase, tree: genesisTree, exitCode: 0,
+        steps: [{ name: "fixture-check", exitCode: 0 }],
+        selection: planVerifySelection({ mode: "critic", candidateCommit: genesisBase, registeredSuiteIds: ["fixture-check"], policy: { schema: "pipeline.verify-selection.v1", baseline: ["fixture-check"], areas: [{ id: "all", paths: ["**"], suites: ["fixture-check"] }] } }),
+      }));
+
+      const bfPreflight = preflightCriticDispatchWithAdmitRequest({
+        root: root2, base: recommendedBase, candidate: genesisBase, specPath, guardrailPaths: [], evidencePaths: [bfDiagPath], priorCriticEvidencePath: null, rangeGapBackfill: true,
+      }, { env: {} });
+      assert.equal(bfPreflight.status, "packet-ready");
+
+      // Validate CLI request rules: rejects rangeGapBackfill: false on v1, rejects on v2
+      const badV1 = structuredClone(bfPreflight.admitRequest);
+      badV1.projectId = "pipeline"; badV1.sessionId = "bf-cli"; badV1.route = options(fx).route; badV1.verdictPath = "evidence/critic-verdict.json"; badV1.event = null;
+      badV1.review.rangeGapBackfill = false;
+      const badCli = runSessionCriticFinalizerCli(["admit", "--root", root2, "--request", writeScratchRequest({ root: root2 }, "bad-bf-v1.json", badV1)]);
+      assert.equal(badCli.exitCode, 2);
+      assert.equal(badCli.output.code, "SCF-REQUEST");
+
+      // Admit via CLI -> succeeds without CGB-CONFLICT/CGB-TAKEOVER-COURSE, and idempotent replay succeeds
+      const goodReq = structuredClone(badV1);
+      goodReq.review.rangeGapBackfill = true;
+      const reqRel = writeScratchRequest({ root: root2 }, "good-bf-v1.json", goodReq);
+      const admit1 = runSessionCriticFinalizerCli(["admit", "--root", root2, "--request", reqRel]);
+      assert.equal(admit1.exitCode, 0, JSON.stringify(admit1.output));
+      assert.equal(admit1.output.status, "admitted");
+      const admit2 = runSessionCriticFinalizerCli(["admit", "--root", root2, "--request", reqRel]);
+      assert.equal(admit2.exitCode, 0, JSON.stringify(admit2.output));
+      assert.equal(admit2.output.status, "already-admitted");
+
+      // Finalize via CLI (with originStub through API or direct verdict) -> seals range-gap-backfill.json
+      const fin = finalizeSessionCriticReview({
+        preflightInput: { root: root2, base: recommendedBase, candidate: genesisBase, specPath, guardrailPaths: [], evidencePaths: [bfDiagPath], priorCriticEvidencePath: null, rangeGapBackfill: true },
+        taskId: goodReq.taskId, projectId: "pipeline", sessionId: goodReq.sessionId, packetId: goodReq.packetId, route: options(fx).route, verdict: verdict(),
+      });
+      assert.equal(fin.status, "completed");
+      const markerPath = join(root2, ".git", "agent-pipeline", "critic-packets", goodReq.packetId, "range-gap-backfill.json");
+      assert.equal(existsSync(markerPath), true, "range-gap-backfill.json must be sealed on finalize");
+      const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+      assert.equal(marker.schema, "pipeline.critic-range-gap-backfill-receipt.v1");
+      assert.equal(marker.packetId, goodReq.packetId);
+      assert.equal(marker.featureId, featureId);
+      assert.equal(marker.genesisBase, genesisBase);
+      assert.equal(marker.baseCommit, recommendedBase);
+      assert.equal(marker.candidateCommit, genesisBase);
+      assert.equal(marker.reviewPass, true);
+      assert.equal(marker.receiptSha256, sha(canonicalJson(fin.receipt)));
+    } finally { rmSync(root2, { recursive: true, force: true }); }
+  } finally { cleanup(fx); }
+});

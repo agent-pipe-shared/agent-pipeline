@@ -395,7 +395,7 @@ function commitStepFor({ root, commitPaths, step }) {
 
 export function prepareCriticDispatch(input, deps = {}) {
   const verb = "critic";
-  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, command = [] } = input;
+  const { root, spec, base, candidate, guardrails = [], evidence = [], taskId = null, priorCritic = null, deltaRequest = null, correctionInputBindings = null, registrationCommit = null, successorOf = null, label = null, modelId = null, criticModel = null, criticEffort = null, rangeGapBackfill = false, command = [] } = input;
   const missing = requiredFlagFindings(verb, { "--spec": spec, "--base": base, "--candidate": candidate });
   if (missing.length > 0) return stopped(verb, "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair(verb) }, "PREP-ARGUMENT");
   if (!COMMIT.test(candidate)) return stopped(verb, "arguments", { code: "PREP-CANDIDATE-NOT-COMMIT", reason: `--candidate must be the full commit id, got ${candidate}`, repair: "pass the output of a rev-parse of the reviewed commit: the evidence commit moves HEAD, so a symbolic name would point at the wrong commit on the rerun" }, "PREP-CANDIDATE-NOT-COMMIT");
@@ -444,7 +444,7 @@ export function prepareCriticDispatch(input, deps = {}) {
     ...(priorCritic === null ? [] : ["--prior-critic", priorCritic]), ...(deltaRequest === null ? [] : ["--delta-request", deltaRequest]),
     ...(correctionInputBindings === null ? [] : ["--correction-input-bindings", correctionInputBindings]),
     // C71 F3: a requested Critic route is judged by the preflight against the signed zones (CDP-CRITIC-HIGH-RISK-NO-ZONE, CDP-CRITIC-EFFORT-ABOVE-ROUTE); nothing is passed unless the caller names it.
-    ...(criticModel === null ? [] : ["--critic-model", criticModel]), ...(criticEffort === null ? [] : ["--critic-effort", criticEffort])]);
+    ...(criticModel === null ? [] : ["--critic-model", criticModel]), ...(criticEffort === null ? [] : ["--critic-effort", criticEffort]), ...(rangeGapBackfill === true ? ["--range-gap-backfill"] : [])]);
   if (preflight.value?.status !== "packet-ready") return stopCritic("preflight", preflight, "PREP-PREFLIGHT-FAILED");
   let value = preflight.value;
   // A current-artifact review scope prints no admit request; the preflight's own result then says what follows.
@@ -741,7 +741,7 @@ function criticArgv(input) {
   return ["critic", "--root", input.root, "--spec", input.spec, "--base", input.base, "--candidate", input.candidate,
     ...(input.guardrails ?? []).flatMap((path) => ["--guardrail", path]), ...(input.evidence ?? []).flatMap((path) => ["--evidence", path]),
     ...pair("--task-id", input.taskId), ...pair("--prior-critic", input.priorCritic), ...pair("--delta-request", input.deltaRequest),
-    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--critic-model", input.criticModel), ...pair("--critic-effort", input.criticEffort), ...pair("--label", input.label),
+    ...pair("--correction-input-bindings", input.correctionInputBindings), ...pair("--registration-commit", input.registrationCommit), ...pair("--successor-of", input.successorOf), ...pair("--model-id", input.modelId), ...pair("--critic-model", input.criticModel), ...pair("--critic-effort", input.criticEffort), ...pair("--label", input.label), ...(input.rangeGapBackfill === true ? ["--range-gap-backfill"] : []),
     ...((input.command ?? []).length === 0 ? [] : ["--", ...input.command])];
 }
 
@@ -757,7 +757,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
 
 // C73 S4a: the flags a verb takes besides its SINGLE_FLAGS entries (repeated or switch flags); the parser and its unknown-flag refusal read this one table.
-const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence"];
+const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence", "--range-gap-backfill"];
 const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], wave: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": [...CRITIC_EXTRA_FLAGS, "--delta", "--commit", "--confirm-full-round"], "critic-fill": ["--fill"], "design-review": ["--companion"],
   "critic-round close": ["--allow-caller-authored-fallback", "--stage", "--release"] };
 
@@ -912,6 +912,7 @@ export function parsePrepareDispatchArgv(argv) {
     const flag = (verb === "design-review" || verb === "reader-review") && spelled === "--feature-id" ? "--feature" : spelled;
     if (flag !== spelled) console.error("--feature-id is read as --feature (the name this script prints); use --feature next time.");
     if ((verb === "goldfish" || verb === "wave") && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+    if (criticFlags && flag === "--range-gap-backfill") { options.rangeGapBackfill = true; continue; }
     if (flagKey === "critic-round prepare" && flag === "--delta") { options.delta = true; continue; }
     if (flagKey === "critic-round prepare" && flag === "--commit") { options.commit = true; continue; }
     if (flagKey === "critic-round prepare" && flag === "--confirm-full-round") { options.confirmFullRound = true; continue; }
