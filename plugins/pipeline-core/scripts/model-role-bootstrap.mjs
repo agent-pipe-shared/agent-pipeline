@@ -69,11 +69,15 @@ export function modelRoleBootstrapCliResult(result) {
   if (result?.fallbackForbidden === true) return result;
   if (result?.code === "MODEL-ROLE-BOOTSTRAP-NON-INTERACTIVE") return result;
   const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
-  // C73 G1 (CX23): the printed line leads with the notice; the machine code stays (consumers key on it).
-  return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
-    ? { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there",
-      ...shown, status: "informational", informational: true }
-    : shown;
+  // C73 G1 (CX23) + C92-B3 (Rune_agy §4.4): mark both POLICY-REQUIRED and NO-COMMIT-YET as informational with no action needed before the first commit.
+  if (result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED") {
+    return { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there",
+      ...shown, status: "informational", informational: true };
+  }
+  if (result?.code === NO_COMMIT_CODE) {
+    return { ...shown, informational: true };
+  }
+  return shown;
 }
 
 export function modelRoleBootstrapExitCode(result) {
