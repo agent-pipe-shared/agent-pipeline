@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
 import { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint } from "./critical-action-authorization.mjs";
+import { renderCompactSingleLineCommand } from "./copy-safe-command.mjs";
 import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
 import { readState } from "./pipeline-state-core.mjs";
 import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
@@ -235,10 +236,21 @@ export function win32ApostropheNotice(commands, platform = process.platform) {
     : null;
 }
 
+export function compactSignCommandForProof(proof) {
+  const kind = proofReferenceKind(proof);
+  if (kind !== "scratch") return null;
+  const name = basename(proof);
+  if (!name.includes("proof-") || isCriticalMirrorProof(proof)) return null;
+  return renderCompactSingleLineCommand({
+    executable: "node",
+    argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign", "--request", `scratch/${name.replace("proof-", "request-")}`],
+  });
+}
+
 export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
-  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform);
+  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform), compactSignCommand = compactSignCommandForProof(proofPath);
   const signAndWaitPair = [`[${actionBanner}]`, "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", formatDualCommands(commands) ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
-  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
+  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
 }
 
 /**

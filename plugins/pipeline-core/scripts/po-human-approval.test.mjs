@@ -8408,3 +8408,21 @@ test("C81-4: sign-intent exempts valid scratch bootstrap-plan-acknowledgement-re
   }
 });
 
+test("C92-E2: sign alias resolves --repo-root from absolute <repo>/scratch/*.json or cwd without breaking other commands", () => {
+  const fromCwd = parseHumanArgs(["sign", "--directory", "/ext", "--request", "scratch/acceptance-request-0123456789abcdef.json"], { cwd: "/home/po/repo" });
+  assert.equal(fromCwd.error, undefined, fromCwd.error);
+  assert.equal(fromCwd.command, "sign-intent");
+  assert.equal(fromCwd.repoRoot, "/home/po/repo");
+  assert.equal(fromCwd.request, "scratch/acceptance-request-0123456789abcdef.json");
+
+  const fromAbs = parseHumanArgs(["sign", "--directory", "/ext", "--request", "/home/po/repo/scratch/design-approval-request-0123456789abcdef.json"]);
+  assert.equal(fromAbs.error, undefined, fromAbs.error);
+  assert.equal(fromAbs.command, "sign-intent");
+  assert.equal(fromAbs.repoRoot, "/home/po/repo");
+  assert.equal(fromAbs.request, "scratch/design-approval-request-0123456789abcdef.json");
+
+  const missingRootOther = parseHumanArgs(["approve", "--directory", "/ext"]);
+  assert.ok(typeof missingRootOther.error === "string" && missingRootOther.error.includes("repository root is required"));
+});
+
+

@@ -409,3 +409,11 @@ test("C87-W3: awaitSignatureFields renders WSL PowerShell commands through wsl.e
   assert.equal(win32Fields.commands.windows, rendered.copyCommand.powershell);
   assert.doesNotMatch(win32Fields.commands.windows, /wsl\.exe/u);
 });
+
+test("C92-E2: awaitSignatureFields exposes a compact single-line sign --request command without eval", () => {
+  const fields = awaitSignatureFields({ root: "/home/user/repo", proofPath: "scratch/acceptance-proof-0123456789abcdef.json" });
+  assert.equal(typeof fields.compactSignCommand, "string");
+  assert.equal(fields.compactSignCommand.includes("\n"), false);
+  assert.doesNotMatch(fields.compactSignCommand, /eval|CMD=/u);
+  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+});

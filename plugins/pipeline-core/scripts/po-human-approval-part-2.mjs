@@ -5,7 +5,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { isatty as nodeIsatty } from "node:tty";
 import { CRITIC_ACKNOWLEDGEMENT_KIND } from "../lib/critic-acknowledgement.mjs";
 import { SPEC_ADDENDUM_KIND } from "../lib/spec-addendum.mjs";
@@ -133,7 +133,10 @@ const FLAG_ALIASES = Object.freeze({
 });
 
 export function parseHumanArgs(argv, dependencies = {}) {
-  const [command, ...tokens] = argv; const values = { command, keyReference: "local-po-key" }; const supplied = new Set();
+  const [rawCommand, ...tokens] = argv;
+  // C92-E2 (TabletApp_claude P3 #8): short `sign` alias for `sign-intent` supporting compact 1-line `--request <path>` invocation without `eval`.
+  const command = rawCommand === "sign" ? "sign-intent" : rawCommand;
+  const values = { command, keyReference: "local-po-key" }; const supplied = new Set();
   const BOOLEAN_FLAGS = new Set(["--lost-current-key", "--confirm-recovery"]);
   for (let index = 0; index < tokens.length; index += 1) {
     const key = tokens[index];
@@ -213,6 +216,15 @@ export function parseHumanArgs(argv, dependencies = {}) {
     if (hasNewDir && !isAbsolute(values.newDirectory)) return { error: `${USAGE}\n--new-directory must be an absolute path` };
     if (hasNewPub && (!isAbsolute(values.newPublicKey) || !text(values.newKeyReference))) return { error: `${USAGE}\n--new-public-key requires an absolute path and --new-key-reference <id>` };
     if (!text(values.reason) || values.reason.trim().length < 3 || values.reason.length > 500) return { error: `${USAGE}\nrotate-trust-anchor requires --reason <3..500 characters>` };
+  }
+  if (command === "sign-intent" && supplied.has("request") && !supplied.has("repoRoot") && text(values.request)) {
+    const reqNorm = values.request.replaceAll("\\", "/");
+    if (isAbsolute(values.request) && basename(dirname(resolve(values.request))) === "scratch") {
+      values.repoRoot = dirname(dirname(resolve(values.request)));
+      values.request = `scratch/${basename(resolve(values.request))}`;
+    } else if (reqNorm.startsWith("scratch/")) {
+      values.repoRoot = resolve(dependencies.cwd ?? process.cwd());
+    }
   }
   if (!text(values.repoRoot) || !isAbsolute(values.repoRoot)) {
     return { error: `${USAGE}\nrepository root is required and must be an absolute path: pass --repo-root <path> naming the repository this ceremony operates on (a relative path such as "." is not accepted).` };

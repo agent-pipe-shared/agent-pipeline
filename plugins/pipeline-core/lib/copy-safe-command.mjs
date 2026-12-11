@@ -305,6 +305,17 @@ export function boundedCopySafeCommand({ executable, argv, forceCopyCommand = fa
 }
 
 /**
+ * C92-E2 (TabletApp_claude P3 #8): render a clean single-line shell command WITHOUT `CMD=...; eval "$CMD"`,
+ * returning null if any argument contains CR/LF/NUL control characters.
+ */
+export function renderCompactSingleLineCommand({ executable, argv } = {}) {
+  if (typeof executable !== "string" || executable.length === 0 || !Array.isArray(argv)) return null;
+  const parts = [executable, ...argv];
+  if (parts.some((part) => typeof part !== "string" || /[\r\n\0]/u.test(part))) return null;
+  return parts.map((part) => shellWord(part)).join(" ");
+}
+
+/**
  * C73 G6 AG1b: the `platform` an IN-SESSION footer is rendered for (the same tool that produced a denial runs the step): "powershell" for a PowerShell tool on any host and
  * for any other shell tool on a Windows host (Antigravity `run_command`, Codex shell), "posix" for a Bash tool (Git Bash on Windows included) and for a POSIX host. A Windows host
  * whose tool is not named "PowerShell" used to be given the POSIX `eval "$CMD"` block, which its shell cannot run.

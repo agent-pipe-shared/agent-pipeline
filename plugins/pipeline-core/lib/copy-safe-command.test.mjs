@@ -862,3 +862,13 @@ test("C74-W7b AG6a: no PowerShell form of the push-init and signing commands sta
     assert.ok(!/& "|& \\"/u.test(readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\/.*$/gmu, "")), `${file}: no literal \`& "\` template outside comments`);
   }
 });
+
+test("C92-E2: renderCompactSingleLineCommand builds a clean single-line command without eval and rejects control chars", async () => {
+  const { renderCompactSingleLineCommand } = await import("./copy-safe-command.mjs");
+  const one = renderCompactSingleLineCommand({ executable: "node", argv: ["/plugin/po-human-approval.mjs", "sign", "--request", "scratch/acceptance-request-0123456789abcdef.json"] });
+  assert.equal(typeof one, "string");
+  assert.equal(one.includes("\n"), false);
+  assert.doesNotMatch(one, /eval|CMD=/u);
+  assert.match(one, /^node .* sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+  assert.equal(renderCompactSingleLineCommand({ executable: "node", argv: ["a\nb"] }), null);
+});
