@@ -161,6 +161,34 @@ function testFirstSection(manifest, output) {
 }
 /** The open items the build receipt names (report-only): one line when a dispatch has no RED and no recorded reason. */
 const testFirstOpenItems = (manifest, output) => { const ids = testFirstOpenIds(testFirstRowsOf(manifest, output)); return ids.length === 0 ? [] : [`TEST-FIRST-NO-REASON ${ids.join(", ")}: ${TEST_FIRST_NO_REASON} (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence`]; };
+function auditorSummarySection(manifest, commitSplit) {
+  const hasRichAudit = Object.hasOwn(manifest, "evidence") || Object.hasOwn(manifest, "proofs") || Object.hasOwn(manifest, "evidenceIndex");
+  if (!hasRichAudit) return "";
+  const evidenceItems = Array.isArray(manifest.evidence?.items) ? manifest.evidence.items : [];
+  const carriedEvidence = evidenceItems.filter((item) => item.status === "carried").map((item) => item.item);
+  const gapEvidence = evidenceItems.filter((item) => item.status !== "carried").map((item) => `${item.item} (${item.status})`);
+  const proofKinds = Array.isArray(manifest.proofs) ? manifest.proofs.map((entry) => entry.kind) : [];
+  const indexCounts = Object.hasOwn(manifest, "evidenceIndex") && Array.isArray(manifest.evidenceIndex?.entries)
+    ? INDEX_GROUPS.map((group) => `${group}: ${manifest.evidenceIndex.entries.filter((entry) => entry.group === group).length}`).join(", ")
+    : "none";
+  const splitLine = commitSplit && typeof commitSplit === "object" && Number.isInteger(commitSplit.productCount) && Number.isInteger(commitSplit.pipelineCount)
+    ? `${commitSplit.productCount} product commit(s), ${commitSplit.pipelineCount} pipeline/evidence commit(s)`
+    : "not attached";
+  return [
+    "",
+    "## Auditor executive summary",
+    "",
+    `- **Bundle ID:** \`${manifest.bundleId}\``,
+    `- **Candidate commit:** \`${manifest.candidate.commit}\``,
+    `- **Copied artifacts:** ${manifest.artifacts.length} file(s)`,
+    `- **Carried evidence items:** ${carriedEvidence.length > 0 ? carriedEvidence.join(", ") : "none"}`,
+    `- **Open evidence gaps:** ${gapEvidence.length > 0 ? gapEvidence.join(", ") : "none"}`,
+    `- **Signed approval proofs:** ${proofKinds.length > 0 ? proofKinds.join(", ") : "none in base bundle (check proofs/follow-up.json)"}`,
+    `- **Tracked evidence index:** ${indexCounts}`,
+    `- **Commit split:** ${splitLine}`,
+    "",
+  ].join("\n");
+}
 function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output, extraReadmeSection = "") {
   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
   const where = String(outputPath).replace(/\/+$/u, "");
@@ -174,7 +202,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
 - Commit: \`${manifest.candidate.commit}\`
 - Tree: \`${manifest.candidate.tree}\`
 - Bundle directory: \`${where}/\`
-
+${auditorSummarySection(manifest, commitSplit)}
 ## Artifacts
 
 ${artifactLines}

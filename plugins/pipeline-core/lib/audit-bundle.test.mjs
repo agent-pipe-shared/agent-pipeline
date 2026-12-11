@@ -1428,3 +1428,19 @@ test("C91-2b2: collectAuditProofs and prepareAuditProofFollowUp match merged-fea
     } finally { rmSync(root2, { recursive: true, force: true }); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C92-D1: rich audit bundles include a deterministic 1-page Auditor executive summary section in README.md while plain bundles stay unchanged", async () => {
+  const input = fixture();
+  try {
+    const plain = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "plain-b", coreVersion: "0.4.7", packs: [pack()] });
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-plain", plan: plain });
+    assert.doesNotMatch(readFileSync(join(input.root, "bundle-plain", "README.md"), "utf8"), /## Auditor executive summary/u);
+
+    const rich = planWith(input, { candidate: CANDIDATE, evidence: {}, proofs: [{ kind: "plan", proof: signedProof("4".repeat(64)) }] });
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-rich", plan: rich });
+    const readme = readFileSync(join(input.root, "bundle-rich", "README.md"), "utf8");
+    assert.match(readme, /## Auditor executive summary/u);
+    assert.match(readme, /- \*\*Signed approval proofs:\*\* plan/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle-rich") })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});

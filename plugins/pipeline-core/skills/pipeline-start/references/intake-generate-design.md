@@ -77,8 +77,8 @@ before any artifact is written — operator-facing language and PO profile —
 plus the repository's git author identity, gathered together rather than as
 a separate blocking question later.
 
-**PO turns before the first design draft (G15, PO decision D210).** The first
-round is ONE PO turn on every runner. While the intake consent is still
+**PO turns before the first design draft (G15, PO decision D210; C92-B3 one-reply defaults).** The first
+round is ONE PO turn on every runner. Present every pre-filled `reviewedDefaults` value (detected `git config` author name/email, approval mode, language, declined Advisor export, profile) in ONE compact default summary and offer **"confirm defaults"** / **"alle Defaults übernehmen"** so the PO can confirm the whole first round in one reply (changing only individual items as needed) instead of answering seven separate questions. While the intake consent is still
 unrecorded, the initial-answers ask (git author, human-approval mode, Advisor
 export consent, language) also carries the consent values — the PO profile
 and, on Codex and Antigravity, the first project description — so the PO
@@ -120,7 +120,9 @@ existing one, and never rewrites a file that carries answers or was edited aroun
 block. Commit the file with the design, so the push later needs no new
 remote calibration and no threat-model addendum. (2) For persisted user data: ask
 about blocked storage, corrupt stored data, a deliberate clear that must stay
-cleared, and export, so the Spec names and tests each of them.
+cleared, export, and total-loss / fresh-browser restore directly from the empty
+start screen (without requiring an existing record first), so the Spec names and
+tests each of them.
 
 ## What `intake-generate-apply` writes, and where
 

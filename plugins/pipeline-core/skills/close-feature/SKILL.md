@@ -18,8 +18,12 @@ or release.
 The agent closes the active feature with ONE command, up to the one commit it prints; a second call continues to `closed-local`:
 
 ```
-node plugins/pipeline-core/scripts/finish-feature.mjs --one-shot --by "<name>" --architecture-impact "<impact>" [--critic-packet-id <32-hex>]
+node plugins/pipeline-core/scripts/finish-feature.mjs --one-shot --by "<name>" --architecture-impact "<impact>" --started-note "<one-line summary of how you started/opened the result and what it showed>" [--critic-packet-id <32-hex>]
 ```
+
+Before running `finish-feature.mjs`:
+- **Open Critic minors (C92-D1):** if the passed Critic report still lists open `minor` findings, either fix trivial ones before closing or explicitly note them for the PO so they are consciously accepted into `backlog/items/`.
+- **Unverified browser/UI ACs (C92-D1):** for any acceptance criterion not verified end-to-end in a real browser (e.g., an untested visual/device journey), pass `--open-check "<AC-id>: <what remains unverified>"` on the first `finish-feature.mjs` call so the signed acceptance card links it directly.
 
 It produces the Verify evidence in candidate mode bound to the Critic packet (found on disk when exactly one exists, else pass `--critic-packet-id`), registers it, takes the package to `verifying` and `completed`, writes the audit request and, with Continuity, the Result close block and the close request, then runs the close-feature stage (start, checkpoint, `feature-close-prepared`, `pipeline-state.mjs close-feature`) and the `tracked-close-finalized` evidence. The audit bundle it writes under `audit-bundles/<feature>/<stamp>/proofs/` copies the signed approval proof envelopes that authorized the feature (the plan approval and, when it exists for the candidate commit, the critical push approval), with their digests in the bundle manifest; the bundle verifier checks every digest and every Ed25519 signature, and refuses a tampered proof. A human guard override keeps no proof (it is listed as a typed gap, never blocking). Nothing it does signs or pushes.
 
