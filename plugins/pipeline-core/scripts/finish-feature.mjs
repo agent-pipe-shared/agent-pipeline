@@ -91,7 +91,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
   let phase = null; let prior = null;
   try {
   if (!miniLowRiskSkip) {
-    const headOut = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false, timeout: 10000 });
+    const headOut = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false, timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
     const headCommit = headOut?.status === 0 ? String(headOut.stdout ?? "").trim() : null;
     const rangeGap = /^[a-f0-9]{40}$/u.test(headCommit ?? "") ? criticCourseRangeGap({ root, featureId, candidateHead: headCommit, deps, rerunCmd: rerun, resolvePriorClosedLowerBoundFn: resolvePriorClosedLowerBound, stateWriter: STATE_WRITER, prepareDispatch: PREPARE_DISPATCH, specPath: state?.planSubmission?.specPath ?? `specs/${featureId}/spec.md` }) : null;
     if (rangeGap !== null) fail("ONESHOT-CRITIC-RANGE-GAP", `${rangeGap.reason} Repair: ${rangeGap.repair}`);
