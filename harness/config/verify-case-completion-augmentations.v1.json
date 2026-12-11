@@ -724,7 +724,9 @@
           "CDPF150",
           "CDPF151",
           "CDPF152",
-          "CDPF153"
+          "CDPF153",
+          "CDPF154",
+          "CDPF155"
         ],
         "maxBytes": 65536
       }
@@ -4335,7 +4337,8 @@
           "PRR017",
           "PRR018",
           "PRR019",
-          "PRR020"
+          "PRR020",
+          "PRR021"
         ],
         "maxBytes": 65536
       },
