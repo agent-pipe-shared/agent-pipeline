@@ -98,9 +98,14 @@ and stakes:
   (including across post-close push-setup commits such as `repositoryMode`
   promotion or `project/push-threat-model.md`). Touching architecture,
   guardrails, security, calibrated critical zones, or recording dismissed/triaged
-  security findings (`project/security-triage-receipts.json`) still triggers
-  an independent Critic review (bound via `mini-direct-<featureId>` when
-  implemented directly without Goldfish slices).
+  security findings (`project/security-triage-receipts.json`) triggers an
+  independent Critic prompt (bound via `mini-direct-<featureId>` when
+  implemented directly without Goldfish slices); on `ONESHOT-CRITIC-PACKET-MISSING`
+  for `mini`, the PO can actively choose in chat either to run the independent
+  Critic or to waive Critic for that `mini` feature (`--waive-mini-critic`,
+  ADR-0129), binding `po-waived-mini` inside the single final acceptance
+  signature (`waived-by-po-mini`, also honored end to end at push while
+  deterministic Verify, Security-Scan, and SBOM stay mandatory).
 - **Direct implementation vs. slicing in `mini`:** direct Elephant
   implementation is the default (no line or file cap), while optional Goldfish
   slicing and dispatch remain permitted whenever splitting a task is helpful.
@@ -118,9 +123,9 @@ and stakes:
 | Implementation | Test-first (RED->GREEN), guardrails, Spec addenda | Full | Full | Full |
 | Verify & Security | Calibrated Verify + Security scan (`gitleaks`, `semgrep`, `osv-scanner`, `trivy`, `license-check`) | Always mandatory | Always mandatory | Always mandatory |
 | Verify & Security | Web/UI `browser-verifier` (or explicit `--open-check`) | Active when web/UI product files change | Active when web/UI product files change | Active when web/UI product files change |
-| Independent Critic | Review & binding | Skipped for low-risk (`skipped-mini-low-risk`); mandatory on architecture/guardrails/security/critical zones or `security-triage` receipts (`project/security-triage-receipts.json`, direct via `mini-direct-<id>`) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds; plus `critic-high-risk` on critical zones) |
-| Feature close | `finish-feature.mjs` (SBOM, audit bundle, quality-gap readback, PO acceptance) | Active (low-risk `mini` seals `skipped-mini-low-risk`) | Active | Active |
-| Push | `push-init`, `push-prepare`, `guard-push`, `pre-push` hook, threat model | Consistent end to end (`skipped-mini-low-risk` honored across post-close push-setup commits) | Consistent end to end (`audit-proof-followup`) | Consistent end to end (`audit-proof-followup`) |
+| Independent Critic | Review & binding | Skipped for low-risk (`skipped-mini-low-risk`); on architecture/guardrails/security/critical zones, PO actively chooses Critic (`mini-direct-<id>`) or one-shot PO waiver (`--waive-mini-critic` → `waived-by-po-mini`, bound in final acceptance signature, ADR-0129) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds; plus `critic-high-risk` on critical zones) |
+| Feature close | `finish-feature.mjs` (SBOM, audit bundle, quality-gap readback, PO acceptance) | Active (low-risk `mini` seals `skipped-mini-low-risk`; PO-waived `mini` seals `waived-by-po-mini`) | Active | Active |
+| Push | `push-init`, `push-prepare`, `guard-push`, `pre-push` hook, threat model | Consistent end to end (`skipped-mini-low-risk` / `waived-by-po-mini` honored across post-close push-setup commits) | Consistent end to end (`audit-proof-followup`) | Consistent end to end (`audit-proof-followup`) |
 | Consumer release | `release-preflight-cli.mjs`, `VERSION`, `RELEASE-NOTES.md`, tag `v<VERSION>` | Consistent end to end (inherits `skipped-mini-low-risk` from `push-prepare`; 1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) |
 | Summary | Typical PO signatures (`signature` mode) | 2 (design + close/push or release) | 2-3 | 2-3+ |
 
