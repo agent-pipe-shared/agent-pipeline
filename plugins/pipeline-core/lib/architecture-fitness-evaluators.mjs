@@ -325,7 +325,7 @@ const CLASS3_SKIP_DIRS = new Set([".git", "node_modules", ".claude", ".codex", "
 
 function extractHtmlScriptSources(text) {
   const found = [];
-  for (const match of text.replace(/<!--[\s\S]*?-->/gu, "").matchAll(CLASS3_SCRIPT_SRC)) {
+  for (const match of text.replace(/\u003c!--[\s\S]*?-->/gu, "").matchAll(CLASS3_SCRIPT_SRC)) {
     const raw = (match[1] ?? match[2] ?? "").trim().split(/[?#]/u)[0];
     if (raw !== "" && !raw.startsWith("/") && !/^[a-z][a-z0-9+.-]*:/iu.test(raw)) found.push(raw);
   }

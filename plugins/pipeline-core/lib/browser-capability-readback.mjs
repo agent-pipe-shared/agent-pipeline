@@ -194,14 +194,12 @@ const hostKeyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).
 
 /** One plain sentence for a state that is not ready: the cause, and the existing design-time declaration route. */
 function noticeFor(state, install = null, systemBrowserFallback = null) {
-  const route = `Browser evidence is unavailable here (${CAUSE[state] ?? CAUSE.unknown}); declare a non-browser evidence class (static or offline-behaviour) `
-    + "or a fallback in the design now, not at Verify, through the existing route: the browser-smoke entry of verifyImpact and the "
-    + "--required-evidence and --fallback-evidence classes of browser-evidence-preflight.mjs";
+  const route = `Browser evidence unavailable (${CAUSE[state] ?? CAUSE.unknown}); declare a fallback now, not at Verify, via verifyImpact (browser-smoke) and browser-evidence-preflight.mjs (--required-evidence / --fallback-evidence)`;
   const sysNote = systemBrowserFallback?.available === true
-    ? `; system ${systemBrowserFallback.kind} headless fallback is available (${systemBrowserFallback.command})`
+    ? `; system ${systemBrowserFallback.kind} fallback available`
     : "";
   if (install === null) return `${route}${sysNote}.`;
-  return `${route}, or install the browser runner with ${install.command} (${install.pinned ? "the version this project pins" : "this project pins no Playwright version"}; shown, never run)${sysNote}.`;
+  return `${route}, or install via ${install.command} (${install.pinned ? "pinned" : "this project pins no Playwright version"}; shown, never run)${sysNote}.`;
 }
 
 function shaped({ state, code, observedAt, hostKey, cached, install = null, systemBrowserFallback = null }) {

@@ -143,29 +143,19 @@ Temporary files go only in the repository's `scratch/`, never host temp or
 
 7. **Restart hint for material session input:** before a first kickoff **and
    before proposing, displaying, or performing any restart, session cut or
-   Compact after kickoff**, the agent MUST determine whether the user supplied
-   material design input, scope, constraints, or open questions since the last
-   durable PRD/Spec update or Resume-Hint capture. This includes input received
-   after a short kickoff goal has already initialized the project. When it did,
-   distil that input into a bounded, closed context card and capture it; do not
-   reduce it to a new short kickoff goal or merely promise to remember it.
-   **Before a restart the session is not ready, and then exactly one argv shape
-   is admitted** — card at the fixed path, no other flags (its `--help` only
-   prints the usage):
+   Compact after kickoff**, determine whether the user supplied material design
+   input, scope, constraints, or open questions since the last durable PRD/Spec
+   update or Resume-Hint capture. When they did, distil it into a bounded
+   context card and capture it (do not reduce it to a short kickoff goal or
+   promise to remember it). **Before a restart (not ready), only one argv shape
+   is admitted** (write the card to that path first):
    `node <plugin-root>/scripts/resume-hint.mjs capture --root <root> --card-file <root>/project/.resume-hint-input.json --consume-card`.
-   Write the card to that exact path first. Elsewhere (a ready session) any
-   `--card-file <json>` works. Read back `resume-hint.mjs inspect` after a
-   successful capture and state that the `available` card will be used in the
-   next session.
-   At the start of the NEXT session, when `resume-hint.mjs inspect` reports
-   status `available`, the agent MUST read `project/resume-hint.json`'s
-   content in that same turn, before the bootstrap confirmation line; a
-   failed read is surfaced honestly. It is never a readiness gate.
-   Its exact keys are `intent`, `constraints`, `scope`, and `questions`, and
-   their shapes differ: `intent` is one string; the other three are **arrays** of
-   short strings, at most 4, 4 and 3 entries. For `materialInput`, answered
-   `values`, bootstrap passivity and the sanitisation rules,
-   load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
+   Read back `resume-hint.mjs inspect` after capture and state that the
+   `available` card will be used next session. At the start of the NEXT session,
+   when `inspect` reports `available`, read `project/resume-hint.json` in that
+   same turn before the bootstrap confirmation line (never a readiness gate).
+   Keys: `intent` (string), `constraints` (≤4), `scope` (≤4), `questions` (≤3).
+   Load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
 
 8. **Normal restart is handover-only:** a same-topic restart, context cut, or
    request to save progress is not a block close. Update only the calibrated

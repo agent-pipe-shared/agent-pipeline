@@ -279,13 +279,21 @@ function combinedEvidenceAndExportCommit(root, commit, manifestPath, featureId, 
     }
     if (old.size !== 0 || added.length !== evidencePaths.length) return false;
     const addedSet = new Set();
+    const packetIds = [...exports.values()].map((row) => row.packetId);
     for (const entry of added) {
       if (!object(entry) || entry.authority !== false || entry.mutability !== "immutable"
         || entry.retention !== "retain" || !SHA256.test(entry.sha256)
         || !evidencePaths.includes(entry.path) || addedSet.has(entry.path)) return false;
       addedSet.add(entry.path);
       regularBlobAt(root, commit, entry.path);
-      if (digest(gitBytes(root, ["show", `${commit}:${entry.path}`], "CCA-EVIDENCE-READ")) !== entry.sha256) return false;
+      const blobBytes = gitBytes(root, ["show", `${commit}:${entry.path}`], "CCA-EVIDENCE-READ");
+      if (digest(blobBytes) !== entry.sha256) return false;
+      const lineageMatch = /^specs\/[^/]+\/evidence\/critic-lineage-([a-f0-9]{64})\.json$/u.exec(entry.path);
+      if (lineageMatch) {
+        const text = blobBytes.toString("utf8");
+        if (entry.sha256 !== lineageMatch[1] || !object(JSON.parse(text))) return false;
+        if (packetIds.length > 0 && !packetIds.some((packetId) => text.includes(packetId))) return false;
+      }
     }
     return addedSet.size === evidencePaths.length;
   } catch { return false; }
