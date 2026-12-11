@@ -164,6 +164,8 @@ const pushInitCommand = (argv) => `node "${join(pluginDir, 'scripts', 'push-init
 
 check('DND006', 'inventory: the denial texts that name a command are exactly the classified ones', () => {
   assert.deepEqual(namedCommandHits(), [
+    // Admitted (C92-FV): Codex unbound-subagent diagnostic names the exact sanctioned codex-native-dispatch-prepare command.
+    'hooks/codex-pretool-guard.mjs :: run `node',
     'hooks/guard-git.mjs :: then run: node',
     'hooks/guard-push.mjs :: Run: node',
     // Admitted (DND015): the post-compact stale-handover line names the exact no-argument `update-public-handover` verb.

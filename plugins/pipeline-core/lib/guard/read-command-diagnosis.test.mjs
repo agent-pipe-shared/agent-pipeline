@@ -719,7 +719,8 @@ test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expa
 // not expanded here) but names the glob as the cause and the one admitted form of the same intent: list the files, then read the explicit paths.
 test("RCD43 (C75 E2 R-12): a glob operand in a project read is named as the cause with the admitted listing form, in text and in retryActions, and the command stays refused", async (t) => {
   const project = governedProject(t, { "docs/a.md": "needle\n", "src/b.md": "needle\n", "lib/c.md": "needle\n", "README.md": "needle\n" });
-  for (const [command, listing] of [["wc -l docs/*.md", "rg --files docs"], ["cat src/*.md", "rg --files src"], ["head -n 5 lib/c?.md", "rg --files lib"], ["rg -n needle docs/*.md", "rg --files docs"], ["wc -l *.md", "rg --files ."]]) {
+  // C92-B4 (Rune_agy #5): safe in-root single-`*` globs are admitted for wc/stat, while cat/head/rg/recursive-glob stay refused with the rg --files listing diagnosis.
+  for (const [command, listing] of [["cat src/*.md", "rg --files src"], ["head -n 5 lib/c?.md", "rg --files lib"], ["rg -n needle docs/*.md", "rg --files docs"], ["wc -l docs/**/*.md", "rg --files docs"]]) {
     const refused = await guardVerdict(project, "Bash", command);
     const text = String(refused.stderr);
     assert.equal(refused.exitCode, 2, `${command}: stays refused`);

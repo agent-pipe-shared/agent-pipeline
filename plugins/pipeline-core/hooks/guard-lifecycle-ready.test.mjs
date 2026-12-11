@@ -14800,8 +14800,9 @@ test("C92-B4 and C92-C1: wc admits safe in-root globs while refusing outside glo
     writeFileSync(join(projRoot, "src", "core", "app.mjs"), "export const v = 1;\n");
     assert.equal(isReadOnlyDiagnosticCommand("wc -l index.html src/core/*.mjs", projRoot), true);
     assert.equal(isReadOnlyDiagnosticCommand("wc -l ../*.mjs", projRoot), false);
-    assert.equal(isForbiddenCrossRepositoryMutation("cp -r ../neighbor-repo scratch/copied", projRoot), true);
     assert.equal(isForbiddenCrossRepositoryMutation("cp ~/.gemini/antigravity/brain/transcript.jsonl scratch/t.jsonl", projRoot), true);
+    assert.equal(isForbiddenCrossRepositoryMutation("cp -r ~/.gemini/tmp scratch/t", projRoot), true);
+    assert.equal(isForbiddenCrossRepositoryMutation("cp -r ~/.antigravity scratch/a", projRoot), true);
     assert.equal(isForbiddenCrossRepositoryMutation("cp -r src/core scratch/backup", projRoot), false);
   } finally {
     rmSync(projRoot, { recursive: true, force: true });
