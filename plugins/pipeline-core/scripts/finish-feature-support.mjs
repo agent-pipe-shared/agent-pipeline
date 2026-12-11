@@ -31,31 +31,21 @@ import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions
 import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
 import { runSummaryOfAudit } from "../lib/usage-ledger-core.mjs";
 import { assessMiniCloseCriticEligibility } from "../lib/publication-review-requirement.mjs";
+import { buildMiniCriticChoiceStop, isMiniCriticWaiverDisposition } from "../lib/close-critic-disposition.mjs";
 import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 const HERE = new URL(".", import.meta.url);
-
 export const COORDINATOR = fileURLToPath(new URL("./close-coordinator.mjs", HERE));
-
 export const STATE_WRITER = fileURLToPath(new URL("./pipeline-state.mjs", HERE));
-
 export const OWNER_ROUTE = fileURLToPath(new URL("./continuity-owner-route.mjs", HERE));
-
 export const PREPARE_DISPATCH = fileURLToPath(new URL("./prepare-dispatch.mjs", HERE));
-
 export const VERIFY_PRODUCER = fileURLToPath(new URL("./verify-evidence-producer.mjs", HERE));
-
 export const REGISTER_PACKAGE = fileURLToPath(new URL("./register-feature-package.mjs", HERE));
-
 export const SECURITY_SCAN = fileURLToPath(new URL("./security-scan.mjs", HERE));
-
 export const PLUGIN_MANIFEST = fileURLToPath(new URL("../.claude-plugin/plugin.json", HERE));
-
 export const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
-
 export const SBOM_OUTPUTS = Object.freeze(["record.json", "cyclonedx.json", "spdx.json", "override-request.json", "override-proof.json"]);
-
 export const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs", HERE));
 
 // C34-F1: the PO's signing step is the shared copy-safe block for the PO's own terminal, as at the design and push gates, never one raw line a terminal wraps.
@@ -192,7 +182,7 @@ export function flagPairs(values) {
   const argv = [];
   for (const [name, value] of Object.entries(values)) {
     if (value === null || value === undefined) continue;
-    if (name === "activate" || name === "apply") {
+    if (name === "activate" || name === "apply" || name === "waive-mini-critic") {
       if (value === true) argv.push(`--${name}`);
       continue;
     }
@@ -369,16 +359,18 @@ export function discardConsumedUntrackedResumeHint(root, deps = {}) {
   return discardConsumedResumeHintFromLib(root, deps); // C70: one definition in lib/pipeline-owned-files.mjs serves every clean-tree check
 }
 
-/** C80: resolve whether finishFeature can proceed without auditRequest/criticVerifyLifecycle under low-risk `mini`. */
-export function resolveMiniLowRiskFinishInputs({ root, state, featureId, auditRequest, criticVerifyLifecycle, deps }) {
+/** C80: resolve whether finishFeature can proceed without auditRequest/criticVerifyLifecycle under low-risk or PO-waived `mini`. */
+export function resolveMiniLowRiskFinishInputs({ root, state, featureId, auditRequest, criticVerifyLifecycle, waiveMiniCritic = false, deps }) {
   const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state, featureId, criticalZonesTouched: deps.criticalZonesTouched });
-  const miniLowRiskSkip = auditRequest === null && criticVerifyLifecycle === null
-    && miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required;
+  if (!miniEligibility.mini && waiveMiniCritic === true) fail("FINISH-MINI-WAIVER-PROFILE", '--waive-mini-critic is only allowed for active features under profile "mini".');
+  if (waiveMiniCritic === true && (auditRequest !== null || criticVerifyLifecycle !== null)) fail("FINISH-MINI-WAIVER-CONFLICT", "--waive-mini-critic cannot be combined with --audit-request or --critic-verify-lifecycle.");
+  const miniCriticWaived = waiveMiniCritic === true && auditRequest === null && criticVerifyLifecycle === null && miniEligibility.mini && !miniEligibility.skipDecision?.skip && miniEligibility.waiverDisposition !== null;
+  const miniLowRiskSkip = auditRequest === null && criticVerifyLifecycle === null && ((miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required) || miniCriticWaived);
   if (!miniLowRiskSkip) {
     if (auditRequest === null) fail("FINISH-AUDIT-REQUEST", "Feature close requires one safe repository-relative audit request.");
     if (criticVerifyLifecycle === null) fail("FINISH-CRITIC-VERIFY", "Feature close requires the exact private Critic/Verify lifecycle receipt ID.");
   }
-  return { miniLowRiskSkip };
+  return { miniLowRiskSkip, miniCriticWaived, miniCriticWaiver: miniCriticWaived ? miniEligibility.waiverDisposition : null };
 }
 
 /** C84: preserve `skipped-mini-low-risk` across `--resume-lifecycle-id` after `close-feature` clears `state.planSubmission`. */
@@ -405,18 +397,26 @@ export function isClosedMiniLowRiskClose({ root, featureId, state, coordinator, 
   } catch { return false; }
 }
 
-/** C80: resolve packet-missing in one-shot close (admit low-risk `mini` without Critic; refuse if critical surfaces touched). */
-export function resolveOneShotMissingPacket({ root, state, featureId, runner, rerunBase, again, deps, stopResult }) {
+/** C94-2: resolve the effective mini criticStatus ('waived-by-po-mini', 'skipped-mini-low-risk', or null). */
+export function closedMiniCriticStatus({ root, featureId, state, coordinator, miniLowRiskSkip = false, miniCriticWaived = false } = {}) {
+  if (coordinator?.featureCloseAudit) return null;
+  if (miniCriticWaived || isMiniCriticWaiverDisposition(readAcceptanceRecord(root, featureId)?.criticDisposition)) return "waived-by-po-mini";
+  return isClosedMiniLowRiskClose({ root, featureId, state, coordinator, miniLowRiskSkip }) ? "skipped-mini-low-risk" : null;
+}
+
+/** C80: resolve packet-missing in one-shot close (admit low-risk or PO-waived `mini`; offer PO choice on critical surfaces). */
+export function resolveOneShotMissingPacket({ root, state, featureId, runner, rerunBase, again, waiveMiniCritic = false, deps, stopResult }) {
   const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state, featureId, runGit: (args) => runner("git", args), criticalZonesTouched: deps.criticalZonesTouched });
-  if (miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required) {
-    return { miniLowRiskSkip: true, stop: null };
+  if (!miniEligibility.mini && waiveMiniCritic === true) fail("FINISH-MINI-WAIVER-PROFILE", '--waive-mini-critic is only allowed for active features under profile "mini".');
+  if (miniEligibility.skipDecision?.skip === true && !miniEligibility.reviewRequirement.required) return { miniLowRiskSkip: true, miniCriticWaived: false, miniCriticWaiver: null, stop: null };
+  if (miniEligibility.mini) {
+    if (waiveMiniCritic === true) return { miniLowRiskSkip: true, miniCriticWaived: true, miniCriticWaiver: miniEligibility.waiverDisposition, stop: null };
+    const choice = buildMiniCriticChoiceStop({ waiverDisposition: miniEligibility.waiverDisposition, rerunBase, again });
+    return { miniLowRiskSkip: false, miniCriticWaived: false, miniCriticWaiver: null, stop: stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", choice.reason, choice.repair, { miniCriticChoice: choice.miniCriticChoice }) };
   }
-  const reason = miniEligibility.mini
-    ? `This mini feature touched a critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}), so an independent Critic review is mandatory.`
-    : "No consumed Critic packet exists for this repository, so the candidate Verify cannot be bound to a Critic review.";
   return {
-    miniLowRiskSkip: false,
-    stop: stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", reason,
+    miniLowRiskSkip: false, miniCriticWaived: false, miniCriticWaiver: null,
+    stop: stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", "No consumed Critic packet exists for this repository, so the candidate Verify cannot be bound to a Critic review.",
       `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`),
   };
 }
@@ -703,33 +703,35 @@ export function splitOneShotArgv(argv) {
   const count = (word) => argv.filter((entry) => entry === word).length;
   if (count("--one-shot") !== 1) return null;
   if (count("--stage") > 1) fail("FINISH-USAGE", "--stage may be given at most once");
-  return { stage: count("--stage") === 1, rest: argv.filter((entry) => entry !== "--one-shot" && entry !== "--stage") };
+  if (count("--waive-mini-critic") > 1) fail("FINISH-USAGE", "--waive-mini-critic may be given at most once");
+  return { stage: count("--stage") === 1, waiveMiniCritic: count("--waive-mini-critic") === 1, rest: argv.filter((entry) => entry !== "--one-shot" && entry !== "--stage" && entry !== "--waive-mini-critic") };
 }
 
 export function parseOneShot(argvWithStage) {
   const split = splitOneShotArgv(["--one-shot", ...argvWithStage.filter((entry) => entry !== "--one-shot")]);
-  const stage = split.stage;
-  const argv = split.rest;
+  const { stage, waiveMiniCritic, rest: argv } = split;
   const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--open-check", "--sbom-override-proof", "--acceptance-proof", "--started-note", "--po-test-note"]; const value = {}; const openCheck = [];
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]; const next = argv[i + 1];
     if (flag === "--open-check" && typeof next === "string" && !next.startsWith("--")) { openCheck.push(next); continue; } // C72 W2-CL (C56): repeatable; a semicolon stays inside the one check
-    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
     value[flag] = next;
   }
   if (openCheck.length > 0 && value["--open-checks"] !== undefined) fail("FINISH-USAGE", "--open-check (repeatable, one check each) and the older --open-checks \"<check; check>\" are exclusive: use --open-check for every check.");
   if (value["--open-checks"] !== undefined) process.stderr.write("finish-feature --one-shot: warning: --open-checks \"<check; check>\" is deprecated and splits every check at a semicolon; give each check as its own --open-check \"<check>\".\n");
-  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, poTestNote: value["--po-test-note"] ?? null, stage };
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, poTestNote: value["--po-test-note"] ?? null, stage, waiveMiniCritic };
 }
 
 export function parse(argv) {
-  const value = {};
-  for (let i = 0; i < argv.length; i += 2) {
-    const flag = argv[i]; const next = argv[i + 1];
-    if (!["--root", "--by", "--architecture-impact", "--audit-request", "--critic-verify-lifecycle", "--continuity-close-request", "--resume-lifecycle-id"].includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] (the normal close on every runner; it collects the evidence itself). With every input already at hand: finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]");
+  const value = {}; let waiveMiniCritic = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === "--waive-mini-critic") { if (waiveMiniCritic) fail("FINISH-USAGE", "--waive-mini-critic may be given at most once"); waiveMiniCritic = true; continue; }
+    const next = argv[i + 1]; i += 1;
+    if (!["--root", "--by", "--architecture-impact", "--audit-request", "--critic-verify-lifecycle", "--continuity-close-request", "--resume-lifecycle-id"].includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] (the normal close on every runner; it collects the evidence itself). With every input already at hand: finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--waive-mini-critic] [--resume-lifecycle-id <id>]");
     value[flag] = next;
   }
-  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], auditRequest: value["--audit-request"], criticVerifyLifecycle: value["--critic-verify-lifecycle"], continuityCloseRequest: value["--continuity-close-request"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null };
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], auditRequest: value["--audit-request"] ?? null, criticVerifyLifecycle: value["--critic-verify-lifecycle"] ?? null, continuityCloseRequest: value["--continuity-close-request"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, waiveMiniCritic };
 }
 
 /**
@@ -752,7 +754,7 @@ export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code }) 
 }
 
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
-export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--waive-mini-critic] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
 
 /** GF16-16 (ADR-0128 Decision 6): blocks feature/epic close with CLOSE-README-SKELETON when AGENTS.md asks for a current README and README.md still holds onboarding placeholders. */
 export function readmeSkeletonCloseGate({ root, state, rerun }) {

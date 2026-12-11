@@ -5629,6 +5629,216 @@ test("C93-W2-3B GAP-9b: recordAcceptanceOpenItems deduplicates open security bac
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+function makeRealMiniWaiverRepo(prefix, { profile = "mini", mode = "signature", criticalFile = "src/auth/session.mjs", signed = true } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `c94-2-mini-${prefix}-`)));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.invalid");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const pubSha = createHash("sha256").update(pem).digest("hex");
+  const featureId = "mini-feat";
+  const planPath = `specs/${featureId}/prd.md`, specPath = `specs/${featureId}/spec.md`, resultPath = `specs/${featureId}/result.md`;
+  mkdirSync(join(root, `specs/${featureId}/evidence`), { recursive: true });
+  mkdirSync(join(root, "project"), { recursive: true });
+  mkdirSync(join(root, ".claude"), { recursive: true });
+  writeFileSync(join(root, ".gitignore"), "/scratch/\n/evidence/\n");
+  writeFileSync(join(root, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+  writeFileSync(join(root, "project/pipeline.json"), JSON.stringify({ schema: "pipeline.project.v1", project: "fixture", handover: "docs/state.md", verify: "node --test" }));
+  writeFileSync(join(root, "project/push-threat-model.md"), "# Threat Model\n\nScoped entry.\n");
+  mkdirSync(join(root, "docs"), { recursive: true });
+  writeFileSync(join(root, "docs/state.md"), "# State\n\n## Current state\n\nFeature `mini-feat` is active.\n");
+  writeFileSync(join(root, "pipeline.user.yaml"), `gates:\n  human_approval: ${mode}\n`);
+  writeFileSync(join(root, "project/critical-human-proof.json"), JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: signed ? [{ keyReference: "po-key", publicKeySha256: pubSha }] : [] }));
+  const prdText = "<!-- po-language: en -->\n# Mini PRD\n", specText = "# Mini Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | low |\n", resultText = "# Mini Result\n";
+  writeFileSync(join(root, planPath), prdText); writeFileSync(join(root, specPath), specText); writeFileSync(join(root, resultPath), resultText);
+  const planSha256 = sha256Of(prdText), specSha256 = sha256Of(specText), resultSha256 = sha256Of(resultText);
+  const submission = { schema: "pipeline.plan-submission.v1", featureId, planPath, planSha256, specPath, specSha256, profile, profileSha256: "a".repeat(64), submittedBy: "PO", submittedAt: "2026-12-10T00:00:00.000Z" };
+  const poGateAuthority = { schema: "pipeline.po-gate-authority.v2", humanFacing: "en", sourceSha256: "b".repeat(64), runtimeSha256: "c".repeat(64), receiptSha256: "d".repeat(64), repositoryFingerprint: "e".repeat(64), planPath, planSha256, specPath, specSha256 };
+  const state = {
+    schema: "pipeline.state.v0",
+    activeFeature: { id: featureId, planPath, phase: "implementation" },
+    planApproved: true,
+    planSubmission: submission,
+    planApproval: { schema: "pipeline.plan-approval.v8", approvedBy: "PO", approvedAt: "2026-12-10T00:01:00.000Z", submissionSha256: sha256Of(canonical(submission)), profileSha256: "a".repeat(64), poGateAuthority, priorInvalidationSha256: null, designApprovalBinding: null, designApproval: null },
+    continuity: {
+      schema: "pipeline.continuity.v0",
+      featureId,
+      revision: 1,
+      runtime: { humanFacingLanguage: "en", activeDuty: "Coordinator", sessionCleanup: null },
+      authority: { prd: { path: planPath, sha256: planSha256 }, spec: { path: specPath, sha256: specSha256 }, result: { path: resultPath, sha256: resultSha256 } },
+      queueHead: { packageId: "P1", actionId: "continuity-state", nextAction: "close", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null },
+      blocker: null,
+      acknowledgedFinal: null,
+      resume: { mode: "immediate", sourceRevision: 1, reasonCode: "active-turn" },
+      recovery: null,
+      decisionTxn: null,
+      closeTransition: null,
+      capacity: { concurrencyLimit: 3, reservedCriticSlots: 1, reservedRecoverySlots: 1, fallbackPolicy: "defer" },
+    },
+  };
+  writeFileSync(join(root, ".claude/pipeline-state.json"), `${JSON.stringify(state, null, 2)}\n`);
+  git("add", "-A"); git("commit", "-q", "-m", "chore: seed mini fixture");
+  if (criticalFile) {
+    mkdirSync(dirname(join(root, criticalFile)), { recursive: true });
+    writeFileSync(join(root, criticalFile), "export const critical = true;\n");
+    git("add", "--", criticalFile); git("commit", "-q", "-m", "feat: touch critical surface");
+  }
+  const flag = (argv, name) => argv[argv.indexOf(name) + 1];
+  const runner = (executable, argv) => {
+    if (executable === "git") return spawnSync("git", argv, { cwd: root, encoding: "utf8" });
+    const script = String(argv[0] ?? "").split("/").at(-1);
+    if (script === "verify-evidence-producer.mjs") {
+      const head = git("rev-parse", "HEAD").trim(), tree = git("rev-parse", "HEAD^{tree}").trim();
+      const outPath = flag(argv, "--out");
+      mkdirSync(dirname(join(root, outPath)), { recursive: true });
+      writeFileSync(join(root, outPath), `${JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: flag(argv, "--mode"), exitCode: 0, commit: head, tree, candidate: { commit: head, tree } })}\n`);
+      return { status: 0, stdout: JSON.stringify({ status: "passed" }), stderr: "" };
+    }
+    if (script === "security-scan.mjs") {
+      if (argv.includes("--close-postimages")) return POSTIMAGE_PASS;
+      mkdirSync(join(root, "evidence"), { recursive: true });
+      const head = git("rev-parse", "HEAD").trim(), tree = git("rev-parse", "HEAD^{tree}").trim();
+      writeFileSync(join(root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", candidate: { commit: head, tree }, findings: [], scanners: [] })}\n`);
+      writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), `${JSON.stringify({ verdict: { blocking: false }, coverage: { mode: "none" } })}\n`);
+      return { status: 0, stdout: "scan", stderr: "" };
+    }
+    if (script === "register-feature-package.mjs") return { status: 0, stdout: JSON.stringify({ status: "registered" }), stderr: "" };
+    return spawnSync(executable, argv, { cwd: root, encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  };
+  return { root, git, runner, pem, privateKey, featureId };
+}
+
+test("C94-2 (a)+(b): mini critical-surface stop offers PO choice without time numbers; non-mini and conflict flags are refused", async () => {
+  const { FINISH_HELP, parse, parseOneShot, splitOneShotArgv } = await import("./finish-feature-support.mjs");
+  assert.match(FINISH_HELP, /--waive-mini-critic/u);
+  assert.equal(splitOneShotArgv(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--waive-mini-critic"]).waiveMiniCritic, true);
+  assert.equal(parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--waive-mini-critic"]).waiveMiniCritic, true);
+  assert.equal(parse(["--by", "PO", "--architecture-impact", "no-architecture-impact", "--waive-mini-critic"]).waiveMiniCritic, true);
+
+  const mini = makeRealMiniWaiverRepo("choice");
+  try {
+    const stopped = oneShotClose({ rootDir: mini.root, by: "PO", architectureImpact: "no-architecture-impact" }, { runCommand: mini.runner });
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.stage, "critic-packet");
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+    assert.equal(stopped.miniCriticChoice?.schema, "pipeline.mini-critic-choice.v1");
+    assert.equal(stopped.miniCriticChoice?.profile, "mini");
+    assert.deepEqual(stopped.miniCriticChoice?.triggers, ["security"]);
+    assert.deepEqual(stopped.miniCriticChoice?.triggeredPaths, ["src/auth/session.mjs"]);
+    assert.equal(stopped.miniCriticChoice?.totalTriggeredPaths, 1);
+    assert.match(stopped.miniCriticChoice?.waiveCommand ?? "", /--waive-mini-critic$/u);
+    assert.match(stopped.stop.reason, /security/u);
+    assert.match(stopped.stop.reason, /src\/auth\/session\.mjs/u);
+    assert.match(stopped.stop.repair, /Option 1/u);
+    assert.match(stopped.stop.repair, /Option 2/u);
+    assert.match(stopped.stop.repair, /--critic-packet-id <packet-id>/u);
+    assert.match(stopped.stop.repair, /--waive-mini-critic/u);
+    assert.doesNotMatch(stopped.stop.reason, /\b\d+\s*(?:min|minute|minutes|minuten|hour|hours|stunde|stunden)\b/iu);
+    assert.doesNotMatch(stopped.stop.repair, /\b\d+\s*(?:min|minute|minutes|minuten|hour|hours|stunde|stunden)\b/iu);
+    assert.throws(() => oneShotClose({ rootDir: mini.root, by: "PO", architectureImpact: "no-architecture-impact", criticPacketId: "a".repeat(32), waiveMiniCritic: true }, { runCommand: mini.runner }), (err) => err.code === "FINISH-MINI-WAIVER-CONFLICT");
+  } finally { rmSync(mini.root, { recursive: true, force: true }); }
+
+  for (const profile of ["feature", "epic"]) {
+    const nonMini = makeRealMiniWaiverRepo(`non-${profile}`, { profile });
+    try {
+      assert.throws(() => oneShotClose({ rootDir: nonMini.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true }, { runCommand: nonMini.runner }), (err) => err.code === "FINISH-MINI-WAIVER-PROFILE");
+      assert.throws(() => finishFeature({ rootDir: nonMini.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true }, { runCommand: nonMini.runner }), (err) => err.code === "FINISH-MINI-WAIVER-PROFILE");
+    } finally { rmSync(nonMini.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C94-2 (c): close-coordinator refuses --waive-mini-critic without verified signed waiver acceptance and on conflict/non-applicable", () => {
+  const f = makeRealMiniWaiverRepo("coord-unverified", { profile: "mini", mode: "signature" });
+  const coord = fileURLToPath(new URL("./close-coordinator.mjs", import.meta.url));
+  const runCoord = (args) => {
+    const r = spawnSync(process.execPath, [coord, ...args], { cwd: f.root, encoding: "utf8" });
+    return { status: r.status, json: JSON.parse((r.stdout || "{}").trim().split("\n").pop()) };
+  };
+  try {
+    const lc = "c94-2-unverified";
+    const s = runCoord(["plan-start", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--close-intent", "durable-stop"]);
+    assert.equal(runCoord(["apply-start", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--close-intent", "durable-stop", "--plan-sha256", s.json.planSha256, "--activate"]).status, 0);
+    const cp = runCoord(["plan-transition", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--phase", "checkpointed"]);
+    assert.equal(runCoord(["apply-transition", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--phase", "checkpointed", "--plan-sha256", cp.json.planSha256, "--activate"]).status, 0);
+    const head = f.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f.root, "specs/mini-feat/close-req.json"), JSON.stringify({ schema: "pipeline.continuity-close.v0", featureId: f.featureId, expectedRevision: 1, result: { path: "specs/mini-feat/result.md", sha256: sha256Of("# Mini Result\n") }, closeEvidence: { path: "specs/mini-feat/prd.md", sha256: sha256Of("<!-- po-language: en -->\n# Mini PRD\n") } }));
+    // Unsigned chat attribution record in signature mode must still fail CLOSE-MINI-WAIVER-UNVERIFIED.
+    writeFileSync(join(f.root, "specs/mini-feat/acceptance.md"), renderAcceptanceSection({ candidate: head, answer: "yes", openChecks: ["any manual or real-device check of the product, which this close does not run"], basis: "attribution", criticDisposition: { schema: "pipeline.close-critic-disposition.v1", route: "po-waived-mini", reason: "po-waived-mini-critical-surface", profile: "mini", triggers: ["security"], triggeredPaths: ["src/auth/session.mjs"], totalTriggeredPaths: 1 } }));
+    const unverified = runCoord(["plan-transition", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "specs/mini-feat/close-req.json", "--waive-mini-critic"]);
+    assert.equal(unverified.status, 2);
+    assert.equal(unverified.json.code, "CLOSE-MINI-WAIVER-UNVERIFIED");
+    const conflict = runCoord(["plan-transition", "--root", f.root, "--lifecycle", lc, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "specs/mini-feat/close-req.json", "--audit-request", "specs/mini-feat/audit-request.json", "--waive-mini-critic"]);
+    assert.equal(conflict.status, 2);
+    assert.equal(conflict.json.code, "CLOSE-MINI-WAIVER-CONFLICT");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C94-2 (d)+(e): signature-mode and chat-mode mini closes with --waive-mini-critic bind po-waived-mini, emit waived-by-po-mini, and pass push-prepare", async () => {
+  const { pushPrepareReport } = await import("./push-prepare.mjs");
+  const { planVerifySelection } = await import("../lib/verify-selection.mjs");
+  const { buildMiniCriticWaiverDisposition } = await import("../lib/close-critic-disposition.mjs");
+  // (d) Full E2E signature mode -> closed-local -> pushPrepareReport
+  const sig = makeRealMiniWaiverRepo("e2e-sig", { profile: "mini", mode: "signature" });
+  try {
+    const asked = oneShotClose({ rootDir: sig.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true }, { runCommand: sig.runner });
+    assert.equal(asked.status, "stopped", JSON.stringify(asked));
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const reqPath = requestPathOf(asked.stop);
+    const reqObj = JSON.parse(readFileSync(join(sig.root, reqPath), "utf8"));
+    assert.deepEqual(reqObj.criticDisposition, buildMiniCriticWaiverDisposition({ triggers: ["security"], triggeredPaths: ["src/auth/session.mjs"] }));
+    assert.match(asked.signaturePurpose.text, /po-waived-mini/u);
+    const signed = signAcceptance(sig, reqPath);
+    const prepared = oneShotClose({ rootDir: sig.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true, acceptanceProof: signed.proofPath }, { runCommand: sig.runner });
+    assert.equal(prepared.status, "commit-required", JSON.stringify(prepared));
+    assert.match(prepared.next, /--waive-mini-critic/u);
+    sig.git("add", "--", ...prepared.commit.paths);
+    sig.git("commit", "-q", "-m", prepared.commit.message);
+    const closedLocal = oneShotClose({ rootDir: sig.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true, resumeLifecycleId: prepared.resumeLifecycleId }, { runCommand: sig.runner });
+    assert.equal(closedLocal.status, "closed-local", JSON.stringify(closedLocal));
+    assert.equal(closedLocal.criticStatus, "waived-by-po-mini");
+    const fvPath = join(sig.root, ".git/agent-pipeline/publication-close", closedLocal.lifecycleId, "evidence/final-verification.json");
+    assert.equal(JSON.parse(readFileSync(fvPath, "utf8")).criticStatus, "waived-by-po-mini");
+    const headCommit = sig.git("rev-parse", "HEAD").trim();
+    const pushVerify = { schema: "pipeline.verify-evidence.v0", exitCode: 0, commit: headCommit, selection: planVerifySelection({ mode: "push", baseCommit: "base", candidateCommit: headCommit, changedPaths: ["src/auth/session.mjs"], registeredSuiteIds: ["a"], policy: { schema: "pipeline.verify-selection.v1", baseline: [], areas: [{ id: "source", paths: ["src/**"], suites: ["a"] }] } }) };
+    const pushRes = pushPrepareReport(["--by", "PO", "--remote", "origin", "--destination", "refs/heads/main"], {
+      dir: sig.root, gitHead: () => headCommit, gitCommonDir: () => join(sig.root, ".git"), gitStatus: () => "",
+      ghSpawn: () => ({ status: 1, stdout: "", stderr: "" }),
+      exists: (p) => p.endsWith("push-threat-model.md") || p.endsWith("trust-policy.json") || existsSync(p) || existsSync(join(sig.root, p)),
+      readFile: (p) => {
+        if (p.endsWith("verify-latest.json")) return JSON.stringify(pushVerify);
+        if (p.endsWith("trust-policy.json")) return JSON.stringify({ keyReference: "po-key", publicKeySha256: "a".repeat(64), humanName: "PO" });
+        return readFileSync(p.startsWith("/") ? p : join(sig.root, p), "utf8");
+      },
+      readCriticalHumanProofPolicy: () => ({ ok: true, trustAnchor: null, trustAnchors: [] }),
+      parseHumanArgs: () => ({ directory: "/external/po-dir" }),
+      readState: () => ({ status: "ok", state: { activeFeature: { id: sig.featureId, planPath: `specs/${sig.featureId}/prd.md` } } }),
+      requiresPublicationReview: () => true,
+      checkCriticBoundVerify: () => ({ ok: false, code: "private-critic-binding-unavailable" }),
+      isSecurityGateActive: () => false,
+      pipelineStateRun: () => { console.log(JSON.stringify({ schema: "pipeline.push-subject-preview.v1", subjectSha256: "b".repeat(64) })); return 0; },
+    });
+    const cbv = pushRes.report.checks.find((c) => c.id === "critic-bound-verify");
+    assert.equal(cbv?.ok, true, JSON.stringify(pushRes.report));
+    assert.match(cbv?.message ?? "", /waived-by-po-mini/u);
+    assert.equal(pushRes.report.ready, true, JSON.stringify(pushRes.report));
+  } finally { rmSync(sig.root, { recursive: true, force: true }); }
+
+  // (e) Chat mode -> closed-local with criticStatus 'waived-by-po-mini'
+  const chat = makeRealMiniWaiverRepo("e2e-chat", { profile: "mini", mode: "chat" });
+  try {
+    const prepared = oneShotClose({ rootDir: chat.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true, humanAcceptance: "yes" }, { runCommand: chat.runner });
+    assert.equal(prepared.status, "commit-required", JSON.stringify(prepared));
+    chat.git("add", "--", ...prepared.commit.paths);
+    chat.git("commit", "-q", "-m", prepared.commit.message);
+    const closedLocal = oneShotClose({ rootDir: chat.root, by: "PO", architectureImpact: "no-architecture-impact", waiveMiniCritic: true, resumeLifecycleId: prepared.resumeLifecycleId }, { runCommand: chat.runner });
+    assert.equal(closedLocal.status, "closed-local", JSON.stringify(closedLocal));
+    assert.equal(closedLocal.criticStatus, "waived-by-po-mini");
+    const fvPath = join(chat.root, ".git/agent-pipeline/publication-close", closedLocal.lifecycleId, "evidence/final-verification.json");
+    assert.equal(JSON.parse(readFileSync(fvPath, "utf8")).criticStatus, "waived-by-po-mini");
+  } finally { rmSync(chat.root, { recursive: true, force: true }); }
+});
+
+
 
 
 

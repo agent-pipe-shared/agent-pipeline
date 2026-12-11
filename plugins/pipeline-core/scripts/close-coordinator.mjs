@@ -8,6 +8,8 @@ import { closeRunFacts, executeFeatureCloseAudit } from "../lib/feature-close-au
 import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { auditApprovalGaps, collectAuditProofs } from "../lib/audit-proof-collection.mjs";
 import { assessMiniCloseCriticEligibility, requiresPublicationReview, resolvePublicationReviewRequirement } from "../lib/publication-review-requirement.mjs";
+import { acceptedCriticDisposition } from "../lib/close-acceptance-record.mjs";
+import { sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
@@ -57,7 +59,7 @@ function receiptDigestNote(root) {
   } catch { return ""; }
 }
 
-function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = false }) {
+function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = false, miniCriticWaived = false }) {
   const directory = dirname(feature.planPath);
   // AC-108: the course is read through the shared reader (working copy under the Git common directory, else the tracked handover copy).
   let courseBytes;
@@ -79,7 +81,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
   let coverage;
   try { coverage = evaluateRepositoryCriticSkipCoverage({ root, taskIds: ids }); }
   catch { fail("CLOSE-CRITIC-EVIDENCE-UNAVAILABLE", "Critic evidence coverage for the feature's delivery course could not be evaluated"); }
-  if (coverage.requiredTaskIds.length > 0) {
+  if (!miniCriticWaived && coverage.requiredTaskIds.length > 0) {
     // D212 (N33): name WHY an addendum that exists does not bind (only findings about the uncovered ids), the route that writes the
     // addendum, and the current rule. The round cap this text used to state was removed by D190/D199.
     const missingMessage = (ids) => {
@@ -109,7 +111,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
   // D52: a Critic slice of THIS course that is still scheduled (ready, no terminal dispatch record) means the
   // independent review has not happened; the close must not reach feature-close-prepared past it. Legacy v1
   // courses only: an item-owned course takes its done state from integration readiness, not from records.
-  if (legacyCourse) {
+  if (!miniCriticWaived && legacyCourse) {
     const scheduled = slices.filter((slice) => slice.tier === "critic" && slice.state === "ready" && !hasTerminalRecord(root, slice.id)).map((slice) => slice.id);
     if (scheduled.length > 0) {
       fail("CLOSE-CRITIC-SLICE-SCHEDULED", `feature close preparation is blocked: Critic slice ${scheduled.join(", ")} of the delivery course is still scheduled (no terminal dispatch record); repair: run the Critic review and record its evidence in the slice's dispatch record, or cancel the Critic slice through the sanctioned slice-queue route, then plan the transition again`);
@@ -125,7 +127,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
   let authorship;
   try { authorship = classifyCourseAuthorship({ root, slices, candidateCommit: git(root, ["rev-parse", "HEAD"]) }); }
   catch { fail("CLOSE-AUTHORSHIP-UNAVAILABLE", "the authorship record of the feature's delivery course could not be read"); }
-  if (authorship.orchestratorCommit.length > 0 && !audited) {
+  if (authorship.orchestratorCommit.length > 0 && !audited && !miniCriticWaived) {
     fail("CLOSE-AUTHORSHIP-COMMIT-ONLY", `feature close preparation is blocked: ${authorship.orchestratorCommit.join(", ")} carry no dispatch record, only their \`Dispatch: <slice> (goldfish)\` commit (D27); repair: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan the transition again with --audit-request <path> --critic-verify-lifecycle <id>, which binds them to this exact candidate`);
   }
   return { authorship, hasVerifiedCourseCriticEvidence: coverage.criticEvidenceRecordCount > 0 };
@@ -146,6 +148,9 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   }
   if (values.phase !== "feature-close-prepared" && values.criticVerifyLifecycle !== undefined) {
     fail("CLOSE-CRITIC-VERIFY-ARGS", "--critic-verify-lifecycle is accepted only for feature-close-prepared");
+  }
+  if (values.phase !== "feature-close-prepared" && values.waiveMiniCritic === true) {
+    fail("CLOSE-MINI-WAIVER-ARGS", "--waive-mini-critic is accepted only for feature-close-prepared");
   }
   // D4a (candidate 19): with an active push approval the push threat model must be usable before the Critic/audit step starts; a refusal reads nothing else and changes nothing.
   if (values.phase === "feature-close-prepared") {
@@ -222,7 +227,21 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
         if (entries.length !== 1 || entries[0].path !== path || entries[0].sha256 !== digest) fail("CLOSE-PACKAGE-AUTHORITY", `registered package ${kind} does not bind current State authority`);
       }
     }
-    const courseCheck = assertCourseCriticEvidence(root, observed.feature, { audited: values.auditRequest !== undefined, deriveAddenda: deriveCriticAddenda });
+    let verifiedMiniWaiver = null;
+    let miniEligibility = null;
+    if (values.waiveMiniCritic === true) {
+      if (values.auditRequest !== undefined) fail("CLOSE-MINI-WAIVER-CONFLICT", "--waive-mini-critic cannot be combined with --audit-request");
+      miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state: snapshot.state, featureId: observed.feature.id });
+      if (!miniEligibility.mini || miniEligibility.reviewRequirement.code !== "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED" || miniEligibility.waiverDisposition === null) {
+        fail("CLOSE-MINI-WAIVER-NOT-APPLICABLE", "--waive-mini-critic applies only to active mini features that touched a critical surface");
+      }
+      const accepted = acceptedCriticDisposition({ root, featureId: observed.feature.id });
+      if (accepted === null || !sameCriticDisposition(accepted.disposition, miniEligibility.waiverDisposition)) {
+        fail("CLOSE-MINI-WAIVER-UNVERIFIED", "mini Critic waiver requires a verified PO acceptance binding the exact triggered surfaces and paths");
+      }
+      verifiedMiniWaiver = miniEligibility.waiverDisposition;
+    }
+    const courseCheck = assertCourseCriticEvidence(root, observed.feature, { audited: values.auditRequest !== undefined, deriveAddenda: deriveCriticAddenda, miniCriticWaived: verifiedMiniWaiver !== null });
     courseAuthorship = courseCheck?.authorship ?? null;
     // ADR-0095: every approved Spec addendum of an active package is covered by a registered Critic round, and no addendum file at the
     // candidate is unapproved or unregistered.
@@ -241,17 +260,21 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
     // The audit route below reads the consumed Critic packet and exact Verify
     // lifecycle; a self-authored design receipt cannot stand in for either.
     if (values.auditRequest === undefined) {
-      const miniEligibility = assessMiniCloseCriticEligibility({ rootDir: root, state: snapshot.state, featureId: observed.feature.id });
-      const reviewReq = miniEligibility.mini ? miniEligibility.reviewRequirement : resolvePublicationReviewRequirement(snapshot.state, { rootDir: root });
-      const courseSatisfiesMiniCritical = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
-        && courseCheck?.hasVerifiedCourseCriticEvidence === true;
-      if (reviewReq.required && !courseSatisfiesMiniCritical) {
-        const detail = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
-          ? `mini feature close touched critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}); independent Critic and audit route are strictly mandatory`
-          : "rigor >= 1 feature close requires the candidate-bound Critic/Verify audit route";
-        fail("CLOSE-QUALIFICATION-REQUIRED", `${detail}: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan this transition again with --audit-request <path> --critic-verify-lifecycle <id> (the request file has schema pipeline.feature-close-audit-request.v1 and names the same lifecycle id)`);
+      if (verifiedMiniWaiver !== null) {
+        criticStatus = "waived-by-po-mini";
+      } else {
+        miniEligibility = miniEligibility ?? assessMiniCloseCriticEligibility({ rootDir: root, state: snapshot.state, featureId: observed.feature.id });
+        const reviewReq = miniEligibility.mini ? miniEligibility.reviewRequirement : resolvePublicationReviewRequirement(snapshot.state, { rootDir: root });
+        const courseSatisfiesMiniCritical = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
+          && courseCheck?.hasVerifiedCourseCriticEvidence === true;
+        if (reviewReq.required && !courseSatisfiesMiniCritical) {
+          const detail = reviewReq.code === "REVIEW-MINI-CRITICAL-SURFACE-REQUIRED"
+            ? `mini feature close touched critical surface (${miniEligibility.skipDecision.triggers?.join(", ") || miniEligibility.skipDecision.reason}); independent Critic and audit route are strictly mandatory`
+            : "rigor >= 1 feature close requires the candidate-bound Critic/Verify audit route";
+          fail("CLOSE-QUALIFICATION-REQUIRED", `${detail}: record the candidate's passing Verify and its Critic review as a Critic/Verify lifecycle, then plan this transition again with --audit-request <path> --critic-verify-lifecycle <id> (the request file has schema pipeline.feature-close-audit-request.v1 and names the same lifecycle id)`);
+        }
+        if (miniEligibility.skipDecision?.skip) criticStatus = miniEligibility.skipDecision.criticStatus;
       }
-      if (miniEligibility.skipDecision?.skip) criticStatus = miniEligibility.skipDecision.criticStatus;
     }
     if (values.auditRequest !== undefined) {
       const request = auditRequest(root, values.auditRequest);
@@ -342,6 +365,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
       advance.inputDigest = sha256(canonical({
         pipelineStateSha256: snapshot.sha256,
         continuityCloseRequestSha256: closeRequest?.sha256 ?? null,
+        ...(verifiedMiniWaiver === null ? {} : { miniCriticWaiver: verifiedMiniWaiver }),
       }));
     }
     advance.authority = observed.authority;
@@ -523,10 +547,15 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   const digest = planDigest(payload);
   // D55 Q1: the course's authorship classification is reported beside the plan, outside its digest. It names the
   // `unrecorded` slices the gate does not refuse, so the close states them instead of passing them silently.
+  const nextAction = action("apply-transition", { ...values, root }, digest);
+  if (values.waiveMiniCritic === true) {
+    const idx = nextAction.argv.indexOf("--plan-sha256");
+    nextAction.argv.splice(idx >= 0 ? idx : nextAction.argv.length, 0, "--waive-mini-critic");
+  }
   return { ...payload, planSha256: digest, ...(courseAuthorship ? { courseAuthorship } : {}),
     ...(criticCarryNotice ? { criticCarryAdvisory: criticCarryNotice } : {}),
     ...(criticStatus ? { criticStatus } : {}),
-    nextAction: action("apply-transition", { ...values, root }, digest) };
+    nextAction };
 }
 
 async function applyTransition(values, suppliedDigest) {
@@ -779,7 +808,7 @@ try {
       else emit({ schema: "pipeline.close-critic-addenda.v1", status: "unknown" }); // the close keeps its own check and its typed refusal
     }
   } else if (command === "drive") {
-    const parsed = checkedArgs("drive", argv, TRANSITION_VALUES, new Set(["apply", "dry-run"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW]);
+    const parsed = checkedArgs("drive", argv, TRANSITION_VALUES, new Set(["apply", "dry-run", "waive-mini-critic"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW]);
     if (parsed.booleans["dry-run"] === true && parsed.booleans.apply === true) fail("CLOSE-ARGS", "drive --dry-run is read-only and cannot be combined with --apply");
     if (parsed.values.phase !== undefined && !COORDINATOR_PHASES.includes(parsed.values.phase)) fail("CLOSE-ARGS", "drive --phase is not a coordinator phase");
     driveRoot = parsed.values.root;
@@ -794,6 +823,7 @@ try {
       continuityCloseRequest: parsed.values["continuity-close-request"],
       auditRequest: parsed.values["audit-request"],
       criticVerifyLifecycle: parsed.values["critic-verify-lifecycle"],
+      waiveMiniCritic: parsed.booleans["waive-mini-critic"] === true,
     }, { apply: parsed.booleans.apply === true, dryRun: parsed.booleans["dry-run"] === true });
     emit(driveRunbook(driven, driven.status === "inputs-missing" || driven.status === "human-gate"));
   } else if (command === "audit-index") {
@@ -815,7 +845,7 @@ try {
       emit(applyStart(values, parsed.values["plan-sha256"]));
     }
   } else if (command === "plan-transition" || command === "apply-transition") {
-    const parsed = checkedArgs(command, argv, new Set([...TRANSITION_VALUES, "plan-sha256"]), new Set(["activate", "authorized"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--phase", form: "<phase>" }]);
+    const parsed = checkedArgs(command, argv, new Set([...TRANSITION_VALUES, "plan-sha256"]), new Set(["activate", "authorized", "waive-mini-critic"]), [ROOT_ROW, LIFECYCLE_ROW, ACTOR_ROW, { flag: "--phase", form: "<phase>" }]);
     const values = {
       root: parsed.values.root,
       lifecycle: parsed.values.lifecycle,
@@ -828,6 +858,7 @@ try {
       auditRequest: parsed.values["audit-request"],
       criticVerifyLifecycle: parsed.values["critic-verify-lifecycle"],
       authorized: parsed.booleans.authorized === true,
+      waiveMiniCritic: parsed.booleans["waive-mini-critic"] === true,
     };
     if (command === "plan-transition") {
       if (parsed.values["plan-sha256"] || parsed.booleans.activate) fail("CLOSE-ARGS", "plan-transition is read-only");

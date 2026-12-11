@@ -974,3 +974,26 @@ test("C94-MINI-FULL-CHAIN: mini refuses ADR bindings pre-signature (bind-adr, li
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("C94-2: buildMiniCriticChoiceStop, closedMiniCriticStatus, and close-coordinator waiver profile guard", async () => {
+  const ccd = await import("./close-critic-disposition.mjs");
+  const { closedMiniCriticStatus } = await import("../scripts/finish-feature-support.mjs");
+  const waiver = ccd.buildMiniCriticWaiverDisposition({ triggers: ["architecture", "security"], triggeredPaths: ["src/auth/a.mjs", "architecture/map/index.md"] });
+  const choice = ccd.buildMiniCriticChoiceStop({ waiverDisposition: waiver, rerunBase: "node finish-feature.mjs --one-shot --by PO", again: "lc-1" });
+  assert.equal(choice.miniCriticChoice.schema, "pipeline.mini-critic-choice.v1");
+  assert.equal(choice.miniCriticChoice.waiveCommand, "node finish-feature.mjs --one-shot --by PO --resume-lifecycle-id lc-1 --waive-mini-critic");
+  assert.doesNotMatch(choice.repair, /\b\d+\s*(?:min|minute|minutes|minuten|hour|hours|stunde|stunden)\b/iu);
+  assert.equal(closedMiniCriticStatus({ root: CLONE_ROOT, featureId: "mini-feat", state: {}, coordinator: { featureCloseAudit: { id: "x" } }, miniCriticWaived: true }), null);
+  assert.equal(closedMiniCriticStatus({ root: CLONE_ROOT, featureId: "mini-feat", state: {}, coordinator: {}, miniCriticWaived: true }), "waived-by-po-mini");
+  const featRepo = makeGovernedRepo("c94-2-nonmini", { profile: "feature" });
+  try {
+    const runCoord = (args) => { const r = spawnSync(process.execPath, [CLOSE_COORDINATOR, ...args], { cwd: featRepo.dir, encoding: "utf8" }); return { status: r.status, json: JSON.parse((r.stdout || "{}").trim().split("\n").pop()) }; };
+    const s = runCoord(["plan-start", "--root", featRepo.dir, "--lifecycle", "lc-feat", "--actor", "PO", "--close-intent", "durable-stop"]);
+    runCoord(["apply-start", "--root", featRepo.dir, "--lifecycle", "lc-feat", "--actor", "PO", "--close-intent", "durable-stop", "--plan-sha256", s.json.planSha256, "--activate"]);
+    const cp = runCoord(["plan-transition", "--root", featRepo.dir, "--lifecycle", "lc-feat", "--actor", "PO", "--phase", "checkpointed"]);
+    runCoord(["apply-transition", "--root", featRepo.dir, "--lifecycle", "lc-feat", "--actor", "PO", "--phase", "checkpointed", "--plan-sha256", cp.json.planSha256, "--activate"]);
+    const prep = runCoord(["plan-transition", "--root", featRepo.dir, "--lifecycle", "lc-feat", "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "specs/mini-feat/close-req.json", "--waive-mini-critic"]);
+    assert.equal(prep.status, 2);
+    assert.equal(prep.json.code, "CLOSE-MINI-WAIVER-NOT-APPLICABLE");
+  } finally { rmSync(featRepo.dir, { recursive: true, force: true }); }
+});

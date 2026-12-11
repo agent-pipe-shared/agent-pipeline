@@ -153,3 +153,19 @@ export function criticDispositionSentence(value, language = "en") {
   }
   return `Doing so also consciously accepts the reduced Critic assurance: round ${value.packetId}, route ${value.route}, reason: ${CRITIC_DISPOSITION_REASONS[value.reason]}, review ${value.reviewPass ? "passed" : "did not pass"}, ${value.openFindings} open findings.`;
 }
+
+/** Build the ONESHOT-CRITIC-PACKET-MISSING choice stop payload when a mini feature touches critical surfaces. */
+export function buildMiniCriticChoiceStop({ waiverDisposition, rerunBase, again = null } = {}) {
+  const triggers = Array.isArray(waiverDisposition?.triggers) ? waiverDisposition.triggers : [];
+  const triggeredPaths = Array.isArray(waiverDisposition?.triggeredPaths) ? waiverDisposition.triggeredPaths : [];
+  const totalTriggeredPaths = Number.isSafeInteger(waiverDisposition?.totalTriggeredPaths) ? waiverDisposition.totalTriggeredPaths : triggeredPaths.length;
+  const extra = totalTriggeredPaths - triggeredPaths.length;
+  const pathsDesc = triggeredPaths.length === 0 ? "0 recorded paths" : `${triggeredPaths.join(", ")}${extra > 0 ? ` and ${extra} more (${totalTriggeredPaths} total)` : ""}`;
+  const resumePart = again === null || again === undefined ? "" : ` --resume-lifecycle-id ${again}`;
+  const criticCommand = `${rerunBase}${resumePart} --critic-packet-id <packet-id>`;
+  const waiveCommand = `${rerunBase}${resumePart} --waive-mini-critic`;
+  const miniCriticChoice = { schema: "pipeline.mini-critic-choice.v1", profile: "mini", triggers, triggeredPaths, totalTriggeredPaths, waiveCommand };
+  const reason = `This mini feature touched critical surface(s) (${triggers.join(", ") || "critical-zones"}) at ${pathsDesc}, so an independent Critic review is required unless the PO actively waives it.`;
+  const repair = `Ask the PO actively in chat to choose between: (Option 1) Run the independent Critic review and fixes (this can take noticeable time), then rerun: ${criticCommand}; (Option 2) Close this mini feature in one-shot without an independent Critic review using: ${waiveCommand} (deterministic Verify, Security-Scan, and SBOM still run, and in signature mode the PO's single final acceptance signature explicitly shows and binds the Critic waiver in the PO's terminal with no extra signature). Never pass --waive-mini-critic without the PO actively choosing Option 2 in chat.`;
+  return { reason, repair, miniCriticChoice };
+}
