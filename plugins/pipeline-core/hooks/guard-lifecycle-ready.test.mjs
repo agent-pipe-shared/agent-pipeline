@@ -14790,3 +14790,20 @@ test("C77-W1-GUARD: GF16-14 Part 3 GIT-03 multi -m hint and GF16-36 GUARD-READ-T
     rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+test("C92-B4 and C92-C1: wc admits safe in-root globs while refusing outside globs, and recursive outside-root cp or Antigravity session copies are refused", async () => {
+  const { isReadOnlyDiagnosticCommand, isForbiddenCrossRepositoryMutation } = await import("./guard-lifecycle-ready.mjs");
+  const projRoot = root();
+  try {
+    mkdirSync(join(projRoot, "src", "core"), { recursive: true });
+    writeFileSync(join(projRoot, "index.html"), "<!doctype html>\n");
+    writeFileSync(join(projRoot, "src", "core", "app.mjs"), "export const v = 1;\n");
+    assert.equal(isReadOnlyDiagnosticCommand("wc -l index.html src/core/*.mjs", projRoot), true);
+    assert.equal(isReadOnlyDiagnosticCommand("wc -l ../*.mjs", projRoot), false);
+    assert.equal(isForbiddenCrossRepositoryMutation("cp -r ../neighbor-repo scratch/copied", projRoot), true);
+    assert.equal(isForbiddenCrossRepositoryMutation("cp ~/.gemini/antigravity/brain/transcript.jsonl scratch/t.jsonl", projRoot), true);
+    assert.equal(isForbiddenCrossRepositoryMutation("cp -r src/core scratch/backup", projRoot), false);
+  } finally {
+    rmSync(projRoot, { recursive: true, force: true });
+  }
+});

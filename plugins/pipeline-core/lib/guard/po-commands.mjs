@@ -698,13 +698,17 @@ const CREDENTIAL_SECRET_BASENAME = new RegExp(
   PASSIVE_READ_CREDENTIAL_ROOTS.secretBasenameRegex.source, PASSIVE_READ_CREDENTIAL_ROOTS.secretBasenameRegex.flags,
 );
 
-const SESSION_COLLECTION_COPY_ROOTS = Object.freeze([".codex/sessions", ".codex/skills", ".claude/projects"]);
+const SESSION_COLLECTION_COPY_ROOTS = Object.freeze([
+  ".codex/sessions", ".codex/skills", ".claude/projects",
+  ".gemini/antigravity", ".gemini/tmp", ".antigravity",
+]);
 /**
- * C6g1 G1-D3-F1 (AC-179) + C90-G1: an OUTSIDE cp/install source is a read "subject to the read policy".
- * Refuses credential roots, runner session collections, system pseudo roots, ancestors of those roots,
- * secret basenames, and any physically existing outside source refused by isAllowedPassiveReadTarget.
+ * C6g1 G1-D3-F1 (AC-179) + C90-G1 + C92-C1: an OUTSIDE cp/install source is a read "subject to the read policy".
+ * Refuses credential roots, runner session collections (Claude/Codex/Gemini/Antigravity), system pseudo roots,
+ * ancestors of those roots, secret basenames, recursive directory copies from outside the project root (unless
+ * inside BOUNDED_PIPELINE_ADDITIONAL_ROOTS), and any physically existing outside source refused by isAllowedPassiveReadTarget.
  */
-function isCredentialCopySource(arg, root) {
+function isCredentialCopySource(arg, root, { recursive = false } = {}) {
   if (typeof arg !== "string" || arg === "" || arg.startsWith("-")) return false;
   const home = homedir();
   let raw = arg;
@@ -725,6 +729,10 @@ function isCredentialCopySource(arg, root) {
     const foldedRoot = fold(credentialRoot);
     return pathInside(foldedRoot, foldedTarget) || pathInside(foldedTarget, foldedRoot);
   }) || CREDENTIAL_SECRET_BASENAME.test(basename(target))) return true;
+  // C92-C1 (TabletApp_claude G8): refuse recursive cp (-r/-R/-a) from an outside-root neighbor directory into the repo.
+  if (recursive && !BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some((boundary) => typeof boundary === "string" && boundary !== "" && pathInside(boundary, target))) {
+    return true;
+  }
   if (existsSync(target) && !isAllowedPassiveReadTarget(arg, {
     rootDir: root, recursive: true, additionalRecursiveRoots: BOUNDED_PIPELINE_ADDITIONAL_ROOTS,
   })) return true;
@@ -817,7 +825,8 @@ export function isForbiddenCrossRepositoryMutation(command, root, dependencies =
       const readSources = [];
       written = copyMoveInstallWrittenOperands(executable, args, readSources);
       if (written === null) return true;
-      if (readSources.some((arg) => isCredentialCopySource(arg, root))) return true;
+      const recursiveCopy = executable === "cp" && args.some((flag) => flag === "--recursive" || flag === "--archive" || (/^-[^-]/u.test(flag) && /[rRa]/u.test(flag.slice(1))));
+      if (readSources.some((arg) => isCredentialCopySource(arg, root, { recursive: recursiveCopy }))) return true;
       return written.some((arg) => {
         const target = commandPath(arg, root);
         return target !== null && !pathInside(root, target);
