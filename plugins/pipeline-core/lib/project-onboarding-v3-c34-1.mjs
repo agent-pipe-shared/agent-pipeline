@@ -171,6 +171,15 @@ export const PROJECT_ATTRIBUTES_SEED = appendEvidenceLinguistAttributes([
   "",
 ].join("\n"));
 
+// C92-A2 (Rune_claude P2 #13): create-only seed for telemetry/costs.md so greenfield feature close never hits telemetryEmpty.
+export const PROJECT_TELEMETRY_COSTS_SEED = [
+  "# Cost telemetry",
+  "",
+  "| Date | Session/Block | Role | Model/Effort | Task (short) | Tokens per `/usage` | First-Pass (y/n) | Interventions needed (y/n) | Notes |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  "",
+].join("\n");
+
 export const REQUIRED_PROJECT_ATTRIBUTE_LINES = [
   "specs/**/evidence/** text eol=lf",
   "evidence/** text eol=lf",

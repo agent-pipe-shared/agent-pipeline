@@ -17,12 +17,12 @@ import { planRuntimeProjectionV3 } from "./runtime-projection-v3.mjs";
 import { prepareRuntimeRestartBinding, persistRestartBarrier, removeRestartBarrierCas, requiresNativeRuntimeReadback } from "./codex-onboarding-runtime.mjs";
 import { NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST } from "./project-authority.mjs";
 import { CRITICAL_HUMAN_PROOF_POLICY_PATH } from "./critical-human-proof-policy.mjs";
-import { ONBOARDING_ATTRIBUTES_PATH, ONBOARDING_BACKLOG_README_PATH, ONBOARDING_IGNORE_PATH, ONBOARDING_LICENSES_PATH, ONBOARDING_PROOF_POLICY_PATH, ONBOARDING_README_PATH, ONBOARDING_SOURCE_PATH, ONBOARDING_VERIFY_ADAPTER_PATH, ONBOARDING_VERSION_PATH } from "./onboarding-scaffold-paths.mjs";
+import { ONBOARDING_ATTRIBUTES_PATH, ONBOARDING_BACKLOG_README_PATH, ONBOARDING_IGNORE_PATH, ONBOARDING_LICENSES_PATH, ONBOARDING_PROOF_POLICY_PATH, ONBOARDING_README_PATH, ONBOARDING_SOURCE_PATH, ONBOARDING_TELEMETRY_COSTS_PATH, ONBOARDING_VERIFY_ADAPTER_PATH, ONBOARDING_VERSION_PATH } from "./onboarding-scaffold-paths.mjs";
 import { clearConsentMarker } from "./onboarding-consent-marker.mjs";
 import { readGovernanceEnrollmentRetirement, governanceEnrollmentRecoveryAction, observeGovernanceScope, planGovernanceScopeDecision, applyGovernanceScopeDecision } from "./governance-scope.mjs";
 import { MANIFEST_REPAIR_SCHEMA, ONBOARDING_SCRIPT, REINSTALL_PLAN_SCHEMA, SCHEMA, SOURCE, SOURCE_RECOVERY_SCHEMA, commandAction, deps, describe, diagnostic, directoryIdentity, fileIdentity, freshBaselines, lifecycleArgv, lifecycleDiagnostic, readBoundPhysicalFile, safePath, safeRoot, sameIdentity, sha256, stable } from "./project-onboarding-v3-core.mjs";
 import { manifestParentIdentity, planProjectOnboardingManifestRepair } from "./project-onboarding-v3-recovery-core.mjs";
-import { AUTHENTICATED, INTAKE_COORDINATOR_STATUSES, PARTIAL_AUTHORITY_PLAN_SCHEMA, PLAN_SCHEMA, PROJECT_ATTRIBUTES_SEED, PROJECT_IGNORE_SEED, REINSTALL_AFTER_UNINSTALL, SHA256_RE, freshIntent, planProjectPartialAuthorityAdoption, reinstallProjectionBaselines, renderYaml, replaceFileBytes, requireRunner } from "./project-onboarding-v3-c34-1.mjs";
+import { AUTHENTICATED, INTAKE_COORDINATOR_STATUSES, PARTIAL_AUTHORITY_PLAN_SCHEMA, PLAN_SCHEMA, PROJECT_ATTRIBUTES_SEED, PROJECT_IGNORE_SEED, PROJECT_TELEMETRY_COSTS_SEED, REINSTALL_AFTER_UNINSTALL, SHA256_RE, freshIntent, planProjectPartialAuthorityAdoption, reinstallProjectionBaselines, renderYaml, replaceFileBytes, requireRunner } from "./project-onboarding-v3-c34-1.mjs";
 import { buildReinstallAfterUninstall, fsyncDirectory, greenfieldScaffoldDecision, greenfieldScaffoldDiagnostics, ownsPublishedOutput, planProjectOnboardingReinstall, probeSelectedRuntimeTargets, runnerPermissionsReadback, sameDirectoryIdentity, withRunnerPermissionsReadback } from "./project-onboarding-v3-c34-2.mjs";
 import { gitCapability, legacyInspection, lifecycleResult, requireProjectOnboardingLifecycleStatus, runtimeFailureResult, runtimeTargetReadOnlyResult } from "./project-onboarding-v3-c34-3.mjs";
 import { PROJECT_ONBOARDING_BASE_RESULT_KEYS, collectOperatorContinuityAuthorityAction, intakeConsentAction, lifecyclePlanDigest } from "./project-onboarding-v3-c34-4.mjs";
@@ -388,6 +388,8 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
   const seedsProjectVersion = !(inspected.entries ?? []).includes("VERSION");
   // C42 (Bank-Audit trail): create-only zero-dependency third-party-licenses.json seed so license-check runs cleanly without SKIPPED warnings.
   const seedsProjectLicenses = !(inspected.entries ?? []).some((name) => /^third-party-licenses\.json$/iu.test(name));
+  // C92-A2 (Rune_claude P2 #13): create-only telemetry/costs.md header seed so greenfield feature close does not hit telemetryEmpty.
+  const seedsProjectTelemetry = !(inspected.entries ?? []).some((name) => /^telemetry$/iu.test(name));
   // Both scaffold producers answer only to a fresh classification. An `existing-unmanaged`
   // root that the bounded walk proves code-free is presented to them as `fresh`, so the
   // bytes stay identical to what the PRD gate and the design inspection compare against.
@@ -415,6 +417,7 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
     ...(seedsProjectIgnore ? [{ path: ONBOARDING_IGNORE_PATH, bytes: PROJECT_IGNORE_SEED }] : []),
     ...(seedsProjectAttributes ? [{ path: ONBOARDING_ATTRIBUTES_PATH, bytes: PROJECT_ATTRIBUTES_SEED }] : []),
     ...(seedsProjectLicenses ? [{ path: ONBOARDING_LICENSES_PATH, bytes: '{\n  "dependencies": []\n}\n' }] : []),
+    ...(seedsProjectTelemetry ? [{ path: ONBOARDING_TELEMETRY_COSTS_PATH, bytes: PROJECT_TELEMETRY_COSTS_SEED }] : []),
     ...(seedsProjectVersion ? [{ path: ONBOARDING_VERSION_PATH, bytes: `${CONSUMER_VERSION_INITIAL}\n` }] : []),
   ].sort((left, right) => {
     // Publish the physical map before its root entry pointer. The remaining
@@ -431,7 +434,8 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
         ? (target.path === ".gitignore" ? "project-ignore" : (target.path === "VERSION" ? "project-version" : (target.path === "third-party-licenses.json" ? "project-licenses" : "project-attributes")))
         : (target.path === "AGENTS.md" ? "project-entry" : (target.path.startsWith("docs/adr/") ? "project-decision-records"
           : (target.path === ONBOARDING_README_PATH ? "project-readme" : (target.path === ONBOARDING_BACKLOG_README_PATH ? "project-backlog"
-            : (target.path.startsWith("project/") ? "project-authority" : "runtime")))))),
+            : (target.path === ONBOARDING_TELEMETRY_COSTS_PATH ? "project-telemetry"
+              : (target.path.startsWith("project/") ? "project-authority" : "runtime"))))))),
     before: describe(null),
     after: describe(target.bytes),
     changed: true,

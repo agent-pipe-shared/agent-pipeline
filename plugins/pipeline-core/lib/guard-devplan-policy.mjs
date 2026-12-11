@@ -305,8 +305,8 @@ export function isAllowedClaudeConfigPath(normalizedPath) {
     || CLAUDE_CONFIG_PREFIX_ALLOWLIST.some((prefix) => target.startsWith(normalize(prefix)));
 }
 
-// ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5 / C42: onboarding-seeded lifecycle/release/license scaffold committable in draft phase.
-const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md", "third-party-licenses.json"]);
+// ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5 / C42 / C92-A2: onboarding-seeded lifecycle/release/license/telemetry scaffold committable in draft phase.
+const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md", "third-party-licenses.json", "telemetry/costs.md"]);
 const ONBOARDING_SCAFFOLD_PREFIXES = Object.freeze(["architecture/", "project/"]);
 
 /**
