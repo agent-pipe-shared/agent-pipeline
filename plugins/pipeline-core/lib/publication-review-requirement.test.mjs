@@ -544,5 +544,108 @@ test("C87-W1B: miniMultiModuleAdvisory fires for >1 governed module, returns nul
   }
 });
 
-if (cases.length !== 18) throw new Error("publication review case count drift");
+test("C94-1: assessMiniCloseCriticEligibility computes triggeredPaths and waiverDisposition for critical surfaces and riskZones, and null for app hooks", () => {
+  const dir = setupMiniCloseRepo();
+  try {
+    const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+    const git = (...args) => execFileSync("git", args, { cwd: dir, env: cleanEnv, encoding: "utf8" }).trim();
+    const put = (rel, content) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), content); };
+
+    // Ordinary frontend hook path stays low-risk with no waiverDisposition
+    put("src/hooks/useCounter.ts", "export const useCounter = () => 1;\n");
+    git("add", "src/hooks/useCounter.ts");
+    git("commit", "-qm", "feat: add frontend hook");
+    const appHookElig = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(appHookElig.skipDecision.skip, true);
+    assert.deepEqual(appHookElig.triggeredPaths, []);
+    assert.equal(appHookElig.waiverDisposition, null);
+
+    // Critical surface triggers waiverDisposition with sorted triggeredPaths
+    put("src/auth/session.mjs", "export const verify = () => true;\n");
+    git("add", "src/auth/session.mjs");
+    git("commit", "-qm", "feat: add auth session helper");
+    const authElig = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(authElig.skipDecision.skip, false);
+    assert.deepEqual(authElig.triggeredPaths, ["src/auth/session.mjs"]);
+    assert.equal(authElig.waiverDisposition?.route, "po-waived-mini");
+    assert.deepEqual(authElig.waiverDisposition?.triggers, ["security"]);
+    assert.deepEqual(authElig.waiverDisposition?.triggeredPaths, ["src/auth/session.mjs"]);
+    assert.equal(authElig.waiverDisposition?.totalTriggeredPaths, 1);
+
+    // Calibration riskZones adds matching path + critical-zones trigger
+    put("project/pipeline.json", JSON.stringify({ riskZones: ["src/billing"] }));
+    put("src/billing/charge.mjs", "export const charge = () => 1;\n");
+    git("add", "project/pipeline.json", "src/billing/charge.mjs");
+    git("commit", "-qm", "feat: add billing charge");
+    const zoneElig = assessMiniCloseCriticEligibility({ rootDir: dir, state: approved("mini"), featureId: "feature" });
+    assert.equal(zoneElig.skipDecision.skip, false);
+    assert.equal(zoneElig.criticalZonesTouched, true);
+    assert.deepEqual(zoneElig.triggeredPaths, ["src/auth/session.mjs", "src/billing/charge.mjs"]);
+    assert.deepEqual(zoneElig.waiverDisposition?.triggers, ["critical-zones", "security"]);
+    assert.deepEqual(zoneElig.waiverDisposition?.triggeredPaths, ["src/auth/session.mjs", "src/billing/charge.mjs"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C94-1: SEALED_MINI_CRITIC_STATUSES and sealedMiniCloseStatus accept skipped-mini-low-risk and waived-by-po-mini including post-close carry", () => {
+  assert.deepEqual(prr.SEALED_MINI_CRITIC_STATUSES, ["skipped-mini-low-risk", "waived-by-po-mini"]);
+  assert.equal(typeof prr.sealedMiniCloseStatus, "function");
+
+  const repoDir = mkdtempSync(join(tmpdir(), "prr-sealed-waiver-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => execFileSync("git", args, { cwd: repoDir, env: cleanEnv, encoding: "utf8" }).trim();
+  const put = (rel, content) => { mkdirSync(dirname(join(repoDir, rel)), { recursive: true }); writeFileSync(join(repoDir, rel), content); };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    put("src/auth/app.mjs", "export const ok = true;\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: close waived mini");
+    const closeCommit = git("rev-parse", "HEAD");
+    const closeTree = git("rev-parse", "HEAD^{tree}");
+    const commonDir = join(repoDir, ".git");
+    const closeDir = join(commonDir, "agent-pipeline", "publication-close", "lc-waived-1");
+    mkdirSync(join(closeDir, "evidence"), { recursive: true });
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "waived-by-po-mini",
+    }));
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      phase: "closed-local",
+    }));
+
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: closeCommit, headTree: closeTree, repoDir }), "waived-by-po-mini");
+    assert.equal(prr.hasSealedMiniLowRiskClose({ commonDir, headCommit: closeCommit, headTree: closeTree, repoDir }), true);
+
+    put("project/push-threat-model.md", "# Threat Model\n");
+    git("add", "project/push-threat-model.md");
+    git("commit", "-qm", "docs: threat model");
+    const carryCommit = git("rev-parse", "HEAD");
+    const carryTree = git("rev-parse", "HEAD^{tree}");
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: carryCommit, headTree: carryTree, repoDir }), "waived-by-po-mini");
+
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "required",
+    }));
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: carryCommit, headTree: carryTree, repoDir }), null);
+    assert.equal(prr.hasSealedMiniLowRiskClose({ commonDir, headCommit: carryCommit, headTree: carryTree, repoDir }), false);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+if (cases.length !== 20) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

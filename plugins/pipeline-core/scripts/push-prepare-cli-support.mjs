@@ -17,7 +17,7 @@ import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validat
 import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
 import { readThreatModelRiskAcceptances } from "../lib/push-threat-model-gate.mjs";
 
-export { hasSealedMiniLowRiskClose } from "../lib/publication-review-requirement.mjs";
+export { hasSealedMiniLowRiskClose, sealedMiniCloseStatus } from "../lib/publication-review-requirement.mjs";
 
 export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
 

@@ -11,6 +11,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import * as cardModule from "./critical-action-approval-card.mjs";
+import * as ccd from "./close-critic-disposition.mjs";
 import * as approvalModule from "../scripts/po-human-approval.mjs";
 import { resolveRepoSignatureLanguage } from "./po-human-approval-core.mjs";
 
@@ -542,5 +543,101 @@ test("C93-W2-3B GAP-8a: signatureHandoverPurpose normalizes de-* and de_* locale
     const actual = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: locale });
     assert.equal(actual.language, "en", `expected 'en' for ${String(locale)}`);
     assert.equal(actual.text, expectedEn.text, `expected English text for ${String(locale)}`);
+  }
+});
+
+test("C94-1: mini critic waiver disposition closed shape, validation, ordering, terminal lines, and bilingual handover purpose", () => {
+  assert.equal(ccd.MINI_CRITIC_WAIVER_ROUTE, "po-waived-mini");
+  assert.equal(ccd.MINI_CRITIC_WAIVER_REASON, "po-waived-mini-critical-surface");
+  assert.deepEqual(ccd.MINI_CRITIC_WAIVER_TRIGGERS, ["architecture", "guardrails", "security", "critical-zones"]);
+  assert.deepEqual(ccd.CRITIC_DISPOSITION_ROUTES, ["native-isolated", "instruction-bound-fallback", "caller-authored"]);
+  assert.equal(typeof ccd.isMiniCriticWaiverDisposition, "function");
+  assert.equal(typeof ccd.buildMiniCriticWaiverDisposition, "function");
+
+  const waiver = ccd.buildMiniCriticWaiverDisposition({
+    triggers: ["security", "architecture", "security"],
+    triggeredPaths: ["src/z.mjs", "src/auth/a.mjs", "src/z.mjs"],
+  });
+  assert.deepEqual(Object.keys(waiver), ["schema", "route", "reason", "profile", "triggers", "triggeredPaths", "totalTriggeredPaths"]);
+  assert.equal(waiver.schema, ccd.CRITIC_DISPOSITION_SCHEMA);
+  assert.equal(waiver.route, "po-waived-mini");
+  assert.equal(waiver.reason, "po-waived-mini-critical-surface");
+  assert.equal(waiver.profile, "mini");
+  assert.deepEqual(waiver.triggers, ["architecture", "security"]);
+  assert.deepEqual(waiver.triggeredPaths, ["src/auth/a.mjs", "src/z.mjs"]);
+  assert.equal(waiver.totalTriggeredPaths, 2);
+  assert.equal(ccd.isMiniCriticWaiverDisposition(waiver), true);
+  assert.equal(ccd.isCriticDisposition(waiver), true);
+
+  const shuffled = {
+    totalTriggeredPaths: waiver.totalTriggeredPaths,
+    triggeredPaths: waiver.triggeredPaths,
+    triggers: waiver.triggers,
+    profile: waiver.profile,
+    reason: waiver.reason,
+    route: waiver.route,
+    schema: waiver.schema,
+  };
+  assert.equal(ccd.isMiniCriticWaiverDisposition(shuffled), true);
+  assert.deepEqual(Object.keys(ccd.orderedCriticDisposition(shuffled)), Object.keys(waiver));
+  assert.equal(ccd.sameCriticDisposition(waiver, shuffled), true);
+  assert.equal(ccd.sameCriticDisposition(waiver, { ...waiver, totalTriggeredPaths: 3 }), false);
+
+  // Truncation at 12 paths with 15 inputs
+  const fifteen = Array.from({ length: 15 }, (_, i) => `src/auth/file-${String(i).padStart(2, "0")}.mjs`);
+  const truncated = ccd.buildMiniCriticWaiverDisposition({ triggers: ["security"], triggeredPaths: fifteen });
+  assert.equal(truncated.triggeredPaths.length, 12);
+  assert.equal(truncated.totalTriggeredPaths, 15);
+  assert.equal(ccd.isMiniCriticWaiverDisposition(truncated), true);
+
+  // Reject invalid waiver shapes and ensure 8-key reduced-assurance shape stays closed
+  for (const bad of [
+    { ...waiver, extra: true },
+    (({ profile: _p, ...rest }) => rest)(waiver),
+    { ...waiver, route: "caller-authored" },
+    { ...waiver, reason: "no-source-return" },
+    { ...waiver, profile: "feature" },
+    { ...waiver, triggers: [] },
+    { ...waiver, triggers: ["security", "architecture"] },
+    { ...waiver, triggers: ["unknown"] },
+    { ...waiver, triggeredPaths: ["src/b.mjs", "src/a.mjs"] },
+    { ...waiver, triggeredPaths: ["/abs/path.mjs"] },
+    { ...waiver, triggeredPaths: ["../escape.mjs"] },
+    { ...waiver, triggeredPaths: ["src\\win.mjs"] },
+    { ...waiver, triggeredPaths: ["src/\u0000bad.mjs"] },
+    { ...waiver, triggeredPaths: [`src/${"a".repeat(200)}.mjs`] },
+    { ...waiver, totalTriggeredPaths: 1 },
+    { ...waiver, totalTriggeredPaths: 10000 },
+    { ...D1_DISPOSITION, route: "po-waived-mini" },
+    { ...D1_DISPOSITION, reason: "po-waived-mini-critical-surface" },
+  ]) {
+    assert.equal(ccd.isMiniCriticWaiverDisposition(bad), false);
+    assert.equal(ccd.isCriticDisposition(bad), false);
+  }
+
+  // Signing-terminal lines (including truncated count)
+  const lines = ccd.criticDispositionLines(truncated);
+  assert.ok(lines.includes("Critic: WAIVED BY PO (mini profile — no independent Critic review ran)"));
+  assert.ok(lines.some((line) => line.includes("security")));
+  assert.ok(lines.some((line) => line.includes("15") && line.includes("and 3 more")));
+  assert.ok(lines.includes("Deterministic checks still enforced: candidate Verify, Security-Scan, SBOM"));
+  assert.ok(lines.includes("signing this acceptance consciously waives independent Critic review for this mini feature"));
+  assert.doesNotMatch(lines.join("\n"), /\b\d+\s*(?:min|minute|minutes|hour|hours|sec|seconds)\b/iu);
+
+  // Sentences and signatureHandoverPurpose in en & de
+  for (const language of ["en", "de"]) {
+    const sentence = ccd.criticDispositionSentence(truncated, language);
+    assert.match(sentence, /po-waived-mini/u);
+    assert.match(sentence, /15/u);
+    assert.doesNotMatch(sentence, /\b\d+\s*(?:min|minute|minutes|hour|hours|sec|seconds|Minuten|Stunden)\b/iu);
+
+    const shortWaiver = ccd.buildMiniCriticWaiverDisposition({ triggers: ["security"], triggeredPaths: ["src/auth/a.mjs"] });
+    const purpose = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language, criticDisposition: shortWaiver });
+    assert.match(purpose.text, /po-waived-mini/u);
+    assert.match(purpose.text, /src\/auth\/a\.mjs/u);
+    assert.equal(purpose.lines.every((line) => line.length > 0 && line.length <= 72), true, `${language}: lines fit 72 columns`);
+    assert.doesNotMatch(purpose.text, /undefined|\bnull\b|NaN|<[a-z-]+>/u);
+    if (language === "en") assert.doesNotMatch(purpose.text, /\b(Sie|Ihr|nicht|und)\b/u);
+    else assert.match(purpose.text, /Sie|Ihr/u);
   }
 });

@@ -19,11 +19,23 @@ export const CRITIC_DISPOSITION_REASONS = Object.freeze({
   "no-source-return": "no host-issued Source return record exists for this round, so the verdict was authored by the calling agent and carries no independent-context attestation",
   "instruction-only-protection": "the round ran protected by instruction only, without an attested read-only sandbox or an attested model identity",
 });
-const KEYS = Object.freeze(["schema", "packetId", "criticReceiptSha256", "route", "independence", "reason", "reviewPass", "openFindings"]);
-const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+export const MINI_CRITIC_WAIVER_ROUTE = "po-waived-mini";
+export const MINI_CRITIC_WAIVER_REASON = "po-waived-mini-critical-surface";
+export const MINI_CRITIC_WAIVER_TRIGGERS = Object.freeze(["architecture", "guardrails", "security", "critical-zones"]);
 
-/** True for exactly the closed shape: these eight keys, a packet id, a receipt digest, a known route and reason, a boolean and a bounded count. */
-export function isCriticDisposition(value) {
+const KEYS = Object.freeze(["schema", "packetId", "criticReceiptSha256", "route", "independence", "reason", "reviewPass", "openFindings"]);
+const WAIVER_KEYS = Object.freeze(["schema", "route", "reason", "profile", "triggers", "triggeredPaths", "totalTriggeredPaths"]);
+const MAX_WAIVER_TRIGGERED_PATHS = 12;
+const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isSortedUnique = (entries) => entries.every((entry, idx) => idx === 0 || entries[idx - 1] < entry);
+const isSafeWaiverPath = (path) => typeof path === "string"
+  && path.length > 0 && path.length <= 200
+  && !path.startsWith("/")
+  && !path.includes("\\")
+  && !/[\u0000-\u001f\u007f]/u.test(path)
+  && !path.split("/").some((part) => part === "" || part === "." || part === "..");
+
+function isReducedAssuranceDisposition(value) {
   return object(value) && Object.keys(value).length === KEYS.length && KEYS.every((key) => Object.hasOwn(value, key))
     && value.schema === CRITIC_DISPOSITION_SCHEMA && typeof value.packetId === "string" && /^[a-f0-9]{32}$/u.test(value.packetId)
     && typeof value.criticReceiptSha256 === "string" && /^[a-f0-9]{64}$/u.test(value.criticReceiptSha256)
@@ -32,8 +44,65 @@ export function isCriticDisposition(value) {
     && Number.isSafeInteger(value.openFindings) && value.openFindings >= 0 && value.openFindings <= 9999;
 }
 
+/** True for the closed 7-key PO mini-profile Critic waiver disposition shape. */
+export function isMiniCriticWaiverDisposition(value) {
+  return object(value) && Object.keys(value).length === WAIVER_KEYS.length && WAIVER_KEYS.every((key) => Object.hasOwn(value, key))
+    && value.schema === CRITIC_DISPOSITION_SCHEMA
+    && value.route === MINI_CRITIC_WAIVER_ROUTE
+    && value.reason === MINI_CRITIC_WAIVER_REASON
+    && value.profile === "mini"
+    && Array.isArray(value.triggers) && value.triggers.length >= 1 && value.triggers.length <= MINI_CRITIC_WAIVER_TRIGGERS.length
+    && value.triggers.every((entry) => typeof entry === "string" && MINI_CRITIC_WAIVER_TRIGGERS.includes(entry))
+    && isSortedUnique(value.triggers)
+    && Array.isArray(value.triggeredPaths) && value.triggeredPaths.length <= MAX_WAIVER_TRIGGERED_PATHS
+    && value.triggeredPaths.every(isSafeWaiverPath)
+    && isSortedUnique(value.triggeredPaths)
+    && Number.isSafeInteger(value.totalTriggeredPaths)
+    && value.totalTriggeredPaths >= value.triggeredPaths.length
+    && value.totalTriggeredPaths <= 9999;
+}
+
+/** Build a validated, canonical-ordered 7-key PO mini-profile Critic waiver disposition. */
+export function buildMiniCriticWaiverDisposition({ triggers, triggeredPaths = [] } = {}) {
+  if (!Array.isArray(triggers)) throw new TypeError("mini critic waiver triggers must be an array");
+  for (const trigger of triggers) {
+    if (typeof trigger !== "string" || !MINI_CRITIC_WAIVER_TRIGGERS.includes(trigger)) {
+      throw new TypeError(`invalid mini critic waiver trigger: ${String(trigger)}`);
+    }
+  }
+  const sortedTriggers = [...new Set(triggers)].sort();
+  if (sortedTriggers.length === 0) throw new TypeError("mini critic waiver requires at least one trigger");
+  if (!Array.isArray(triggeredPaths)) throw new TypeError("mini critic waiver triggeredPaths must be an array");
+  const normalizedPaths = [];
+  for (const raw of triggeredPaths) {
+    if (typeof raw !== "string") throw new TypeError("triggered path must be a string");
+    const path = raw.replace(/^\.\//u, "");
+    if (!isSafeWaiverPath(path)) throw new TypeError(`unsafe triggered path: ${raw}`);
+    normalizedPaths.push(path);
+  }
+  const uniquePaths = [...new Set(normalizedPaths)].sort();
+  if (uniquePaths.length > 9999) throw new TypeError("triggeredPaths exceeds maximum count (9999)");
+  return {
+    schema: CRITIC_DISPOSITION_SCHEMA,
+    route: MINI_CRITIC_WAIVER_ROUTE,
+    reason: MINI_CRITIC_WAIVER_REASON,
+    profile: "mini",
+    triggers: sortedTriggers,
+    triggeredPaths: uniquePaths.slice(0, MAX_WAIVER_TRIGGERED_PATHS),
+    totalTriggeredPaths: uniquePaths.length,
+  };
+}
+
+/** True for either the closed 8-key reduced-assurance shape or the closed 7-key PO mini waiver shape. */
+export function isCriticDisposition(value) {
+  return isReducedAssuranceDisposition(value) || isMiniCriticWaiverDisposition(value);
+}
+
 /** The disposition in the fixed key order of the closed shape (the order the stored acceptance record and the request print). */
-export function orderedCriticDisposition(value) { return Object.fromEntries(KEYS.map((key) => [key, value[key]])); }
+export function orderedCriticDisposition(value) {
+  const keys = isMiniCriticWaiverDisposition(value) ? WAIVER_KEYS : KEYS;
+  return Object.fromEntries(keys.map((key) => [key, value[key]]));
+}
 
 /** Two dispositions are the same when both are absent or both are valid and byte-equal in canonical form. A missing or malformed side never matches a present one. */
 export function sameCriticDisposition(a, b) {
@@ -44,14 +113,41 @@ export function sameCriticDisposition(a, b) {
 
 /** The lines the signer reads in the signing terminal (empty for no disposition). */
 export function criticDispositionLines(value) {
-  if (!isCriticDisposition(value)) return [];
+  if (isMiniCriticWaiverDisposition(value)) {
+    const extra = value.totalTriggeredPaths - value.triggeredPaths.length;
+    const pathsText = value.triggeredPaths.length === 0
+      ? "none recorded"
+      : `${value.triggeredPaths.join(", ")}${extra > 0 ? ` and ${extra} more` : ""}`;
+    return [
+      "Critic: WAIVED BY PO (mini profile — no independent Critic review ran)",
+      `Critic waiver reason: ${value.reason}`,
+      `Triggered surfaces: ${value.triggers.join(", ")}`,
+      `Triggered paths (${value.totalTriggeredPaths}): ${pathsText}`,
+      "Deterministic checks still enforced: candidate Verify, Security-Scan, SBOM",
+      "signing this acceptance consciously waives independent Critic review for this mini feature",
+    ];
+  }
+  if (!isReducedAssuranceDisposition(value)) return [];
   return [`Critic round: ${value.packetId}`, `Critic route: ${value.route} (independence ${value.independence})`, `Critic assurance is reduced because: ${CRITIC_DISPOSITION_REASONS[value.reason]}`,
     `Critic review passed: ${value.reviewPass ? "yes" : "no"}`, `Critic open findings: ${value.openFindings}`, "signing this acceptance consciously accepts that Critic disposition; no separate acknowledgement is asked"];
 }
 
 /** One sentence naming the disposition, for the acceptance question and the purpose text; empty for no disposition. */
 export function criticDispositionSentence(value, language = "en") {
-  if (!isCriticDisposition(value)) return "";
+  if (isMiniCriticWaiverDisposition(value)) {
+    const extra = value.totalTriggeredPaths - value.triggeredPaths.length;
+    if (language === "de") {
+      const pathsDe = value.triggeredPaths.length === 0
+        ? "0 ausgelöste Pfade"
+        : `${value.totalTriggeredPaths} ausgelöste Pfad(e): ${value.triggeredPaths.join(", ")}${extra > 0 ? ` und ${extra} weitere` : ""}`;
+      return `Damit verzichten Sie für dieses Mini-Feature bewusst auf eine unabhängige Critic-Prüfung (Route ${value.route}, es lief kein unabhängiges Critic-Review; ausgelöste Bereiche: ${value.triggers.join(", ")}; ${pathsDe}; deterministische Prüfungen Verify, Security-Scan und SBOM bleiben verpflichtend).`;
+    }
+    const pathsEn = value.triggeredPaths.length === 0
+      ? "0 triggered paths"
+      : `${value.totalTriggeredPaths} triggered path(s): ${value.triggeredPaths.join(", ")}${extra > 0 ? ` and ${extra} more` : ""}`;
+    return `Doing so also consciously waives independent Critic review for this mini feature (route ${value.route}, no independent Critic review ran; triggered surfaces: ${value.triggers.join(", ")}; ${pathsEn}; deterministic Verify, Security-Scan, SBOM checks remain enforced).`;
+  }
+  if (!isReducedAssuranceDisposition(value)) return "";
   if (language === "de") {
     return `Damit nehmen Sie bewusst die verminderte Critic-Zusicherung an: Runde ${value.packetId}, Route ${value.route}, Grund: ${value.reason === "no-source-return" ? "kein vom Host ausgestellter Source-Return, das Urteil stammt vom aufrufenden Agenten" : "Schutz nur durch Anweisung, ohne bestätigte Sandbox oder Modellkennung"}, Review ${value.reviewPass ? "bestanden" : "nicht bestanden"}, ${value.openFindings} offene Befunde.`;
   }

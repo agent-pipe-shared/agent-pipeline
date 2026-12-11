@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as csd from "./critic-skip-decision.mjs";
 import {
   CRITIC_EVIDENCE_SCHEMA,
   CRITIC_DISPOSITION_WIRING_MARKER,
@@ -154,4 +155,78 @@ test("a global Critic-like object cannot cover an unrelated applicable record", 
   const result = evaluateCriticSkipCoverageFromRecords({ records });
   assert.equal(result.finding, true);
   assert.match(result.reason, /1 of 2/u);
+});
+
+test("C94-1: ordinary app-source hooks folders are not falsely marked guardrails:true while real guardrail hooks stay guardrails:true", () => {
+  const appHooks = [
+    "src/hooks/useCounter.ts",
+    "app/hooks/useFormState.tsx",
+    "client/hooks/useFetch.ts",
+    "web/hook/useTheme.js",
+    "frontend/hooks/useRouter.ts",
+    "ui/hooks/useModal.ts",
+    "pages/home/hooks/useData.ts",
+    "components/nav/hooks/useMenu.ts",
+    "features/cart/hook/useCart.ts",
+  ];
+  for (const path of appHooks) {
+    assert.deepEqual(classifyCriticChangedPaths([path]), {
+      mechanical: false, architecture: false, guardrails: false, security: false,
+    }, `expected no false-positive guardrail trigger for ${path}`);
+  }
+
+  const realGuardrailPaths = [
+    "src/hooks/guard-route.ts",
+    "app/hooks/guardrail-check.ts",
+    "frontend/hooks/pipeline-hook.ts",
+    "web/hooks/githook.js",
+    "client/hooks/husky-helper.ts",
+    "ui/hooks/pre-commit.sh",
+    "pages/hooks/pre-push.sh",
+    "components/hooks/commit-msg.js",
+    "hooks/pre-commit",
+    ".git/hooks/pre-commit",
+    ".husky/pre-commit",
+    ".husky/custom",
+    ".claude/hooks/check.mjs",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    "plugins/pipeline-core/hooks/guard-push.mjs",
+    "plugins/other/hooks/helper.mjs",
+    "guardrails/git.md",
+    "guardrail/local.md",
+    "policies/sec.md",
+    "policy/sec.md",
+    "src/guardrails/rules.ts",
+    "src/policies/csp.ts",
+  ];
+  for (const path of realGuardrailPaths) {
+    assert.equal(classifyCriticChangedPaths([path]).guardrails, true, `expected guardrails:true for ${path}`);
+  }
+});
+
+test("C94-1: triggeredCriticPaths returns sorted unique triggers and normalized paths causing them", () => {
+  assert.equal(typeof csd.triggeredCriticPaths, "function");
+  assert.deepEqual(csd.triggeredCriticPaths(["src/app.mjs", "src/hooks/useForm.ts"]), {
+    triggers: [],
+    triggeredPaths: [],
+  });
+  assert.deepEqual(
+    csd.triggeredCriticPaths([
+      "./src/auth/login.mjs",
+      "src\\hooks\\useForm.ts",
+      "agents/critic.md",
+      "src/auth/login.mjs",
+      "plugins/pipeline-core/hooks/guard-push.mjs",
+    ]),
+    {
+      triggers: ["architecture", "guardrails", "security"],
+      triggeredPaths: [
+        "agents/critic.md",
+        "plugins/pipeline-core/hooks/guard-push.mjs",
+        "src/auth/login.mjs",
+      ],
+    },
+  );
+  assert.throws(() => csd.triggeredCriticPaths("src/app.mjs"), TypeError);
 });

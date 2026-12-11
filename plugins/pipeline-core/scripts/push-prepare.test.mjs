@@ -48,6 +48,7 @@ import {
   resolveVerifyRemedy,
   resolveVerifyRemedyPlan,
 } from "./push-prepare.mjs";
+import * as pushSupport from "./push-prepare-cli-support.mjs";
 import { hasSealedMiniLowRiskClose } from "./push-prepare-cli-support.mjs";
 import { authorizeRecordedPush } from "../lib/critical-action-authorization.mjs";
 import { sliceQueueLocation, writeWorkingQueue } from "../lib/slice-queue-location.mjs";
@@ -2948,5 +2949,95 @@ test("C93-W2-6B: ghNotice in lines.authorize wraps to <= 72 columns while keepin
     assert.equal(stderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C94-1: sealed waived-by-po-mini close passes critic-bound-verify directly and across post-close push-setup commits", () => {
+  assert.equal(typeof pushSupport.sealedMiniCloseStatus, "function");
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-c94-waived-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => {
+    const res = spawnSync("git", args, { cwd: repoDir, env: cleanEnv, encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const put = (rel, content) => {
+    mkdirSync(dirname(join(repoDir, rel)), { recursive: true });
+    writeFileSync(join(repoDir, rel), content);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    put("src/auth/app.mjs", "export const ok = true;\n");
+    put("project/pipeline.yaml", "mode: local-only\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: close waived mini feature");
+    const closeCommit = git("rev-parse", "HEAD");
+    const closeTree = git("rev-parse", "HEAD^{tree}");
+
+    const commonDir = join(repoDir, ".git");
+    const closeDir = join(commonDir, "agent-pipeline", "publication-close", "lc-mini-c94");
+    mkdirSync(join(closeDir, "evidence"), { recursive: true });
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "waived-by-po-mini",
+    }));
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      phase: "closed-local",
+    }));
+
+    assert.equal(pushSupport.sealedMiniCloseStatus({ commonDir, headCommit: closeCommit, headTree: closeTree, repoDir }), "waived-by-po-mini");
+    const direct = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({
+        dir: repoDir,
+        gitHead: () => closeCommit,
+        gitCommonDir: () => commonDir,
+        readFile: (path) => {
+          if (path.endsWith("verify-latest.json")) return JSON.stringify(pushVerifyEvidence(closeCommit));
+          return readyDeps().readFile(path);
+        },
+        requiresPublicationReview: () => true,
+        checkCriticBoundVerify: () => ({ ok: false, code: "private-critic-binding-unavailable" }),
+      }),
+    );
+    const directCheck = direct.report.checks.find((check) => check.id === "critic-bound-verify");
+    assert.equal(directCheck?.ok, true, JSON.stringify(directCheck));
+    assert.equal(directCheck?.message, "mini feature closed locally with PO-waived Critic and verified Verify/Security (waived-by-po-mini)");
+    assert.equal(direct.report.ready, true);
+
+    put("project/push-threat-model.md", "# Push Threat Model\n\nScoped entry.\n");
+    git("add", "project/push-threat-model.md");
+    git("commit", "-qm", "docs: commit push-threat-model");
+    const carryCommit = git("rev-parse", "HEAD");
+    const carryTree = git("rev-parse", "HEAD^{tree}");
+    assert.equal(pushSupport.sealedMiniCloseStatus({ commonDir, headCommit: carryCommit, headTree: carryTree, repoDir }), "waived-by-po-mini");
+    const carried = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+      readyDeps({
+        dir: repoDir,
+        gitHead: () => carryCommit,
+        gitCommonDir: () => commonDir,
+        readFile: (path) => {
+          if (path.endsWith("verify-latest.json")) return JSON.stringify(pushVerifyEvidence(carryCommit));
+          return readyDeps().readFile(path);
+        },
+        requiresPublicationReview: () => true,
+        checkCriticBoundVerify: () => ({ ok: false, code: "private-critic-binding-unavailable" }),
+      }),
+    );
+    const carryCheck = carried.report.checks.find((check) => check.id === "critic-bound-verify");
+    assert.equal(carryCheck?.ok, true, JSON.stringify(carryCheck));
+    assert.equal(carryCheck?.message, "mini feature closed locally with PO-waived Critic and verified Verify/Security (waived-by-po-mini)");
+    assert.equal(carried.report.ready, true);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
   }
 });

@@ -16,12 +16,40 @@ const LOCKFILE_NAMES = new Set([
   "poetry.lock", "uv.lock", "yarn.lock",
 ]);
 
+const APP_HOOK_ROOTS = new Set(["src", "app", "client", "web", "frontend", "ui", "pages", "components", "features"]);
+const APP_HOOK_GUARDRAIL_RE = /(?:^|[-_.])(guard|guardrail|pipeline|githook|husky|pre-commit|pre-push|commit-msg)(?:[-_.]|$)/u;
+
 function pathSegments(path) {
   return String(path ?? "").replaceAll("\\", "/").replace(/^\.\//u, "").toLowerCase().split("/").filter(Boolean);
 }
 
+function normalizeCriticPath(path) {
+  return String(path ?? "").replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
 function hasSegment(segments, names) {
   return segments.some((segment) => names.has(segment));
+}
+
+function classifySingleCriticPath(path) {
+  const segments = pathSegments(path);
+  const basename = segments.at(-1) ?? "";
+  const joined = segments.join("/");
+  const architecture = hasSegment(segments, new Set(["agents", "agent", "architecture", "architectures", "adr", "adrs"]))
+    || /(?:^|[-_.])(architecture|architectural|adr|design-authority)(?:[-_.]|$)/u.test(basename)
+    || joined.includes("design-authority");
+  const hasHookSegment = hasSegment(segments, new Set(["hooks", "hook"]));
+  const isAppSourceHookPath = hasHookSegment && segments.length >= 2 && APP_HOOK_ROOTS.has(segments[0]);
+  const hasHookGuardrailIndicator = segments.some((segment) => APP_HOOK_GUARDRAIL_RE.test(segment));
+  const guardrails = hasSegment(segments, new Set(["guardrails", "guardrail", "policies", "policy", ".husky"]))
+    || /^\.claude\/settings(?:\.|$)/u.test(joined)
+    || (hasHookSegment && (!isAppSourceHookPath || hasHookGuardrailIndicator));
+  const security = segments.some((segment) => /(?:^|[-_.])(security|secure|auth|authentication|authorization|credential|credentials|secret|secrets)(?:[-_.]|$)/u.test(segment))
+    || /(?:^|[-_.])(security|auth|authentication|authorization|credential|credentials|secret|secrets)(?:[-_.]|$)/u.test(basename);
+  const isLockfile = LOCKFILE_NAMES.has(basename) || basename.endsWith(".lock");
+  const isGenerated = hasSegment(segments, new Set(["generated", "codegen"]))
+    || /(?:^|[-_.])(generated|codegen)(?:[-_.]|$)/u.test(basename);
+  return { architecture, guardrails, security, mechanical: isLockfile || isGenerated };
 }
 
 /**
@@ -31,30 +59,39 @@ function hasSegment(segments, names) {
  */
 export function classifyCriticChangedPaths(paths) {
   if (!Array.isArray(paths)) throw new TypeError("changed paths must be an array");
-  const normalized = paths.map((path) => String(path ?? "").replaceAll("\\", "/").replace(/^\.\//u, "")).filter(Boolean);
+  const normalized = paths.map(normalizeCriticPath).filter(Boolean);
   let architecture = false;
   let guardrails = false;
   let security = false;
   let mechanical = normalized.length > 0;
 
   for (const path of normalized) {
-    const segments = pathSegments(path);
-    const basename = segments.at(-1) ?? "";
-    const joined = segments.join("/");
-    if (hasSegment(segments, new Set(["agents", "agent", "architecture", "architectures", "adr", "adrs"]))
-      || /(?:^|[-_.])(architecture|architectural|adr|design-authority)(?:[-_.]|$)/u.test(basename)
-      || joined.includes("design-authority")) architecture = true;
-    if (hasSegment(segments, new Set(["hooks", "hook", "guardrails", "guardrail", "policies", "policy"]))
-      || /^\.claude\/settings(?:\.|$)/u.test(joined)) guardrails = true;
-    if (segments.some((segment) => /(?:^|[-_.])(security|secure|auth|authentication|authorization|credential|credentials|secret|secrets)(?:[-_.]|$)/u.test(segment))
-      || /(?:^|[-_.])(security|auth|authentication|authorization|credential|credentials|secret|secrets)(?:[-_.]|$)/u.test(basename)) security = true;
-
-    const isLockfile = LOCKFILE_NAMES.has(basename) || basename.endsWith(".lock");
-    const isGenerated = hasSegment(segments, new Set(["generated", "codegen"]))
-      || /(?:^|[-_.])(generated|codegen)(?:[-_.]|$)/u.test(basename);
-    mechanical &&= isLockfile || isGenerated;
+    const flags = classifySingleCriticPath(path);
+    architecture ||= flags.architecture;
+    guardrails ||= flags.guardrails;
+    security ||= flags.security;
+    mechanical &&= flags.mechanical;
   }
   return { mechanical, architecture, guardrails, security };
+}
+
+/** Return sorted A/G/S trigger names and sorted unique normalized paths that caused any of them. */
+export function triggeredCriticPaths(paths) {
+  if (!Array.isArray(paths)) throw new TypeError("changed paths must be an array");
+  const normalized = paths.map(normalizeCriticPath).filter(Boolean);
+  const matched = { architecture: false, guardrails: false, security: false };
+  const triggered = new Set();
+  for (const path of normalized) {
+    const flags = classifySingleCriticPath(path);
+    if (flags.architecture) matched.architecture = true;
+    if (flags.guardrails) matched.guardrails = true;
+    if (flags.security) matched.security = true;
+    if (flags.architecture || flags.guardrails || flags.security) triggered.add(path);
+  }
+  return {
+    triggers: ["architecture", "guardrails", "security"].filter((key) => matched[key]),
+    triggeredPaths: [...triggered].sort(),
+  };
 }
 
 /** Validate a declared trigger against paths independently observed from git. */

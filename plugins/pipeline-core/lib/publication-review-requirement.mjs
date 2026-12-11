@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { spawnSyncClosed } from "./sync-process.mjs";
 import { validateRigorHistory } from "./rigor-lifecycle.mjs";
 import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
-import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
+import { evaluateMiniLowRiskCriticSkip, triggeredCriticPaths } from "./critic-skip-decision.mjs";
+import { buildMiniCriticWaiverDisposition } from "./close-critic-disposition.mjs";
 import { featureRangeChangedPaths } from "./close-acceptance-record.mjs";
 import { initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { BASELINE_BOUNDARY_POLICY_PATH, baselineBoundaryPolicy, parseArchitectureDesign } from "./architecture-design.mjs";
@@ -294,8 +295,10 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
     return {
       mini: false,
       changedPaths: [],
+      triggeredPaths: [],
       criticalZonesTouched: Boolean(criticalZonesTouched),
       skipDecision: { skip: false, allowed: false, criticStatus: "required", reason: "profile-not-mini" },
+      waiverDisposition: null,
       reviewRequirement: resolvePublicationReviewRequirement(state, { rootDir }),
       advisory: null,
     };
@@ -304,21 +307,36 @@ export function assessMiniCloseCriticEligibility({ rootDir, state, featureId, ru
   const rawChangedPaths = id ? (featureRangeChangedPaths({ rootDir, featureId: id, runGit }) ?? []) : [];
   const excluded = unmodifiedPipelineArchitecturePaths(rootDir, id, { state, runGit, rawChangedPaths });
   const changedPaths = rawChangedPaths.filter((p) => !excluded.has(p));
-  let zoneTouched = Boolean(criticalZonesTouched) || state?.continuity?.criticalZonesTouched === true;
-  if (!zoneTouched && typeof rootDir === "string" && rootDir !== "") {
+  const zoneMatchedPaths = [];
+  if (typeof rootDir === "string" && rootDir !== "") {
     try {
       const cal = JSON.parse(readFileSync(join(rootDir, "project", "pipeline.json"), "utf8"));
       const zones = Array.isArray(cal?.riskZones) ? cal.riskZones : (Array.isArray(cal?.criticalZones) ? cal.criticalZones : []);
-      zoneTouched = zones.some((zone) => {
+      for (const zone of zones) {
         const prefix = typeof zone === "string" ? zone : (zone?.path ?? zone?.prefix ?? "");
         const critical = typeof zone === "string" || zone?.critical !== false;
-        return critical && typeof prefix === "string" && prefix !== "" && changedPaths.some((p) => p === prefix || p.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`));
-      });
+        if (!critical || typeof prefix !== "string" || prefix === "") continue;
+        const normalizedPrefix = prefix.endsWith("/") ? prefix : `${prefix}/`;
+        for (const p of changedPaths) {
+          if (p === prefix || p.startsWith(normalizedPrefix)) {
+            zoneMatchedPaths.push(String(p).replaceAll("\\", "/").replace(/^\.\//u, ""));
+          }
+        }
+      }
     } catch { /* no calibration riskZones */ }
   }
+  const zoneTouched = Boolean(criticalZonesTouched) || state?.continuity?.criticalZonesTouched === true || zoneMatchedPaths.length > 0;
   const skipDecision = evaluateMiniLowRiskCriticSkip({ profile, changedPaths, criticalZonesTouched: zoneTouched });
+  const { triggers: pathTriggers, triggeredPaths: surfacePaths } = triggeredCriticPaths(changedPaths);
+  const triggeredPaths = [...new Set([...surfacePaths, ...zoneMatchedPaths])].sort();
+  const waiverDisposition = !skipDecision.skip
+    ? buildMiniCriticWaiverDisposition({
+      triggers: [...(skipDecision.triggers ?? pathTriggers), ...(zoneTouched ? ["critical-zones"] : [])],
+      triggeredPaths,
+    })
+    : null;
   const reviewRequirement = resolvePublicationReviewRequirement(state, { rootDir, changedPaths, criticalZonesTouched: zoneTouched });
-  return { mini: true, changedPaths, criticalZonesTouched: zoneTouched, skipDecision, reviewRequirement, advisory: miniMultiModuleAdvisory(rootDir, state) };
+  return { mini: true, changedPaths, triggeredPaths, criticalZonesTouched: zoneTouched, skipDecision, waiverDisposition, reviewRequirement, advisory: miniMultiModuleAdvisory(rootDir, state) };
 }
 
 const POST_CLOSE_PUSH_SETUP_EXACT_PATHS = new Set([
@@ -356,14 +374,17 @@ function readJsonSafe(path) {
   }
 }
 
+export const SEALED_MINI_CRITIC_STATUSES = Object.freeze(["skipped-mini-low-risk", "waived-by-po-mini"]);
+
 /**
- * Checks whether a sealed local low-risk mini close (`skipped-mini-low-risk`) matches `headCommit`
- * and `headTree` directly, or carries forward across post-close push-setup commits only.
+ * Returns the sealed mini close criticStatus (`skipped-mini-low-risk` or `waived-by-po-mini`)
+ * when a sealed local close matches `headCommit` and `headTree` directly, or carries forward
+ * across post-close push-setup commits only; otherwise returns null.
  */
-export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, repoDir = null, runGit = null } = {}) {
+export function sealedMiniCloseStatus({ commonDir, headCommit, headTree, repoDir = null, runGit = null } = {}) {
   if (typeof commonDir !== "string" || commonDir === ""
     || typeof headCommit !== "string" || headCommit === ""
-    || typeof headTree !== "string" || headTree === "") return false;
+    || typeof headTree !== "string" || headTree === "") return null;
   const closeRoot = join(commonDir, "agent-pipeline", "publication-close");
   let lifecycles;
   try {
@@ -373,7 +394,7 @@ export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, rep
       .sort()
       .slice(0, 256);
   } catch {
-    return false;
+    return null;
   }
   for (const lifecycle of lifecycles) {
     const lifecycleDir = join(closeRoot, lifecycle);
@@ -383,12 +404,12 @@ export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, rep
       || typeof fv.candidateTree !== "string" || fv.candidateTree === ""
       || fv.verifyStatus !== "green"
       || fv.securityStatus !== "green"
-      || fv.criticStatus !== "skipped-mini-low-risk") continue;
+      || !SEALED_MINI_CRITIC_STATUSES.includes(fv.criticStatus)) continue;
     const coord = readJsonSafe(join(lifecycleDir, "coordinator.json"));
     if (coord?.candidateOid !== fv.candidateOid
       || coord?.candidateTree !== fv.candidateTree
       || (coord?.phase !== "closed-local" && coord?.phase !== "delivered")) continue;
-    if (fv.candidateOid === headCommit && fv.candidateTree === headTree) return true;
+    if (fv.candidateOid === headCommit && fv.candidateTree === headTree) return fv.criticStatus;
     if (typeof repoDir === "string" && repoDir !== ""
       && COMMIT_SHA.test(fv.candidateOid)
       && COMMIT_SHA.test(headCommit)
@@ -401,8 +422,16 @@ export function hasSealedMiniLowRiskClose({ commonDir, headCommit, headTree, rep
       if (diff?.status !== 0) continue;
       const changed = String(diff?.stdout ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
       const closedFeatureId = typeof coord?.featureId === "string" ? coord.featureId : null;
-      if (changed.length > 0 && changed.every((p) => isPostClosePushSetupPath(p, closedFeatureId))) return true;
+      if (changed.length > 0 && changed.every((p) => isPostClosePushSetupPath(p, closedFeatureId))) return fv.criticStatus;
     }
   }
-  return false;
+  return null;
+}
+
+/**
+ * Checks whether a sealed local mini close (`skipped-mini-low-risk` or `waived-by-po-mini`)
+ * matches `headCommit` and `headTree` directly, or carries forward across post-close push-setup commits only.
+ */
+export function hasSealedMiniLowRiskClose(options = {}) {
+  return sealedMiniCloseStatus(options) !== null;
 }
