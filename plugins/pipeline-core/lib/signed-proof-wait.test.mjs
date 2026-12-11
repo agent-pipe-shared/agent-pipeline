@@ -454,3 +454,46 @@ test("C93-4B (P1-2): WSL PowerShell keeps absolute node executable, POSIX/non-WS
     assert.equal(win32Fields.commands.windows.includes(process.execPath), false);
   }
 });
+
+test("C93-W2-4 (GAP-7): formatDualCommands fences pre-rendered renderPoTerminalCommand strings cleanly without double-fencing, and win32 wording says PowerShell signing command", async () => {
+  const { renderPoTerminalCommand } = await import("./copy-safe-command.mjs");
+  const root = "/home/user/repo";
+  const proofPath = "scratch/design-approval-proof-0123456789abcdef.json";
+  const signArgs = ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", "scratch/design-approval-request-0123456789abcdef.json"];
+
+  // 1) WSL renderPoTerminalCommand string (both POSIX: and PowerShell:):
+  const wslRendered = renderPoTerminalCommand({ label: "PO signs", executable: "/usr/bin/node", argv: signArgs, env: { WSL_DISTRO_NAME: "Ubuntu" }, hostPlatform: "linux" }).text;
+  const wslFields = awaitSignatureFields({ root, proofPath, signCommand: wslRendered, platform: "linux", env: { WSL_DISTRO_NAME: "Ubuntu" } });
+  assert.match(wslFields.poNow, /POSIX:\n```bash\nCMD='[\s\S]*?\neval "\$CMD"\n```/u, "poNow wraps POSIX command lines in bash fence");
+  assert.match(wslFields.poNow, /PowerShell:\n```powershell\n\$CMD = '[\s\S]*?\nInvoke-Expression \$CMD\n```/u, "poNow wraps PowerShell command lines in powershell fence");
+  assert.match(wslFields.signAndWaitPair, /POSIX:\n```bash\n[\s\S]*?\n```/u, "signAndWaitPair wraps POSIX command lines in bash fence");
+  assert.match(wslFields.signAndWaitPair, /PowerShell:\n```powershell\n[\s\S]*?\n```/u, "signAndWaitPair wraps PowerShell command lines in powershell fence");
+  assert.match(wslFields.signAndWaitPair, /copy both POSIX and PowerShell verbatim/u);
+  assert.match(wslFields.afterSigning, /with both POSIX and PowerShell commands/u);
+
+  // 2) Non-WSL Linux renderPoTerminalCommand string (POSIX: only) keeps non-win32 dual-command wording:
+  const linuxRendered = renderPoTerminalCommand({ label: "PO signs", executable: "/usr/bin/node", argv: signArgs, env: {}, hostPlatform: "linux" }).text;
+  const linuxFields = awaitSignatureFields({ root, proofPath, signCommand: linuxRendered, platform: "linux", env: {} });
+  assert.match(linuxFields.poNow, /POSIX:\n```bash\nCMD='[\s\S]*?\neval "\$CMD"\n```/u);
+  assert.doesNotMatch(linuxFields.poNow, /```powershell/u);
+  assert.match(linuxFields.signAndWaitPair, /copy both POSIX and PowerShell verbatim/u);
+  assert.match(linuxFields.afterSigning, /with both POSIX and PowerShell commands/u);
+
+  // 3) Already-fenced string is not double-fenced:
+  const alreadyFenced = wslFields.poNow.slice(wslFields.poNow.indexOf("Copy exactly ONE"));
+  const refenced = awaitSignatureFields({ root, proofPath, signCommand: alreadyFenced, platform: "linux", env: {} });
+  assert.equal((refenced.poNow.match(/```bash/gu) ?? []).length, 1, "no double bash fence");
+  assert.equal((refenced.poNow.match(/```powershell/gu) ?? []).length, 1, "no double powershell fence");
+  assert.doesNotMatch(refenced.poNow, /```\n```/u, "no adjacent duplicate fences");
+
+  // 4) win32 renderPoTerminalCommand string (PowerShell: only) uses win32 PowerShell wording:
+  const winRendered = renderPoTerminalCommand({ label: "PO signs", executable: "C:\\nodejs\\node.exe", argv: ["C:\\plugin\\po-human-approval.mjs", "sign-intent", "--repo-root", "C:\\repo", "--request", "scratch/design-approval-request-0123456789abcdef.json"], hostPlatform: "win32" }).text;
+  const winFields = awaitSignatureFields({ root: "C:\\repo", proofPath, signCommand: winRendered, platform: "win32", env: {} });
+  assert.match(winFields.poNow, /PowerShell:\n```powershell\n\$CMD = '[\s\S]*?\nInvoke-Expression \$CMD\n```/u);
+  assert.doesNotMatch(winFields.poNow, /```bash/u);
+  assert.match(winFields.signAndWaitPair, /copy the PowerShell signing command verbatim/u);
+  assert.doesNotMatch(winFields.signAndWaitPair, /both POSIX and PowerShell/u);
+  assert.match(winFields.afterSigning, /with the PowerShell signing command/u);
+  assert.doesNotMatch(winFields.afterSigning, /both POSIX and PowerShell/u);
+});
+

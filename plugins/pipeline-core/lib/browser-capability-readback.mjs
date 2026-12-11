@@ -18,7 +18,7 @@
  * A malformed or foreign record is not trusted: it is replaced by a fresh observation.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release as osRelease } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertPrivateRegularFile, ensurePrivateDirectory, writePrivateFileAtomic } from "./private-boundary.mjs";
@@ -118,6 +118,44 @@ export function playwrightInstallCommand(rootDir) {
 }
 
 const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
+const WSL_SNAP_NOTE = "WSL Snap Chromium cannot run headlessly without systemd/snapd; install non-snap Linux Chrome/Chromium or Windows Chrome/Edge under /mnt/c/...";
+const WSL_WINDOWS_BROWSER_CANDIDATES = Object.freeze([
+  ["chrome", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"],
+  ["chrome", "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"],
+  ["edge", "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"],
+  ["edge", "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe"],
+]);
+
+function isWslHost({ env = process.env, platform = process.platform, readFileSyncFn = readFileSync, procVersion = null } = {}) {
+  if (platform !== "linux") return false;
+  if (typeof env?.WSL_DISTRO_NAME === "string" && env.WSL_DISTRO_NAME.trim() !== "") return true;
+  if (typeof env?.WSL_INTEROP === "string" && env.WSL_INTEROP.trim() !== "") return true;
+  if (typeof procVersion === "string") return /microsoft|wsl/iu.test(procVersion);
+  try { return /microsoft|wsl/iu.test(String(readFileSyncFn("/proc/version", "utf8"))); } catch { return false; }
+}
+
+function isSnapChromiumBinary(candidate, { readFileSyncFn = readFileSync, realpathSyncFn = realpathSync } = {}) {
+  if (typeof candidate !== "string" || candidate === "") return false;
+  if (candidate.startsWith("/snap/")) return true;
+  if (realpathSyncFn === realpathSync && existsSync(candidate)) {
+    try {
+      const resolved = realpathSyncFn(candidate);
+      if (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap") return true;
+    } catch {}
+  } else if (realpathSyncFn !== realpathSync) {
+    try {
+      const resolved = realpathSyncFn(candidate);
+      if (typeof resolved === "string" && (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap")) return true;
+    } catch {}
+  }
+  if (/chromium/iu.test(candidate)) {
+    try {
+      const text = String(readFileSyncFn(candidate, "utf8")).slice(0, 4096);
+      if (!text.includes("\0") && /(?:\/snap\/|\bsnap\s+run\b|\bexec\s+.*snap\b)/u.test(text)) return true;
+    } catch {}
+  }
+  return false;
+}
 
 function inferBrowserKind(executable) {
   const name = basename(String(executable));
@@ -145,13 +183,16 @@ function normalizeSystemBrowserHit(hit) {
 /**
  * Detect an installed system Chromium, Chrome, or Edge binary as a lightweight
  * headless `--dump-dom` fallback when Playwright is absent. Read-only, never launches.
+ * Under WSL, excludes Snap-wrapped Chromium binaries and probes Windows `/mnt/c/...` browsers.
  */
 export function detectSystemBrowser({
   env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
+  readFileSyncFn = readFileSync, realpathSyncFn = realpathSync, procVersion = null, isWsl = null,
 } = {}) {
   if (typeof findSystemBrowserFn === "function") {
     try { return normalizeSystemBrowserHit(findSystemBrowserFn()); } catch { return SYSTEM_BROWSER_UNAVAILABLE; }
   }
+  const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
   const pathDirs = String(env?.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
   const candidates = [];
   const pushFromPath = (kind, names) => {
@@ -178,14 +219,26 @@ export function detectSystemBrowser({
     if (platform === "darwin") candidates.push(["chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]);
     pushFromPath("edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]);
     if (platform === "darwin") candidates.push(["edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]);
+    if (wsl) candidates.push(...WSL_WINDOWS_BROWSER_CANDIDATES);
   }
   const defaultExists = existsSyncFn === existsSync;
+  const snapSkipped = [];
   for (const [kind, candidate] of candidates) {
     try {
       if (!existsSyncFn(candidate)) continue;
       if (defaultExists && !statSync(candidate).isFile()) continue;
-      return Object.freeze({ available: true, kind, executable: candidate, command: systemBrowserFallbackCommand(candidate) });
+      if (wsl && isSnapChromiumBinary(candidate, { readFileSyncFn, realpathSyncFn })) {
+        if (!snapSkipped.includes(candidate)) snapSkipped.push(candidate);
+        continue;
+      }
+      return Object.freeze({
+        available: true, kind, executable: candidate, command: systemBrowserFallbackCommand(candidate),
+        ...(snapSkipped.length > 0 ? { snapSkipped, note: WSL_SNAP_NOTE } : {}),
+      });
     } catch { /* ignore unreadable candidate */ }
+  }
+  if (snapSkipped.length > 0) {
+    return Object.freeze({ ...SYSTEM_BROWSER_UNAVAILABLE, snapSkipped, note: WSL_SNAP_NOTE });
   }
   return SYSTEM_BROWSER_UNAVAILABLE;
 }
@@ -237,7 +290,16 @@ export function observeBrowserCapability({
   const unknown = (code) => shaped({ state: "unknown", code, observedAt: now(), hostKey, cached: false });
   const systemFallback = () => (dependencies?.probeSystemBrowser === false
     ? SYSTEM_BROWSER_UNAVAILABLE
-    : detectSystemBrowser({ env: dependencies?.env, platform, existsSyncFn: dependencies?.existsSyncFn, findSystemBrowserFn: dependencies?.findSystemBrowserFn }));
+    : detectSystemBrowser({
+      env: dependencies?.env,
+      platform,
+      existsSyncFn: dependencies?.existsSyncFn,
+      findSystemBrowserFn: dependencies?.findSystemBrowserFn,
+      readFileSyncFn: dependencies?.readFileSyncFn,
+      realpathSyncFn: dependencies?.realpathSyncFn,
+      procVersion: dependencies?.procVersion ?? (/microsoft|wsl/iu.test(String(release)) ? String(release) : null),
+      isWsl: dependencies?.isWsl,
+    }));
   try {
     if (typeof rootDir !== "string" || !isAbsolute(rootDir)) return unknown("BCR-ROOT");
     const playwright = resolvePlaywrightVersion(rootDir);

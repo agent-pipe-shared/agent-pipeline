@@ -64,7 +64,44 @@ function signingCommandForms(c, { platform = process.platform, env = process.env
   const s = typeof c.copyCommand === "string" && c.copyCommand.trim() ? c.copyCommand : (typeof c.command === "string" && c.command.trim() ? c.command : null);
   return s ? { posix: s, windows: s } : null;
 }
-const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? f.posix : `POSIX:\n\`\`\`bash\n${f.posix}\n\`\`\`\nPowerShell:\n\`\`\`powershell\n${f.windows}\n\`\`\``);
+function fencePreRenderedBlock(text) {
+  if (!/(?:^|\n)(?:POSIX:|PowerShell:)\r?(?:\n|$)/u.test(text)) return text;
+  const lines = text.split(/\r?\n/u);
+  const out = [];
+  let inFence = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      out.push(line);
+      i += 1;
+      continue;
+    }
+    const lang = !inFence && line.trimEnd() === "POSIX:" ? "bash"
+      : !inFence && line.trimEnd() === "PowerShell:" ? "powershell"
+      : null;
+    out.push(line);
+    i += 1;
+    if (lang === null) continue;
+    if (i < lines.length && lines[i].trimStart().startsWith("```")) continue;
+    const block = [];
+    while (
+      i < lines.length
+      && lines[i].trim() !== ""
+      && !lines[i].trimStart().startsWith("```")
+      && !/^(?:Step:|POSIX:|PowerShell:|cmd\.exe:|Copy exactly ONE )/u.test(lines[i])
+    ) {
+      block.push(lines[i]);
+      i += 1;
+    }
+    if (block.length > 0) {
+      out.push(`\`\`\`${lang}`, ...block, "```");
+    }
+  }
+  return out.join("\n");
+}
+const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? fencePreRenderedBlock(f.posix) : `POSIX:\n\`\`\`bash\n${f.posix}\n\`\`\`\nPowerShell:\n\`\`\`powershell\n${f.windows}\n\`\`\``);
 
 export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
 // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
@@ -248,8 +285,11 @@ export function compactSignCommandForProof(proof) {
 
 export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
   const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform), compactSignCommand = compactSignCommandForProof(proofPath);
-  const signAndWaitPair = [`[${actionBanner}]`, "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", formatDualCommands(commands) ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
-  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
+  const renderedBlock = formatDualCommands(commands);
+  const powershellOnly = platform === "win32" && typeof renderedBlock === "string" && /^PowerShell:/mu.test(renderedBlock) && !/^POSIX:/mu.test(renderedBlock);
+  const signAndWaitPair = [`[${actionBanner}]`, powershellOnly ? "Signing command (copy the PowerShell signing command verbatim into your reply text for the PO):" : "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", renderedBlock ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
+  const cmdInstruction = powershellOnly ? "with the PowerShell signing command" : "with both POSIX and PowerShell commands";
+  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, ${cmdInstruction} in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
 }
 
 /**

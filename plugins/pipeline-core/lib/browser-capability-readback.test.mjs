@@ -278,3 +278,84 @@ test("C91-6a observeBrowserCapability and detectSystemBrowser surface systemBrow
   assert.equal(disabled.systemBrowserFallback.executable, null);
 });
 
+test("C93-W2-4 (GAP-4): under WSL, detectSystemBrowser excludes Snap Chromium paths and falls back to /mnt/c Chrome/Edge without breaking non-WSL hosts", (t) => {
+  const snapOnly = mod.detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/usr/bin/chromium-browser" || candidate === "/snap/bin/chromium",
+    readFileSyncFn: (candidate) => (candidate === "/usr/bin/chromium-browser" ? "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n" : ""),
+  });
+  assert.equal(snapOnly.available, false);
+  assert.equal(snapOnly.executable, null);
+  assert.equal(snapOnly.command, null);
+  assert.ok(Array.isArray(snapOnly.snapSkipped) && snapOnly.snapSkipped.includes("/usr/bin/chromium-browser"));
+  assert.match(snapOnly.note ?? "", /WSL.*Snap.*systemd|snapd/iu);
+
+  const realpathSnap = mod.detectSystemBrowser({
+    env: { WSL_INTEROP: "/run/WSL/1_interop", PATH: "/usr/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/usr/bin/chromium",
+    realpathSyncFn: (candidate) => (candidate === "/usr/bin/chromium" ? "/snap/chromium/1234/usr/lib/chromium/chrome" : candidate),
+  });
+  assert.equal(realpathSnap.available, false);
+  assert.ok(Array.isArray(realpathSnap.snapSkipped) && realpathSnap.snapSkipped.includes("/usr/bin/chromium"));
+
+  const winChrome = mod.detectSystemBrowser({
+    env: { PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    procVersion: "Linux version 5.15.153.1-microsoft-standard-WSL2",
+    existsSyncFn: (candidate) =>
+      candidate === "/usr/bin/chromium-browser"
+      || candidate === "/snap/bin/chromium"
+      || candidate === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    readFileSyncFn: (candidate) => (candidate === "/usr/bin/chromium-browser" ? "#!/bin/sh\nexec snap run chromium \"$@\"\n" : ""),
+  });
+  assert.equal(winChrome.available, true);
+  assert.equal(winChrome.kind, "chrome");
+  assert.equal(winChrome.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  assert.equal(winChrome.command, '"/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" --headless --disable-gpu --dump-dom <url>');
+  assert.ok(Array.isArray(winChrome.snapSkipped) && winChrome.snapSkipped.includes("/usr/bin/chromium-browser"));
+  assert.match(winChrome.note ?? "", /WSL.*Snap/iu);
+
+  const winEdge = mod.detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) =>
+      candidate === "/snap/bin/chromium"
+      || candidate === "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  });
+  assert.equal(winEdge.available, true);
+  assert.equal(winEdge.kind, "edge");
+  assert.equal(winEdge.executable, "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe");
+
+  const nonWslLinux = mod.detectSystemBrowser({
+    env: { PATH: "/usr/bin" },
+    platform: "linux",
+    isWsl: false,
+    existsSyncFn: (candidate) =>
+      candidate === "/usr/bin/chromium-browser"
+      || candidate === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    readFileSyncFn: (candidate) => (candidate === "/usr/bin/chromium-browser" ? "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n" : ""),
+  });
+  assert.equal(nonWslLinux.available, true);
+  assert.equal(nonWslLinux.kind, "chromium");
+  assert.equal(nonWslLinux.executable, "/usr/bin/chromium-browser");
+
+  const f = fixture(t, { playwright: null });
+  const wslReadback = mod.observeBrowserCapability(f.options("ready", {
+    release: "5.15.153.1-microsoft-standard-WSL2",
+    dependencies: {
+      gitCommonDirFn: () => f.common,
+      env: { PATH: "/usr/bin:/snap/bin" },
+      existsSyncFn: (candidate) =>
+        candidate === "/snap/bin/chromium"
+        || candidate === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    },
+  }));
+  assert.equal(wslReadback.state, "package-missing");
+  assert.equal(wslReadback.systemBrowserFallback.available, true);
+  assert.equal(wslReadback.systemBrowserFallback.kind, "chrome");
+  assert.equal(wslReadback.systemBrowserFallback.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+});
+
+
