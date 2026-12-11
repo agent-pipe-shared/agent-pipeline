@@ -22,7 +22,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBackfillEvidenceCandidate, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, enumerateEvidenceArtifacts } from "../lib/critic-dispatch-preflight-cli-support.mjs";
@@ -79,7 +79,7 @@ function currentArtifactCoverage(root, candidate, byPath, scope) {
   });
 }
 
-function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path, root, spec, guardrails, diagnosticBase = null) {
+function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path, root, spec, guardrails, diagnosticBase = null, backfillHead = null) {
   let value;
   try { value = JSON.parse(bytes); } catch { fail("CDP-EVIDENCE-JSON", `Evidence is not JSON: ${path}`); }
   // Verify evidence uses the candidate at its root, whereas Security and gate
@@ -89,14 +89,17 @@ function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path, 
   const binding = isObject(nested) && typeof nested.commit === "string" && typeof nested.tree === "string"
     ? nested
     : value;
-  if (!isObject(binding) || binding.commit !== candidateCommit || binding.tree !== candidateTree) {
+  const resolved = resolveBackfillEvidenceCandidate({ root, candidateCommit, candidateTree, binding, backfillHead });
+  if (resolved === null) {
     fail("CDP-EVIDENCE-BINDING", `Evidence is missing or stale for the exact candidate: ${path}`);
   }
   let diagnostic;
   try {
-    const candidate = { commit: candidateCommit, tree: candidateTree };
+    const candidate = { commit: resolved.commit, tree: resolved.tree };
+    const diagSpec = resolved.descendant ? { path: spec.path, sha256: sha256(candidateText(root, resolved.commit, spec.path)) } : spec;
+    const diagGuardrails = resolved.descendant ? null : guardrails;
     if (value?.schema === "pipeline.verify-evidence.v0") diagnostic = inspectCriticVerifyDiagnostic(value, candidate);
-    else if (value?.schema === CRITIC_DIAGNOSTIC_SCHEMA) diagnostic = validateCriticDiagnostic(value, { root, candidate, spec, guardrails });
+    else if (value?.schema === CRITIC_DIAGNOSTIC_SCHEMA) diagnostic = validateCriticDiagnostic(value, { root, candidate, spec: diagSpec, guardrails: diagGuardrails });
     else {
       const reason = `${path} carries schema ${JSON.stringify(typeof value?.schema === "string" ? value.schema : null)}; security evidence is not admitted here. The admitted evidence schemas are pipeline.verify-evidence.v0 (Verify evidence of mode critic) and ${CRITIC_DIAGNOSTIC_SCHEMA} (scripts/critic-diagnostic-evidence.mjs)`;
       fail("CDP-EVIDENCE-SCHEMA", `Unsupported evidence schema: ${path}`, { reason, admittedSchemas: ["pipeline.verify-evidence.v0", CRITIC_DIAGNOSTIC_SCHEMA] });
@@ -126,7 +129,7 @@ function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path, 
         : `${path} is not a valid Critic diagnostic evidence (${diagnosticCode}); repair with one command: ${verifyCaptureCommand(names, candidateCommit, diagnosticBase)}; or produce a diagnostic evidence: ${diagnosticCaptureCommand(names, spec.path, candidateCommit, diagnosticBase)}`;
     fail("CDP-EVIDENCE-MODE", `Invalid Critic diagnostic evidence: ${path}`, { diagnosticCode, reason });
   }
-  return { path, sha256: sha256(bytes), candidate: { commit: candidateCommit, tree: candidateTree }, diagnostic };
+  return { path, sha256: sha256(bytes), candidate: { commit: resolved.commit, tree: resolved.tree }, diagnostic };
 }
 
 /**
@@ -330,10 +333,22 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
       `The candidate needs a current architecture map before a Critic review. ${refusal.lines.join(" ")}`,
       { reason: refusal.lines.join("\n"), staleContracts: refusal.staleContracts, repair: refusal.remedy });
   }
+  // K-30: the package may live under the feature id while the approved Spec stays in its earlier dated folder.
+  const preferredIds = isObject(courseContext) && typeof courseContext.featureId === "string" ? [courseContext.featureId] : [];
+  let featureId = packageFeatureIdForSpec(realRoot, candidateCommit, spec, preferredIds);
+  let rangeGapBackfillBinding = null;
+  if (rangeGapBackfill === true) {
+    if (featureId === null || !byPath.has(`specs/${featureId}/lifecycle.json`)) {
+      const headId = packageFeatureIdForSpec(realRoot, git(realRoot, ["rev-parse", "HEAD"]), spec, preferredIds);
+      if (headId !== null) featureId = headId;
+    }
+    stage = "range-gap-backfill";
+    rangeGapBackfillBinding = validateRangeGapBackfill({ realRoot, scope, baseCommit, candidateCommit, featureId, courseContext });
+  }
   stage = "evidence";
   const missingInputs = missingRequestInputs(realRoot, { baseCommit, candidateCommit, scope, evidence });
   if (missingInputs !== null) throw missingInputs;
-  const evidenceReadback =evidence.map((path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit));
+  const evidenceReadback = evidence.map((path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit, rangeGapBackfillBinding?.headCommit ?? null));
   stage = "prior-evidence";
   const priorReadback = prior === null ? null : { path: prior, sha256: sha256(localEvidence(realRoot, prior)) };
   const sourceCoverage = scope === null ? null : currentArtifactCoverage(realRoot, candidateCommit, byPath, scope);
@@ -342,14 +357,8 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   // declared round number, controls whether another model invocation is due.
   // Keep this read-only: the later session gate still owns packet/launch.
   let courseAdmission = null;
-  let rangeGapBackfillBinding = null;
   let reviewBase = { commit: baseCommit, tree: baseTree };
-  // K-30: the package may live under the feature id while the approved Spec stays in its earlier dated folder.
-  const featureId = packageFeatureIdForSpec(realRoot, candidateCommit, spec, isObject(courseContext) && typeof courseContext.featureId === "string" ? [courseContext.featureId] : []);
-  if (rangeGapBackfill === true) {
-    stage = "range-gap-backfill";
-    rangeGapBackfillBinding = validateRangeGapBackfill({ realRoot, scope, baseCommit, candidateCommit, featureId, courseContext });
-  } else if (featureId !== null && byPath.has(`specs/${featureId}/lifecycle.json`)) {
+  if (rangeGapBackfill !== true && featureId !== null && byPath.has(`specs/${featureId}/lifecycle.json`)) {
     stage = "critic-course";
     if (scope !== null) fail("CDP-COURSE-SCOPE", "A versioned feature Critic review requires an exact base-to-candidate range.");
     if (courseContext !== null && (!isObject(courseContext)
@@ -462,7 +471,11 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   let reviewAdmission = null;
   if (taskId !== null) {
     if (scope !== null) fail("CDP-ARGUMENT", "--task-id needs an exact base-to-candidate range, not a review scope.");
-    const admission = evaluateReviewAdmission({ root: realRoot, taskId, baseCommit, candidateCommit });
+    let admission = evaluateReviewAdmission({ root: realRoot, taskId, baseCommit, candidateCommit });
+    if (!admission.ok && rangeGapBackfillBinding !== null && rangeGapBackfillBinding.headCommit !== candidateCommit) {
+      const headAdmission = evaluateReviewAdmission({ root: realRoot, taskId, baseCommit, candidateCommit: rangeGapBackfillBinding.headCommit });
+      if (headAdmission.ok) admission = headAdmission;
+    }
     if (!admission.ok) {
       const readFindings = Array.isArray(admission.readFindings) ? admission.readFindings : [];
       const detail = readFindings.length > 0 ? readFindings.join("; ") : "no matching review admission target was found";
@@ -725,7 +738,10 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   const reviewer = result.dispatch.reviewerInput;
   let taskId = result.reviewAdmission?.taskId ?? null;
   let taskIdResolution = null;
-  const found = reviewAdmissionTaskIds({ root, baseCommit: course?.fallbackFull === true ? course.courseBase : result.base.commit, candidateCommit: result.candidate.commit, given: taskId });
+  let found = reviewAdmissionTaskIds({ root, baseCommit: course?.fallbackFull === true ? course.courseBase : result.base.commit, candidateCommit: result.candidate.commit, given: taskId });
+  if (taskId === null && backfill !== null && found.matching.length === 0 && backfill.headCommit !== result.candidate.commit) {
+    found = reviewAdmissionTaskIds({ root, baseCommit: result.base.commit, candidateCommit: backfill.headCommit, given: null });
+  }
   if (taskId === null) {
     if (found.matching.length === 1) taskId = found.matching[0];
     else if (found.matching.length === 0 && found.considered.length === 0) taskId = resolveMiniDirectTaskId(root);

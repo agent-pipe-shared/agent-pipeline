@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { earliestCommitByAncestry, featureRangeBase, findPreBaseUncoveredProductCommits } from "./close-commit-split.mjs";
 import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
+import { sha256Canonical } from "./review-economy.mjs";
 
 export const CRITIC_DISPATCH_PREFLIGHT_SCHEMA = "pipeline.critic-dispatch-preflight.v1";
 
@@ -338,5 +339,59 @@ export function validateRangeGapBackfill({ realRoot, scope, baseCommit, candidat
     genesisBase,
     baseCommit,
     candidateCommit,
+    headCommit,
   });
+}
+
+/** Admit exact-candidate evidence or, under --range-gap-backfill, verified descendant evidence on candidateCommit..backfillHead. */
+export function resolveBackfillEvidenceCandidate({ root, candidateCommit, candidateTree, binding, backfillHead = null }) {
+  if (!isObject(binding)) return null;
+  if (binding.commit === candidateCommit && binding.tree === candidateTree) {
+    return { commit: candidateCommit, tree: candidateTree, descendant: false };
+  }
+  if (typeof backfillHead === "string" && OID.test(backfillHead)
+    && OID.test(binding.commit ?? "") && OID.test(binding.tree ?? "")
+    && gitOrNull(root, ["merge-base", "--is-ancestor", candidateCommit, binding.commit]) !== null
+    && gitOrNull(root, ["merge-base", "--is-ancestor", binding.commit, backfillHead]) !== null
+    && gitOrNull(root, ["rev-parse", `${binding.commit}^{tree}`]) === binding.tree) {
+    return { commit: binding.commit, tree: binding.tree, descendant: true };
+  }
+  return null;
+}
+
+/** Rebind a local dispatch evidence record created at a descendant commit onto the packet's reviewCandidateCommit. */
+export function rebindLocalDispatchEvidenceCandidate(bound, candidateCommit) {
+  const body = {
+    schema: bound.schema,
+    taskId: bound.taskId,
+    recordPath: bound.recordPath,
+    recordSha256: bound.recordSha256,
+    sourceCandidateCommit: bound.sourceCandidateCommit,
+    reviewCandidateCommit: candidateCommit,
+    assurance: bound.assurance,
+  };
+  return Object.freeze({ ...body, snapshotId: sha256Canonical(body) });
+}
+
+/** Keep only exact-candidate evidence paths for packet diagnostic bundle when range-gap backfill admits descendant evidence. */
+export function packetEvidencePathsForPreflight(preflight, evidencePaths) {
+  if (!Array.isArray(evidencePaths) || !preflight?.coordinatorOnly?.rangeGapBackfill) return evidencePaths;
+  const exact = evidencePaths.filter((p) =>
+    Array.isArray(preflight.evidence) && preflight.evidence.some((e) => e.path === p && e.candidate?.commit === preflight.candidate?.commit));
+  return exact.length > 0 ? exact : undefined;
+}
+
+/** Resolve local dispatch evidence binding at candidateCommit, or on backfillHead when range-gap backfill admits a descendant record. */
+export function resolveLocalDispatchBindingWithBackfill({ createBinding, root, taskId, candidateCommit, backfillHead = null }) {
+  try {
+    return createBinding({ root, taskId, reviewCandidateCommit: candidateCommit });
+  } catch (error) {
+    if (typeof backfillHead === "string" && backfillHead !== candidateCommit && OID.test(backfillHead)) {
+      return rebindLocalDispatchEvidenceCandidate(
+        createBinding({ root, taskId, reviewCandidateCommit: backfillHead }),
+        candidateCommit,
+      );
+    }
+    throw error;
+  }
 }

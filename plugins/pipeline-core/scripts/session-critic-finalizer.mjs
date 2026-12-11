@@ -19,7 +19,7 @@ import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, 
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
 import { criticDutyForZones } from "../lib/critic-route-v3.mjs";
-import { candidateBytes, gitOrNull } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { candidateBytes, gitOrNull, packetEvidencePathsForPreflight, resolveLocalDispatchBindingWithBackfill } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveAuthorityArtifactPath } from "../lib/project-authority-read.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
 import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./check-critic-skip-coverage.mjs";
@@ -302,7 +302,8 @@ export function admitSessionCriticReview(options, deps = {}) {
     route,
     references: referencesFor(preflight, options.taskId, signedImportAnchor),
     ...(signedImportAnchor === undefined ? {} : { signedQualityImportAnchor: signedImportAnchor }),
-    evidencePaths: options.preflightInput.evidencePaths,
+    ...(packetEvidencePathsForPreflight(preflight, options.preflightInput.evidencePaths) === undefined ? {} : { evidencePaths: packetEvidencePathsForPreflight(preflight, options.preflightInput.evidencePaths) }),
+    ...(preflight.coordinatorOnly?.rangeGapBackfill?.headCommit ? { admissionCandidateCommit: preflight.coordinatorOnly.rangeGapBackfill.headCommit } : {}),
     sessionBinding: {
       schema: SESSION_PACKET_BINDING_SCHEMA,
       sessionId: id,
@@ -453,9 +454,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
   } else {
     let currentLocalBinding;
     try {
-      currentLocalBinding = (deps.createLocalDispatchEvidenceBindingFn ?? createLocalDispatchEvidenceBinding)({
-        root, taskId: options.taskId, reviewCandidateCommit: preflight.candidate.commit,
-      });
+      currentLocalBinding = resolveLocalDispatchBindingWithBackfill({ createBinding: deps.createLocalDispatchEvidenceBindingFn ?? createLocalDispatchEvidenceBinding, root, taskId: options.taskId, candidateCommit: preflight.candidate.commit, backfillHead: preflight.coordinatorOnly?.rangeGapBackfill?.headCommit ?? null });
     } catch { fail("SCF-LOCAL-DISPATCH-EVIDENCE"); }
     if (canonicalJson(currentLocalBinding) !== canonicalJson(packet.coordinatorOnly?.localDispatchEvidence)) fail("SCF-LOCAL-DISPATCH-EVIDENCE");
   }

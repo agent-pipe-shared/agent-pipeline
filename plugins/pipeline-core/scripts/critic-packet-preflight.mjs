@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadManifest } from "../lib/manifest.mjs";
+import { rebindLocalDispatchEvidenceCandidate } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { revalidateHistoricalFreshReviewPacketBinding } from "../lib/historical-fresh-review-admission.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
@@ -230,14 +231,35 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     const objectFormat = gitText(repoRoot, ["rev-parse", "--show-object-format"]);
     const base = assertOid(options.baseCommit, objectFormat, "baseCommit");
     const candidate = assertOid(options.candidateCommit, objectFormat, "candidateCommit");
+    const admissionCandidate = options.admissionCandidateCommit === undefined
+      ? null
+      : assertOid(options.admissionCandidateCommit, objectFormat, "admissionCandidateCommit");
+    if (admissionCandidate !== null) {
+      const cat = git(repoRoot, ["cat-file", "-t", admissionCandidate], { allowNonzero: true });
+      if (cat.status !== 0 || String(cat.stdout).trim() !== "commit"
+        || git(repoRoot, ["merge-base", "--is-ancestor", candidate, admissionCandidate], { allowNonzero: true }).status !== 0) {
+        fail("CPP-ANCESTRY", "candidateCommit is not an ancestor of admissionCandidateCommit.");
+      }
+    }
     const rulesetOid = assertOid(options.rulesetOid, objectFormat, "rulesetOid");
     // C72 W3-K3 (C55): the loaded ruleset id (64 hex, a content id, never an object id) is its own field next to the object id; absent unless the caller resolved one.
     if (options.rulesetId !== undefined && !(typeof options.rulesetId === "string" && SHA256.test(options.rulesetId))) fail("CPP-ARGUMENT", "rulesetId must be a 64-hex ruleset content id.");
     const signedImportAnchor = options.signedQualityImportAnchor === undefined
       ? undefined : normalizeCoordinatorOnly({ signedQualityImportAnchor: options.signedQualityImportAnchor }, { base, commit: candidate }).signedQualityImportAnchor;
-    const reviewAdmission = signedImportAnchor === undefined
-      ? evaluateReviewAdmission({ root: repoRoot, taskId: options.taskId, baseCommit: base, candidateCommit: candidate })
-      : evaluateSignedQualityImportReviewAdmissionFn({ root: repoRoot, anchor: signedImportAnchor });
+    let reviewAdmission;
+    let usedAdmissionDescendant = false;
+    if (signedImportAnchor === undefined) {
+      reviewAdmission = evaluateReviewAdmission({ root: repoRoot, taskId: options.taskId, baseCommit: base, candidateCommit: candidate });
+      if (!reviewAdmission.ok && admissionCandidate !== null && admissionCandidate !== candidate) {
+        const descendantAdmission = evaluateReviewAdmission({ root: repoRoot, taskId: options.taskId, baseCommit: base, candidateCommit: admissionCandidate });
+        if (descendantAdmission.ok) {
+          reviewAdmission = descendantAdmission;
+          usedAdmissionDescendant = true;
+        }
+      }
+    } else {
+      reviewAdmission = evaluateSignedQualityImportReviewAdmissionFn({ root: repoRoot, anchor: signedImportAnchor });
+    }
     if (!reviewAdmission.ok) {
       let producerHint = "";
       if (signedImportAnchor === undefined && reviewAdmission.admittedCount === 0) {
@@ -251,7 +273,12 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     if (signedImportAnchor !== undefined && reviewAdmission.code !== "signed-quality-import-review-admitted") fail("CPP-REVIEW-ADMISSION", "Signed import review admission did not return its distinct success code.");
     if (signedImportAnchor !== undefined && options.taskId !== signedImportAnchor.taskId) fail("CPP-COORDINATOR-BINDING", "Packet task identity does not match the signed import intent.");
     const localDispatchEvidence = signedImportAnchor === undefined
-      ? createLocalDispatchEvidenceBindingFn({ root: repoRoot, taskId: options.taskId, baseCommit: base, reviewCandidateCommit: candidate })
+      ? (usedAdmissionDescendant
+        ? rebindLocalDispatchEvidenceCandidate(
+          createLocalDispatchEvidenceBindingFn({ root: repoRoot, taskId: options.taskId, baseCommit: base, reviewCandidateCommit: admissionCandidate }),
+          candidate,
+        )
+        : createLocalDispatchEvidenceBindingFn({ root: repoRoot, taskId: options.taskId, baseCommit: base, reviewCandidateCommit: candidate }))
       : undefined;
     let coordinatorOnly = signedImportAnchor === undefined
       ? normalizeCoordinatorOnly({ localDispatchEvidence }, { base, commit: candidate })

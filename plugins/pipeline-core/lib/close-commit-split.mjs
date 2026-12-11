@@ -123,34 +123,19 @@ const CRITIC_RANGE_SETUP_PREFIXES = Object.freeze([
   ".claude/",
   ".codex/",
   "governance/security-controls/",
-  "project/evidence/",
-  "project/design-approval-evidence/",
-  "project/architecture-chat-selections/",
-  "project/design-decision-selections/",
-  "project/.onboarding-staging/",
 ]);
 
 const CRITIC_RANGE_SETUP_EXACT_PATHS = new Set([
-  "project/pipeline-state.json",
-  "project/pipeline.yaml",
-  "project/pipeline.json",
-  "project/guard-config.json",
-  "project/guard-audit.jsonl",
-  "project/guard-override.log.jsonl",
-  "project/architecture-decisions.compiled.json",
-  "project/push-threat-model.md",
-  "project/critical-human-proof.json",
-  "project/security-triage-receipts.json",
-  "project/resume-hint.json",
-  "project/.resume-hint-input.json",
-  "project/aggregate-design-model-policy-reference.json",
-  "project/model-role-approved-policy.v1.json",
   "pipeline.user.yaml",
   "AGENTS.md",
   "CLAUDE.md",
   "GEMINI.md",
   "telemetry/costs.md",
+  "backlog/README.md",
+  ".gitleaksignore",
 ]);
+
+const EXECUTABLE_CODE_EXT = /\.(?:m?js|cjs|ts|tsx|jsx)$/u;
 
 const gitRunner = (rootDir, runGit) => runGit ?? ((args) => spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] }));
 const okStdout = (result) => (result?.status === 0 ? String(result.stdout ?? "") : null);
@@ -160,6 +145,7 @@ export function isCriticRangeProductPath(path, featureId) {
   if (typeof path !== "string" || path === "") return false;
   const normalized = path.replace(/\\/gu, "/").replace(/^\.\//u, "");
   if (!isCorrectionPath(normalized, featureId)) return false;
+  if (normalized.startsWith("project/") && !EXECUTABLE_CODE_EXT.test(normalized)) return false;
   if (CRITIC_RANGE_SETUP_EXACT_PATHS.has(normalized)) return false;
   if (CRITIC_RANGE_SETUP_PREFIXES.some((prefix) => normalized.startsWith(prefix))) return false;
   return true;

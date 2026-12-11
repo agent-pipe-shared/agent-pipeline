@@ -1059,3 +1059,28 @@ test("C95-4 close-commit-split: governance/security-controls/, .codex/, and pipe
   }
   assert.equal(ccs.isCriticRangeProductPath("src/app.mjs", fid), true, "expected product true: src/app.mjs");
 });
+
+test("C96-1 close-commit-split: non-executable project/ metadata, backlog/README.md, and .gitleaksignore are setup paths while executable project/ scripts stay product paths", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const fid = "feat-c96";
+  for (const setupPath of [
+    "project/aggregate-design-architecture-references/abc.json",
+    "project/architecture-inherited-sources.json",
+    "project/security-scanner-exceptions.json",
+    "project/custom/nested/metadata.yaml",
+    "backlog/README.md",
+    ".gitleaksignore",
+  ]) {
+    assert.equal(ccs.isCriticRangeProductPath(setupPath, fid), false, `expected setup/non-product false: ${setupPath}`);
+  }
+  for (const productPath of [
+    "project/consumer-verify.mjs",
+    "project/custom.ts",
+    "project/helper.cjs",
+    "project/component.tsx",
+    "project/widget.jsx",
+    "project/tool.js",
+  ]) {
+    assert.equal(ccs.isCriticRangeProductPath(productPath, fid), true, `expected executable project script true: ${productPath}`);
+  }
+});
