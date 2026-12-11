@@ -1311,3 +1311,131 @@ test("C60: approved mini-profile v8 feature registers lifecycle.json with an imm
   });
   assert.equal(addedVerify.status, "verify-evidence-added", JSON.stringify(addedVerify));
 });
+
+test("P0-4: approved mini-profile plan supersedes an earlier valid mini manifest across reopen-design -> re-approve -> re-register, retaining prior approvals and rejecting invalid/non-mini-only manifests", () => {
+  const root = tempRoot();
+  git(root, ["init", "--quiet", "--initial-branch=main"]);
+  git(root, ["config", "user.email", "test@example.invalid"]);
+  git(root, ["config", "user.name", "Test"]);
+  put(root, "seed.txt", "seed\n");
+  git(root, ["add", "."]);
+  git(root, ["commit", "-m", "chore: seed mini repo"]);
+  const featureId = "mini-reopen-fix";
+  const prdPath = `specs/${featureId}/prd.md`;
+  const specPath = `specs/${featureId}/spec.md`;
+  const manifestPath = `specs/${featureId}/lifecycle.json`;
+  const makeMiniState = (prdBytes, specBytes, tag) => {
+    put(root, prdPath, prdBytes);
+    put(root, specPath, specBytes);
+    const prdSha = sha(Buffer.from(prdBytes));
+    const specSha = sha(Buffer.from(specBytes));
+    const authority = {
+      schema: "pipeline.po-gate-authority.v2",
+      humanFacing: "en",
+      sourceSha256: "1".repeat(64),
+      runtimeSha256: "2".repeat(64),
+      receiptSha256: "3".repeat(64),
+      repositoryFingerprint: "4".repeat(64),
+      planPath: prdPath,
+      planSha256: prdSha,
+      specPath,
+      specSha256: specSha,
+    };
+    const submission = {
+      schema: PLAN_SUBMISSION_SCHEMA,
+      featureId,
+      planPath: prdPath,
+      planSha256: prdSha,
+      specPath,
+      specSha256: specSha,
+      profile: "mini",
+      profileSha256: "5".repeat(64),
+      submittedBy: "agent",
+      submittedAt: `2026-12-0${tag}T10:00:00.000Z`,
+    };
+    const approval = {
+      schema: "pipeline.plan-approval.v8",
+      submissionSha256: sha256CanonicalJson(submission),
+      approvedBy: "verified:po-key",
+      approvedAt: `2026-12-0${tag}T10:05:00.000Z`,
+      profileSha256: submission.profileSha256,
+      poGateAuthority: authority,
+      priorInvalidationSha256: null,
+      designApprovalBinding: null,
+      designApproval: null,
+    };
+    return {
+      prdSha,
+      specSha,
+      state: {
+        schema: "pipeline.state.v0",
+        activeFeature: { id: featureId, planPath: prdPath, phase: "implementation" },
+        planApproved: true,
+        planSubmission: submission,
+        planApproval: approval,
+      },
+    };
+  };
+  const noV9Reader = () => { throw new Error("v9 accepted-contract reader must not be invoked for mini-profile approval records"); };
+
+  // 1. Initial mini approve -> register.
+  const v1 = makeMiniState("# Mini PRD v1\n", "# Spec v1\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | first behavior | `tests/1.test.mjs` |\n", 1);
+  const reg1 = registerFeaturePackage({ root, state: v1.state, readAcceptedDeliveryContract: noV9Reader });
+  assert.equal(reg1.status, "registered", JSON.stringify(reg1));
+  assert.match(reg1.envelopePath, new RegExp(`^specs/${featureId}/evidence/mini-plan-approval-[a-f0-9]{64}\\.json$`, "u"));
+
+  // 2. Reopen -> edit PRD/Spec -> re-approve -> re-register (v2).
+  const v2 = makeMiniState("# Mini PRD v2\nUpdated scope.\n", "# Spec v2\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | first behavior | `tests/1.test.mjs` |\n| AC-2 | reopened behavior | `tests/2.test.mjs` |\n", 2);
+  const reg2 = registerFeaturePackage({ root, state: v2.state, readAcceptedDeliveryContract: noV9Reader });
+  assert.equal(reg2.status, "registered", JSON.stringify(reg2));
+  assert.notEqual(reg2.envelopePath, reg1.envelopePath);
+  assert.equal(existsSync(join(root, reg1.envelopePath)), true, "prior approval record file remains on disk");
+  assert.equal(existsSync(join(root, reg2.envelopePath)), true, "new approval record file is written");
+
+  const manifest2 = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
+  assert.equal(manifest2.artifacts.find((e) => e.class === "prd")?.sha256, v2.prdSha);
+  assert.equal(manifest2.artifacts.find((e) => e.class === "spec")?.sha256, v2.specSha);
+  const evidence2 = manifest2.artifacts.filter((e) => e.class === "candidate-evidence");
+  assert.deepEqual(evidence2.map((e) => e.path), [reg1.envelopePath, reg2.envelopePath]);
+  assert.ok(evidence2.every((e) => e.retention === "retain" && e.authority === false && e.mutability === "immutable"));
+  assert.equal(validateFeaturePackage(root, manifestPath).ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, `specs/${featureId}/design/critic-review-unit.json`), "utf8")).criterionIds, ["AC-1", "AC-2"]);
+
+  // Idempotent replay after re-registration returns already-registered.
+  assert.equal(registerFeaturePackage({ root, state: v2.state, readAcceptedDeliveryContract: noV9Reader }).status, "already-registered");
+
+  // 3. Second reopen -> re-approve -> re-register (v3) retains both prior mini approvals.
+  const v3 = makeMiniState("# Mini PRD v3\n", "# Spec v3\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | first behavior | `tests/1.test.mjs` |\n| AC-2 | reopened behavior | `tests/2.test.mjs` |\n", 3);
+  const reg3 = registerFeaturePackage({ root, state: v3.state, readAcceptedDeliveryContract: noV9Reader });
+  assert.equal(reg3.status, "registered", JSON.stringify(reg3));
+  const manifest3 = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
+  assert.deepEqual(manifest3.artifacts.filter((e) => e.class === "candidate-evidence").map((e) => e.path), [reg1.envelopePath, reg2.envelopePath, reg3.envelopePath]);
+  assert.equal(validateFeaturePackage(root, manifestPath).ok, true);
+
+  // 4. Negative controls: invalid manifest, non-supersedable state, missing prior envelope, or non-mini evidence must refuse FPR-MANIFEST-CONFLICT without modifying lifecycle.json.
+  const v4 = makeMiniState("# Mini PRD v4\n", "# Spec v4\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | first behavior | `tests/1.test.mjs` |\n", 4);
+  const savedManifestBytes = readFileSync(join(root, manifestPath));
+
+  const verifyingManifest = { ...manifest3, state: "verifying", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) } };
+  put(root, manifestPath, `${JSON.stringify(verifyingManifest, null, 2)}\n`);
+  assert.equal(registerFeaturePackage({ root, state: v4.state, readAcceptedDeliveryContract: noV9Reader }).code, "FPR-MANIFEST-CONFLICT");
+
+  const brokenManifest = { ...manifest3, artifacts: manifest3.artifacts.map((entry, idx) => (idx === 0 ? { ...entry, retention: "nonsense" } : entry)) };
+  put(root, manifestPath, `${JSON.stringify(brokenManifest, null, 2)}\n`);
+  assert.equal(registerFeaturePackage({ root, state: v4.state, readAcceptedDeliveryContract: noV9Reader }).code, "FPR-MANIFEST-CONFLICT");
+
+  const extraPath = `specs/${featureId}/evidence/verify-candidate.json`;
+  put(root, extraPath, "{\"schema\":\"pipeline.verify-evidence.v0\"}\n");
+  const mixedManifest = { ...manifest3, artifacts: [...manifest3.artifacts, { class: "candidate-evidence", path: extraPath, sha256: sha(readFileSync(join(root, extraPath))), authority: false, mutability: "immutable", retention: "retain" }] };
+  put(root, manifestPath, `${JSON.stringify(mixedManifest, null, 2)}\n`);
+  assert.equal(registerFeaturePackage({ root, state: v4.state, readAcceptedDeliveryContract: noV9Reader }).code, "FPR-MANIFEST-CONFLICT");
+
+  // Restore valid manifest3, then corrupt reg1 file on disk -> refused FPR-MANIFEST-CONFLICT and lifecycle.json untouched.
+  put(root, manifestPath, savedManifestBytes);
+  const savedReg1Bytes = readFileSync(join(root, reg1.envelopePath));
+  put(root, reg1.envelopePath, "{\"tampered\":true}\n");
+  const tamperedRefusal = registerFeaturePackage({ root, state: v4.state, readAcceptedDeliveryContract: noV9Reader });
+  assert.equal(tamperedRefusal.code, "FPR-MANIFEST-CONFLICT");
+  assert.deepEqual(readFileSync(join(root, manifestPath)), savedManifestBytes);
+  put(root, reg1.envelopePath, savedReg1Bytes);
+});

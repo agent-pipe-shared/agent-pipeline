@@ -130,7 +130,9 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
     }
     // Antigravity greenfield 2026-11-08: after a reopen the old manifest blocked the new approval and the agent hand-edited it.
     // A manifest that lists only earlier approvals of this feature is superseded by the current one: rebuilt here, the earlier envelopes retained.
-    superseded = !isMiniApproved && observed?.code === "CAC-REGISTRATION-INVALID" && existing ? supersededRegistrations(existing, featureId, envelopePath, root, supersedes) : null;
+    superseded = existing && (isMiniApproved || observed?.code === "CAC-REGISTRATION-INVALID")
+      ? supersededRegistrations(existing, featureId, envelopePath, root, supersedes, { mini: isMiniApproved })
+      : null;
     if (superseded === null) {
       const checked = existing ? validateFeaturePackage(root, manifestPath) : { ok: false, findings: ["FTP-MANIFEST: not a regular file"] };
       return refused("FPR-MANIFEST-CONFLICT", checked.ok

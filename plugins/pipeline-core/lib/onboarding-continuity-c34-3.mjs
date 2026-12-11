@@ -415,18 +415,33 @@ export function continuityObserveSharedStateWrite(data,port,methods,handle,conte
     fail('SDC-AUTHORITY-CAS','continuity member or release records are not current');
   const snapshot=continuityAuthoritySnapshot(data.repository);
   continuitySharedStateSelected(snapshot,plan.selectedPathSha256,plan.preimage);
+  const matchesPreimage=fact=>fact?.namespaceId==='selected-state'
+    && fact.pathSha256===plan.selectedPathSha256
+    && continuityAuthorityEqual(continuitySharedStateImage(fact),plan.preimage);
+  const historicalReleasedValid=item=>Boolean(item.releaseRef && item.releaseRecord)
+    && continuityAuthorityEqual(item.record.releaseRef,item.releaseRef)
+    && item.releaseRecord.producerId===item.record.producerId
+    && item.releaseRecord.memberId===item.record.memberId
+    && item.releaseRecord.memberGeneration===item.record.memberGeneration
+    && item.releaseRecord.bindingSha256===item.record.bindingSha256
+    && ['continuity-released','lost-binding-recovered'].includes(item.releaseRecord.terminal)
+    && Array.isArray(item.releaseRecord.sourceFacts)
+    && item.releaseRecord.sourceFacts.some(fact=>fact?.namespaceId==='selected-state')
+    && (!item.record.sourceFacts.some(matchesPreimage) || continuityReleasedMemberLeftStateSettled(data,item));
   if (!snapshot.observed.neutral || snapshot.observed.mode!=='active'
       || snapshot.observed.orphanBinding || snapshot.release.status!=='absent'
-      || members.some(value=>value.record.phase==='released'||value.record.phase==='terminal-observed'))
+      || members.some(value=>value.record.phase==='terminal-observed'
+        || (value.record.phase==='released' && !historicalReleasedValid(value))))
     fail('SDC-AUTHORITY-UNAVAILABLE','continuity historical authority requires owning lifecycle transition');
+  const liveMembers=members.filter(value=>value.record.phase!=='released');
   // C30I-S2B: an advancing write moves the identity that keys a bound session's legacy lifetime (continuitySharedStateLogicalLegacyKey).
   // The session that holds the binding (its bind leaves exactly one live member) is admitted: the pending advance recorded below lets
   // readBaseline follow the lifetime across exactly that advance. Refused before the write, with both routes: a binding of ANOTHER
   // session (or one that cannot be resolved), a second live member, and a live member with no binding (a bind in flight). An orphan
-  // binding or a released/terminal member is refused by the check above.
+  // binding, a terminal-observed member, or a corrupt/unsettled released member is refused by the check above.
   const advancing=continuityAdvancingStateEntries.has(plan.entry);
   const bound=(snapshot.observed.sessionCleanup ?? null)!==null;
-  if (advancing && (bound ? members.length>1 || !continuityBoundToCurrentSession(data,snapshot.observed.sessionCleanup) : members.length>0))
+  if (advancing && (bound ? liveMembers.length>1 || !continuityBoundToCurrentSession(data,snapshot.observed.sessionCleanup) : liveMembers.length>0))
     fail('SDC-AUTHORITY-UNAVAILABLE','continuity State entry not admitted while a session is bound',
       {reason:continuityAdvanceRefusalReason(plan.entry)});
   if (!continuityAuthorityEqual(snapshot.memberships,producer.record.baseline))
@@ -434,7 +449,10 @@ export function continuityObserveSharedStateWrite(data,port,methods,handle,conte
   // Populate only genuine source-created legacy handles, then identify each
   // actual indexed live operation. No disk record becomes a new operation.
   methods.readBaseline();
-  const live=members.map(member=>({memberRef:member.memberRef,record:structuredClone(member.record),
+  const historical=members.filter(value=>value.record.phase==='released').map(value=>({
+    memberRef:value.memberRef,record:structuredClone(value.record),releaseRef:value.releaseRef,
+    releaseRecord:structuredClone(value.releaseRecord)}));
+  const live=liveMembers.map(member=>({memberRef:member.memberRef,record:structuredClone(member.record),
     operation:continuitySharedStatePrivateOperation(data,methods,member.record,member.memberRef)}));
   if (new Set(live.map(value=>value.operation)).size!==live.length)
     fail('SDC-AUTHORITY-CAS','continuity duplicate live operation incidence');
@@ -451,7 +469,7 @@ export function continuityObserveSharedStateWrite(data,port,methods,handle,conte
   }
   const witness=Object.freeze({});
   continuitySharedStateWitnesses.set(witness,{data,port,handle,boundary:context.boundary,
-    plan:structuredClone(plan),producer,live,identity,memberships:snapshot.memberships,
+    plan:structuredClone(plan),producer,live,historical,identity,memberships:snapshot.memberships,
     legacyOperationsSha256,stage:'prepared'});
   return witness;
 }
@@ -473,6 +491,12 @@ export function continuityVerifySharedStateWrite(data,port,methods,handle,witnes
   continuityAssertStateWriteIdentity(owned.plan.entry,owned.identity,continuitySharedStateCleanupIdentity(snapshot));
   if (!continuityAuthorityEqual(continuitySharedStateRecord(data,owned.producer.producerRef),owned.producer.record))
     fail('SDC-AUTHORITY-CAS','continuity cleanup authority or producer identity changed');
+  for (const item of owned.historical) {
+    if (!item.releaseRef || !item.releaseRecord
+        || !continuityAuthorityEqual(continuitySharedStateRecord(data,item.memberRef),item.record)
+        || !continuityAuthorityEqual(continuitySharedStateRecord(data,item.releaseRef),item.releaseRecord))
+      fail('SDC-AUTHORITY-CAS','continuity historical release changed');
+  }
   const memberObservations=owned.live.map(item=>{
     if (!continuityAuthorityEqual(item.operation.expectedMemberRef,item.memberRef)
         || !continuityAuthorityEqual(continuitySharedStateRecord(data,item.memberRef),item.record))

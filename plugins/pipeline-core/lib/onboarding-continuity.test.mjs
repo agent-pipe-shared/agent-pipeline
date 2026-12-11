@@ -12,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -82,6 +83,7 @@ import {
   observeOnboardingEnrollmentHistory,
   readOnboardingIntakeMaterialInput,
   readOnboardingSessionCleanupBinding,
+  observeSessionCleanupState,
   reconstructOnboardingKickoffPlan,
   reconstructOnboardingKickoffPromotionPlan,
   releaseOnboardingSessionCleanup,
@@ -94,6 +96,23 @@ import * as continuityOperationModule from "./onboarding-continuity.mjs";
 import { devNull } from "node:os";
 import { derivePatterns, scanChangedContent } from "../scripts/check-private-identifiers.mjs";
 import { bindRealSessionCleanup, startBoundRequester } from "./test-session-cleanup-requester-fixture.mjs";
+import { run as runPipelineState } from "../scripts/pipeline-state.mjs";
+import { prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
+import { inspectSignedDescriptorCustodyRepository, loadSessionDescriptor } from "./worktree-lifecycle.mjs";
+import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
+import {
+  createSessionAuthorityMethodStageObserver,
+  initializeSessionAuthorityRegistry,
+  inspectSourceOwnedSessionAuthorityMemberRecord,
+  inspectSourceOwnedSessionAuthorityProducerRecord,
+  releaseLostSessionAuthorityMember,
+  withSessionAuthorityBoundary,
+  withSessionAuthorityMethodStages,
+} from "./session-authority-registry.mjs";
+import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorityContext } from "./session-requester-bridge.mjs";
+import { prepareAdoptionAuthority } from "./architecture-adoption-authority.mjs";
+import { applyAdoptionDecision } from "../scripts/architecture-adoption.mjs";
+import { writePrivateCleanupBinding } from "./onboarding-continuity-session-cleanup-private.mjs";
 
 const cases = [];
 let activeScratchRoots = null;
@@ -5873,7 +5892,318 @@ check("C81-3: bootstrapAcknowledgementSignAction emits copyCommand and poCommand
   assert.deepEqual(observed.signAction, plan.nextAction);
 });
 
-assert.equal(cases.length, 335,"the complete onboarding continuity corpus must be registered before execution begins");
+check("P0-3a: cleanly released historical continuity members admit Feature 2+ reopen-design, cancel-submitted-plan, and set-phase implementation", async () => {
+  const neutralCourseFixture = (tag) => {
+    const root = mkdtempTestScratch(`p0-3a-${tag}-`);
+    prepareApprovedItemCourseFixture({ root, initialPlanSurfacePath: "src/change.mjs" });
+    mkdirSync(join(root, "project"), { recursive: true });
+    for (const name of ["pipeline.yaml", "pipeline.json", "pipeline-state.json"]) {
+      renameSync(join(root, ".claude", name), join(root, "project", name));
+    }
+    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-qm", "neutral layout").status, 0);
+    const measureScript = fileURLToPath(new URL("../scripts/architecture-measure.mjs", import.meta.url));
+    const measured = spawnSync(process.execPath, [measureScript, "--root", root, "--apply"], { encoding: "utf8" });
+    assert.equal(measured.status, 0, `${measured.stdout}${measured.stderr}`);
+    writeFileSync(join(root, "AGENTS.md"), "# Entry\n\nSee [index](architecture/map/index.md).\n");
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-qm", "add measured architecture map").status, 0);
+    const adoptionInput = {
+      rootDir: root,
+      decision: "approved-scoped",
+      scope: ["specs/unit/", "architecture/map", "project/pipeline.json", "pipeline.user.yaml"],
+      rationale: "fixture",
+      decidedAt: "2026-01-01T00:00:00.000Z",
+      decisionRef: "TEST-ADOPTION",
+    };
+    const req = prepareAdoptionAuthority(adoptionInput);
+    applyAdoptionDecision({
+      ...adoptionInput,
+      approvalRequest: req,
+      chatApproval: { mode: "chat-attributed-unattested", by: "Synthetic PO", decisionRef: "TEST-ADOPTION", intentSha256: req.intent.sha256 },
+    });
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-qm", "adopt scoped architecture").status, 0);
+    const repository = inspectSignedDescriptorCustodyRepository(root);
+    assert.equal(
+      initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status,
+      "initialized",
+    );
+    return { root, repository, statePath: join(root, "project", "pipeline-state.json") };
+  };
+  const bindSession = async (f, sessionId, body) => {
+    const runtime = createControlledMethodRuntimeFixture({
+      repository: f.repository,
+      fixtureRoot: join(f.repository.commonDir, "agent-pipeline", "controlled-method-fixtures", sessionId),
+      sessionId,
+    });
+    try {
+      return await runtime.run(async () => {
+        const observed = observeSessionCleanupState(f.root);
+        const current = inspectSourceOwnedCurrentAuthorityContext({ repository: f.repository }).currentRequester;
+        const tuple = { sessionId: current.sessionId, descriptorSha256: current.descriptorSha256 };
+        const bound = bindOnboardingSessionCleanup({
+          rootDir: f.root,
+          sessionCleanup: tuple,
+          expectedStateSha256: observed.stateSha256,
+          expectedRevision: observed.revision,
+        });
+        return await body({ tuple, bound });
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  };
+  const runState = (root, args) => {
+    const errors = [];
+    const origError = console.error;
+    console.error = (...parts) => errors.push(parts.join(" "));
+    let status;
+    try {
+      const deps = args[0] === "submit-plan"
+        ? { dir: root, architectureEntryReadiness: () => ({ status: "ready" }) }
+        : { dir: root };
+      status = runPipelineState(args, deps);
+    } finally {
+      console.error = origError;
+    }
+    return { status, stderr: errors.join("\n") };
+  };
+
+  // Feature 1 binds and cleanly releases, leaving a released historical member in onboarding-continuity.
+  const f = neutralCourseFixture("happy");
+  await bindSession(f, "feature-1-cleanup", async ({ tuple, bound }) => {
+    const rel = releaseOnboardingSessionCleanup({
+      rootDir: f.root,
+      expectedStateSha256: bound.stateSha256,
+      expectedRevision: bound.revision,
+      sessionCleanup: tuple,
+    });
+    assert.equal(rel.status, "released");
+  });
+
+  const readMembers = () => withSessionAuthorityBoundary({ repository: f.repository }, (boundary) => {
+    const [port] = createSessionAuthorityParticipantPorts({ repository: f.repository })
+      .filter((row) => row.producerId === "onboarding-continuity")
+      .map((row) => row.port);
+    const producer = inspectSourceOwnedSessionAuthorityProducerRecord({ boundary, producerPort: port });
+    return producer.record.members.map((entry) => inspectSourceOwnedSessionAuthorityMemberRecord({
+      boundary,
+      producerPort: port,
+      memberRef: entry.memberRef,
+    }));
+  });
+  const beforeMembers = readMembers();
+  assert.equal(beforeMembers.length, 1);
+  assert.equal(beforeMembers[0].record.phase, "released");
+  assert.equal(beforeMembers[0].releaseRecord?.terminal, "continuity-released");
+
+  // Feature 2+ transitions while unbound: reopen-design -> submit-plan -> cancel-submitted-plan -> submit/present/approve -> set-phase implementation.
+  const reopened = runState(f.root, ["reopen-design", "--by", "Synthetic PO"]);
+  assert.equal(reopened.status, 0, reopened.stderr);
+  assert.equal(JSON.parse(readFileSync(f.statePath, "utf8")).activeFeature.phase, "design");
+
+  const sub1 = runState(f.root, ["submit-plan", "--by", "Synthetic Agent", "--profile", "mini"]);
+  assert.equal(sub1.status, 0, sub1.stderr);
+  const sub1Sha = sha256CanonicalJson(JSON.parse(readFileSync(f.statePath, "utf8")).planSubmission);
+  const cancelled = runState(f.root, ["cancel-submitted-plan", "--by", "Synthetic PO", "--submission-sha256", sub1Sha]);
+  assert.equal(cancelled.status, 0, cancelled.stderr);
+
+  assert.equal(runState(f.root, ["submit-plan", "--by", "Synthetic Agent", "--profile", "mini"]).status, 0);
+  assert.equal(runState(f.root, ["present-plan", "--by", "Synthetic Agent"]).status, 0);
+  assert.equal(runState(f.root, ["approve-plan", "--by", "Synthetic PO"]).status, 0);
+  const enteredImpl = runState(f.root, ["set-phase", "--phase", "implementation"]);
+  assert.equal(enteredImpl.status, 0, enteredImpl.stderr);
+  assert.equal(JSON.parse(readFileSync(f.statePath, "utf8")).activeFeature.phase, "implementation");
+
+  // Historical released member remains intact and invariant.
+  const afterMembers = readMembers();
+  assert.equal(afterMembers.length, 1);
+  assert.deepEqual(afterMembers[0].record, beforeMembers[0].record);
+  assert.deepEqual(afterMembers[0].releaseRecord, beforeMembers[0].releaseRecord);
+
+  // Bound Feature 2 session alongside Feature 1's released historical member: reopen-design succeeds while bound.
+  await bindSession(f, "feature-2-cleanup", async ({ tuple }) => {
+    const boundReopen = runState(f.root, ["reopen-design", "--by", "Synthetic PO"]);
+    assert.equal(boundReopen.status, 0, boundReopen.stderr);
+    const afterBoundMembers = readMembers();
+    assert.equal(afterBoundMembers.filter((m) => m.record.phase === "released").length, 1);
+    assert.equal(afterBoundMembers.filter((m) => m.record.phase === "armed").length, 1);
+    const obs2 = observeSessionCleanupState(f.root);
+    releaseOnboardingSessionCleanup({
+      rootDir: f.root,
+      expectedStateSha256: obs2.stateSha256,
+      expectedRevision: obs2.revision,
+      sessionCleanup: tuple,
+    });
+  });
+
+  // Bound Feature 3 session alongside 2 released historical members: cancel-submitted-plan (advancing entry) succeeds while bound.
+  const sub2 = runState(f.root, ["submit-plan", "--by", "Synthetic Agent", "--profile", "mini"]);
+  assert.equal(sub2.status, 0, sub2.stderr);
+  const sub2Sha = sha256CanonicalJson(JSON.parse(readFileSync(f.statePath, "utf8")).planSubmission);
+  await bindSession(f, "feature-3-cleanup", async ({ tuple }) => {
+    const boundCancel = runState(f.root, ["cancel-submitted-plan", "--by", "Synthetic PO", "--submission-sha256", sub2Sha]);
+    assert.equal(boundCancel.status, 0, boundCancel.stderr);
+    const afterBoundMembers = readMembers();
+    assert.equal(afterBoundMembers.filter((m) => m.record.phase === "released").length, 2);
+    assert.equal(afterBoundMembers.filter((m) => m.record.phase === "armed").length, 1);
+    const obs3 = observeSessionCleanupState(f.root);
+    releaseOnboardingSessionCleanup({
+      rootDir: f.root,
+      expectedStateSha256: obs3.stateSha256,
+      expectedRevision: obs3.revision,
+      sessionCleanup: tuple,
+    });
+  });
+});
+
+check("P0-3a: terminal-observed members, orphan bindings, and unsettled lost-binding-recovered historical writers stay blocked", async () => {
+  const neutralCourseFixture = (tag, { initializeRegistry = true } = {}) => {
+    const root = mkdtempTestScratch(`p0-3a-neg-${tag}-`);
+    prepareApprovedItemCourseFixture({ root });
+    mkdirSync(join(root, "project"), { recursive: true });
+    for (const name of ["pipeline.yaml", "pipeline.json", "pipeline-state.json"]) {
+      renameSync(join(root, ".claude", name), join(root, "project", name));
+    }
+    const repository = inspectSignedDescriptorCustodyRepository(root);
+    if (initializeRegistry) {
+      assert.equal(
+        initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status,
+        "initialized",
+      );
+    }
+    return { root, repository, statePath: join(root, "project", "pipeline-state.json") };
+  };
+  const bindSession = async (f, sessionId, body) => {
+    const runtime = createControlledMethodRuntimeFixture({
+      repository: f.repository,
+      fixtureRoot: join(f.repository.commonDir, "agent-pipeline", "controlled-method-fixtures", sessionId),
+      sessionId,
+    });
+    try {
+      return await runtime.run(async () => {
+        const observed = observeSessionCleanupState(f.root);
+        const current = inspectSourceOwnedCurrentAuthorityContext({ repository: f.repository }).currentRequester;
+        const tuple = { sessionId: current.sessionId, descriptorSha256: current.descriptorSha256 };
+        const bound = bindOnboardingSessionCleanup({
+          rootDir: f.root,
+          sessionCleanup: tuple,
+          expectedStateSha256: observed.stateSha256,
+          expectedRevision: observed.revision,
+        });
+        return await body({ tuple, bound });
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  };
+  const runState = (root, args) => {
+    const errors = [];
+    const origError = console.error;
+    console.error = (...parts) => errors.push(parts.join(" "));
+    let status;
+    try {
+      const deps = args[0] === "submit-plan"
+        ? { dir: root, architectureEntryReadiness: () => ({ status: "ready" }) }
+        : { dir: root };
+      status = runPipelineState(args, deps);
+    } finally {
+      console.error = origError;
+    }
+    return { status, stderr: errors.join("\n") };
+  };
+
+  // 1. terminal-observed member stays blocked.
+  const term = neutralCourseFixture("term");
+  await bindSession(term, "terminal-observed-session", async ({ tuple, bound }) => {
+    const observer = createSessionAuthorityMethodStageObserver({
+      onStage(event) {
+        if (event.producerId === "onboarding-continuity" && event.stage === "after-terminal-readback-before-release") {
+          throw new Error("stop-at-terminal-observed");
+        }
+      },
+    });
+    assert.throws(
+      () => withSessionAuthorityMethodStages({ observer }, () => releaseOnboardingSessionCleanup({
+        rootDir: term.root,
+        expectedStateSha256: bound.stateSha256,
+        expectedRevision: bound.revision,
+        sessionCleanup: tuple,
+      })),
+      /stop-at-terminal-observed/u,
+    );
+  });
+  const termBefore = readFileSync(term.statePath);
+  const termRefused = runState(term.root, ["reopen-design", "--by", "Synthetic PO"]);
+  assert.equal(termRefused.status, 2);
+  assert.match(termRefused.stderr, /SDC-AUTHORITY-UNAVAILABLE/u);
+  assert.deepEqual(readFileSync(term.statePath), termBefore);
+
+  // 2. orphanBinding stays blocked.
+  const orphan = neutralCourseFixture("orphan", { initializeRegistry: false });
+  writePrivateCleanupBinding(orphan.root, "unit", {
+    sessionId: "orphan-session",
+    descriptorSha256: "a".repeat(64),
+  });
+  const orphanState = JSON.parse(readFileSync(orphan.statePath, "utf8"));
+  orphanState.discardedFeatures = [{
+    id: "unit",
+    planPath: "specs/unit/prd_unit.md",
+    phaseAtDiscard: "implementation",
+    discardedAt: "2026-11-16T10:00:00.000Z",
+    discardedBy: "Operator",
+    reason: "abandoned",
+    forCommit: null,
+  }];
+  orphanState.activeFeature = { id: "feature-two", planPath: "specs/unit/prd_unit.md", phase: "implementation" };
+  orphanState.continuity.featureId = "feature-two";
+  orphanState.continuity.runtime.sessionCleanup = null;
+  writeFileSync(orphan.statePath, `${JSON.stringify(orphanState, null, 2)}\n`);
+  assert.ok(observeSessionCleanupState(orphan.root).orphanBinding, "orphanBinding is observed");
+  assert.equal(
+    initializeSessionAuthorityRegistry({ repository: orphan.repository }, createSessionAuthorityParticipantPorts({ repository: orphan.repository })).status,
+    "initialized",
+  );
+  const orphanBefore = readFileSync(orphan.statePath);
+  const orphanRefused = runState(orphan.root, ["reopen-design", "--by", "Synthetic PO"]);
+  assert.equal(orphanRefused.status, 2);
+  assert.match(orphanRefused.stderr, /SDC-AUTHORITY-UNAVAILABLE/u);
+  assert.deepEqual(readFileSync(orphan.statePath), orphanBefore);
+
+  // 3. lost-binding-recovered member whose execution journal does not match current preimage (missing/unsettled writer) stays blocked.
+  const corrupt = neutralCourseFixture("corrupt");
+  let crashedTuple;
+  await bindSession(corrupt, "crashed-writer-session", async ({ tuple }) => {
+    crashedTuple = tuple;
+  });
+  const onboardingDir = join(corrupt.repository.commonDir, "agent-pipeline", "onboarding");
+  for (const name of readdirSync(onboardingDir)) {
+    if (name.startsWith("continuity-authority-execution-")) {
+      rmSync(join(onboardingDir, name));
+    }
+  }
+  rmSync(loadSessionDescriptor(corrupt.root, crashedTuple.sessionId, {
+    expectedDescriptorSha256: crashedTuple.descriptorSha256,
+  }).path);
+  withSessionAuthorityBoundary({ repository: corrupt.repository }, (boundary) => {
+    const recovered = releaseLostSessionAuthorityMember({
+      boundary,
+      producerId: "onboarding-continuity",
+      target: crashedTuple,
+    });
+    assert.equal(recovered.status, "released");
+  });
+  rmSync(join(onboardingDir, "session-cleanup-binding.json"));
+  const corruptBefore = readFileSync(corrupt.statePath);
+  const corruptRefused = runState(corrupt.root, ["reopen-design", "--by", "Synthetic PO"]);
+  assert.equal(corruptRefused.status, 2);
+  assert.match(corruptRefused.stderr, /SDC-AUTHORITY-UNAVAILABLE/u);
+  assert.deepEqual(readFileSync(corrupt.statePath), corruptBefore);
+});
+
+assert.equal(cases.length, 337,"the complete onboarding continuity corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

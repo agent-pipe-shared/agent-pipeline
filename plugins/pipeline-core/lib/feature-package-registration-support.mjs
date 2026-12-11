@@ -161,16 +161,35 @@ const REDERIVED_CLASSES = new Set(["prd", "spec", "acceptance", "result"]);
 
 // C30I-S3: a manifest that declares a predecessor (`supersedes`) is rebuilt only when the caller names that very predecessor again (`supersedes` argument), so the
 // relation is carried over and never dropped or changed; without the argument the rebuild is refused exactly as before.
-export function supersededRegistrations(bytes, featureId, envelopePath, root = null, supersedes = null) {
+export function supersededRegistrations(bytes, featureId, envelopePath, root = null, supersedes = null, { mini = false } = {}) {
   let manifest;
   try { manifest = JSON.parse(bytes.toString("utf8")); } catch { return null; }
   if (manifest?.schema !== FEATURE_PACKAGE_SCHEMA || manifest.feature?.id !== featureId || manifest.candidate !== null || manifest.supersedes !== supersedes || !Array.isArray(manifest.artifacts)) return null;
+  if (mini) {
+    if (![1, 2].includes(manifest.feature?.rigor) || !SUPERSEDABLE_STATES.includes(manifest.state)) return null;
+    if (!["prd", "spec", "acceptance", "result"].every((kind) => manifest.artifacts.some((entry) => entry?.class === kind))) return null;
+    if (!manifest.artifacts.every((entry) => object(entry) && typeof entry.class === "string" && typeof entry.path === "string"
+      && SHA256.test(entry.sha256 ?? "") && typeof entry.authority === "boolean"
+      && ["mutable", "append-only", "immutable"].includes(entry.mutability)
+      && ["active", "retain", "archive"].includes(entry.retention))) return null;
+  }
   const unitPath = criticReviewUnitPath(featureId);
   const kept = manifest.artifacts.filter((entry) => !REDERIVED_CLASSES.has(entry?.class) && !(entry?.class === "design" && entry.path === unitPath));
   const evidence = kept.filter((entry) => entry?.class === "candidate-evidence");
   const escaped = featureId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const earlier = new RegExp(`^specs/${escaped}/evidence/accepted-delivery-contract-[a-f0-9]{64}\\.json$`, "u");
+  const earlier = mini
+    ? new RegExp(`^specs/${escaped}/evidence/mini-plan-approval-[a-f0-9]{64}\\.json$`, "u")
+    : new RegExp(`^specs/${escaped}/evidence/accepted-delivery-contract-[a-f0-9]{64}\\.json$`, "u");
   const approvalsOnly = evidence.length > 0 && evidence.every((entry) => typeof entry.path === "string" && earlier.test(entry.path) && entry.path !== envelopePath && SHA256.test(entry.sha256 ?? ""));
+  if (mini) {
+    if (!approvalsOnly || kept.length !== evidence.length) return null;
+    const valid = root === null || kept.every((entry) => {
+      if (!repositoryRelative(entry.path)) return false;
+      const seen = inspect(root, entry.path);
+      return seen.kind === "file" && digest(seen.bytes) === entry.sha256;
+    });
+    return valid ? kept : null;
+  }
   if (approvalsOnly && kept.length === evidence.length) return kept;
   if (root === null || !evidence.some((entry) => typeof entry.path === "string" && earlier.test(entry.path))) return null;
   // A package with more than earlier approvals is superseded only before verification (state approved or implementing, no candidate).
