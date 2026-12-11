@@ -38,6 +38,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
 import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { CODEX_POINTER_RECORD_SUBDIRS, loadReferencedBriefing, renderCodexPointerMessage, renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
 import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending, nativeGoldfishHostStateInternals } from "../lib/native-goldfish-host-state.mjs";
+import { scopesOverlap } from "../lib/slice-queue.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { hostCommitWaitCommand } from "../lib/native-goldfish-stop-outcome.mjs";
 import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
@@ -124,7 +125,7 @@ const syncSleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)
  * prepare) or "rejected" (the guard's or this command's code, reason and repair; no state was left).
  */
 export function prepareCodexNativeDispatch({
-  root, briefing, claim = false, env = process.env, spawn = spawnSync,
+  root, briefing, claim = false, waveQueue = false, queueSeq = null, env = process.env, spawn = spawnSync,
   waitForClaimMs = 0, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, sleepFn = syncSleepMs,
 } = {}) {
   let physicalRoot;
@@ -158,7 +159,8 @@ export function prepareCodexNativeDispatch({
   const waitDeadline = Date.now() + waitBudgetMs;
   let waitedMs = 0;
   let waiting = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId }) : null;
-  while (waiting?.ok && waitedMs < waitBudgetMs) {
+  const waveQueueActive = waveQueue === true;
+  while (waiting?.ok && !waveQueueActive && waitedMs < waitBudgetMs) {
     const remainingWall = waitDeadline - Date.now();
     if (remainingWall <= 0) break;
     const slice = Math.min(stepMs, waitBudgetMs - waitedMs, remainingWall);
@@ -167,10 +169,10 @@ export function prepareCodexNativeDispatch({
     waitedMs += slice;
     waiting = findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId });
   }
-  if (waiting?.ok) {
+  if (waiting?.ok && (!waveQueueActive || !/^prepared-codex-wave-/u.test(waiting.toolUseId ?? ""))) {
     return rejected("CODEX-PREPARE-UNCLAIMED-PENDING",
       `this session still holds the prepared dispatch ${waiting.dispatchId}, whose child has not started yet; a child is bound to its prepared state by session, agent type and model only, so a second prepared dispatch would leave one child unbound`,
-      `spawn the prepared dispatch ${waiting.dispatchId} first (spawn_agent with the agent_type and message of its prepare answer, within its ${Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000)} second bind window), then run this prepare again; workers still run in parallel, only the launch handshake is one at a time. If that spawn will not happen, this refusal ends when its bind window passes`);
+      `spawn the prepared dispatch ${waiting.dispatchId} first (spawn_agent with the agent_type and message of its prepare answer, within its ${Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000)} second bind window), then run this prepare again; for disjoint parallel waves use prepare-wave --root <root> --briefings <b1,b2,...> so workers are queued in FIFO order. If that spawn will not happen, this refusal ends when its bind window passes`);
   }
   // C66 WP-6 (S3): the route that hands the child a pointer instead of the retyped briefing is verified BEFORE the admission too, so a pointer that does not
   // verify leaves no state. Off unless the switch above says it is supported.
@@ -185,7 +187,8 @@ export function prepareCodexNativeDispatch({
   }
   // Each prepare names its pending state with a fresh token (the briefing digest and the time), so a state whose bind window passed never
   // collides with the next prepare; a reused state keeps the token it was written with, and that one is reported below.
-  const freshToken = `prepared-codex-${createHash("sha256").update(`${briefingDigest(text)}\0${Date.now()}`).digest("hex")}`;
+  const seqLabel = Number.isInteger(queueSeq) && queueSeq >= 1 && queueSeq <= 999 ? String(queueSeq).padStart(2, "0") : "01";
+  const freshToken = `${waveQueueActive ? `prepared-codex-wave-${seqLabel}-` : "prepared-codex-"}${createHash("sha256").update(`${briefingDigest(text)}\0${Date.now()}`).digest("hex")}`;
   const hookInput = { hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_use_id: freshToken, session_id: identity.sessionId, cwd: physicalRoot,
     tool_input: { agent_type: agentType, message: text } };
   const ran = spawn(process.execPath, [GUARD], { cwd: physicalRoot, input: JSON.stringify(hookInput), encoding: "utf8", timeout: GUARD_TIMEOUT_MS,
@@ -253,17 +256,70 @@ export function prepareCodexNativeDispatch({
   return coverOnboardingOutput(prepared, { rootDir: physicalRoot });
 }
 
-function argvRequest(argv) {
-  if ((argv.length !== 5 && !(argv.length === 6 && argv[5] === "--claim"))
-    || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
-  return { root: argv[2], briefing: argv[4], claim: argv.length === 6 };
+/**
+ * C92-E1 (TabletApp_codex P0 #1): prepare a whole disjoint-scope Codex parallel wave in ONE call.
+ * Validates every briefing file and verifies strictly disjoint allowedPaths across all slices BEFORE
+ * writing any pending state, then prepares each slice in FIFO wave-queue order (`prepared-codex-wave-<seq>-<hex>`).
+ */
+export function prepareCodexNativeDispatchWave({ root, briefings, env = process.env, spawn = spawnSync } = {}) {
+  if (!Array.isArray(briefings) || briefings.length < 1 || briefings.length > 16) {
+    return rejected("CODEX-PREPARE-WAVE-ARGUMENTS", "prepare-wave requires 1 to 16 comma-separated briefing paths under scratch/*.md",
+      "node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare-wave --root <repository-root> --briefings scratch/a.md,scratch/b.md");
+  }
+  let physicalRoot;
+  try { physicalRoot = realpathSync(resolve(root)); } catch { return rejected("CODEX-PREPARE-ROOT", "--root is not a readable directory", "pass the repository root"); }
+  const loaded = [];
+  for (const briefing of briefings) {
+    const read = readBriefing(physicalRoot, briefing);
+    if (read.rejection) return read.rejection;
+    const parsed = parseNativeGoldfishBriefing(read.text, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
+    if (!parsed.ok || !Array.isArray(parsed.binding?.allowedPaths) || parsed.binding.allowedPaths.length === 0) {
+      return rejected("CODEX-PREPARE-WAVE-BRIEFING-INVALID", `wave briefing ${briefing} has no valid Codex binding with allowedPaths`,
+        "regenerate each wave briefing with dispatch-briefing.mjs build and disjoint allowedPaths");
+    }
+    loaded.push({ briefing, dispatchId: parsed.binding.dispatchId, allowedPaths: parsed.binding.allowedPaths });
+  }
+  for (let i = 0; i < loaded.length; i += 1) {
+    for (let j = i + 1; j < loaded.length; j += 1) {
+      if (scopesOverlap(loaded[i].allowedPaths, loaded[j].allowedPaths)) {
+        return rejected("CODEX-PREPARE-WAVE-SCOPE-OVERLAP",
+          `wave briefings ${loaded[i].dispatchId} and ${loaded[j].dispatchId} have overlapping allowedPaths; parallel Codex waves require strictly disjoint scopes`,
+          "split the write scopes cleanly or run overlapping slices sequentially");
+      }
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < loaded.length; i += 1) {
+    const res = prepareCodexNativeDispatch({ root: physicalRoot, briefing: loaded[i].briefing, waveQueue: true, queueSeq: i + 1, env, spawn });
+    if (res.status === "rejected") return { ...res, waveIndex: i + 1, preparedCount: workers.length };
+    workers.push({ queueSeq: i + 1, ...res });
+  }
+  return {
+    schema: CODEX_PREPARE_SCHEMA,
+    status: "prepared-wave",
+    waveSize: workers.length,
+    workers,
+    next: `Spawn each worker in queueSeq order (1..${workers.length}) using its spawn_agent fields within the bind window; SubagentStart claims each disjoint wave entry in FIFO order.`,
+    modelCalls: 0,
+  };
 }
 
-const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md [--claim]
+function argvRequest(argv) {
+  if (argv[0] === "prepare-wave" && argv.length === 5 && argv[1] === "--root" && argv[3] === "--briefings") {
+    const briefings = argv[4].split(",").map((s) => s.trim()).filter(Boolean);
+    return { mode: "wave", root: argv[2], briefings };
+  }
+  if ((argv.length !== 5 && !(argv.length === 6 && (argv[5] === "--claim" || argv[5] === "--wave-queue")))
+    || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
+  return { mode: "single", root: argv[2], briefing: argv[4], claim: argv[5] === "--claim", waveQueue: argv[5] === "--wave-queue" };
+}
+
+const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md [--claim | --wave-queue]
+       codex-native-dispatch-prepare.mjs prepare-wave --root <repository-root> --briefings scratch/<b1>.md,scratch/<b2>.md
        codex-native-dispatch-prepare.mjs --help | -h
 
-Admits a generated Goldfish briefing on Codex through guard-dispatch.mjs, writes its pending SubagentStart state,
-and prints the exact spawn_agent arguments and wait contract.
+Admits one generated Goldfish briefing (or a disjoint-scope parallel wave) on Codex through guard-dispatch.mjs,
+writes its pending SubagentStart state(s), and prints the exact spawn_agent arguments and wait contract.
 `;
 
 if (isDirectInvocation(import.meta.url)) {
@@ -276,7 +332,9 @@ if (isDirectInvocation(import.meta.url)) {
   const result = request === null
     ? rejected("CODEX-PREPARE-ARGUMENTS", "expected exactly: prepare --root <repository-root> --briefing scratch/<briefing>.md",
       "node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md")
-    : prepareCodexNativeDispatch({ ...request, waitForClaimMs: DEFAULT_WAIT_FOR_CLAIM_CLI_MS });
+    : request.mode === "wave"
+      ? prepareCodexNativeDispatchWave({ root: request.root, briefings: request.briefings })
+      : prepareCodexNativeDispatch({ ...request, waitForClaimMs: DEFAULT_WAIT_FOR_CLAIM_CLI_MS });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exit(result.status === "rejected" ? 2 : 0);
 }

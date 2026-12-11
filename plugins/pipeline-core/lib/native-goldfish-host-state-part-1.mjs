@@ -393,7 +393,19 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
     } catch { /* corrupt private evidence is never a match */ }
   }
   if (candidates.length === 0) return { ...fail("NGHS-CODEX-START-UNBOUND"), ...(nearMisses.length > 0 ? { nearMisses } : {}) };
-  if (candidates.length !== 1) return fail("NGHS-CODEX-START-AMBIGUOUS");
+  if (candidates.length > 1) {
+    // C92-E1 (TabletApp_codex P0 #1): when every waiting candidate was explicitly queued for a disjoint-scope
+    // Codex parallel wave (`prepared-codex-wave-<seq>-<hex>`), claim deterministically in FIFO queue order.
+    // Non-wave or overlapping-scope ambiguity stays strictly refused as NGHS-CODEX-START-AMBIGUOUS.
+    const waveSeq = (entry) => /^prepared-codex-wave-([0-9]{2,4})-/u.exec(entry.value.toolUseId ?? "");
+    const allWave = candidates.every((entry) => waveSeq(entry) !== null);
+    const disjoint = allWave && candidates.every((a, i) => candidates.slice(i + 1).every((b) =>
+      Array.isArray(a.value.binding?.allowedPaths) && Array.isArray(b.value.binding?.allowedPaths)
+      && a.value.binding.allowedPaths.length > 0 && b.value.binding.allowedPaths.length > 0
+      && !scopesOverlap(a.value.binding.allowedPaths, b.value.binding.allowedPaths)));
+    if (!disjoint) return fail("NGHS-CODEX-START-AMBIGUOUS");
+    candidates.sort((a, b) => Number(waveSeq(a)[1]) - Number(waveSeq(b)[1]) || a.value.createdAtMs - b.value.createdAtMs);
+  }
   return publishCodexAssociation({ commonDir, input, pending: candidates[0], observedAgentType, nowEpochMs, publish, lockWait });
 }
 

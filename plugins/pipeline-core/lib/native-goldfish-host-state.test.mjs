@@ -510,6 +510,23 @@ const cases = [
     assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: {
       ...start, agent_id: "child-codex-3" } }).code, "NGHS-CODEX-START-AMBIGUOUS");
 
+    // C92-E1: explicit disjoint wave-queued Codex pendings bind in deterministic FIFO queueSeq order.
+    {
+      const waveSession = "session-codex-wave";
+      const w1 = makeBinding({ dispatchId: "TASK-WAVE-1", commit, tree, runner: "codex", allowedPaths: ["src/a.mjs"] });
+      const w2 = makeBinding({ dispatchId: "TASK-WAVE-2", commit, tree, runner: "codex", allowedPaths: ["src/b.mjs"] });
+      assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
+        input: toolInput("codex", { root, session: waveSession, toolUseId: `prepared-codex-wave-01-${"a".repeat(32)}`, binding: w1 }) }, dependencies).ok, true);
+      assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
+        input: toolInput("codex", { root, session: waveSession, toolUseId: `prepared-codex-wave-02-${"b".repeat(32)}`, binding: w2 }) }, dependencies).ok, true);
+      const waveStart1 = { ...start, session_id: waveSession, agent_id: "child-wave-1" };
+      const waveStart2 = { ...start, session_id: waveSession, agent_id: "child-wave-2" };
+      assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: waveStart1 }).ok, true);
+      assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: waveStart2 }).ok, true);
+      assert.equal(readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...waveStart1, hook_event_name: "SubagentStop" } }).state.binding.dispatchId, "TASK-WAVE-1");
+      assert.equal(readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...waveStart2, hook_event_name: "SubagentStop" } }).state.binding.dispatchId, "TASK-WAVE-2");
+    }
+
     // C75 M1 (R-17), item 1: the pending record is saved atomically. writeExclusive writes a dot-named temporary beside it, links it under its final name and only then removes the
     // temporary, so a scanner of `pending-codex-*` never meets a partial file: a truncated temporary left by a killed writer is invisible to the bind and the unclaimed lookup.
     const privateDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
