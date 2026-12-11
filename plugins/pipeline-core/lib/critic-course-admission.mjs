@@ -170,7 +170,8 @@ function evidenceOnlyCommit(root, commit, manifestPath, featureId) {
       if (!object(entry) || entry.authority !== false || entry.mutability !== "immutable"
         || entry.retention !== "retain" || !SHA256.test(entry.sha256)
         || typeof entry.path !== "string" || !entry.path.startsWith(`specs/${featureId}/evidence/`)
-        || ![".json", ".log"].some(suffix => entry.path.endsWith(suffix)) || newPaths.has(entry.path)) return false;
+        || (entry.path.startsWith(`specs/${featureId}/evidence/critic/`) && ![".json", ".log"].some(suffix => entry.path.endsWith(suffix)))
+        || ![".json", ".log", ".md", ".txt"].some(suffix => entry.path.endsWith(suffix)) || newPaths.has(entry.path)) return false;
       newPaths.add(entry.path);
       addedByPath.set(entry.path, entry);
       regularBlobAt(root, commit, entry.path);
@@ -219,10 +220,82 @@ export const EVIDENCE_ONLY_PROFILES = Object.freeze({
   followers: Object.freeze({ exports: true, close: false, administration: false }),
 });
 
+/**
+ * C92-A4 / C92-B1 (TabletApp_codex P0 #2 + TabletApp_agy P1 #5): a single round commit may combine
+ * registered candidate evidence in `specs/<feature>/lifecycle.json` (including `.md`/`.txt` verify or
+ * browser-smoke reports and lineage files) together with bound consumed Critic exports under
+ * `specs/<feature>/evidence/critic/<packet>/`. Every byte is verified against its manifest digest
+ * or private consumed receipt; nothing executable, symlinked, or outside those partitions can ride along.
+ */
+function combinedEvidenceAndExportCommit(root, commit, manifestPath, featureId, readReceipt) {
+  try {
+    const parents = gitBytes(root, ["rev-list", "--parents", "-n", "1", commit], "CCA-RANGE-READ").toString("utf8").trim().split(/\s+/u);
+    if (parents.length !== 2) return false;
+    const fields = gitBytes(root, ["diff", "--name-status", "-z", "--no-renames", parents[1], commit, "--"], "CCA-RANGE-READ").toString("utf8").split("\0").filter(Boolean);
+    if (fields.length === 0 || fields.length % 2 !== 0) return false;
+    const exports = new Map();
+    const evidencePaths = [];
+    let sawManifest = false;
+    for (let index = 0; index < fields.length; index += 2) {
+      const status = fields[index];
+      const path = fields[index + 1];
+      if (!safe(path)) return false;
+      if (path === manifestPath) {
+        if (status !== "M") return false;
+        sawManifest = true;
+        continue;
+      }
+      const expMatch = /^specs\/([^/]+)\/evidence\/critic\/([a-f0-9]{32})\/([^/]+)$/u.exec(path);
+      if (expMatch) {
+        if (status !== "A" || expMatch[1] !== featureId || !CRITIC_EXPORT_FILES.includes(expMatch[3])) return false;
+        const key = `specs/${expMatch[1]}/evidence/critic/${expMatch[2]}`;
+        if (!exports.has(key)) exports.set(key, { packetId: expMatch[2], files: [] });
+        exports.get(key).files.push(expMatch[3]);
+        continue;
+      }
+      if (status === "A" && path.startsWith(`specs/${featureId}/evidence/`) && !path.startsWith(`specs/${featureId}/evidence/critic/`)
+        && [".json", ".log", ".md", ".txt"].some((suffix) => path.endsWith(suffix))) {
+        evidencePaths.push(path);
+        continue;
+      }
+      return false;
+    }
+    if (exports.size === 0 && !sawManifest) return false;
+    if (exports.size > 0 && !criticExportDirectoriesBound(root, commit, exports, readReceipt)) return false;
+    if (!sawManifest) return evidencePaths.length === 0;
+    const before = manifestAt(root, parents[1], manifestPath).value;
+    const after = manifestAt(root, commit, manifestPath).value;
+    if (before.feature?.id !== featureId || after.feature?.id !== featureId) return false;
+    const withoutEvidence = (value) => ({ ...value, artifacts: value.artifacts.filter((entry) => entry.class !== "candidate-evidence") });
+    if (sha256Canonical(withoutEvidence(before)) !== sha256Canonical(withoutEvidence(after))) return false;
+    const old = new Map(before.artifacts.filter((entry) => entry.class === "candidate-evidence").map((entry) => [entry.path, entry]));
+    const added = [];
+    for (const entry of after.artifacts.filter((row) => row.class === "candidate-evidence")) {
+      const prior = old.get(entry.path);
+      if (prior) {
+        if (sha256Canonical(prior) !== sha256Canonical(entry)) return false;
+        old.delete(entry.path);
+      } else added.push(entry);
+    }
+    if (old.size !== 0 || added.length !== evidencePaths.length) return false;
+    const addedSet = new Set();
+    for (const entry of added) {
+      if (!object(entry) || entry.authority !== false || entry.mutability !== "immutable"
+        || entry.retention !== "retain" || !SHA256.test(entry.sha256)
+        || !evidencePaths.includes(entry.path) || addedSet.has(entry.path)) return false;
+      addedSet.add(entry.path);
+      regularBlobAt(root, commit, entry.path);
+      if (digest(gitBytes(root, ["show", `${commit}:${entry.path}`], "CCA-EVIDENCE-READ")) !== entry.sha256) return false;
+    }
+    return addedSet.size === evidencePaths.length;
+  } catch { return false; }
+}
+
 // Exact-value flags (`=== true`), as before the profiles had names: a profile that is not one of these shapes decides "not evidence-only".
 function evidenceOnlyKind(root, commit, manifestPath, featureId, profile, readReceipt) {
   if (evidenceOnlyCommit(root, commit, manifestPath, featureId)) return "registered";
   if (profile?.exports === true && (criticExportOnlyCommit(root, commit, [featureId], readReceipt)
+    || combinedEvidenceAndExportCommit(root, commit, manifestPath, featureId, readReceipt)
     || criticAddendumOnlyCommit(root, commit) || securityTriageReceiptOnlyCommit(root, commit) || (profile.close === true && criticCloseCommit(root, commit, featureId, readReceipt)))) return "registered";
   // AC-108 / C46: with the carry profile, a commit that changes only administration and documentation paths (including the feature's bound dated spec directory) is passed over as well.
   if (profile?.exports === true && profile.administration === true && administrationDocumentationOnlyCommit(root, commit, { featureIds: featureBoundDirectoryIds(root, commit, featureId) })) return "administration";
