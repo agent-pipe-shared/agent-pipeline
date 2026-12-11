@@ -3,7 +3,11 @@
 // under a stored v1 session consent whose SIGNED scope carries a nativeImplementation grant. All dependencies are injected; the hook payload's
 // session id being the parent's is an UNMEASURED assumption (no real Antigravity run was made).
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { listAntigravityBrain } from "./agy-native-goldfish.mjs";
 import { evaluateNativeImplementationAdmission, NATIVE_IMPLEMENTATION_SCOPE_SCHEMA } from "./agy-native-implementation-admission.mjs";
 
 const SHA = "a".repeat(64);
@@ -116,4 +120,88 @@ test("admit: the bare role name and a granted second alias are accepted", () => 
   const rec = record({ scope: { nativeImplementation: grant(["flash", "pro"]) } });
   const result = call({ subagents: [IMPL({ TypeName: "goldfish-implementor", Model: "pro" })] }, deps({ loadStoredConsent: () => ({ record: rec }) }));
   assert.equal(result.ok, true);
+});
+
+test("C93-4B (P0-5): listAntigravityBrain isolates declared workspace ownership from cross-repo mentions and keeps synthetic fallback", () => {
+  const base = mkdtempSync(join(tmpdir(), "c93-4b-brain-scope-"));
+  const writeTranscript = (convId, rows) => {
+    const logs = join(base, convId, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "transcript.jsonl"), `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  };
+  try {
+    const repoA = "/work/alpha-repo";
+    const repoB = "/work/beta-repo";
+    const repoAPrefix = "/work/alpha-repo-other";
+
+    const idHeaderA = "11111111-1111-4111-8111-111111111111";
+    const idJsonA = "22222222-2222-4222-8222-222222222222";
+    const idSubagentA = "33333333-3333-4333-8333-333333333333";
+    const idPrefix = "44444444-4444-4444-8444-444444444444";
+    const idSyntheticB = "55555555-5555-4555-8555-555555555555";
+
+    // 1. Owned by repoA via Active Workspaces / Command Working Directory, mentions repoB in body -> ONLY repoA
+    writeTranscript(idHeaderA, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: `<user_information>\nActive Workspaces:\n- ${repoA}\nCommand Working Directory: ${repoA}\n</user_information>\ncheck files`,
+      },
+      { step_index: 1, source: "MODEL", type: "GENERIC", content: `Compared against ${repoB}/docs/spec.md` },
+    ]);
+
+    // 2. Owned by repoA via JSON workspacePaths, mentions repoB in body -> ONLY repoA
+    writeTranscript(idJsonA, [
+      { step_index: 0, workspacePaths: [repoA], content: "start" },
+      { step_index: 1, source: "MODEL", type: "GENERIC", content: `Mentioned ${repoB}` },
+    ]);
+
+    // 3. Owned by repoA via sibling subagent descriptor workspaceUris, mentions repoB in body -> ONLY repoA
+    writeTranscript(idSubagentA, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "start" },
+      { step_index: 1, source: "MODEL", type: "GENERIC", content: `Also looked at ${repoB}` },
+    ]);
+    const subDir = join(base, idSubagentA, ".system_generated", "subagents");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(
+      join(subDir, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"),
+      JSON.stringify({
+        conversationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        subagentDescriptor: { typeName: "critic", role: "critic" },
+        state: "SUBAGENT_STATE_ALIVE",
+        spawnStepIndex: 1,
+        workspaceUris: [`file://${repoA}`],
+      }),
+    );
+
+    // 4. Owned by /work/alpha-repo-other -> MUST NOT match /work/alpha-repo
+    writeTranscript(idPrefix, [
+      { step_index: 0, cwd: repoAPrefix, content: "prefix sibling" },
+    ]);
+
+    // 5. Synthetic fixture with NO declared workspace metadata, mentions repoB -> fallback text match attributes to repoB
+    writeTranscript(idSyntheticB, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "start" },
+      { step_index: 1, source: "MODEL", type: "GENERIC", content: `working in ${repoB}` },
+    ]);
+
+    const forA = listAntigravityBrain({ brainRoot: base, projectRoots: [repoA] });
+    assert.equal(forA.status, "available");
+    assert.deepEqual(
+      forA.conversations.map((c) => c.conversationId).sort(),
+      [idHeaderA, idJsonA, idSubagentA].sort(),
+      "repoA receives only sessions declaring repoA ownership, excluding prefix sibling",
+    );
+
+    const forB = listAntigravityBrain({ brainRoot: base, projectRoots: [repoB] });
+    assert.equal(forB.status, "available");
+    assert.deepEqual(
+      forB.conversations.map((c) => c.conversationId),
+      [idSyntheticB],
+      "repoB must NOT pull in repoA sessions that only mention repoB, while synthetic fallback still matches",
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

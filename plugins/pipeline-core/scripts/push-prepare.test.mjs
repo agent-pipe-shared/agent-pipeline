@@ -2870,3 +2870,36 @@ test("C91-3a: rendered authorize-critical, approve-push, and buildPushChain comm
     assert.doesNotMatch(byId[id].command, /^node\s/u);
   }
 });
+
+test("C93-4B (P1-1): default signature expiry window uses DEFAULT_SIGNATURE_WINDOW_MS (3 hours)", async () => {
+  const { DEFAULT_SIGNATURE_WINDOW_MS } = await import("../lib/signed-proof-wait.mjs");
+  assert.equal(DEFAULT_SIGNATURE_WINDOW_MS, 3 * 3_600_000);
+  let capturedExpiresAt = null;
+  const before = Date.now();
+  const result = pushPrepareReport(
+    ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"],
+    readyDeps({
+      now: undefined,
+      authorizeCriticalPushCommand: ({ repoRoot, featureId, plan, spec, subjectSha256, expiresAt }) => {
+        capturedExpiresAt = expiresAt;
+        return {
+          executable: "node",
+          argv: [
+            "/plugin-root/scripts/po-human-approval.mjs", "authorize-critical",
+            "--repo-root", repoRoot, "--feature-id", featureId,
+            "--plan", plan, "--spec", spec, "--kind", "push",
+            "--subject-sha256", subjectSha256, "--expires-at", expiresAt,
+          ],
+        };
+      },
+    }),
+  );
+  const after = Date.now();
+  assert.equal(result.ok, true);
+  assert.equal(result.report.ready, true);
+  assert.equal(typeof capturedExpiresAt, "string");
+  const expiresMs = Date.parse(capturedExpiresAt);
+  assert.ok(Number.isFinite(expiresMs), `invalid expiresAt: ${capturedExpiresAt}`);
+  assert.ok(expiresMs >= before + DEFAULT_SIGNATURE_WINDOW_MS - 1000, `expected >= 3h window, got ${expiresMs - before} ms`);
+  assert.ok(expiresMs <= after + DEFAULT_SIGNATURE_WINDOW_MS + 1000, `expected <= 3h window, got ${expiresMs - after} ms`);
+});

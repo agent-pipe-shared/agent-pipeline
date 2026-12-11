@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { awaitSignatureFields, isProofSubjectSha256 } from "../lib/signed-proof-wait.mjs";
+import { DEFAULT_SIGNATURE_WINDOW_MS, awaitSignatureFields, isProofSubjectSha256 } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { attachRunbookLink, runbookLine } from "../lib/runbook-link.mjs";
@@ -868,7 +868,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     return { ok: true, report, lines: null };
   }
 
-  const nowFn = deps.now ?? (() => new Date(Date.now() + 3_600_000));
+  const nowFn = deps.now ?? (() => new Date(Date.now() + DEFAULT_SIGNATURE_WINDOW_MS));
   const expiresAt = nowFn().toISOString();
 
   const authorizeBuilder = deps.authorizeCriticalPushCommand ?? authorizeCriticalPushCommand;

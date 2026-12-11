@@ -212,6 +212,108 @@ function expandRootVariants(root) {
   };
 }
 
+const SKIP_DECLARED_KEYS = new Set(["tool_calls", "tool_results", "tool_output", "tool_result", "function_call", "function_call_output", "args", "arguments"]);
+
+function normalizeWorkspacePath(raw) {
+  if (typeof raw !== "string") return null;
+  let value = raw.trim();
+  if (value === "") return null;
+  if (value.startsWith("file://")) {
+    let rest = value.slice("file://".length);
+    try { rest = decodeURIComponent(rest); } catch { /* keep raw rest */ }
+    if (/^\/[A-Za-z]:/u.test(rest)) rest = rest.slice(1);
+    value = rest;
+  }
+  if (/^[A-Za-z]:[\\/]/u.test(value)) {
+    value = value.replace(/\\/gu, "/").toLowerCase();
+    return value.length > 3 ? value.replace(/\/+$/u, "") : value;
+  }
+  return value.startsWith("/") && value.length > 1 ? value.replace(/\/+$/u, "") : value.replace(/\/+$/u, "");
+}
+
+const workspaceMatchesRoot = (declaredNorm, rootNorm) => declaredNorm !== null && rootNorm !== null
+  && (declaredNorm === rootNorm || (rootNorm.endsWith("/") ? declaredNorm.startsWith(rootNorm) : declaredNorm.startsWith(`${rootNorm}/`)));
+
+function extractDeclaredWorkspacesFromText(str, out) {
+  if (!str.includes("Active Workspaces:") && !str.includes("Command Working Directory:")) return;
+  const lines = str.split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const cwdMatch = /^Command Working Directory:\s*(.+)$/u.exec(lines[i]);
+    if (cwdMatch) {
+      const val = cwdMatch[1].trim();
+      if (val !== "") out.push(val);
+      continue;
+    }
+    if (/^Active Workspaces:\s*$/u.test(lines[i])) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const item = /^\s*-\s+(.+)$/u.exec(lines[j]);
+        if (!item) break;
+        const val = item[1].trim();
+        if (val !== "") out.push(val);
+        i = j;
+      }
+    }
+  }
+}
+
+function extractDeclaredWorkspacesFromValue(value, out, seen) {
+  if (typeof value === "string") { extractDeclaredWorkspacesFromText(value, out); return; }
+  if (value === null || typeof value !== "object" || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) extractDeclaredWorkspacesFromValue(item, out, seen);
+    return;
+  }
+  if (typeof value.cwd === "string" && value.cwd.trim() !== "") out.push(value.cwd);
+  for (const field of [value.workspacePaths, value.workspaceUris]) {
+    if (typeof field === "string" && field.trim() !== "") out.push(field);
+    else if (Array.isArray(field)) {
+      for (const item of field) if (typeof item === "string" && item.trim() !== "") out.push(item);
+    }
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (!SKIP_DECLARED_KEYS.has(key)) extractDeclaredWorkspacesFromValue(child, out, seen);
+  }
+}
+
+function extractDeclaredWorkspacesFromTranscript(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.trim() === "") continue;
+    try { extractDeclaredWorkspacesFromValue(JSON.parse(line), out, new Set()); }
+    catch { extractDeclaredWorkspacesFromText(line, out); }
+  }
+  return out;
+}
+
+function collectDescriptorWorkspaceUris(examined) {
+  const ownUris = new Map();
+  const childUris = new Map();
+  const append = (map, key, uris) => {
+    if (uris.length === 0) return;
+    const list = map.get(key) ?? [];
+    list.push(...uris);
+    map.set(key, list);
+  };
+  for (const entry of examined) {
+    const dir = subagentDirectory(entry.brainRoot, entry.conversationId);
+    let files = [];
+    try { files = readdirSync(dir); } catch { continue; }
+    for (const name of files) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const record = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        const uris = Array.isArray(record?.workspaceUris) ? record.workspaceUris.filter((u) => typeof u === "string" && u.trim() !== "") : [];
+        if (uris.length === 0) continue;
+        append(ownUris, `${entry.brainRoot}\0${entry.conversationId}`, uris);
+        const childId = name.slice(0, -".json".length);
+        if (BRAIN_CONVERSATION_ID.test(childId) && record?.conversationId === childId) append(childUris, `${entry.brainRoot}\0${childId}`, uris);
+      } catch { /* ignore unreadable descriptor */ }
+    }
+  }
+  return { ownUris, childUris };
+}
+
 /** `{ status: "unavailable", reason }` (no brain directory can be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
 export function listAntigravityBrain({ brainRoot, brainRoots, projectRoots }) {
   const rawRoots = [
@@ -242,21 +344,30 @@ export function listAntigravityBrain({ brainRoot, brainRoots, projectRoots }) {
   const examined = physical.slice(0, BRAIN_EXAMINED_CAP);
   const exactNeedles = new Set();
   const lowerNeedles = new Set();
+  const normalizedProjectRoots = [];
   for (const root of projectRoots) {
     if (typeof root !== "string" || root === "") continue;
+    const norm = normalizeWorkspacePath(root);
+    if (norm !== null) normalizedProjectRoots.push(norm);
     const expanded = expandRootVariants(root);
     const target = expanded.caseInsensitive ? lowerNeedles : exactNeedles;
     for (const needle of expanded.needles) target.add(expanded.caseInsensitive ? needle.toLowerCase() : needle);
   }
   const exactList = [...exactNeedles];
   const lowerList = [...lowerNeedles];
+  const { ownUris, childUris } = collectDescriptorWorkspaceUris(examined);
   const mine = new Map();
   for (const entry of examined) {
     if (mine.has(entry.conversationId)) continue;
     let text;
     try { text = readFileSync(entry.filePath, "utf8"); } catch { continue; }
-    const matched = exactList.some((needle) => text.includes(needle))
-      || (lowerList.length > 0 && (() => { const lower = text.toLowerCase(); return lowerList.some((needle) => lower.includes(needle)); })());
+    const key = `${entry.brainRoot}\0${entry.conversationId}`;
+    const declaredNorms = [...extractDeclaredWorkspacesFromTranscript(text), ...(ownUris.get(key) ?? []), ...(childUris.get(key) ?? [])]
+      .map(normalizeWorkspacePath).filter((norm) => norm !== null);
+    const matched = declaredNorms.length > 0
+      ? declaredNorms.some((declared) => normalizedProjectRoots.some((root) => workspaceMatchesRoot(declared, root)))
+      : exactList.some((needle) => text.includes(needle))
+        || (lowerList.length > 0 && (() => { const lower = text.toLowerCase(); return lowerList.some((needle) => lower.includes(needle)); })());
     if (matched) mine.set(entry.conversationId, { ...entry, role: { child: false, agentType: null } });
   }
   for (const [parentId, parentEntry] of [...mine.entries()]) {

@@ -47,8 +47,7 @@ function signingCommandForms(c, { platform = process.platform, env = process.env
   const hasArgv = typeof c.executable === "string" && Array.isArray(c.argv);
   if (c.copyCommand?.posix && c.copyCommand?.powershell) {
     if (distro !== null && hasArgv && c.executable !== "wsl.exe") {
-      const exec = c.executable === process.execPath ? "node" : c.executable;
-      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", exec, ...c.argv], forceCopyCommand: true }).copyCommand;
+      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", c.executable, ...c.argv], forceCopyCommand: true }).copyCommand;
       return { posix: c.copyCommand.posix, windows: wsl.powershell };
     }
     return { posix: c.copyCommand.posix, windows: c.copyCommand.powershell };
@@ -56,8 +55,8 @@ function signingCommandForms(c, { platform = process.platform, env = process.env
   if (hasArgv) {
     const exec = c.executable === process.execPath ? "node" : c.executable;
     const cc = boundedCopySafeCommand({ executable: exec, argv: c.argv, forceCopyCommand: true }).copyCommand;
-    if (distro !== null && exec !== "wsl.exe") {
-      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", exec, ...c.argv], forceCopyCommand: true }).copyCommand;
+    if (distro !== null && c.executable !== "wsl.exe") {
+      const wsl = boundedCopySafeCommand({ executable: "wsl.exe", argv: ["-d", distro, "--", c.executable, ...c.argv], forceCopyCommand: true }).copyCommand;
       return { posix: cc.posix, windows: wsl.powershell };
     }
     return { posix: cc.posix, windows: cc.powershell };
@@ -65,7 +64,7 @@ function signingCommandForms(c, { platform = process.platform, env = process.env
   const s = typeof c.copyCommand === "string" && c.copyCommand.trim() ? c.copyCommand : (typeof c.command === "string" && c.command.trim() ? c.command : null);
   return s ? { posix: s, windows: s } : null;
 }
-const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? f.posix : `POSIX:\n${f.posix}\nPowerShell:\n${f.windows}`);
+const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? f.posix : `POSIX:\n\`\`\`bash\n${f.posix}\n\`\`\`\nPowerShell:\n\`\`\`powershell\n${f.windows}\n\`\`\``);
 
 export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
 // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.

@@ -806,7 +806,13 @@ test("C73 S8 E4: the printed signing and wait commands say node while the struct
     const unwrap = (text) => text.replace(/'\nCMD=\$\{CMD\}'/gu, "");
     assert.match(unwrap(fields.signAndWaitPair), /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
     assert.match(unwrap(fields.poNow), /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
-    if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
+    const unwrapPs = (text) => text.replace(/'\r?\n\$CMD \+= '/gu, "");
+    const isWsl = process.platform !== "win32" && typeof process.env.WSL_DISTRO_NAME === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(process.env.WSL_DISTRO_NAME);
+    if (process.execPath !== "node") {
+      for (const text of [fields.commands.posix, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in POSIX or waitAction printed text");
+      if (isWsl) assert.equal(unwrapPs(fields.commands.windows).includes(process.execPath), true, "WSL PowerShell command keeps the absolute WSL node path");
+      else for (const text of [fields.signAndWaitPair, fields.poNow, fields.commands.windows]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in non-WSL printed text");
+    }
     assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
     const wait = commandText(fields.waitAction);
     assert.ok(wait.startsWith("node "), wait);

@@ -417,3 +417,40 @@ test("C92-E2: awaitSignatureFields exposes a compact single-line sign --request 
   assert.doesNotMatch(fields.compactSignCommand, /eval|CMD=/u);
   assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
 });
+
+test("C93-4B (P1-2): WSL PowerShell keeps absolute node executable, POSIX/non-WSL use bare node, and formatDualCommands wraps bash/powershell fences", async () => {
+  const { boundedCopySafeCommand } = await import("./copy-safe-command.mjs");
+  const root = "/home/user/repo";
+  const proofPath = "scratch/design-approval-proof-0123456789abcdef.json";
+  const signArgs = ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", "scratch/design-approval-request-0123456789abcdef.json"];
+  const wslEnv = { WSL_DISTRO_NAME: "Ubuntu" };
+
+  // 1) Default signCommandForProof ({ executable: process.execPath, argv }):
+  const unwrapPs = (text) => text.replace(/'\r?\n\$CMD \+= '/gu, "");
+  const wslFields = awaitSignatureFields({ root, proofPath, platform: "linux", env: wslEnv });
+  assert.equal(wslFields.commands.posix.includes("```"), false, "commands.posix stays raw without markdown fences");
+  assert.equal(wslFields.commands.windows.includes("```"), false, "commands.windows stays raw without markdown fences");
+  if (process.execPath !== "node") {
+    assert.equal(wslFields.commands.posix.includes(process.execPath), false, "POSIX keeps bare node");
+    assert.equal(unwrapPs(wslFields.commands.windows).includes(process.execPath), true, "WSL PowerShell preserves absolute process.execPath");
+  }
+  const expectedDualBlock = `POSIX:\n\`\`\`bash\n${wslFields.commands.posix}\n\`\`\`\nPowerShell:\n\`\`\`powershell\n${wslFields.commands.windows}\n\`\`\``;
+  assert.ok(wslFields.poNow.includes(expectedDualBlock), "poNow wraps POSIX and PowerShell in bash/powershell code fences");
+  assert.ok(wslFields.signAndWaitPair.includes(expectedDualBlock), "signAndWaitPair wraps POSIX and PowerShell in bash/powershell code fences");
+
+  // 2) Pre-rendered copyCommand object with executable: process.execPath:
+  const renderedExec = boundedCopySafeCommand({ executable: process.execPath, argv: signArgs, forceCopyCommand: true });
+  const wslCritical = awaitSignatureFields({ root, proofPath, signCommand: renderedExec, platform: "linux", env: wslEnv });
+  if (process.execPath !== "node") {
+    assert.equal(unwrapPs(wslCritical.commands.windows).includes(process.execPath), true, "WSL PowerShell preserves absolute c.executable on pre-rendered copyCommand");
+  }
+
+  // 3) Non-WSL Linux and win32 keep bare node:
+  const plainLinux = awaitSignatureFields({ root, proofPath, platform: "linux", env: {} });
+  const win32Fields = awaitSignatureFields({ root: "C:\\repo", proofPath, platform: "win32", env: wslEnv });
+  if (process.execPath !== "node") {
+    assert.equal(plainLinux.commands.posix.includes(process.execPath), false);
+    assert.equal(plainLinux.commands.windows.includes(process.execPath), false);
+    assert.equal(win32Fields.commands.windows.includes(process.execPath), false);
+  }
+});
