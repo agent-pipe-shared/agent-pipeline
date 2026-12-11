@@ -11,13 +11,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 92 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 93 (`0` open
 `sprint: alfred` backlog items at Candidate 65). The last recorded clean full
 count is the Candidate 65 Full Verify (`1,239 / 1,239` GREEN on `b7ff07ea1`,
-security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 92
-passed `security-scan` CLEAN with `0` findings, `check-required-evidence-not-ignored`
-GREEN, `10 / 10` `post-sitting-checks`, and `0 / 0` `arch-release-numbers`
-under Node `v26.15.0`; both C87 pre-Verify blockers were resolved in C88).
+security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 93
+passed integrated targeted regression across all touched Wave 1/Wave 2/guard
+suites, `10 / 10` `post-sitting-checks`, `0` `architecture-boundary-check`
+violations with max 1,000 lines per non-test source file, and
+`check-private-identifiers` CLEAN under Node `v26.15.0`; Candidate 92 also
+passed `security-scan` CLEAN with `0` findings,
+`check-required-evidence-not-ignored` GREEN, and `0 / 0` `arch-release-numbers`).
 Status words match `0.6.2`: **built**, **gated**, **wired**, **exercised**.
 Greenfield runs completed across Claude Code, Codex, and Antigravity
 (Linux/WSL, macOS, Windows). Final `0.7.0` qualification (fresh `T7` reader
@@ -264,7 +267,7 @@ acknowledgement, signed PO acceptance) stays pending.
 - **Documentation correction batches** (Candidates 66, 67F): the documents that
   the T7 reader review named were corrected in two batches. Setup step 0 now
   holds the full consent copy and the kickoff contract lives in
-  `docs/onboarding-recovery.md`. Because Candidates 68–92 refreshed covered
+  `docs/onboarding-recovery.md`. Because Candidates 68–93 refreshed covered
   Reader inputs across >32 commits, final `0.7.0` qualification starts a fresh
   single-round T7 course on the frozen candidate. **Built.**
 - **Signing ceremony, compaction, and cross-OS hardening** (C71–C92, `ADR-0127`,
@@ -283,6 +286,44 @@ acknowledgement, signed PO acceptance) stays pending.
 
 ### Fixed
 
+- **Follow-up-feature governance, cross-runner UX, Critic/delta bounds, and
+  audit-proof parity** (Candidate 93):
+  - Enforced follow-up feature design-gate planning fitness before PO signature
+    (`architecture-entry-readiness.mjs`, `pipeline-state-c34-{1,13,14}.mjs`) and
+    made Class-5 fitness evaluation comment-safe
+    (`architecture-fitness-evaluators.mjs`).
+  - Persisted verified Ed25519 `miniPlanApproval` proofs on `State` and
+    collected them in `audit-proof-collection.mjs`; cleared `miniPlanApproval`
+    across all plan/feature transitions; added `reopen-design` manifest rebind
+    hints and `poCommand`; superseded prior valid `mini` manifests cleanly on
+    reopen (`feature-package-registration*.mjs`); and admitted cleanly
+    `released` historical continuity records (`onboarding-continuity-c34-3.mjs`).
+  - Hardened Critic, delta, triage, and close paths: `ONESHOT-CRITIC-RANGE-GAP`
+    with prior-closed follow-up lower bound (`finish-feature*.mjs`), surfaced
+    `readFindings` on `CDP-REVIEW-ADMISSION` (`critic-dispatch-preflight.mjs`),
+    cross-scope context citation tolerance (`critic-split.mjs`), delta feature
+    auto-selection excluding `closedFeatures` + `--write-delta-skeleton` shape
+    hint (`feature-package-registration*.mjs`), merged push matching in
+    `audit-proof-followup.mjs`, compact multi-finding dismissal triage cards +
+    open security backlog deduplication (`security-triage-receipt.mjs`,
+    `finish-feature-support.mjs`), `de*` locale normalization
+    (`critical-action-approval-card.mjs`), confirmed remote push status in
+    closed handovers (`close-acceptance-record.mjs`), and safe in-root glob
+    tokens in calibrated verify trailing commands for
+    `critic-diagnostic-evidence.mjs` (`gate-strength-lane.mjs`).
+  - Improved cross-runner diagnostics and ergonomics: workspace-scoped
+    Antigravity brain transcript ownership (`agy-native-goldfish.mjs`), 3-hour
+    push signature window and 72-column `PUSH-GH-ACCOUNT-NOTICE` wrapping
+    (`push-prepare.mjs`), WSL Snap Chromium exclusion with host browser fallback
+    in both `browser-evidence-preflight.mjs` and
+    `browser-capability-readback.mjs`, WSL PowerShell absolute `node` + fenced
+    pre-rendered signing blocks and `win32` wording (`signed-proof-wait.mjs`),
+    feature-scoped audit-bundle push requests and `mini-plan-approval` index
+    entries (`audit-bundle.mjs`), structured dirty-Verify diagnostics
+    (`verify-evidence-producer.mjs`), Codex uncached input token subtraction
+    (`usage-ledger-core.mjs`), and `"unverified"` status for zero-edge
+    multi-module repositories (`architecture-boundary-check.mjs`).
+  **Built. Gated. Wired.**
 - **Linked-worktree delivery evidence and self-updating managed hooks:**
   Verify, security scanning, push preparation, and the managed pre-push hook
   resolve their latest evidence through the repository's shared primary
