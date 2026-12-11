@@ -1689,3 +1689,30 @@ test("C68 D6 VEP-DRIFT: a foreign untracked file still makes the start dirty and
     await assert.rejects(() => produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" }), (error) => error.code === "VEP-DRIFT");
   });
 });
+
+test("C93-5 P2-2b: dirty Verify result/evidence includes capped dirtyPaths, untrackedPaths, and diagnosticSummary naming untracked analysis files while failing closed", async () => {
+  await withFixture('node -e "require(\'fs\').writeFileSync(\'should-not-run.marker\', \'x\')"', async (root) => {
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs", "analysis-notes.md"), "# Analysis\n");
+    writeFileSync(join(root, "README.md"), "# Fixture\n\nmodified\n");
+    const result = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "evidence/verify.json" });
+    assert.equal(result.status, "dirty");
+    assert.equal(result.evidence.exitCode, 1);
+    assert.deepEqual(result.evidence.steps, [{ name: "candidate-preflight", exitCode: 1 }]);
+    assert.equal(existsSync(join(root, "should-not-run.marker")), false, "fail-closed: verify command does not run on dirty tree");
+    assert.ok(Array.isArray(result.dirtyPaths) && result.dirtyPaths.includes("docs/analysis-notes.md") && result.dirtyPaths.includes("README.md"));
+    assert.ok(Array.isArray(result.untrackedPaths) && result.untrackedPaths.includes("docs/analysis-notes.md"));
+    assert.equal(result.untrackedPaths.includes("README.md"), false);
+    assert.deepEqual(result.evidence.dirtyPaths, result.dirtyPaths);
+    assert.deepEqual(result.evidence.untrackedPaths, result.untrackedPaths);
+    assert.match(result.diagnosticSummary, /docs\/analysis-notes\.md/u);
+    assert.match(result.diagnosticSummary, /README\.md/u);
+    assert.equal(result.evidence.diagnosticSummary, result.diagnosticSummary);
+
+    for (let i = 0; i < 25; i += 1) writeFileSync(join(root, `extra-${String(i).padStart(2, "0")}.md`), "x\n");
+    const capped = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "evidence/verify.json" });
+    assert.equal(capped.status, "dirty");
+    assert.ok(capped.dirtyPaths.length <= 20, `dirtyPaths should be capped, got ${capped.dirtyPaths.length}`);
+    assert.ok(capped.untrackedPaths.length <= 20, `untrackedPaths should be capped, got ${capped.untrackedPaths.length}`);
+  });
+});

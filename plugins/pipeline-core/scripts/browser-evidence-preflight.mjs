@@ -18,9 +18,100 @@ import { createServer } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { detectSystemBrowser, playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
+import { detectSystemBrowser as baseDetectSystemBrowser, playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-export { detectSystemBrowser };
+
+const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
+const WSL_SNAP_NOTE = "WSL Snap Chromium cannot run headlessly without systemd/snapd; install non-snap Linux Chrome/Chromium or Windows Chrome/Edge under /mnt/c/...";
+const WSL_WINDOWS_BROWSER_CANDIDATES = Object.freeze([
+  ["chrome", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"],
+  ["chrome", "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"],
+  ["edge", "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"],
+  ["edge", "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe"],
+]);
+
+function isWslHost({ env = process.env, platform = process.platform, readFileSyncFn = readFileSync, procVersion = null } = {}) {
+  if (platform !== "linux") return false;
+  if (typeof env?.WSL_DISTRO_NAME === "string" && env.WSL_DISTRO_NAME.trim() !== "") return true;
+  if (typeof env?.WSL_INTEROP === "string" && env.WSL_INTEROP.trim() !== "") return true;
+  if (typeof procVersion === "string") return /microsoft|wsl/iu.test(procVersion);
+  try { return /microsoft|wsl/iu.test(String(readFileSyncFn("/proc/version", "utf8"))); } catch { return false; }
+}
+
+function isSnapChromiumBinary(candidate, { readFileSyncFn = readFileSync, realpathSyncFn = realpathSync } = {}) {
+  if (typeof candidate !== "string" || candidate === "") return false;
+  if (candidate.startsWith("/snap/")) return true;
+  if (realpathSyncFn === realpathSync && existsSync(candidate)) {
+    try {
+      const resolved = realpathSyncFn(candidate);
+      if (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap") return true;
+    } catch {}
+  } else if (realpathSyncFn !== realpathSync) {
+    try {
+      const resolved = realpathSyncFn(candidate);
+      if (typeof resolved === "string" && (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap")) return true;
+    } catch {}
+  }
+  if (/chromium/iu.test(candidate)) {
+    try {
+      const text = String(readFileSyncFn(candidate, "utf8")).slice(0, 4096);
+      if (!text.includes("\0") && /(?:\/snap\/|\bsnap\s+run\b|\bexec\s+.*snap\b)/u.test(text)) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function systemBrowserCommand(executable) {
+  const quoted = /\s/u.test(executable) ? `"${executable}"` : executable;
+  return `${quoted} --headless --disable-gpu --dump-dom <url>`;
+}
+
+/**
+ * Detect an installed system Chromium, Chrome, or Edge binary as a lightweight
+ * headless `--dump-dom` fallback when Playwright is absent. Under WSL, excludes
+ * Snap-wrapped Chromium binaries and prefers non-snap Linux or Windows `/mnt/c/...` browsers.
+ */
+export function detectSystemBrowser({
+  env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
+  readFileSyncFn = readFileSync, realpathSyncFn = realpathSync, procVersion = null, isWsl = null,
+} = {}) {
+  if (typeof findSystemBrowserFn === "function") return baseDetectSystemBrowser({ env, platform, existsSyncFn, findSystemBrowserFn });
+  const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
+  if (!wsl) return baseDetectSystemBrowser({ env, platform, existsSyncFn });
+
+  const pathDirs = String(env?.PATH ?? "").split(":").filter(Boolean);
+  const candidates = [];
+  for (const [kind, names] of [
+    ["chromium", ["chromium", "chromium-browser"]],
+    ["chrome", ["google-chrome", "google-chrome-stable", "chrome"]],
+    ["edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]],
+  ]) {
+    for (const dir of pathDirs) for (const name of names) candidates.push([kind, join(dir, name)]);
+  }
+  if (env === process.env) candidates.push(["chromium", "/snap/bin/chromium"]);
+  candidates.push(...WSL_WINDOWS_BROWSER_CANDIDATES);
+
+  const defaultExists = existsSyncFn === existsSync;
+  const snapSkipped = [];
+  for (const [kind, candidate] of candidates) {
+    try {
+      if (!existsSyncFn(candidate)) continue;
+      if (defaultExists && !statSync(candidate).isFile()) continue;
+      if (isSnapChromiumBinary(candidate, { readFileSyncFn, realpathSyncFn })) {
+        if (!snapSkipped.includes(candidate)) snapSkipped.push(candidate);
+        continue;
+      }
+      return Object.freeze({
+        available: true, kind, executable: candidate, command: systemBrowserCommand(candidate),
+        ...(snapSkipped.length > 0 ? { snapSkipped, note: WSL_SNAP_NOTE } : {}),
+      });
+    } catch {}
+  }
+  if (snapSkipped.length > 0) {
+    return Object.freeze({ ...SYSTEM_BROWSER_UNAVAILABLE, snapSkipped, note: WSL_SNAP_NOTE });
+  }
+  return SYSTEM_BROWSER_UNAVAILABLE;
+}
 
 export const BROWSER_EVIDENCE_PREFLIGHT_SCHEMA = "pipeline.browser-evidence-preflight.v1";
 export const BROWSER_EVIDENCE_CLASSES = Object.freeze(["static", "offline-behaviour", "browser-e2e"]);
@@ -169,10 +260,12 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const installSentence = install === null ? "" : ` Install command${install.pinned ? "" : " (this project pins no Playwright version)"}: ${install.command} (shown, never run).`;
   const systemBrowserFallback = deps.probeSystemBrowser === false
     ? Object.freeze({ available: false, kind: null, executable: null, command: null })
-    : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn });
+    : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn, readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion, isWsl: deps.isWsl });
   const systemFallbackSentence = systemBrowserFallback.available
     ? ` System ${systemBrowserFallback.kind} headless fallback available: ${systemBrowserFallback.command}.`
-    : "";
+    : systemBrowserFallback.note
+      ? ` ${systemBrowserFallback.note}.`
+      : "";
   if (fallbackEvidence !== null) {
     return Object.freeze({
       ...installFields,
@@ -258,7 +351,7 @@ export function detectUndeclaredPlaywrightImports(rootDir) {
   return { declared, importingFiles: importingFiles.sort() };
 }
 /** GF16-39: Machine-generated unavailable browser-verifier report. */
-export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(preflight?.systemBrowserFallback?.available === true ? [`- System browser fallback (${preflight.systemBrowserFallback.kind}): \`${preflight.systemBrowserFallback.command}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
+export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(preflight?.systemBrowserFallback?.available === true ? [`- System browser fallback (${preflight.systemBrowserFallback.kind}): \`${preflight.systemBrowserFallback.command}\``] : []), ...(typeof preflight?.systemBrowserFallback?.note === "string" ? [`- System browser fallback note: ${preflight.systemBrowserFallback.note}`] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
 
 const PLAYWRIGHT_SMOKE_PROBE = String.raw`
 void (async () => {

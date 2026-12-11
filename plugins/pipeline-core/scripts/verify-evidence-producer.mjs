@@ -211,14 +211,37 @@ const runOutputs = (root, target, canonicalTarget) => [target, canonicalTarget, 
  * target(s) (a failed or aborted attempt leaves them untracked, modified or deleted) and the dispatch
  * guard's slice-queue.json. Every other path still makes the candidate dirty (C18-3, AC-140).
  */
+const MAX_DIRTY_DIAGNOSTIC_PATHS = 20;
 function candidateIdentity(root, ownOutputs = []) {
   const exempt = new Set(ownOutputs.map((path) => repoRelative(root, path)));
   const porcelain = git(root, ["status", "--porcelain=v1", "--untracked-files=all"]);
-  const dirty = porcelain.split("\n").filter((line) => line.length > 0).some((line) => {
+  const dirtyPaths = [];
+  const untrackedPaths = [];
+  const seenDirty = new Set();
+  const seenUntracked = new Set();
+  let dirty = false;
+  for (const line of porcelain.split("\n").filter((entry) => entry.length > 0)) {
     const paths = porcelainPaths(line);
-    return paths.length === 0 || !paths.every((path) => exempt.has(path) || SLICE_QUEUE_PATH.test(path));
-  });
-  return { status: dirty ? "dirty" : "clean", commit: git(root, ["rev-parse", "HEAD"]), tree: git(root, ["rev-parse", "HEAD^{tree}"]) };
+    const nonExempt = paths.filter((path) => !exempt.has(path) && !SLICE_QUEUE_PATH.test(path));
+    if (paths.length === 0 || nonExempt.length > 0) dirty = true;
+    const isUntracked = line.startsWith("?? ");
+    for (const path of nonExempt) {
+      const normalized = path.replaceAll("\\", "/");
+      if (!seenDirty.has(normalized)) { seenDirty.add(normalized); dirtyPaths.push(normalized); }
+      if (isUntracked && !seenUntracked.has(normalized)) { seenUntracked.add(normalized); untrackedPaths.push(normalized); }
+    }
+  }
+  return {
+    status: dirty ? "dirty" : "clean",
+    commit: git(root, ["rev-parse", "HEAD"]),
+    tree: git(root, ["rev-parse", "HEAD^{tree}"]),
+    ...(dirty ? {
+      dirtyPaths: dirtyPaths.slice(0, MAX_DIRTY_DIAGNOSTIC_PATHS),
+      untrackedPaths: untrackedPaths.slice(0, MAX_DIRTY_DIAGNOSTIC_PATHS),
+      dirtyPathCount: dirtyPaths.length,
+      untrackedPathCount: untrackedPaths.length,
+    } : {}),
+  };
 }
 
 function resolveCommit(root, ref) {
@@ -586,7 +609,10 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
     if (configuration.fullCommand === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
     started = candidateIdentity(root, runOutputs(root, target, canonicalTarget));
     startedAt = new Date().toISOString();
-    if (started.status !== "clean") fail("VEP-EVENT-SOURCE", "Action event output requires a clean exact candidate before source execution.");
+    if (started.status !== "clean") {
+      const suffix = started.dirtyPaths?.length > 0 ? ` (dirty paths: ${started.dirtyPaths.join(", ")})` : "";
+      fail("VEP-EVENT-SOURCE", `Action event output requires a clean exact candidate before source execution${suffix}.`);
+    }
     file = assertConsumerVerifyAdapter(root);
     policyInputs = consumerVerifyPolicy(root);
   }
@@ -619,6 +645,22 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   if (started.status === "dirty") {
     // Same convention as this repository's own verify entry point: the dirty
     // rejection is recorded explicitly rather than silently producing nothing.
+    const dirtyPaths = started.dirtyPaths ?? [];
+    const untrackedPaths = started.untrackedPaths ?? [];
+    const untrackedSet = new Set(untrackedPaths);
+    const modifiedPaths = dirtyPaths.filter((path) => !untrackedSet.has(path));
+    const parts = [];
+    if (untrackedPaths.length > 0) {
+      const more = started.untrackedPathCount > untrackedPaths.length ? `, ... (+${started.untrackedPathCount - untrackedPaths.length} more)` : "";
+      parts.push(`untracked (${started.untrackedPathCount}): ${untrackedPaths.join(", ")}${more}`);
+    }
+    if (modifiedPaths.length > 0) {
+      const more = started.dirtyPathCount > dirtyPaths.length ? ", ..." : "";
+      parts.push(`modified/staged: ${modifiedPaths.join(", ")}${more}`);
+    }
+    const diagnosticSummary = parts.length > 0
+      ? `Working tree is dirty before Verify; non-exempt ${parts.join("; ")}. Commit, move, or ignore untracked/modified paths before running candidate Verify.`
+      : "Working tree is dirty before Verify; commit, move, or stash uncommitted changes before running candidate Verify.";
     const evidence = {
       schema: VERIFY_EVIDENCE_SCHEMA,
       project,
@@ -630,11 +672,14 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
       startedAt,
       finishedAt: new Date().toISOString(),
       steps: [{ name: "candidate-preflight", exitCode: 1 }],
+      dirtyPaths,
+      untrackedPaths,
+      diagnosticSummary,
       rigorObservations,
       exitCode: 1,
     };
     writeEvidence(root, target, evidence);
-    return { status: "dirty", evidence, outPath: target };
+    return { status: "dirty", evidence, outPath: target, dirtyPaths, untrackedPaths, diagnosticSummary };
   }
 
   file ??= assertConsumerVerifyAdapter(root);

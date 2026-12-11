@@ -29,9 +29,11 @@ function evidenceSection(manifest) {
   const sboms = manifest.evidence.items.filter((entry) => entry.item.startsWith("sbom"));
   const sbomText = sboms.length === 0 ? "" : `\n## Software bill of materials\n\nThe close reads the lockfiles pinned in the repository (JavaScript, Python, Go, Rust, JVM, .NET, Ruby, PHP, Dart, Swift, Elixir, C/C++ and committed CycloneDX files) and records the components in CycloneDX 1.6 and SPDX 2.3; the component list carries no dependency edges. \`SBOM-NOT-APPLICABLE\` means no component was found, with the reason in the record. \`SBOM-OVERRIDDEN\` means the PO signed an override of a blocked state; the record names every finding it covered and the signing key, and the signed request and proof travel in the bundle (\`AB-SBOM-OVERRIDE\` is the verifier's finding when the signature or its binding does not hold; whether the key is the project's is decided at the close, so compare the key reference with the project's policy): the SBOM is then incomplete by that decision, not by accident.\n\n${sboms.map(line).join("\n")}\n`;
   const acceptanceProofs = (manifest.proofs ?? []).filter((entry) => entry.kind === "acceptance-approval");
-  const traceVerdict = manifest.evidence.traceStatus ?? (acceptanceProofs.length > 0 ? "carried" : "not carried");
+  const miniRecords = (manifest.artifacts ?? []).filter((entry) => /(?:^|\/)mini-plan-approval-[a-f0-9]{64}\.json$/u.test(entry.sourcePath ?? ""));
+  const traceVerdict = manifest.evidence.traceStatus ?? (acceptanceProofs.length > 0 || miniRecords.length > 0 ? "carried" : "not carried");
   const acceptanceLines = manifest.evidence.traceStatus === null ? acceptanceProofs.map((entry) => `- approval-proofs:${entry.kind}: carried at \`${entry.path}\``) : [];
-  const approvalLines = [...approval.map(line), ...acceptanceLines];
+  const miniLines = miniRecords.map((entry) => `- mini-plan-approval: recorded at \`${entry.path}\` (\`${entry.sourcePath}\`)`);
+  const approvalLines = [...approval.map(line), ...acceptanceLines, ...miniLines];
   const approvalText = approvalLines.length === 0 ? "" : `\n## Human approval evidence\n\nTrace verdict: \`${traceVerdict}\` (\`traced\`, \`attribution-only\` or \`untraceable\`; a chat approval is an attribution record, never proof). A gap is a typed absence, not a pass.\n\n${approvalLines.join("\n")}\n`;
   const reportText = reports.length === 0 ? "" : `\n## Critic round reports\n\nOne entry per Critic round of the feature. \`REPORT-NOT-EXPORTED\` means the round's report was never exported into the repository's tracked evidence (it lived outside the tracked tree), and \`UNREADABLE\` that the named file was missing or empty at the close: the report is NOT part of this bundle.\n\n${reports.map(line).join("\n")}\n`;
   // ADR-0096: the gate-definition changes of the feature range, each with the proof that admitted it.
@@ -73,9 +75,19 @@ const INDEX_KINDS = Object.freeze({
   "critic-addendum": ["Critic disposition addendum", "Close (Critic addenda)", "Critic"], "verify-latest": ["Push-side Verify result", "Verify gate", "push"], "approval-record": ["Mirrored approval reference", "PO (signer)", "push"],
   "approval-request": ["Raw approval request", "PO (signer)", "acceptance"],
 });
-const proofPhase = (kind) => (kind === "plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
+const proofPhase = (kind) => (kind === "plan-approval" || kind === "mini-plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
 const proofFingerprint = (proof) => (exact(proof, PROOF_FIELDS) && typeof proof.publicKey === "string" ? digest(Buffer.from(proof.publicKey, "utf8")).slice(0, 16) : null);
-const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt", "recordedAt", "evaluatedAt", "reviewedAt", "signedAt", "writtenAt", "issuedAt", "updatedAt", "timestamp"];
+const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt", "recordedAt", "evaluatedAt", "reviewedAt", "signedAt", "writtenAt", "issuedAt", "updatedAt", "verifiedAt", "completedAt", "submittedAt", "timestamp", "at"];
+function extractIndexTime(record) {
+  if (record === null || typeof record !== "object" || Array.isArray(record)) return INDEX_NOT_RECORDED;
+  for (const pool of [record, record.metadata, record.approval, record.submission, record.action]) {
+    if (pool !== null && typeof pool === "object" && !Array.isArray(pool)) {
+      const hit = INDEX_TIME_KEYS.map((key) => pool[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value));
+      if (hit !== undefined) return hit;
+    }
+  }
+  return INDEX_NOT_RECORDED;
+}
 function indexRecordFacts(base, record) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
   const token = (value) => (typeof value === "string" && INDEX_TOKEN.test(value) ? value : null);
@@ -89,19 +101,16 @@ function indexRecordFacts(base, record) {
     ?? (Array.isArray(record.components) ? `${record.components.length} component(s)` : null)
     ?? (Array.isArray(record.approvals) ? `${record.approvals.length} approval(s)` : null)
     ?? (base === "critic-addendum" && typeof record.criticPacketId === "string" ? "bound" : null) ?? INDEX_NOT_RECORDED;
-  const time = [...INDEX_TIME_KEYS.map((key) => record[key]), record.metadata?.timestamp].find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
-  return { result, time };
+  return { result, time: extractIndexTime(record) };
 }
 const CRITIC_MD_VERDICT = /^(?:[-*]\s*)?(?:\*\*)?(?:overall\s+)?verdict(?:\s*[:=]\s*\*\*|\*\*\s*[:=]|[:=])\s*[`*]*(?:([A-Za-z][A-Za-z0-9._-]{0,31}))[`*]*(?:\s*$|\s*[|(—–])/imu;
 const CRITIC_MD_TIME = /([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z)/u;
 function criticReportFacts(output, bundlePath) {
   try {
-    const full = join(output, bundlePath);
-    const stat = lstatSync(full);
+    const full = join(output, bundlePath); const stat = lstatSync(full);
     if (!stat.isFile() || stat.isSymbolicLink()) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
     const text = readFileSync(full, "utf8").slice(0, 65536);
-    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null;
-    const time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
+    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null; const time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
     return { result: verdict !== null && INDEX_TOKEN.test(verdict) ? verdict : INDEX_NOT_RECORDED, time: time !== null && INDEX_TIME.test(time) ? time : INDEX_NOT_RECORDED };
   } catch { return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED }; }
 }
@@ -119,8 +128,13 @@ export function readableIndexSection(manifest, output) {
   }
   for (const entry of manifest.proofs ?? []) {
     const proof = carriedJson(entry.path);
-    const proofTime = [proof?.signedAt, proof?.approvedAt, proof?.recordedAt, proof?.createdAt].find((value) => typeof value === "string" && INDEX_TIME.test(value)) ?? INDEX_NOT_RECORDED;
-    rows.push({ phase: proofPhase(entry.kind), what: `Signed approval proof (${entry.kind})`, who: "PO (signer)", result: proof === null ? INDEX_NOT_RECORDED : proofSignatureHolds(proof) ? "signature holds" : "signature does not hold", time: proofTime, fingerprint: proofFingerprint(proof) ?? INDEX_NOT_RECORDED, item: entry.path });
+    rows.push({ phase: proofPhase(entry.kind), what: `Signed approval proof (${entry.kind})`, who: "PO (signer)", result: proof === null ? INDEX_NOT_RECORDED : proofSignatureHolds(proof) ? "signature holds" : "signature does not hold", time: extractIndexTime(proof), fingerprint: proofFingerprint(proof) ?? INDEX_NOT_RECORDED, item: entry.path });
+  }
+  for (const entry of manifest.artifacts ?? []) {
+    if (!/(?:^|\/)mini-plan-approval-[a-f0-9]{64}\.json$/u.test(entry.sourcePath ?? "")) continue;
+    const rec = carriedJson(entry.path); if (rec?.schema !== "pipeline.mini-plan-approval-record.v1") continue;
+    const by = typeof rec.approval?.approvedBy === "string" ? rec.approval.approvedBy : "";
+    rows.push({ phase: "design", what: "Mini plan approval record", who: by.startsWith("verified:") ? "PO (signer)" : "PO", result: by.startsWith("verified:") ? "verified" : rec.approval?.approvedAt ? "approved" : INDEX_NOT_RECORDED, time: extractIndexTime(rec), fingerprint: "-", item: entry.sourcePath });
   }
   if (rows.length === 0) return "";
   const timeKey = (row) => (INDEX_TIME.test(row.time) ? row.time : "￿");
@@ -167,11 +181,15 @@ function auditorSummarySection(manifest, commitSplit) {
   const carried = items.filter((i) => i.status === "carried").map((i) => i.item);
   const gaps = items.filter((i) => i.status !== "carried").map((i) => `${i.item} (${i.status})`);
   const proofs = Array.isArray(manifest.proofs) ? manifest.proofs.map((e) => e.kind) : [];
+  const hasMiniRecord = (manifest.artifacts ?? []).some((e) => /(?:^|\/)mini-plan-approval-[a-f0-9]{64}\.json$/u.test(e.sourcePath ?? ""));
   const idx = Object.hasOwn(manifest, "evidenceIndex") && Array.isArray(manifest.evidenceIndex?.entries)
     ? INDEX_GROUPS.map((g) => `${g}: ${manifest.evidenceIndex.entries.filter((e) => e.group === g).length}`).join(", ") : "none";
-  const split = commitSplit && typeof commitSplit === "object" && Number.isInteger(commitSplit.productCount) && Number.isInteger(commitSplit.pipelineCount)
-    ? `${commitSplit.productCount} product commit(s), ${commitSplit.pipelineCount} pipeline/evidence commit(s)` : "not attached";
-  return `\n## Auditor executive summary\n\n- **Bundle ID:** \`${manifest.bundleId}\`\n- **Candidate commit:** \`${manifest.candidate.commit}\`\n- **Copied artifacts:** ${manifest.artifacts.length} file(s)\n- **Carried evidence items:** ${carried.length > 0 ? carried.join(", ") : "none"}\n- **Open evidence gaps:** ${gaps.length > 0 ? gaps.join(", ") : "none"}\n- **Signed approval proofs:** ${proofs.length > 0 ? proofs.join(", ") : "none in base bundle (check proofs/follow-up.json)"}\n- **Tracked evidence index:** ${idx}\n- **Commit split:** ${split}\n`;
+  const prodCount = Number.isSafeInteger(commitSplit?.product) ? commitSplit.product : Number.isInteger(commitSplit?.productCount) ? commitSplit.productCount : null;
+  const evCount = Number.isSafeInteger(commitSplit?.evidence) ? commitSplit.evidence : Number.isInteger(commitSplit?.pipelineCount) ? commitSplit.pipelineCount : null;
+  const split = prodCount !== null && evCount !== null ? `${prodCount} product commit(s), ${evCount} pipeline/evidence commit(s)`
+    : commitSplit?.status === "unavailable" ? "unavailable" : "not attached";
+  const proofSummary = proofs.length > 0 ? proofs.join(", ") : hasMiniRecord ? "mini-plan-approval record carried (check proofs/follow-up.json)" : "none in base bundle (check proofs/follow-up.json)";
+  return `\n## Auditor executive summary\n\n- **Bundle ID:** \`${manifest.bundleId}\`\n- **Candidate commit:** \`${manifest.candidate.commit}\`\n- **Copied artifacts:** ${manifest.artifacts.length} file(s)\n- **Carried evidence items:** ${carried.length > 0 ? carried.join(", ") : "none"}\n- **Open evidence gaps:** ${gaps.length > 0 ? gaps.join(", ") : "none"}\n- **Signed approval proofs:** ${proofSummary}\n- **Tracked evidence index:** ${idx}\n- **Commit split:** ${split}\n`;
 }
 function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output, extraReadmeSection = "") {
   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
@@ -338,7 +356,7 @@ function optionalKeys(value) { return value !== null && typeof value === "object
 const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds", "critic-addendum", "verify-latest", "approval-record", "approval-request"]);
 const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds", addendum: "critic-addendum", verifyLatest: "verify-latest", approvalRecord: "approval-record", approvalRequest: "approval-request" });
 // C72b C1 (B28): the raw requests the PO signed: the design approval request and the push request, each at its one fixed scratch name.
-const APPROVAL_REQUEST_PATHS = Object.freeze({ design: /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u, push: /^scratch\/critical-push-request-[a-f0-9]{8,64}\.json$/u });
+const APPROVAL_REQUEST_PATHS = Object.freeze({ design: /^scratch\/(?:design-approval-request|mini-plan-approval-request)-[a-f0-9]{64}\.json$/u, push: /^scratch\/critical-push-request-[a-f0-9]{8,64}\.json$/u });
 // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
 const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
 const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
@@ -407,61 +425,40 @@ async function copyLocalRawDispatchEvidence(root, output, plan) {
 
 function localRawDispatchFindings(root, manifest, projectionBytes) {
   const rawDir = join(root, LOCAL_RAW_DIR);
-  try {
-    const info = lstatSync(rawDir);
-    if (!info.isDirectory() || info.isSymbolicLink()) return ["AB-RAW-DISPATCH-INDEX"];
-  } catch (error) {
-    return error?.code === "ENOENT" ? [] : ["AB-RAW-DISPATCH-INDEX"];
-  }
-  let index;
-  try { index = parseStrictJson(readFileSync(join(rawDir, "index.json"))); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
+  try { const info = lstatSync(rawDir); if (!info.isDirectory() || info.isSymbolicLink()) return ["AB-RAW-DISPATCH-INDEX"]; }
+  catch (error) { return error?.code === "ENOENT" ? [] : ["AB-RAW-DISPATCH-INDEX"]; }
+  let index; try { index = parseStrictJson(readFileSync(join(rawDir, "index.json"))); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
   if (!exact(index, ["schema", "candidate", "files"]) || index.schema !== LOCAL_RAW_DISPATCH_SCHEMA
     || !sameCandidate(index.candidate, manifest.candidate ?? {}) || !Array.isArray(index.files)
     || !index.files.every((f) => exact(f, ["taskId", "kind", "sourcePath", "path", "sha256"]) && /^[A-Za-z0-9._-]+$/u.test(f.taskId)
       && (f.kind === "dispatch-record" || f.kind === "red-evidence") && typeof f.sourcePath === "string"
-      && /^local-raw\/[A-Za-z0-9._-]+\.(?:json|txt)$/u.test(f.path) && SHA.test(f.sha256))) {
-    return ["AB-RAW-DISPATCH-INDEX"];
-  }
-  const findings = [];
-  const expectedNames = new Set([".gitignore", "index.json", ...index.files.map((f) => f.path.slice(`${LOCAL_RAW_DIR}/`.length))]);
-  let actualNames = [];
-  try { actualNames = readdirSync(rawDir); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
+      && /^local-raw\/[A-Za-z0-9._-]+\.(?:json|txt)$/u.test(f.path) && SHA.test(f.sha256))) return ["AB-RAW-DISPATCH-INDEX"];
+  const findings = []; const expectedNames = new Set([".gitignore", "index.json", ...index.files.map((f) => f.path.slice(`${LOCAL_RAW_DIR}/`.length))]);
+  let actualNames = []; try { actualNames = readdirSync(rawDir); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
   if (actualNames.some((name) => !expectedNames.has(name))) findings.push("AB-RAW-DISPATCH-INDEX");
   const rawByKey = new Map();
   for (const file of index.files) {
-    const key = `${file.kind}:${file.taskId}`;
-    if (rawByKey.has(key)) { findings.push("AB-RAW-DISPATCH-INDEX"); continue; }
+    const key = `${file.kind}:${file.taskId}`; if (rawByKey.has(key)) { findings.push("AB-RAW-DISPATCH-INDEX"); continue; }
     let bytes;
-    try {
-      const target = join(root, file.path);
-      const info = lstatSync(target);
-      if (!info.isFile() || info.isSymbolicLink()) { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
-      bytes = readFileSync(target);
-    } catch { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
+    try { const target = join(root, file.path); const info = lstatSync(target); if (!info.isFile() || info.isSymbolicLink()) { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; } bytes = readFileSync(target); }
+    catch { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
     if (digest(bytes) !== file.sha256) { findings.push(`AB-RAW-DISPATCH-DIGEST ${file.path}`); continue; }
     rawByKey.set(key, { ...file, bytes });
   }
-  const projection = jsonOrNull(projectionBytes);
-  if (!projection || !Array.isArray(projection.dispatches)) return findings;
+  const projection = jsonOrNull(projectionBytes); if (!projection || !Array.isArray(projection.dispatches)) return findings;
   for (const dispatch of projection.dispatches) {
     if (dispatch.recordSource !== null && dispatch.recordSource !== undefined) {
       const raw = rawByKey.get(`dispatch-record:${dispatch.taskId}`);
       if (!raw) findings.push(`AB-RAW-DISPATCH-MISSING local-raw/dispatch-record-${dispatch.taskId}.json`);
-      else if (raw.sourcePath !== dispatch.recordSource.path || raw.sha256 !== dispatch.recordSource.sha256) {
-        findings.push(`AB-RAW-DISPATCH-DIGEST ${raw.path}`);
-      } else {
-        let reprojected = null;
-        try { reprojected = projectRedactedDispatchRecord(validateDispatchRecord(parseStrictJson(raw.bytes))); } catch { reprojected = null; }
-        if (reprojected === null || canonicalizeJson(reprojected) !== canonicalizeJson(dispatch.record)) {
-          findings.push(`AB-RAW-DISPATCH-PROJECTION-MISMATCH ${dispatch.taskId}`);
-        }
+      else if (raw.sourcePath !== dispatch.recordSource.path || raw.sha256 !== dispatch.recordSource.sha256) findings.push(`AB-RAW-DISPATCH-DIGEST ${raw.path}`);
+      else {
+        let reprojected = null; try { reprojected = projectRedactedDispatchRecord(validateDispatchRecord(parseStrictJson(raw.bytes))); } catch { reprojected = null; }
+        if (reprojected === null || canonicalizeJson(reprojected) !== canonicalizeJson(dispatch.record)) findings.push(`AB-RAW-DISPATCH-PROJECTION-MISMATCH ${dispatch.taskId}`);
       }
     }
     if (dispatch.redEvidenceSource !== null && dispatch.redEvidenceSource !== undefined) {
       const rawRed = rawByKey.get(`red-evidence:${dispatch.taskId}`);
-      if (!rawRed || rawRed.sourcePath !== dispatch.redEvidenceSource.path || rawRed.sha256 !== dispatch.redEvidenceSource.sha256) {
-        findings.push(`AB-RAW-RED-EVIDENCE ${dispatch.taskId}`);
-      }
+      if (!rawRed || rawRed.sourcePath !== dispatch.redEvidenceSource.path || rawRed.sha256 !== dispatch.redEvidenceSource.sha256) findings.push(`AB-RAW-RED-EVIDENCE ${dispatch.taskId}`);
     }
   }
   return findings;
@@ -490,7 +487,7 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
  * release-mode Verify record and the security scan, each bound to the audited candidate. An item that is missing or
  * bound to another candidate is a typed gap in the manifest, never silently skipped. Nothing here signs or approves.
  */
-function collectEvidence(root, candidate, evidence, firstIndex) {
+function collectEvidence(root, candidate, evidence, firstIndex, featureId = null) {
   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
   const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps", "criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths", "approvalRequestPaths"]);
   // C72b C1 (B28): at most 4 `{ kind: "design" | "push", path }`, each path the one fixed scratch name of its kind.
@@ -634,9 +631,13 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
     if (file === null || record?.schema !== "pipeline.durable-approval-reference.v1") gap(item, "UNREADABLE");
     else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRecord, entry.path, file.sha256) });
   }
-  // C72b C1 (B28): the raw request the PO signed, carried by path and digest like the references above; one that is missing, not a JSON object with a schema, or holding key material is a typed gap.
-  for (const [index, entry] of (approvalRequests ?? []).entries()) {
-    const item = `approval-request:${entry.kind}-${index + 1}`; const file = readEvidenceFile(root, entry.path); const record = file && jsonOrNull(file.bytes);
+  // C72b C1 (B28): the raw request the PO signed, carried by path and digest; push requests for another feature are skipped.
+  let keptReq = 0;
+  for (const entry of approvalRequests ?? []) {
+    const file = readEvidenceFile(root, entry.path); const record = file && jsonOrNull(file.bytes);
+    const reqFeat = record !== null && typeof record === "object" && !Array.isArray(record) ? (record.featureId ?? record.action?.featureId ?? record.subject?.featureId ?? null) : null;
+    if (entry.kind === "push" && typeof featureId === "string" && featureId !== "" && typeof reqFeat === "string" && reqFeat !== "" && reqFeat !== featureId) continue;
+    keptReq += 1; const item = `approval-request:${entry.kind}-${keptReq}`;
     if (file === null || record === null || typeof record !== "object" || Array.isArray(record) || typeof record.schema !== "string" || /PRIVATE KEY/u.test(file.bytes.toString("utf8"))) gap(item, "UNREADABLE");
     else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRequest, entry.path, file.sha256) });
   }
@@ -644,32 +645,24 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
 }
 
 function noSymlinkPath(root, relativePath, code) {
-  const target = rootPath(root, relativePath, code);
-  let cursor = root;
+  const target = rootPath(root, relativePath, code); let cursor = root;
   for (const part of relativePath.split("/")) {
     cursor = join(cursor, part);
-    try { if (lstatSync(cursor).isSymbolicLink()) fail(code); }
-    catch (error) { if (error?.code === code) throw error; fail(code); }
+    try { if (lstatSync(cursor).isSymbolicLink()) fail(code); } catch (error) { if (error?.code === code) throw error; fail(code); }
   }
   return target;
 }
 function resolveAuthoritativeResultOverride(root, manifest, authoritativeResult) {
   if (authoritativeResult === undefined || authoritativeResult === null) return null;
   if (!exact(authoritativeResult, ["path", "sha256"]) || !SHA.test(authoritativeResult.sha256)) fail("AB-RESULT-AUTHORITY", "Authoritative Result override must be { path, sha256 }.");
-  const featureId = manifest?.feature?.id;
-  const results = Array.isArray(manifest?.artifacts) ? manifest.artifacts.filter((entry) => entry?.class === "result") : [];
-  if (typeof featureId !== "string" || results.length !== 1 || results[0].authority !== false || results[0].mutability !== "immutable" || results[0].path !== `specs/${featureId}/result.md`) {
-    fail("AB-RESULT-AUTHORITY", "Authoritative Result override applies only when the package holds a generated non-authoritative Result stub.");
-  }
+  const featureId = manifest?.feature?.id; const results = Array.isArray(manifest?.artifacts) ? manifest.artifacts.filter((entry) => entry?.class === "result") : [];
+  if (typeof featureId !== "string" || results.length !== 1 || results[0].authority !== false || results[0].mutability !== "immutable" || results[0].path !== `specs/${featureId}/result.md`) fail("AB-RESULT-AUTHORITY", "Authoritative Result override applies only when the package holds a generated non-authoritative Result stub.");
   const prd = manifest.artifacts.find((entry) => entry?.class === "prd" && entry?.authority === true);
   const prdDir = typeof prd?.path === "string" && prd.path.includes("/") ? prd.path.slice(0, prd.path.lastIndexOf("/")) : null;
-  if (prdDir === null || prdDir === `specs/${featureId}` || authoritativeResult.path !== `${prdDir}/result.md`) {
-    fail("AB-RESULT-AUTHORITY", "Authoritative Result override must live beside the approved PRD in its dated spec directory.");
-  }
+  if (prdDir === null || prdDir === `specs/${featureId}` || authoritativeResult.path !== `${prdDir}/result.md`) fail("AB-RESULT-AUTHORITY", "Authoritative Result override must live beside the approved PRD in its dated spec directory.");
   try { lstatSync(rootPath(root, `${prdDir}/lifecycle.json`, "AB-RESULT-AUTHORITY")); fail("AB-RESULT-AUTHORITY", "Dated spec directory must not be another feature package."); }
   catch (error) { if (error?.code === "AB-RESULT-AUTHORITY") throw error; if (error?.code !== "ENOENT") fail("AB-RESULT-AUTHORITY"); }
-  const target = noSymlinkPath(root, authoritativeResult.path, "AB-RESULT-AUTHORITY");
-  let bytes;
+  const target = noSymlinkPath(root, authoritativeResult.path, "AB-RESULT-AUTHORITY"); let bytes;
   try { if (!lstatSync(target).isFile()) fail("AB-RESULT-AUTHORITY"); bytes = readFileSync(target); } catch { fail("AB-RESULT-AUTHORITY"); }
   if (bytes.length === 0 || digest(bytes) !== authoritativeResult.sha256) fail("AB-RESULT-AUTHORITY", "Authoritative dated-folder Result bytes do not match its digest.");
   return { stubPath: results[0].path, path: authoritativeResult.path, sha256: authoritativeResult.sha256 };
@@ -693,23 +686,29 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
     return { sourcePath: useOverride ? resultOverride.path : entry.path, bundlePath: `artifacts/${String(index + 1).padStart(3, "0")}-${entry.class}`, sha256: useOverride ? resultOverride.sha256 : entry.sha256 };
   });
   const exportMetadata = sanitizeExportEvidence(exportEvidence);
-  const carried = evidence === undefined ? null : collectEvidence(root, packageCheck.receipt.candidate, evidence, artifacts.length);
+  const featureId = typeof manifest?.feature?.id === "string" ? manifest.feature.id : bundleId;
+  const carried = evidence === undefined ? null : collectEvidence(root, packageCheck.receipt.candidate, evidence, artifacts.length, featureId);
   if (carried !== null) artifacts.push(...carried.artifacts);
   let resolvedProofs = proofs;
-  const featureId = typeof manifest?.feature?.id === "string" ? manifest.feature.id : bundleId;
-  if (/^[a-z][a-z0-9-]{2,63}$/u.test(featureId ?? "") && (resolvedProofs === undefined || Array.isArray(resolvedProofs))) {
-    const proofPath = `specs/${featureId}/evidence/acceptance-signature-proof.json`;
+  const tryCollectProof = (kind, relPath) => {
     try {
-      noSymlinkPath(root, proofPath, "AB-EVIDENCE-PATH");
-      const file = readEvidenceFile(root, proofPath);
-      const parsed = file && jsonOrNull(file.bytes);
-      if (proofObjectValid(parsed)) {
-        const base = resolvedProofs === undefined ? [] : [...resolvedProofs];
-        if (!base.some((entry) => entry?.kind === "acceptance-approval" || entry?.proof?.intentSha256 === parsed.intentSha256) && base.length < 16) {
-          resolvedProofs = [...base, { kind: "acceptance-approval", proof: parsed }];
-        }
+      noSymlinkPath(root, relPath, "AB-EVIDENCE-PATH");
+      const file = readEvidenceFile(root, relPath); const parsed = file && jsonOrNull(file.bytes); if (!proofObjectValid(parsed)) return;
+      const base = resolvedProofs === undefined ? [] : [...resolvedProofs];
+      if (!base.some((entry) => entry?.kind === kind || entry?.proof?.intentSha256 === parsed.intentSha256) && base.length < 16) resolvedProofs = [...base, { kind, proof: parsed }];
+    } catch { /* absent or symlinked proof is not auto-carried */ }
+  };
+  if (/^[a-z][a-z0-9-]{2,63}$/u.test(featureId ?? "") && (resolvedProofs === undefined || Array.isArray(resolvedProofs))) {
+    tryCollectProof("acceptance-approval", `specs/${featureId}/evidence/acceptance-signature-proof.json`);
+    try { for (const n of readdirSync(join(root, "specs", featureId, "evidence")).filter((f) => /^mini-plan-approval-.*\.json$/u.test(f)).sort()) tryCollectProof("plan-approval", `specs/${featureId}/evidence/${n}`); } catch {}
+    try {
+      for (const n of readdirSync(join(root, "scratch")).sort()) {
+        const m = /^mini-plan-approval-proof-([a-f0-9]{64})\.json$/u.exec(n); if (!m) continue;
+        try { noSymlinkPath(root, `scratch/mini-plan-approval-request-${m[1]}.json`, "AB-EVIDENCE-PATH"); } catch { continue; }
+        const req = jsonOrNull(readEvidenceFile(root, `scratch/mini-plan-approval-request-${m[1]}.json`)?.bytes);
+        if ((req?.action?.featureId ?? req?.featureId) === featureId) tryCollectProof("plan-approval", `scratch/${n}`);
       }
-    } catch { /* absent or symlinked acceptance proof is not auto-carried */ }
+    } catch {}
   }
   const carriedProofs = resolvedProofs === undefined ? undefined : Object.freeze(planProofs(resolvedProofs));
   return Object.freeze({ schema: "pipeline.audit-bundle-plan.v1", status: "preview", bundleId, candidate: Object.freeze({ ...packageCheck.receipt.candidate }), effectivePolicy: policy, effectivePolicySha256: canonicalSha256(policy), artifacts: Object.freeze(artifacts.map((entry) => Object.freeze(entry))), ...(exportMetadata !== undefined ? { exportMetadata } : {}), ...(carried !== null ? { evidence: carried.evidence } : {}), ...(carriedProofs !== undefined ? { proofs: carriedProofs } : {}), ...(evidenceIndex !== undefined ? { evidenceIndex } : {}) });
@@ -942,7 +941,7 @@ export function validateRunAuditManifest(value) {
 export function parseRunAuditManifest(bytes) { try { const value = parseStrictJson(bytes); return validateRunAuditManifest(value).ok && Buffer.compare(runAuditManifestBytes(value), Buffer.from(bytes)) === 0 ? value : null; } catch { return null; } }
 // The receipts a bundle plan carried, by their path IN the bundle and their digest (never the repository source path: evidence/verify-latest.json and scratch/ requests change or vanish later).
 const RAM_ITEM_KIND = { "verify-record": "verify", "verify-latest": "verify", "security-scan": "security", "security-record": "security", "critic-report": "critic", "critic-addendum": "critic", "critic-released-rounds": "critic", "approval-trace": "acceptance", "approval-record": "acceptance", "approval-request": "acceptance" };
-const ramProofKind = (kind) => (kind === "plan-approval" ? "plan-approval" : kind === "push" || kind === "release" ? "push" : "acceptance");
+const ramProofKind = (kind) => (kind === "plan-approval" || kind === "mini-plan-approval" ? "plan-approval" : kind === "push" || kind === "release" ? "push" : "acceptance");
 export function receiptsOfBundlePlan(plan) {
   const byPath = new Map(); const digests = new Map((plan.artifacts ?? []).map((entry) => [entry.bundlePath, entry.sha256]));
   for (const item of plan.evidence?.items ?? []) {

@@ -395,8 +395,69 @@ test("C91-6a: detectSystemBrowser and preflightBrowserEvidence surface systemBro
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C93-5 P2-2a: under WSL, Snap Chromium and /usr/bin/chromium-browser snap shims are excluded from systemBrowserFallback with clear note", () => {
+  const snapOnly = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/usr/bin/chromium-browser" || candidate === "/snap/bin/chromium",
+    readFileSyncFn: (candidate) => (candidate === "/usr/bin/chromium-browser" ? "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n" : ""),
+  });
+  assert.equal(snapOnly.available, false);
+  assert.equal(snapOnly.executable, null);
+  assert.equal(snapOnly.command, null);
+  assert.ok(Array.isArray(snapOnly.snapSkipped) && snapOnly.snapSkipped.includes("/usr/bin/chromium-browser"));
+  assert.match(snapOnly.note ?? "", /WSL.*Snap.*systemd|snapd/iu);
+
+  const procWslOnly = detectSystemBrowser({
+    env: { PATH: "/snap/bin" },
+    platform: "linux",
+    procVersion: "Linux version 5.15.153.1-microsoft-standard-WSL2",
+    existsSyncFn: (candidate) => candidate === "/snap/bin/chromium",
+  });
+  assert.equal(procWslOnly.available, false);
+  assert.ok(Array.isArray(procWslOnly.snapSkipped) && procWslOnly.snapSkipped.includes("/snap/bin/chromium"));
+
+  const root = mkdtempSync(join(tmpdir(), "browser-wsl-snap-"));
+  try {
+    const preflight = preflightBrowserEvidence({ rootDir: root }, {
+      env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+      platform: "linux",
+      existsSyncFn: (candidate) => candidate === "/snap/bin/chromium",
+    });
+    assert.equal(preflight.systemBrowserFallback.available, false);
+    assert.ok(Array.isArray(preflight.systemBrowserFallback.snapSkipped));
+    assert.match(preflight.detail, /Snap/iu);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C93-5 P2-2a: under WSL, Snap Chromium is skipped in favor of non-snap Linux Chrome or Windows Chrome/Edge under /mnt/c/...", () => {
+  const winChrome = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) =>
+      candidate === "/usr/bin/chromium-browser"
+      || candidate === "/snap/bin/chromium"
+      || candidate === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    readFileSyncFn: (candidate) => (candidate === "/usr/bin/chromium-browser" ? "#!/bin/sh\nexec snap run chromium \"$@\"\n" : ""),
+  });
+  assert.equal(winChrome.available, true);
+  assert.equal(winChrome.kind, "chrome");
+  assert.equal(winChrome.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  assert.ok(Array.isArray(winChrome.snapSkipped) && winChrome.snapSkipped.length >= 1);
+
+  const linuxChrome = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) =>
+      candidate === "/snap/bin/chromium" || candidate === "/usr/bin/google-chrome",
+  });
+  assert.equal(linuxChrome.available, true);
+  assert.equal(linuxChrome.kind, "chrome");
+  assert.equal(linuxChrome.executable, "/usr/bin/google-chrome");
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 18) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 20) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -1444,3 +1444,130 @@ test("C92-D1: rich audit bundles include a deterministic 1-page Auditor executiv
     assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle-rich") })).status, "verified");
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
+
+test("C93-5 P2-1a: critical-push-request approval requests belonging to a different feature are skipped", async () => {
+  const input = fixture();
+  try {
+    mkdirSync(join(input.root, "scratch"), { recursive: true });
+    writeFileSync(join(input.root, "scratch", "critical-push-request-11111111.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", featureId: "other-feature", action: { kind: "push" } }));
+    writeFileSync(join(input.root, "scratch", "critical-push-request-22222222.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", action: { kind: "push", featureId: "other-feature" } }));
+    writeFileSync(join(input.root, "scratch", "critical-push-request-33333333.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", subject: { featureId: "other-feature" }, action: { kind: "push" } }));
+    writeFileSync(join(input.root, "scratch", "critical-push-request-44444444.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", action: { kind: "push", featureId: "bundle-fixture" }, generatedAt: "2026-12-10T11:00:00.000Z" }));
+
+    const plan = planWith(input, {
+      candidate: CANDIDATE,
+      evidence: {
+        approvalRequestPaths: [
+          { kind: "push", path: "scratch/critical-push-request-11111111.json" },
+          { kind: "push", path: "scratch/critical-push-request-22222222.json" },
+          { kind: "push", path: "scratch/critical-push-request-33333333.json" },
+          { kind: "push", path: "scratch/critical-push-request-44444444.json" },
+        ],
+      },
+    });
+    const pushItems = plan.evidence.items.filter((entry) => entry.item.startsWith("approval-request:push-"));
+    assert.equal(pushItems.length, 1, `expected only bundle-fixture push request, got ${JSON.stringify(pushItems)}`);
+    assert.equal(pushItems[0].status, "carried");
+    const carriedArtifact = plan.artifacts.find((a) => a.bundlePath === pushItems[0].bundlePath);
+    assert.equal(carriedArtifact?.sourcePath, "scratch/critical-push-request-44444444.json");
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+
+    const noneForFeature = planWith(input, {
+      candidate: CANDIDATE,
+      evidence: { approvalRequestPaths: [{ kind: "push", path: "scratch/critical-push-request-11111111.json" }] },
+    });
+    assert.deepEqual(noneForFeature.evidence.items, []);
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
+
+test("C93-5 P2-1b: mini-profile detached mini-plan-approval proofs and records appear cleanly in Index and evidence summary", async () => {
+  const input = fixture();
+  try {
+    mkdirSync(join(input.root, "scratch"), { recursive: true });
+    mkdirSync(join(input.root, "specs", "bundle-fixture", "evidence"), { recursive: true });
+    const ownIntent = "7".repeat(64);
+    const foreignIntent = "8".repeat(64);
+    const ownProof = signedProof(ownIntent);
+    const foreignProof = signedProof(foreignIntent);
+    writeFileSync(join(input.root, "scratch", `mini-plan-approval-request-${ownIntent}.json`), JSON.stringify({ schema: "pipeline.mini-plan-approval-request.v1", intentSha256: ownIntent, action: { kind: "mini-plan-approval", featureId: "bundle-fixture" } }));
+    writeFileSync(join(input.root, "scratch", `mini-plan-approval-proof-${ownIntent}.json`), JSON.stringify(ownProof));
+    writeFileSync(join(input.root, "scratch", `mini-plan-approval-request-${foreignIntent}.json`), JSON.stringify({ schema: "pipeline.mini-plan-approval-request.v1", intentSha256: foreignIntent, action: { kind: "mini-plan-approval", featureId: "other-feature" } }));
+    writeFileSync(join(input.root, "scratch", `mini-plan-approval-proof-${foreignIntent}.json`), JSON.stringify(foreignProof));
+
+    const miniRecord = {
+      schema: "pipeline.mini-plan-approval-record.v1",
+      featureId: "bundle-fixture",
+      manifestPath: "specs/bundle-fixture/lifecycle.json",
+      submission: { profile: "mini", submittedAt: "2026-12-10T07:55:00.000Z" },
+      approval: { schema: "pipeline.plan-approval.v8", approvedBy: "verified:po-key", approvedAt: "2026-12-10T08:01:00.000Z" },
+    };
+    const miniBytes = `${JSON.stringify(miniRecord, null, 2)}\n`;
+    const miniSha = hash(miniBytes);
+    const miniRel = `specs/bundle-fixture/evidence/mini-plan-approval-${miniSha}.json`;
+    writeFileSync(join(input.root, miniRel), miniBytes);
+    const lifecycle = JSON.parse(readFileSync(join(input.root, input.manifest), "utf8"));
+    lifecycle.artifacts.push({ class: "candidate-evidence", path: miniRel, sha256: miniSha, authority: false, mutability: "immutable", retention: "retain" });
+    writeFileSync(join(input.root, input.manifest), JSON.stringify(lifecycle));
+
+    const plan = planWith(input, { candidate: CANDIDATE, evidence: {} });
+    assert.ok(Array.isArray(plan.proofs) && plan.proofs.length === 1, `expected 1 mini plan-approval proof, got ${JSON.stringify(plan.proofs)}`);
+    assert.equal(plan.proofs[0].kind, "plan-approval");
+    assert.equal(plan.proofs[0].intentSha256, ownIntent);
+
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+    const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+    assert.match(readme, /## Signed approval proofs[\s\S]*plan-approval/u);
+    assert.match(readme, /- \*\*Signed approval proofs:\*\* plan-approval/u);
+    assert.match(readme, /\| Signed approval proof \(plan-approval\) \| PO \(signer\) \| signature holds \| not recorded \|/u);
+    assert.match(readme, /\| Mini plan approval record \| PO \(signer\) \| verified \| 2026-12-10T08:01:00\.000Z \|/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
+
+test("C93-5 P2-1c: readableIndexSection extracts UTC timestamps from verifiedAt, completedAt, submittedAt, at, and on proofs", async () => {
+  const mod = await import("./audit-bundle.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ab-c93-5-ts-"));
+  try {
+    mkdirSync(join(root, "artifacts"), { recursive: true });
+    mkdirSync(join(root, "proofs"), { recursive: true });
+    writeFileSync(join(root, "artifacts/v.json"), JSON.stringify({ exitCode: 0, verifiedAt: "2026-12-10T10:00:01.000Z" }));
+    writeFileSync(join(root, "artifacts/d.json"), JSON.stringify({ dispatches: [{ taskId: "T1" }], completedAt: "2026-12-10T10:00:02.000Z" }));
+    writeFileSync(join(root, "artifacts/a.json"), JSON.stringify({ schema: "pipeline.durable-approval-reference.v1", status: "approved", submittedAt: "2026-12-10T10:00:03.000Z" }));
+    writeFileSync(join(root, "artifacts/r.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", status: "pending", at: "2026-12-10T10:00:04.000Z" }));
+    writeFileSync(join(root, "proofs/001-plan-approval.json"), JSON.stringify({ ...signedProof("5".repeat(64)), verifiedAt: "2026-12-10T10:00:05.000Z" }));
+    const section = mod.readableIndexSection({
+      evidence: {
+        items: [
+          { item: "verify-record", status: "carried", bundlePath: "artifacts/v.json" },
+          { item: "dispatch-projection", status: "carried", bundlePath: "artifacts/d.json" },
+          { item: "approval-record:push-1", status: "carried", bundlePath: "artifacts/a.json" },
+          { item: "approval-request:push-1", status: "carried", bundlePath: "artifacts/r.json" },
+        ],
+      },
+      proofs: [{ kind: "plan-approval", path: "proofs/001-plan-approval.json" }],
+    }, root);
+    assert.match(section, /\| Verify record \|[^|]+\| exit 0 \| 2026-12-10T10:00:01\.000Z \|/u);
+    assert.match(section, /\| Dispatch projection \|[^|]+\| 1 dispatch\(es\) \| 2026-12-10T10:00:02\.000Z \|/u);
+    assert.match(section, /\| Mirrored approval reference \|[^|]+\| approved \| 2026-12-10T10:00:03\.000Z \|/u);
+    assert.match(section, /\| Raw approval request \|[^|]+\| pending \| 2026-12-10T10:00:04\.000Z \|/u);
+    assert.match(section, /\| Signed approval proof \(plan-approval\) \|[^|]+\| signature holds \| 2026-12-10T10:00:05\.000Z \|/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C93-5 P2-1d: Auditor executive summary preserves supplied pipeline.close-commit-split.v1 counts", async () => {
+  const input = fixture();
+  try {
+    const plan = planWith(input, { candidate: CANDIDATE, evidence: {} });
+    await buildAuditBundle({
+      repositoryRoot: input.root,
+      outputPath: "bundle",
+      plan,
+      commitSplit: { schema: "pipeline.close-commit-split.v1", status: "counted", base: null, rangeSource: "first-commit-touching-feature-directory", product: 3, evidence: 5, total: 8 },
+    });
+    const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+    assert.match(readme, /- \*\*Commit split:\*\* 3 product commit\(s\), 5 pipeline\/evidence commit\(s\)/u);
+    assert.doesNotMatch(readme, /- \*\*Commit split:\*\* not attached/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
