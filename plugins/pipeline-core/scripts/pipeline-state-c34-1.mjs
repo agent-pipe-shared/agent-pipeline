@@ -272,6 +272,22 @@ export const SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES = new Set([
   "ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-FITNESS-NOT-READY",
 ]);
 
+// C93-1 (P0-1): on materialized repositories (architecture/design-materialization.json present),
+// pre-approval planning fitness/decision blocks also refuse submit-plan before freezing the plan.
+export const SUBMIT_PLAN_MATERIALIZED_ARCHITECTURE_CODES = new Set([
+  ...SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES,
+  "ARCHITECTURE-FITNESS-UNAVAILABLE",
+  "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED",
+]);
+
+export function shouldSubmitPlanRefuseArchitecture(dir, architecture) {
+  if (architecture?.status === "ready") return false;
+  const codes = existsSync(join(dir, "architecture", "design-materialization.json"))
+    ? SUBMIT_PLAN_MATERIALIZED_ARCHITECTURE_CODES
+    : SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES;
+  return codes.has(architecture?.code);
+}
+
 /**
  * C75 G (GW-12, greenfield 070_15): the design review comes before `submit-plan`. A submitted PRD and Spec cannot be edited until cancel-submitted-plan, so a review that
  * found a contradiction after the submission cost a cancel and six refused edits. Returns the refusal text when an epic/feature plan has no receipt of its feature over the

@@ -28,6 +28,17 @@ import { inspectArchitectureDecisionContinuity } from "./architecture-decision-c
 
 export const ARCHITECTURE_ENTRY_SCHEMA = "pipeline.architecture-entry-readiness.v1";
 export const ARCHITECTURE_ENTRY_SCOPE = "architecture/map/";
+const PRE_APPROVAL_DRAFT_DESIGN_CODES = new Set([
+  "ARCHITECTURE-DESIGN-APPROVAL-REQUIRED",
+  "ARCHITECTURE-DESIGN-APPROVAL-STALE",
+  "ARCHITECTURE-DESIGN-AUTHORITY-NOT-SEALED",
+  "ARCHITECTURE-DESIGN-CONTINUITY-STALE",
+  "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED",
+  "DWP-FINAL-APPROVAL-STATE",
+  "DWP-FINAL-APPROVAL-PRESENTATION",
+  "DAA-PO-APPROVAL-INVALID",
+  "DAA-DESIGN-APPROVAL-BINDING-DRIFT",
+]);
 
 /** The single definition of which planning-surface paths are architecture contracts (library and guard share it). */
 /** The outcomes that decide a blocked planning fitness: everything except the report-only ones, and only finding/unavailable/unknown/unsupported. */
@@ -410,14 +421,32 @@ export function summarizePlanningDecisionApplicability(value) {
  * lifecycle check the architecture-map disposition itself, while tests and
  * other readers may bind a narrower task scope explicitly.
  */
-export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), taskScope = null, planningSurface = undefined, now = new Date(), deps = {} } = {}) {
+export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), taskScope = null, planningSurface = undefined, now = new Date(), preApprovalPreview = false, deps = {} } = {}) {
   const root = resolve(rootDir);
   const adoption = (deps.resolveAdoptionState ?? resolveAdoptionState)(root, now);
   const design = (deps.inspectArchitectureDesign ?? inspectArchitectureDesign)(root, taskScope);
+  const hasMaterializedReceipt = existsSync(resolve(root, "architecture/design-materialization.json"));
+  const isPreApprovalMaterialized = Boolean(
+    preApprovalPreview
+    && hasMaterializedReceipt
+    && !design.ok
+    && PRE_APPROVAL_DRAFT_DESIGN_CODES.has(design.code),
+  );
   const disposition = design.ok && design.materializationKind !== "prospective-adr-only"
     && ["materialization-required", "materialized"].includes(design.status)
     ? { ok: true, disposition: design.disposition, scope: design.scope, authority: design.authority }
-    : (deps.checkPlanningAdoptionDisposition ?? checkPlanningAdoptionDisposition)(root, taskScope, now);
+    : isPreApprovalMaterialized
+      ? (deps.checkPlanningAdoptionDisposition
+        ? deps.checkPlanningAdoptionDisposition(root, taskScope, now)
+        : (adoption.expired || adoption.authorityError
+          ? checkPlanningAdoptionDisposition(root, taskScope, now)
+          : {
+            ok: true,
+            disposition: ["approved-scoped", "deferred", "partial"].includes(adoption.state) ? adoption.state : "approved-scoped",
+            scope: adoption.scope ?? [],
+            authority: adoption.closedFeature ? "approved-design-package" : "adoption-state",
+          }))
+      : (deps.checkPlanningAdoptionDisposition ?? checkPlanningAdoptionDisposition)(root, taskScope, now);
   const map = loadMapBundle(root);
   const reentryPointer = inspectArchitectureReentryPointer(root);
   const fitnessModel = physicalJson(root, "architecture/fitness-model.json", "pipeline.fitness-model.v1", (value) =>
@@ -459,7 +488,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
     failure(root, code, message, failureArtifacts, failureDisposition, fitness,
       nextAction ?? proposalAction(root, design, deps));
 
-  if (existsSync(resolve(root, "architecture/design-materialization.json")) && !design.ok) {
+  if (hasMaterializedReceipt && !design.ok && !isPreApprovalMaterialized) {
     return readinessFailure(design.code, "The architecture design no longer matches its current PO-bound package", artifacts, disposition);
   }
   if (design.ok && design.status === "materialization-required") {
@@ -467,7 +496,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
       "The exact PO-approved architecture design is valid and awaits its fixed-target materialization action",
       artifacts, disposition);
   }
-  if (!design.ok && design.code === "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED") {
+  if (!design.ok && design.code === "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED" && !isPreApprovalMaterialized) {
     return readinessFailure(design.code,
       "The final package is approved; its PRD still needs the explicit architecture design block",
       artifacts, disposition);
@@ -543,7 +572,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
   const surface = planningSurface === undefined
     ? (design.ok && design.status === "materialized" && design.planningSurface
       ? design.planningSurface
-      : deriveArchitecturePlanningSurface(root, readFileSync, Array.isArray(design.scope) ? design.scope : []))
+      : deriveArchitecturePlanningSurface(root, readFileSync, Array.isArray(design.scope) ? design.scope : (Array.isArray(disposition?.scope) ? disposition.scope : [])))
     : planningSurface;
   if (surface === null) {
     return readinessFailure("ARCHITECTURE-PLAN-SURFACE-MISSING", "the active PO-bound plan has no valid declared implementation surface", artifacts, disposition, null, {
@@ -563,6 +592,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
       artifacts, disposition, null, {
         kind: "repair-required",
         code: "ARCHITECTURE-DECISION-APPLICABILITY-REPAIR",
+        planningSurfacePaths: surface.paths,
         guidance: `Resolve the blocked area's decision findings through its owning authority, restore any required authenticated inherited source, and re-run architecture entry readiness. Preserve the original decision/source evidence; do not substitute a map, adoption approval, or fitness PASS for it.${blockedDecisionFindings(artifacts.decisionApplicability)}`,
       });
   }
@@ -583,6 +613,13 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
     nextAction: null,
   };
 
+  const unavailableNextAction = isPreApprovalMaterialized ? {
+    kind: "repair-required",
+    code: "ARCHITECTURE-FITNESS-REPAIR",
+    blockingOutcomes: [],
+    planningSurfacePaths: surface.paths,
+    guidance: "Planning architecture fitness evaluation could not complete. Inspect the PRD planning surface, architecture/fitness-model.json, architecture/baseline.json, and architecture/map/ before submitting again.",
+  } : null;
   let fitness;
   try {
     fitness = (deps.evaluateArchitectureFitness ?? evaluateArchitectureFitness)({
@@ -594,7 +631,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
       now,
     });
   } catch (error) {
-    return readinessFailure("ARCHITECTURE-FITNESS-UNAVAILABLE", `architecture fitness evaluation failed: ${error.message}`, artifacts, disposition);
+    return readinessFailure("ARCHITECTURE-FITNESS-UNAVAILABLE", `architecture fitness evaluation failed: ${error.message}`, artifacts, disposition, null, unavailableNextAction);
   }
   const fitnessProjection = projectPlanningFitness(fitness, {
     adoptionDisposition: disposition.disposition,
@@ -606,7 +643,7 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
       reportOnly: [],
       summary: fitness.summary,
       planningSurface: surface,
-    });
+    }, unavailableNextAction);
   }
   if (!(fitnessProjection.blockingOverallStatus === "pass" || fitnessProjection.blockingOverallStatus === "excepted")) {
     // Candidate 17: name the blocking classes and their first violations in the result, and answer with a repair action. The default

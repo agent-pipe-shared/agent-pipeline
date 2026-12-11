@@ -2,12 +2,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { fixtureAdoption } from "../scripts/architecture-adoption-test-fixture.mjs";
+import { architectureDesignTargets, parseArchitectureDesign } from "./architecture-design.mjs";
 
 import {
   ARCHITECTURE_ENTRY_SCOPE,
@@ -831,4 +833,104 @@ test("B14: the fitness repair names where the surface comes from and the declari
   assert.equal(result.nextAction.code, "ARCHITECTURE-FITNESS-REPAIR");
   assert.match(result.nextAction.guidance, /implementationSurface/u);
   assert.match(result.nextAction.guidance, /pipeline-architecture-design/u);
+});
+
+// C93-1 (P0-1): follow-up feature on a materialized repo evaluates draft PRD planning surface and fitness when preApprovalPreview: true, while default remains fail-closed.
+function materializedFollowupRoot({ prdText }) {
+  const root = fixture();
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const f1Prd = [
+    "# Feature 1",
+    designBlock({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["specs/f1/", "src/", "tests/", "architecture/"], rationale: "f1" },
+      modules: [{
+        id: "application", responsibility: "App module", nonResponsibilities: [],
+        ownedPaths: ["src/**", "tests/**"], publicContracts: ["src/app.mjs"],
+        allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/app.test.mjs"], adrReferences: [],
+      }],
+      implementationSurface: ["src/app.mjs", "tests/app.test.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "test-followup", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: {} },
+    }),
+  ].join("\n");
+  const parsed = parseArchitectureDesign(f1Prd);
+  const targets = architectureDesignTargets(parsed);
+  for (const [rel, text] of [
+    ["AGENTS.md", "# Project\n\nSee [architecture/map/index.md](architecture/map/index.md).\n"],
+    ["project/pipeline.yaml", "schema: pipeline.manifest.v2\n"],
+    ["project/pipeline.json", JSON.stringify({ project: "followup-fixture", verify: "node --test", handover: "docs/state.md" }) + "\n"],
+    ["src/app.mjs", "export const ok = true;\n"],
+    ["tests/app.test.mjs", "import assert from 'node:assert/strict'; assert.ok(true);\n"],
+    ["specs/f1/prd.md", f1Prd],
+    ["specs/f2/prd.md", prdText],
+    ...targets.map((t) => [t.path, t.bytes]),
+  ]) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text, "utf8");
+  }
+  mkdirSync(join(root, "docs/adr"), { recursive: true });
+  writeFileSync(join(root, "architecture/design-materialization.json"), `${JSON.stringify({
+    schema: "pipeline.architecture-design-materialization.v1",
+    featureId: "f1", planPath: "specs/f1/prd.md", planSha256: sha(f1Prd), specSha256: sha("spec1"),
+    designSha256: sha(`${JSON.stringify(parsed, null, 2)}\n`),
+    targets: targets.map((t) => ({ path: t.path, sha256: sha(t.bytes) })),
+  }, null, 2)}\n`, "utf8");
+  writeFileSync(join(root, "project/pipeline-state.json"), `${JSON.stringify({
+    schema: "pipeline.state.v0",
+    activeFeature: { id: "f2", planPath: "specs/f2/prd.md", phase: "design" },
+    planApproved: false,
+    closedFeatures: [{ id: "f1", planPath: "specs/f1/prd.md", closedAt: "2026-10-01T00:00:00.000Z" }],
+  }, null, 2)}\n`, "utf8");
+  return root;
+}
+
+test("C93-1 P0-1: default inspectArchitectureEntryReadiness stays fail-closed on materialized repo before approval, while preApprovalPreview evaluates draft PRD", () => {
+  const root = materializedFollowupRoot({ prdText: "# Feature 2\nUpdate src/app.mjs.\n" });
+  try {
+    const strict = inspectArchitectureEntryReadiness({ rootDir: root, taskScope: "specs/f2/prd.md", deps: { readCheckpointArchitectureDebt: clearCheckpointDebt } });
+    assert.equal(strict.status, "blocked");
+    assert.equal(strict.code, "ARCHITECTURE-DESIGN-APPROVAL-REQUIRED");
+
+    const previewReady = inspectArchitectureEntryReadiness({ rootDir: root, taskScope: "specs/f2/prd.md", preApprovalPreview: true, deps: { readCheckpointArchitectureDebt: clearCheckpointDebt } });
+    assert.equal(previewReady.status, "ready", JSON.stringify(previewReady));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C93-1 P0-1: preApprovalPreview blocks on missing planning surface, planning fitness finding, unavailable fitness, and blocked decisions", () => {
+  const noSurface = materializedFollowupRoot({ prdText: "# Feature 2\nNo paths mentioned here at all.\n" });
+  try {
+    const missing = inspectArchitectureEntryReadiness({ rootDir: noSurface, taskScope: "specs/f2/prd.md", preApprovalPreview: true, deps: { readCheckpointArchitectureDebt: clearCheckpointDebt } });
+    assert.equal(missing.status, "blocked");
+    assert.equal(missing.code, "ARCHITECTURE-PLAN-SURFACE-MISSING");
+  } finally { rmSync(noSurface, { recursive: true, force: true }); }
+
+  const unowned = materializedFollowupRoot({ prdText: "# Feature 2\nTouches `lib/unowned-new.mjs`.\n" });
+  try {
+    const notReady = inspectArchitectureEntryReadiness({ rootDir: unowned, taskScope: "specs/f2/prd.md", preApprovalPreview: true, deps: { readCheckpointArchitectureDebt: clearCheckpointDebt } });
+    assert.equal(notReady.status, "blocked");
+    assert.equal(notReady.code, "ARCHITECTURE-FITNESS-NOT-READY");
+    assert.ok(notReady.fitness.blockingOutcomes.some((o) => o.classId === 1));
+    assert.deepEqual(notReady.nextAction.blockingOutcomes, notReady.fitness.blockingOutcomes);
+    assert.deepEqual(notReady.nextAction.planningSurfacePaths, ["lib/unowned-new.mjs"]);
+  } finally { rmSync(unowned, { recursive: true, force: true }); }
+
+  const valid = materializedFollowupRoot({ prdText: "# Feature 2\nTouches `src/app.mjs`.\n" });
+  try {
+    const unavailable = inspectArchitectureEntryReadiness({ rootDir: valid, taskScope: "specs/f2/prd.md", preApprovalPreview: true, deps: {
+      readCheckpointArchitectureDebt: clearCheckpointDebt,
+      evaluateArchitectureFitness: () => { throw new Error("boom"); },
+    } });
+    assert.equal(unavailable.status, "blocked");
+    assert.equal(unavailable.code, "ARCHITECTURE-FITNESS-UNAVAILABLE");
+    assert.deepEqual(unavailable.nextAction.planningSurfacePaths, ["src/app.mjs"]);
+
+    const decisionBlocked = inspectArchitectureEntryReadiness({ rootDir: valid, taskScope: "specs/f2/prd.md", preApprovalPreview: true, deps: {
+      readCheckpointArchitectureDebt: clearCheckpointDebt,
+      inspectDecisions: ({ area }) => ({ area, status: "blocked", code: "ARCH-DECISION-EFFECTIVE-UNRESOLVED", decisions: [], findings: [{ code: "DECISION-MISSING", path: "docs/adr/0001.md" }] }),
+    } });
+    assert.equal(decisionBlocked.status, "blocked");
+    assert.equal(decisionBlocked.code, "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED");
+    assert.deepEqual(decisionBlocked.nextAction.planningSurfacePaths, ["src/app.mjs"]);
+  } finally { rmSync(valid, { recursive: true, force: true }); }
 });

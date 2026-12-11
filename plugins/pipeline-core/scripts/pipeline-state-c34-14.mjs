@@ -32,7 +32,7 @@ import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-gu
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
-import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
 import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile } from "./pipeline-state-c34-5.mjs";
@@ -278,13 +278,14 @@ export function handleStateVerb_5(sCtx) {
           rootDir: dir,
           taskScope: authority.value.planPath,
           now: new Date(now()),
+          preApprovalPreview: true,
           deps: { inspectArchitectureDesign: (root, scope) => inspectArchitectureDesign(root, scope, {
             gitCandidate: deps.gitCandidate,
             trustedAdvisorExecutablePath: deps.trustedAdvisorExecutablePath,
             verifyReadinessExecution: deps.verifyDesignReadinessHostExecution,
           }) },
         });
-        if (submitArchitecture.status !== "ready" && SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES.has(submitArchitecture.code)) {
+        if (shouldSubmitPlanRefuseArchitecture(dir, submitArchitecture)) {
           console.error(`Error: submit-plan blocked by ${submitArchitecture.code}; ${submitArchitecture.message}. Next action: ${JSON.stringify(submitArchitecture.nextAction)}. No submission or signature request was recorded.`);
           return 2;
         }

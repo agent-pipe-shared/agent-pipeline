@@ -1387,3 +1387,40 @@ describe("C91-5b Class 1 governance lane exclusions and Class 3 zero-edge multi-
     }
   });
 });
+
+describe("C93-1 P1-3 Class 5 comment-safe authority effect ownership", () => {
+  it("ignores child_process/spawn/fork and fs-write tokens inside JS/TS line and block comments while catching real calls", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class5-comments-"));
+    try {
+      const inv = [{ id: "game", ownedPaths: ["src/**"], authorityEffects: [] }];
+      fs.mkdirSync(path.join(rootDir, "src"), { recursive: true });
+
+      const commentsOnly = path.join(rootDir, "src/spawner.js");
+      fs.writeFileSync(commentsOnly, [
+        "// enemies spawn (waves) or fork (sub-bosses) via child_process or execSync('nope')",
+        "/* writeFileSync('x'); appendFileSync('y'); mkdirSync('z');",
+        "   rmSync('a'); copyFileSync('b'); unlinkSync('c'); spawn ( 'sh' ); */",
+        "export function spawnEnemy() { return 'ok'; }",
+      ].join("\n"), "utf8");
+      const clean = evaluateAuthorityEffectOwnership({ rootDir, inventory: inv, files: [commentsOnly] });
+      assert.equal(clean.outcome, OUTCOME_PASS, JSON.stringify(clean.violations));
+
+      const realSpawn = path.join(rootDir, "src/real-spawn.mjs");
+      fs.writeFileSync(realSpawn, [
+        "// harmless comment before real call",
+        "const url = 'https://example.com/path'; spawn('node', ['--version']);",
+      ].join("\n"), "utf8");
+      const spawnFinding = evaluateAuthorityEffectOwnership({ rootDir, inventory: inv, files: [realSpawn] });
+      assert.equal(spawnFinding.outcome, OUTCOME_FINDING);
+      assert.equal(spawnFinding.violations[0].ruleId, "undeclared-authority-effect");
+
+      const realWrite = path.join(rootDir, "src/real-write.cjs");
+      fs.writeFileSync(realWrite, "/* comment */\nconst { writeFileSync } = require('node:fs');\nwriteFileSync('a.txt', '1');\n", "utf8");
+      const writeFinding = evaluateAuthorityEffectOwnership({ rootDir, inventory: inv, files: [realWrite] });
+      assert.equal(writeFinding.outcome, OUTCOME_FINDING);
+      assert.equal(writeFinding.violations[0].ruleId, "undeclared-authority-effect");
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});

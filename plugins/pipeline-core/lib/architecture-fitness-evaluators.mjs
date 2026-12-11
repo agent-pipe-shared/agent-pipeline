@@ -554,6 +554,41 @@ export function evaluateBoundaryCrossing({ rootDir, inventory, candidatePaths = 
 }
 
 /**
+ * Strip JS/TS `//` line comments and `/* ... *\/` block comments while preserving newlines
+ * and keeping quoted string / template-literal contents intact.
+ */
+function stripJsComments(source) {
+  let out = "";
+  let state = "code"; // "code" | "line-comment" | "block-comment" | "string"
+  let stringQuote = null;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (state === "code") {
+      if (ch === "/" && next === "/") { state = "line-comment"; out += "  "; i += 1; continue; }
+      if (ch === "/" && next === "*") { state = "block-comment"; out += "  "; i += 1; continue; }
+      if (ch === '"' || ch === "'" || ch === "`") { state = "string"; stringQuote = ch; out += ch; continue; }
+      out += ch;
+      continue;
+    }
+    if (state === "line-comment") {
+      if (ch === "\n") { state = "code"; out += "\n"; }
+      else { out += ch === "\r" ? "\r" : " "; }
+      continue;
+    }
+    if (state === "block-comment") {
+      if (ch === "*" && next === "/") { state = "code"; out += "  "; i += 1; continue; }
+      out += ch === "\n" ? "\n" : ch === "\r" ? "\r" : " ";
+      continue;
+    }
+    out += ch;
+    if (ch === "\\" && next !== undefined) { out += next; i += 1; continue; }
+    if (ch === stringQuote) { state = "code"; stringQuote = null; }
+  }
+  return out;
+}
+
+/**
  * Class 5: Authority & Side-Effect Ownership
  */
 export function evaluateAuthorityEffectOwnership({ rootDir = DEFAULT_ROOT, inventory, candidatePaths = [], files = [] }) {
@@ -570,7 +605,7 @@ export function evaluateAuthorityEffectOwnership({ rootDir = DEFAULT_ROOT, inven
     const mod = resolveModuleForPath(relPath, inventory);
     if (!mod) continue;
 
-    const content = fs.readFileSync(fullPath, "utf8");
+    const content = stripJsComments(fs.readFileSync(fullPath, "utf8"));
     const declaredEffects = mod.authorityEffects || [];
 
     if (/(?:child_process|execSync|execFileSync|spawn\s*\(|fork\s*\()/u.test(content)) {

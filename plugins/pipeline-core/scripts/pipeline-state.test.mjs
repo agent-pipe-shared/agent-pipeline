@@ -4782,3 +4782,163 @@ console.log("C63 WSL2 scopeKey, fallback, and closed-feature profile continuity 
   assert.match(reviewer, /Contradiction inside the Spec: .*two sections of the Spec contradict each other.*blocking finding/u);
 }
 console.log("C66 TE1 readiness reviewer request-coverage and in-spec contradiction questions complete.");
+
+// C93-1 (P0-1): Follow-up feature on a materialized repo checks planning fitness with preApprovalPreview: true in submit-plan,
+// refuses ARCHITECTURE-PLAN-SURFACE-MISSING / ARCHITECTURE-FITNESS-NOT-READY / ARCHITECTURE-FITNESS-UNAVAILABLE / ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED
+// with exact blockingOutcomes and planningSurfacePaths before freezing state, and previews boundaries for profile mini when design block or fitness-model exists.
+{
+  const { architectureDesignTargets, parseArchitectureDesign } = await import("../lib/architecture-design.mjs");
+  const setupMaterializedSubmitFixture = (featureId, prdBody, extraFiles = {}) => {
+    const planPath = `specs/${featureId}/prd_${featureId}.md`;
+    const specPath = `specs/${featureId}/spec.md`;
+    const { root, deps } = planAuthorityFixture({ featureId, planPath, specPath });
+    const f1Prd = [
+      "# Feature 1",
+      "```pipeline-architecture-design",
+      JSON.stringify({
+        schema: "pipeline.architecture-design.v1",
+        repositoryKind: "greenfield",
+        disposition: { decision: "approved-scoped", scope: ["specs/f1/", "src/", "tests/", "architecture/"], rationale: "f1" },
+        modules: [{
+          id: "application", responsibility: "App module", nonResponsibilities: [],
+          ownedPaths: ["src/**", "tests/**"], publicContracts: ["src/app.mjs"],
+          allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/app.test.mjs"], adrReferences: [],
+        }],
+        implementationSurface: ["src/app.mjs", "tests/app.test.mjs"],
+        fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "test-c93", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: {} },
+      }),
+      "```",
+    ].join("\n");
+    const parsed = parseArchitectureDesign(f1Prd);
+    const targets = architectureDesignTargets(parsed);
+    for (const [rel, text] of [
+      ["AGENTS.md", "# Project\n\nSee [architecture/map/index.md](architecture/map/index.md).\n"],
+      ["project/pipeline.yaml", "schema: pipeline.manifest.v2\n"],
+      ["project/pipeline.json", JSON.stringify({ project: featureId, verify: "node --test", handover: "docs/state.md" }) + "\n"],
+      ["src/app.mjs", "export const ok = true;\n"],
+      ["tests/app.test.mjs", "import assert from 'node:assert/strict'; assert.ok(true);\n"],
+      ["specs/f1/prd.md", f1Prd],
+      ...targets.map((t) => [t.path, t.bytes]),
+      ...Object.entries(extraFiles),
+    ]) {
+      mkdirSync(join(root, rel, ".."), { recursive: true });
+      writeFileSync(join(root, rel), text, "utf8");
+    }
+    mkdirSync(join(root, "docs/adr"), { recursive: true });
+    writeFileSync(join(root, "architecture/design-materialization.json"), `${JSON.stringify({
+      schema: "pipeline.architecture-design-materialization.v1",
+      featureId: "f1", planPath: "specs/f1/prd.md", planSha256: sha256Hex(Buffer.from(f1Prd)), specSha256: sha256Hex(Buffer.from("spec1")),
+      designSha256: sha256Hex(Buffer.from(`${JSON.stringify(parsed, null, 2)}\n`)),
+      targets: targets.map((t) => ({ path: t.path, sha256: sha256Hex(Buffer.from(t.bytes)) })),
+    }, null, 2)}\n`);
+    const state = JSON.parse(readFileSync(statePath(root), "utf8"));
+    state.closedFeatures = [{ id: "f1", planPath: "specs/f1/prd.md", closedAt: now }];
+    writeFileSync(statePath(root), `${JSON.stringify(state, null, 2)}\n`);
+
+    const specBytes = readFileSync(join(root, specPath));
+    const specSha256 = sha256Hex(specBytes);
+    const prdBytes = Buffer.from(`<!-- po-language: en -->\n<!-- technical-spec-sha256: ${specSha256} -->\n${prdBody}\n`, "utf8");
+    writeFileSync(join(root, planPath), prdBytes);
+    writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath, prdBytes, specBytes });
+    const planSha256 = sha256Hex(prdBytes);
+    const { architectureEntryReadiness: _ignored, ...restDeps } = deps;
+    const realDeps = {
+      ...restDeps,
+      poGateAuthority: () => ({
+        ok: true,
+        value: {
+          schema: "pipeline.po-gate-authority.v2", humanFacing: "en",
+          sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64),
+          receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64),
+          planPath, planSha256, specPath, specSha256,
+        },
+      }),
+    };
+    return { root, deps: realDeps, planPath };
+  };
+
+  // 1. submit-plan passes preApprovalPreview: true and refuses ARCHITECTURE-PLAN-SURFACE-MISSING, ARCHITECTURE-FITNESS-NOT-READY, ARCHITECTURE-FITNESS-UNAVAILABLE, and ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED on materialized repos.
+  {
+    const seen = [];
+    const { root, deps } = setupMaterializedSubmitFixture("c93-seam", "# PRD\nTouches `src/app.mjs`.\n");
+    try {
+      for (const code of ["ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-FITNESS-NOT-READY", "ARCHITECTURE-FITNESS-UNAVAILABLE", "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED"]) {
+        const before = readFileSync(statePath(root), "utf8");
+        const attempt = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
+          ...deps,
+          architectureEntryReadiness: (req) => {
+            seen.push(req);
+            return {
+              status: "blocked", code, message: `blocked ${code}`,
+              nextAction: { kind: "repair-required", code: "ARCHITECTURE-FITNESS-REPAIR", blockingOutcomes: [{ classId: 1, outcome: "finding", violations: ["v"] }], planningSurfacePaths: ["src/app.mjs"] },
+            };
+          },
+        }));
+        assert.equal(attempt.result, 2, `${code}: ${attempt.lines.join("\n")}`);
+        const text = attempt.lines.join("\n");
+        assert.ok(text.includes(code), text);
+        assert.ok(text.includes("blockingOutcomes") && text.includes("planningSurfacePaths"), text);
+        assert.equal(readFileSync(statePath(root), "utf8"), before, `${code} must not freeze state`);
+      }
+      assert.ok(seen.length === 4 && seen.every((req) => req.preApprovalPreview === true), "submit-plan must pass preApprovalPreview: true");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  // 2. Real end-to-end readiness check inside submit-plan on a materialized follow-up repo:
+  //    unowned path -> refuses ARCHITECTURE-FITNESS-NOT-READY; owned path -> succeeds.
+  {
+    const bad = setupMaterializedSubmitFixture("c93-e2e-bad", "# PRD\n## Implementation\nAdd `lib/unowned-followup.mjs`.\n");
+    try {
+      const before = readFileSync(statePath(bad.root), "utf8");
+      const refused = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], bad.deps));
+      const text = refused.lines.join("\n");
+      assert.equal(refused.result, 2, text);
+      assert.ok(text.includes("ARCHITECTURE-FITNESS-NOT-READY"), text);
+      assert.ok(text.includes("lib/unowned-followup.mjs"), text);
+      assert.equal(readFileSync(statePath(bad.root), "utf8"), before);
+    } finally { rmSync(bad.root, { recursive: true, force: true }); }
+
+    const good = setupMaterializedSubmitFixture("c93-e2e-good", "# PRD\n## Implementation\nModify `src/app.mjs`.\n");
+    try {
+      const ok = capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], good.deps));
+      assert.equal(ok.result, 0, ok.lines.join("\n"));
+    } finally { rmSync(good.root, { recursive: true, force: true }); }
+  }
+
+  // 3. present-plan runs previewArchitectureBoundaries for profile mini when PRD has a pipeline-architecture-design block or architecture/fitness-model.json exists.
+  {
+    const miniWithModel = setupMaterializedSubmitFixture("c93-mini-model", "# PRD\nModify `src/app.mjs`.\n");
+    try {
+      assert.equal(capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "mini"], miniWithModel.deps)).result, 0);
+      let previews = 0;
+      const refused = capturedStderr(() => run(["present-plan", "--by", "coordinator"], {
+        ...miniWithModel.deps,
+        previewArchitectureBoundaries: () => { previews += 1; return { status: "findings", counts: { violations: 1 }, violations: [{ rule: "forbidden-dependency", module: "application", file: "src/app.mjs" }] }; },
+      }));
+      assert.equal(previews, 1, "mini with architecture/fitness-model.json must run previewArchitectureBoundaries");
+      assert.equal(refused.result, 2);
+      assert.ok(refused.lines.join("\n").includes("ARCHITECTURE-BOUNDARY-PREVIEW-REFUSED"));
+    } finally { rmSync(miniWithModel.root, { recursive: true, force: true }); }
+
+    const miniBlock = planAuthorityFixture({ featureId: "c93-mini-block", planPath: "specs/c93-mini-block/prd.md", specPath: "specs/c93-mini-block/spec.md" });
+    try {
+      const specSha = sha256Hex(readFileSync(join(miniBlock.root, miniBlock.specPath)));
+      const prdWithBlock = `<!-- po-language: en -->\n<!-- technical-spec-sha256: ${specSha} -->\n# PRD\n\`\`\`pipeline-architecture-design\n{"schema":"pipeline.architecture-design.v1"}\n\`\`\`\n`;
+      writeFileSync(join(miniBlock.root, miniBlock.planPath), prdWithBlock, "utf8");
+      const blockDeps = {
+        ...miniBlock.deps,
+        poGateAuthority: () => ({ ok: true, value: { schema: "pipeline.po-gate-authority.v2", humanFacing: "en", sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64), planPath: miniBlock.planPath, planSha256: sha256Hex(Buffer.from(prdWithBlock)), specPath: miniBlock.specPath, specSha256: specSha } }),
+      };
+      assert.equal(capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", "mini"], blockDeps)).result, 0);
+      let previews = 0;
+      const refused = capturedStderr(() => run(["present-plan", "--by", "coordinator"], {
+        ...blockDeps,
+        previewArchitectureBoundaries: () => { previews += 1; return { status: "design-invalid", code: "ARCHITECTURE-DESIGN-PACKAGE-INVALID" }; },
+      }));
+      assert.equal(previews, 1, "mini with pipeline-architecture-design block must run previewArchitectureBoundaries");
+      assert.equal(refused.result, 2);
+      assert.ok(refused.lines.join("\n").includes("ARCHITECTURE-DESIGN-INVALID-BEFORE-SIGNATURE"));
+    } finally { rmSync(miniBlock.root, { recursive: true, force: true }); }
+  }
+}
+console.log("C93-1 follow-up design-gate planning fitness and mini preview complete.");

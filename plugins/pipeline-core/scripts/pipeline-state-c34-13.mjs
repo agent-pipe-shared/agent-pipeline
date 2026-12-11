@@ -830,9 +830,12 @@ export function handleStateVerb_8(sCtx) {
       const submissionSha256 = lifecycle.submissionSha256;
       const submitted = base.planSubmission;
       const requiresWorkflowPackage = ["epic", "feature"].includes(submitted?.profile);
+      if (!requiresWorkflowPackage && reviewPaths.length) { console.error("Error: mini-profile present-plan does not accept review receipts."); return 2; }
+      const hasMiniArchitectureSurface = !requiresWorkflowPackage && (existsSync(join(dir, "architecture", "fitness-model.json"))
+        || /^```pipeline-architecture-design\r?\n/mu.test((() => { try { return (deps.readFile ?? readFileSync)(join(dir, submitted.planPath), "utf8"); } catch { return ""; } })()));
       let approvalRequestPath = null, approvalReview = null, boundDecisionDraft = null;
-      if (requiresWorkflowPackage) {
-        // C68 D8 R5: the tracked tree is checked against the PROPOSED architecture design of the PRD before the plan is shown (architecture-boundary-check --preview-prd), because a
+      if (requiresWorkflowPackage || hasMiniArchitectureSurface) {
+        // C68 D8 R5 / C93-1: the tracked tree is checked against the PROPOSED architecture design of the PRD before the plan is shown (architecture-boundary-check --preview-prd), because a
         // design that forbids a load the Spec requires cost a signature round and a Critic finding in the field. Only a real finding refuses; a preview that cannot decide does not.
         const preview = (deps.previewArchitectureBoundaries ?? previewArchitectureBoundaries)({ rootDir: dir, prd: submitted.planPath });
         if (preview?.status === "findings" || preview?.status === "policy-invalid") {
@@ -846,6 +849,8 @@ export function handleStateVerb_8(sCtx) {
           console.error(`Error: present-plan refused (ARCHITECTURE-DESIGN-INVALID-BEFORE-SIGNATURE): the architecture design block of ${submitted.planPath} is not valid (${preview.code}${preview.field ? `, field ${preview.field}` : ""}${preview.rejectedValue !== undefined ? `, value ${preview.rejectedValue}` : ""}${preview.expected ? `; expected ${preview.expected}` : ""}). Correct the block in the PRD, run submit-plan again, then present-plan.`);
           return 2;
         }
+      }
+      if (requiresWorkflowPackage) {
         // The entry gate: every condition the signature will later meet, all at once, before a request exists (PO 2026-11-08: no reopen-design in the happy path).
         const presentHandoffVerdict = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: dir, specPath: submitted.specPath, expectedSpecSha256: submitted.specSha256 });
         const presentHandoff = planHandoffRefusal("present-plan", presentHandoffVerdict);
@@ -866,7 +871,7 @@ export function handleStateVerb_8(sCtx) {
         if (!persisted.ok) { console.error(persisted.message ? `${persisted.code}: ${persisted.message}` : persisted.code); return 2; }
         approvalRequestPath = persisted.path;
         approvalReview = binding.binding;
-      } else if (reviewPaths.length) { console.error("Error: mini-profile present-plan does not accept review receipts."); return 2; }
+      }
       let presentedAt;
       const written = psFacadeOps.writeState(dir, undefined, base, {
         transition: (observed) => {
