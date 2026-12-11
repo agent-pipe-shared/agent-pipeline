@@ -919,8 +919,9 @@ test("G20-30 pushPrepareReport: the signing step names the scratch proof and the
   assert.equal(wait.reportBackRequired, false);
   assert.ok(wait.waitAction.argv[0].endsWith("proof-wait.mjs"));
   assert.deepEqual(wait.waitAction.argv.slice(1, 5), ["--root", FIXTURE_DIR, "--proof", wait.proofPath]);
-  assert.match(result.lines.awaitProof, /report\.awaitSignature\.waitAction \(proof-wait\.mjs\)/u);
-  assert.doesNotMatch(result.lines.awaitProof, /tell me|let me know|report back to/iu);
+  assert.match(result.lines.awaitProof, /wait for the PO's chat reply/u);
+  assert.match(result.lines.awaitProof, /never launch proof-wait\.mjs/u);
+  assert.doesNotMatch(result.lines.signAndWait, /background shell call/u);
   // C75 O2 (R-4; AC-264 closest accepted criterion, Spec unchanged): the card says how long the signing command stays valid, from the expiry the command itself carries.
   assert.match(result.report.awaitSignature.poNow, /The command can be signed until .* after that it is void/u);
 });
@@ -1163,11 +1164,12 @@ test("C72 W2-CL C28: the printed push preparation ends with the signing command 
   const result = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps());
   let stderr = "";
   printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
-  const pairAt = stderr.indexOf("Signing command and its exact wait, as one pair:");
-  assert.ok(pairAt > stderr.indexOf("Step: agent push"), "the pair comes last, after the approve-push and push lines");
+  const pairAt = stderr.indexOf("Signing command (hand verbatim to the PO, then stop your turn):");
+  assert.ok(pairAt > stderr.indexOf("Step: agent push"), "the signing block comes last, after the approve-push and push lines");
   const pair = stderr.slice(pairAt);
-  assert.match(pair, /Step: human authorize-critical/u, "the signing command is in the pair");
-  assert.match(pair, /then, in the same turn, as a background shell call:[\s\S]*Step: agent wait for the proof[\s\S]*proof-wait\.mjs/u);
+  assert.match(pair, /Step: human authorize-critical/u, "the signing command is in the block");
+  assert.match(pair, /After the PO replies in chat[\s\S]*run approve-push\./u);
+  assert.doesNotMatch(pair, /background shell call|proof-wait\.mjs/u);
   assert.equal(pair.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, pair);
 });
 
@@ -2331,7 +2333,7 @@ test("C72b-C1 C28: the chain also leads a ready report and the signing pair stay
     let stderr = "";
     printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
     assert.ok(stderr.indexOf("repository-mode-promote.mjs") >= 0 && stderr.indexOf("repository-mode-promote.mjs") < stderr.indexOf("Step: human authorize-critical"), "the chain comes before the signing block");
-    assert.ok(stderr.indexOf("Signing command and its exact wait, as one pair:") > stderr.indexOf("Step: agent push"), "the pair is still last");
+    assert.ok(stderr.indexOf("Signing command (hand verbatim to the PO, then stop your turn):") > stderr.indexOf("Step: agent push"), "the signing block is still last");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

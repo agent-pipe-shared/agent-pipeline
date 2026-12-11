@@ -76,8 +76,8 @@ export const PROOF_WAIT_MAX_WINDOWS = 1;
 export const PROOF_WAIT_GIVE_UP = "Polling ends after this one timeout: the step waits for the PO's signature, so end the turn with one line saying so; the next session or turn checks the proof itself with the same inspect readback (no new wait, no restart loop, no receipt).";
 /** C29 (C9): the label every wait result carries; the time waited for a human signature is PO wait, never active agent time. */
 export const PROOF_WAIT_CLASS = "po-wait";
-/** C73 G2 (CX5): Codex exec_command has no background mode; a wait yielded after 1000 ms and the turn ended (twice) with it. The one Codex route, said once for every printer of the wait. */
-export const CODEX_WAIT_ROUTE = (seconds) => `On Codex (exec_command has no background mode) run waitAction as ONE foreground exec_command whose yield_time_ms covers the whole window (at least ${(seconds + 30) * 1000}), or poll its session with write_stdin until the output holds status proof-present or awaiting-signature; a short yield ends the wait (a 1000 ms yield did, when the turn ended), so the turn never ends while a proof is awaited.`;
+/** C92-A1 (ADR-0128 Decision 2 / C89-4 unification): no runner launches a background or blocking foreground wait; hand poNow verbatim, end the turn, and wait for the PO's chat reply. */
+export const CODEX_WAIT_ROUTE = () => "On Codex (as on every runner), hand poNow verbatim with both POSIX and PowerShell commands in your final visible message, then end your turn and wait for the PO's chat reply; never launch any background or blocking foreground proof-wait command.";
 export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
 const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));

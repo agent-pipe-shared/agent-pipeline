@@ -913,11 +913,11 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     ok: true,
     report,
     lines: withProfileNote({
-      // Lines stay within the 72-column bound; the exact argv is the report's awaitSignature.waitAction (one readback, no second spelling).
+      // C92-A1 (ADR-0128 Decision 2 / C89-4 unification): match signed-proof-wait.mjs — never launch proof-wait.mjs; end the turn and wait for the PO's chat reply.
       awaitProof: awaitFields === null ? null : [
-        "Agent, after the human line above (the PO reports nothing back):",
-        "run report.awaitSignature.waitAction (proof-wait.mjs), then",
-        "the approve-push line below.",
+        "Agent, after handing the human signing command above verbatim:",
+        "stop your turn and wait for the PO's chat reply (nothing to",
+        "paste back; never launch proof-wait.mjs), then run approve-push.",
       ].join("\n"),
       authorize: [
         ...(ghNotice === null ? [] : [ghNotice.message]),
@@ -930,12 +930,13 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       approvePush: approveCommand.text.split("\n"),
       gitPush: gitPushCommand.text,
       ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
-      // C72 W2-CL (C28): the preparation ends with the signing command and its exact wait as one pair (the same copy-safe renderings, within the 72-column bound).
+      // C92-A1: hand the signing command once verbatim and end the turn — no background proof-wait call (all lines <= 72 cols).
       signAndWait: awaitFields === null ? null : [
-        "Signing command and its exact wait, as one pair:",
+        "Signing command (hand verbatim to the PO, then stop your turn):",
         ...authorizeCommand.text.split("\n"),
-        "then, in the same turn, as a background shell call:",
-        ...renderHumanCopySafeCommand({ label: "agent wait for the proof", executable: awaitFields.waitAction.executable, argv: awaitFields.waitAction.argv }).text.split("\n"),
+        "After the PO replies in chat (nothing to paste back), verify",
+        "the proof file named in report.awaitSignature.proofPath and",
+        "run approve-push.",
       ].join("\n"),
     }),
   };

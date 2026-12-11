@@ -1156,15 +1156,14 @@ test("drivePushInit: a proof that can be watched is handed over with its wait ac
     const watched = drive(true);
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
     assert.deepEqual(watched.awaitSignature.waitAction, waitAction);
-    // QG-04 restatement (candidate 32, Codex greenfield report): the driver no longer says "exactly once" while the wait text says "again, silently";
-    // both name one rule, a bounded number of silent windows and then one line.
-    assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u);
-    assert.match(watched.humanGate, /human reports nothing back/u);
-    // C75 R-4 restated in place (PO tile 2026-12-02): one window, then the turn ends.
+    // C92-A1 (ADR-0128 Decision 2 / C89-4 unification): push-init matches signed-proof-wait.mjs — hand poNow verbatim, stop turn, never launch background/blocking proof-wait.
+    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u);
+    assert.match(watched.humanGate, /Never launch any background or blocking foreground proof-wait command/u);
+    assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
     assert.match(watched.humanGate, /Polling ends after this one timeout/u);
     assert.match(watched.humanGate, /end the turn with one line/u, "a wait that ended without a proof still stops");
-    assert.doesNotMatch(watched.humanGate, /exactly once/u);
+    assert.doesNotMatch(watched.humanGate, /exactly once|only then start awaitSignature\.waitAction|foreground exec_command/u);
     const unwatched = drive(false);
     assert.equal(Object.hasOwn(unwatched, "awaitSignature"), false);
     assert.doesNotMatch(unwatched.humanGate, /waitAction/u);
@@ -1184,12 +1183,9 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
       pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
     });
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
-    assert.match(watched.humanGate, /awaitSignature\.poNow[^.]*message text/u, "the command text comes first");
-    assert.match(watched.humanGate, /only then start awaitSignature\.waitAction, in the background/u, "then the wait, in the background");
-    assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u, "the earlier wording stays");
-    assert.match(watched.humanGate, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the refusal an out-of-order wait meets is named");
-    // C68 D8 R14: the push signature stop makes the agent, not the human, start the read-only wait; the driver itself still never signs or runs a signing command.
-    assert.match(watched.humanGate, /You start the wait yourself in that same turn[^.]*the human never has to ask for it/u);
+    assert.match(watched.humanGate, /awaitSignature\.poNow[^.]*message/u, "the command text comes first");
+    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u, "stops turn without background wait");
+    assert.doesNotMatch(watched.humanGate, /only then start awaitSignature\.waitAction/u, "no contradictory background proof-wait launch");
     assert.equal(watched.signatureCommand.executedByDriver, false);
     assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.match(watched.awaitSignature.afterSigning, /paste back the proof/iu);
@@ -1209,9 +1205,9 @@ test("C73 G2 (CX5, B10 rest) drivePushInit: the signature stop names the Codex f
       pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
     });
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
-    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT is this same state \(status awaiting-signature, exit code 0\)/u);
-    assert.match(watched.humanGate, /On Codex[^.]*foreground exec_command[^.]*yield_time_ms[^.]*write_stdin/u);
-    assert.match(watched.humanGate, /never ends while a proof is awaited/u);
+    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u);
+    assert.match(watched.humanGate, /Never launch any background or blocking foreground proof-wait command/u);
+    assert.doesNotMatch(watched.humanGate, /foreground exec_command|yield_time_ms|never ends while a proof is awaited/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1229,7 +1225,7 @@ test("C72 W2-E B10: the signature stop ends with status awaiting-signature, exit
     });
     assert.equal(watched.outcome, "signature-required");
     assert.equal(watched.status, "awaiting-signature");
-    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT[^.]*awaiting-signature[^.]*not a failure/u);
+    assert.match(watched.humanGate, /wait for the PO's chat reply/u);
     const out = [];
     const status = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], { write: (text) => out.push(text), writeError: () => {}, drive: () => watched });
     assert.equal(status, 0, "an expected waiting state is no failing exit");
