@@ -1439,3 +1439,65 @@ test("P0-4: approved mini-profile plan supersedes an earlier valid mini manifest
   assert.deepEqual(readFileSync(join(root, manifestPath)), savedManifestBytes);
   put(root, reg1.envelopePath, savedReg1Bytes);
 });
+
+// C93-W2-1 (GAP-1 + GAP-10b; AC-264): follow-up feature Critic delta CLI excludes state.closedFeatures, prefers state.activeFeature.id,
+// preserves ambiguity refusals when activeFeature is absent across multiple open features, and hints --write-delta-skeleton on FPR-DELTA-INPUT-SHAPE.
+test("C93-W2-1 (a): Feature 2 active while Feature 1 is in state.closedFeatures auto-selects Feature 2 without --feature, and prefers activeFeature.id among multiple open features while preserving explicit --feature", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  const before = treeDigests(f.root, PREDECESSOR);
+  deltaInputWithout(f.root, { pathInvariantMap: { "src/fix2.mjs": ["inv-fix"] } });
+
+  const closedOnlyState = {
+    closedFeatures: [{ id: PREDECESSOR, planPath: `specs/${PREDECESSOR}/prd.md`, closedAt: "2026-11-16T10:00:00.000Z" }],
+    activeFeature: { id: SUCCESSOR, planPath: `specs/${SUCCESSOR}/prd.md`, phase: "implementation" },
+  };
+  const added = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: closedOnlyState });
+  assert.equal(added.status, "delta-request-added", JSON.stringify(added));
+  assert.ok(added.commitPaths.every((path) => path.startsWith(`specs/${SUCCESSOR}/`)), JSON.stringify(added.commitPaths));
+  assert.deepEqual(treeDigests(f.root, PREDECESSOR), before, "the closed predecessor is never touched");
+
+  // Even when a third non-closed, non-discarded feature holds a review unit, state.activeFeature.id resolves the course without --feature.
+  featurePackage(f.root, "feature-c");
+  const withThird = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: closedOnlyState });
+  assert.equal(withThird.status, "already-registered", JSON.stringify(withThird));
+
+  // Explicit --feature selector behavior stays unchanged: selecting a closed (non-discarded) feature with a review unit still selects it (hitting FPR-DELTA-NO-LINEAGE here).
+  const explicitClosed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: closedOnlyState, featureId: PREDECESSOR });
+  assert.equal(explicitClosed.code, "FPR-DELTA-NO-LINEAGE", JSON.stringify(explicitClosed));
+});
+
+test("C93-W2-1 (b): multiple open non-closed non-discarded features with no activeFeature still refuses FPR-DELTA-FEATURE", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  deltaInputWithout(f.root, { pathInvariantMap: { "src/fix2.mjs": ["inv-fix"] } });
+
+  const noActiveTwoOpen = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: { activeFeature: null, closedFeatures: [] } });
+  assert.equal(noActiveTwoOpen.code, "FPR-DELTA-FEATURE", JSON.stringify(noActiveTwoOpen));
+  assert.ok(noActiveTwoOpen.reason.includes(`--add-delta-request <input.json> --feature ${SUCCESSOR}`), noActiveTwoOpen.reason);
+
+  // One closed feature + two open features with activeFeature: null also remains ambiguous (FPR-DELTA-FEATURE).
+  featurePackage(f.root, "feature-c");
+  const oneClosedTwoOpen = addCriticDeltaRequest({
+    root: f.root,
+    inputPath: "scratch/delta-input.json",
+    state: { activeFeature: null, closedFeatures: [{ id: PREDECESSOR, planPath: `specs/${PREDECESSOR}/prd.md` }] },
+  });
+  assert.equal(oneClosedTwoOpen.code, "FPR-DELTA-FEATURE", JSON.stringify(oneClosedTwoOpen));
+  assert.ok(oneClosedTwoOpen.reason.includes(`--add-delta-request <input.json> --feature ${SUCCESSOR}`), oneClosedTwoOpen.reason);
+  assert.ok(oneClosedTwoOpen.reason.includes("--add-delta-request <input.json> --feature feature-c"), oneClosedTwoOpen.reason);
+});
+
+test("C93-W2-1 (c): FPR-DELTA-INPUT-SHAPE mentions both the complete input example and a direct --write-delta-skeleton command hint", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ pathInvariantMap: { "src/fix2.mjs": [] } }));
+  const refused = addCriticDeltaRequest({
+    root: f.root,
+    inputPath: "scratch/delta-input.json",
+    state: { closedFeatures: [{ id: PREDECESSOR }], activeFeature: { id: SUCCESSOR } },
+  });
+  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE", JSON.stringify(refused));
+  assert.match(refused.reason, /complete input example:/u);
+  assert.match(refused.reason, /--write-delta-skeleton/u);
+});

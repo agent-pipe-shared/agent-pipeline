@@ -15,11 +15,10 @@ import { deltaInputBindingProblems, sha256Canonical } from "./review-economy.mjs
 import { SPEC_ADDENDUM_APPROVAL_FILE, SPEC_ADDENDUM_KIND, isSpecAddendumPath, readSpecAddenda, specAddendumApprovalPath } from "./spec-addendum.mjs";
 import { criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
 import { readPrivateApprovals } from "./critical-action-authorization.mjs";
-import { COMMIT_CHECK_MAX_ROUNDS, COMMIT_CHECK_PACKET_DIR, CRITIC_LINEAGE_COMMIT_CHECK_SCHEMA, CRITIC_LINEAGE_UNREGISTERED, CRITIC_REVIEW_UNIT_SCHEMA, DELTA_INPUT_KEYS, DELTA_INPUT_SHAPE, DELTA_JUDGMENT_FIELDS, DELTA_OPTIONAL_KEYS, DELTA_REQUEST_FILE, DIAGNOSTIC_ARTIFACT, FEATURE_PACKAGE_REGISTRATION_SCHEMA, FULL_ROUND_GUIDANCE, LEGACY_DELTA_INPUT_KEY, LINEAGE_FILE, READER_BEFORE_REGISTRATION, REGISTRABLE, REVIEW_UNIT_ARTIFACT, SHA256, approvalBoundSources, criticReviewUnitPath, declaredRelation, digest, gitOut, inspect, lineageCheckAllow, lineageRowRegisteredAt, manifestCoreUnchanged, object, primaryMainRef, refused, registeredCourseInvariants, renderAcceptancePointer, renderCriticReviewUnit, renderResultRecord, repositoryRelative, resolveRigor, supersededRegistrations, withDigestRoute, writeDeltaInputSkeleton } from "./feature-package-registration-support.mjs";
+import { COMMIT_CHECK_MAX_ROUNDS, COMMIT_CHECK_PACKET_DIR, CRITIC_LINEAGE_COMMIT_CHECK_SCHEMA, CRITIC_LINEAGE_UNREGISTERED, CRITIC_REVIEW_UNIT_SCHEMA, DELTA_INPUT_KEYS, DELTA_INPUT_SHAPE, DELTA_JUDGMENT_FIELDS, DELTA_OPTIONAL_KEYS, DELTA_REQUEST_FILE, DIAGNOSTIC_ARTIFACT, FEATURE_PACKAGE_REGISTRATION_SCHEMA, FULL_ROUND_GUIDANCE, LEGACY_DELTA_INPUT_KEY, LINEAGE_FILE, READER_BEFORE_REGISTRATION, REGISTRABLE, REVIEW_UNIT_ARTIFACT, SAFE_ID, SHA256, approvalBoundSources, closedFeatureIdsOfState, criticReviewUnitPath, declaredRelation, digest, gitOut, inspect, lineageCheckAllow, lineageRowRegisteredAt, manifestCoreUnchanged, object, primaryMainRef, refused, registeredCourseInvariants, renderAcceptancePointer, renderCriticReviewUnit, renderResultRecord, repositoryRelative, resolveRigor, supersededRegistrations, withDigestRoute, writeDeltaInputSkeleton } from "./feature-package-registration-support.mjs";
 
 export { CRITIC_LINEAGE_COMMIT_CHECK_SCHEMA, CRITIC_LINEAGE_UNREGISTERED, CRITIC_REVIEW_UNIT_SCHEMA, DELTA_INPUT_SHAPE,FEATURE_PACKAGE_REGISTRATION_SCHEMA, RIGOR_SOURCE, criticReviewUnitPath, renderAcceptancePointer, renderCriticReviewUnit, renderResultRecord } from "./feature-package-registration-support.mjs";
 
-const SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const ACCEPTED_CONTRACT_ENVELOPE = /^specs\/[a-z0-9-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json$/u;
 
 /**
@@ -823,7 +822,8 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   try { root = realpathSync(resolve(rootInput)); } catch { return refused("FPR-ARGS", "root does not resolve to a directory"); }
   const head = gitOut(root, ["rev-parse", "HEAD"]);
   if (!head) return refused("FPR-ARGS", "root is not a git repository with a HEAD");
-  const shapeRepair = (why) => refused("FPR-DELTA-INPUT-SHAPE", `${why}; the input file holds the required keys ${DELTA_INPUT_KEYS.join(", ")} and the optional keys ${DELTA_OPTIONAL_KEYS.join(", ")} and nothing else; complete input example: ${DELTA_INPUT_SHAPE}`, { inputPath, expectedShape: DELTA_INPUT_SHAPE });
+  const skeletonHint = `register-feature-package.mjs --root <root> --write-delta-skeleton <new-input.json>${typeof selector === "string" && selector !== "" ? ` --feature ${selector}` : ""}`;
+  const shapeRepair = (why) => refused("FPR-DELTA-INPUT-SHAPE", `${why}; the input file holds the required keys ${DELTA_INPUT_KEYS.join(", ")} and the optional keys ${DELTA_OPTIONAL_KEYS.join(", ")} and nothing else; complete input example: ${DELTA_INPUT_SHAPE}; or write a fresh path skeleton at a new path: ${skeletonHint}`, { inputPath, expectedShape: DELTA_INPUT_SHAPE, skeletonCommand: skeletonHint });
   // The input file: a repository-relative regular file, no link on the way (the same refusals as the diagnostic file).
   const seen = repositoryRelative(inputPath) ? inspect(root, inputPath) : { kind: "invalid" };
   // D223 (slice 3): an input file that does not exist yet is not a dead end. The checks below that need no input run first (feature, lineage,
@@ -858,20 +858,23 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   // The single registered feature course.
   let features = [];
   try { features = readdirSync(join(root, "specs")).filter((id) => SAFE_ID.test(id) && inspect(root, `specs/${id}/lifecycle.json`).kind === "file" && inspect(root, criticReviewUnitPath(id)).kind === "file"); } catch { features = []; }
-  // C30J-J13: with several features that hold a review unit, the features the State records as discarded (the PO's recorded decision; a discarded feature takes no further review round) are
-  // left out; the manifest relation `supersedes` alone never retires a feature. The selector decides when that does not leave exactly one, and it never names a discarded feature. The chosen
-  // feature must still hold a registered lineage (FPR-DELTA-NO-LINEAGE below), so a selector never reaches a feature without a round.
-  const reviewUnitFeatures = features, discarded = discardedFeatureIdsOfState(state);
+  // C30J-J13 + C93-W2-1: with several features that hold a review unit, leave out the features the State records as discarded or closed;
+  // when multiple open features remain, prefer state.activeFeature.id if present among them. The manifest relation `supersedes` alone never retires a feature.
+  // The selector decides when that does not leave exactly one, and it never names a discarded feature. The chosen feature must still hold a registered lineage
+  // (FPR-DELTA-NO-LINEAGE below), so a selector never reaches a feature without a round.
+  const reviewUnitFeatures = features, discarded = discardedFeatureIdsOfState(state), closed = closedFeatureIdsOfState(state);
+  const activeFeatureId = typeof state?.activeFeature?.id === "string" && SAFE_ID.test(state.activeFeature.id) ? state.activeFeature.id : null;
   const delta = (id) => `register-feature-package.mjs --root <root> --add-delta-request <input.json> --feature ${id}`;
   if (selector !== null) {
     if (typeof selector !== "string" || !features.includes(selector)) return refused("FPR-DELTA-FEATURE-SELECTOR", `--feature ${JSON.stringify(selector)} is not a feature that has a Critic review unit (${features.join(", ") || "none"}); name one of them: ${delta("<feature id>")}`);
     if (discarded.includes(selector)) return refused("FPR-DELTA-FEATURE-DISCARDED", `--feature ${selector}: the State records ${selector} as discarded, and a discarded feature takes no further review round. Name its successor${features.length > 1 ? `: ${features.filter((id) => !discarded.includes(id)).map(delta).join(" | ") || delta("<successor feature id>")}` : ""}`);
     features = [selector];
   } else if (features.length > 1) {
-    const active = features.filter((id) => !discarded.includes(id));
-    if (active.length >= 1) features = active;
+    const open = features.filter((id) => !discarded.includes(id) && !closed.includes(id));
+    if (open.length === 1) features = open;
+    else if (open.length > 1) features = activeFeatureId !== null && open.includes(activeFeatureId) ? [activeFeatureId] : open;
   }
-  if (features.length !== 1) return refused("FPR-DELTA-FEATURE", features.length === 0 ? "no feature has a Critic review unit; there is no registered feature course" : `more than one feature has a review unit (${reviewUnitFeatures.join(", ")}) and leaving out the features the State records as discarded does not leave exactly one (a successor's supersedes alone is not enough, the State's discard record is the evidence); name the feature of this course: ${reviewUnitFeatures.map(delta).join(" | ")}`);
+  if (features.length !== 1) return refused("FPR-DELTA-FEATURE", features.length === 0 ? "no feature has a Critic review unit; there is no registered feature course" : `more than one feature has a review unit (${reviewUnitFeatures.join(", ")}) and leaving out the features the State records as discarded or closed does not leave exactly one (a successor's supersedes alone is not enough, the State's discard or close record is the evidence); name the feature of this course: ${features.map(delta).join(" | ")}`);
   const featureId = features[0], manifestPath = `specs/${featureId}/lifecycle.json`;
   const manifestRead = inspect(root, manifestPath);
   const checked = validateFeaturePackage(root, manifestPath);

@@ -18,6 +18,15 @@ export const RIGOR_SOURCE = "profile-mapping";
 
 export const SHA256 = /^[a-f0-9]{64}$/u;
 
+export const SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
+/** Closed feature ids recorded in State (`state.closedFeatures`). */
+export function closedFeatureIdsOfState(state) {
+  return Array.isArray(state?.closedFeatures)
+    ? [...new Set(state.closedFeatures.filter((entry) => object(entry) && typeof entry.id === "string" && SAFE_ID.test(entry.id)).map((entry) => entry.id))]
+    : [];
+}
+
 /** The only lifecycle statuses of a package whose plan is approved (all are members of FEATURE_STATES). */
 export const REGISTRABLE = Object.freeze(["approved", "implementing"]);
 
