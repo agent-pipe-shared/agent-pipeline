@@ -116,3 +116,121 @@ export function describeCommitSplit(split) {
   if (split?.status !== "counted") return "The commits of the feature range could not be counted.";
   return `The feature range holds ${split.product} product commit(s) and ${split.evidence} evidence commit(s) (${split.total} in total, counted by the touched paths; the commits themselves are unchanged).`;
 }
+
+const CRITIC_RANGE_SETUP_PREFIXES = Object.freeze([
+  "docs/adr/",
+  "architecture/",
+  ".claude/",
+  "project/evidence/",
+  "project/design-approval-evidence/",
+  "project/architecture-chat-selections/",
+  "project/design-decision-selections/",
+  "project/.onboarding-staging/",
+]);
+
+const CRITIC_RANGE_SETUP_EXACT_PATHS = new Set([
+  "project/pipeline-state.json",
+  "project/pipeline.yaml",
+  "project/pipeline.json",
+  "project/guard-config.json",
+  "project/guard-audit.jsonl",
+  "project/guard-override.log.jsonl",
+  "project/architecture-decisions.compiled.json",
+  "project/push-threat-model.md",
+  "project/critical-human-proof.json",
+  "project/security-triage-receipts.json",
+  "project/resume-hint.json",
+  "project/.resume-hint-input.json",
+  "project/aggregate-design-model-policy-reference.json",
+  "project/model-role-approved-policy.v1.json",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "GEMINI.md",
+  "telemetry/costs.md",
+  ".codex/config.toml",
+  ".codex/agents/implementor.toml",
+  ".codex/agents/critic.toml",
+  ".codex/agents/critic-high-risk.toml",
+  ".codex/agents/browser-verifier.toml",
+  ".codex/agents/consult-advisor.toml",
+]);
+
+const gitRunner = (rootDir, runGit) => runGit ?? ((args) => spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] }));
+const okStdout = (result) => (result?.status === 0 ? String(result.stdout ?? "") : null);
+
+/** True when `path` is an authored product path that must lie inside a Critic review range. */
+export function isCriticRangeProductPath(path, featureId) {
+  if (typeof path !== "string" || path === "") return false;
+  const normalized = path.replace(/\\/gu, "/").replace(/^\.\//u, "");
+  if (!isCorrectionPath(normalized, featureId)) return false;
+  if (CRITIC_RANGE_SETUP_EXACT_PATHS.has(normalized)) return false;
+  if (CRITIC_RANGE_SETUP_PREFIXES.some((prefix) => normalized.startsWith(prefix))) return false;
+  return true;
+}
+
+/** Oldest valid OID among `commits` by `git merge-base --is-ancestor` (null if empty). */
+export function earliestCommitByAncestry(commits, gitRead) {
+  const unique = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(commits) ? commits : []) {
+    const oid = typeof entry === "string" ? entry.trim() : "";
+    if (OID.test(oid) && !seen.has(oid)) { seen.add(oid); unique.push(oid); }
+  }
+  if (unique.length === 0) return null;
+  if (unique.length === 1 || typeof gitRead !== "function") return unique[0];
+  let earliest = unique[0];
+  for (let index = 1; index < unique.length; index += 1) {
+    const candidate = unique[index];
+    const res = gitRead(["merge-base", "--is-ancestor", candidate, earliest]);
+    const isOlder = res === true || (res !== null && typeof res === "object" ? res.status === 0 : typeof res === "string");
+    if (isOlder) earliest = candidate;
+  }
+  return earliest;
+}
+
+/** Pre-base commits (oldest first) touching authored product paths outside `coveredCommits`. */
+export function findPreBaseUncoveredProductCommits({ rootDir, featureId, lowerBound, genesisBase, coveredCommits = new Set(), runGit = null } = {}) {
+  if (!FEATURE.test(featureId ?? "") || !OID.test(genesisBase ?? "")) return [];
+  if (lowerBound !== null && lowerBound !== undefined && !OID.test(lowerBound)) return [];
+  if (lowerBound === genesisBase) return [];
+  const git = gitRunner(rootDir, runGit);
+  const rangeSpec = lowerBound == null ? genesisBase : `${lowerBound}..${genesisBase}`;
+  const listing = okStdout(git(["-c", "core.quotepath=off", "log", "--first-parent", "--reverse", "-m", "--no-renames", "--name-only", "--format=%x00%H", rangeSpec]));
+  if (listing === null) return [];
+  const covered = coveredCommits instanceof Set ? coveredCommits : new Set(Array.isArray(coveredCommits) ? coveredCommits : []);
+  const found = [];
+  for (const { commit, paths } of parseCommitPaths(listing)) {
+    if (covered.has(commit)) continue;
+    const productPaths = paths.filter((p) => isCriticRangeProductPath(p, featureId));
+    if (productPaths.length > 0) found.push({ commit, paths: productPaths });
+  }
+  return found;
+}
+
+/** Derives Round 1 Critic base after pre-implementation setup commits from lifecycle.json introduction. */
+export function deriveFeatureRoundOneBase({ rootDir, featureId, candidate = "HEAD", runGit = null } = {}) {
+  if (!FEATURE.test(featureId ?? "") || typeof candidate !== "string" || candidate === "") return null;
+  const git = gitRunner(rootDir, runGit);
+  const resolvedCandidate = okStdout(git(["rev-parse", "--verify", `${candidate}^{commit}`]))?.trim() ?? "";
+  if (!OID.test(resolvedCandidate)) return null;
+  const added = okStdout(git(["log", "--diff-filter=A", "--format=%H", resolvedCandidate, "--", `specs/${featureId}/lifecycle.json`]));
+  const introducing = added === null ? null : (added.split(/\r?\n/u).map((l) => l.trim()).filter((l) => OID.test(l)).at(-1) ?? null);
+  if (introducing === null || introducing === resolvedCandidate) return null;
+  const log = okStdout(git(["log", "--first-parent", "--reverse", "--format=%x00%H%x01%(trailers:key=Dispatch,valueonly)", `${introducing}..${resolvedCandidate}`]));
+  if (log === null) return null;
+  let base = introducing;
+  for (const chunk of log.split("\0")) {
+    const [rawCommit, ...trailerParts] = chunk.split("\x01");
+    const commit = (rawCommit ?? "").trim();
+    if (!OID.test(commit)) continue;
+    if (commit === resolvedCandidate) break;
+    const trailers = trailerParts.join("\x01");
+    if (trailers.split(/\r?\n/u).some((line) => /^\S+ \(goldfish\)$/u.test(line.trim()))) break;
+    const diffOut = okStdout(git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "--no-renames", commit]));
+    if (diffOut === null) break;
+    const paths = diffOut.split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+    if (!paths.every((p) => !isCriticRangeProductPath(p, featureId))) break;
+    base = commit;
+  }
+  return base;
+}

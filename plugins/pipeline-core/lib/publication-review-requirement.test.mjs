@@ -647,5 +647,64 @@ test("C94-1: SEALED_MINI_CRITIC_STATUSES and sealedMiniCloseStatus accept skippe
   }
 });
 
-if (cases.length !== 20) throw new Error("publication review case count drift");
+test("C95-1: sealedMiniCloseStatus carries forward across audit-bundles/<closedFeatureId>/ commits and rejects foreign bundles or product commits", () => {
+  const repoDir = mkdtempSync(join(tmpdir(), "prr-sealed-bundle-"));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => execFileSync("git", args, { cwd: repoDir, env: cleanEnv, encoding: "utf8" }).trim();
+  const put = (rel, content) => { mkdirSync(dirname(join(repoDir, rel)), { recursive: true }); writeFileSync(join(repoDir, rel), content); };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    put("src/app.mjs", "export const ok = true;\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: close mini");
+    const closeCommit = git("rev-parse", "HEAD");
+    const closeTree = git("rev-parse", "HEAD^{tree}");
+    const commonDir = join(repoDir, ".git");
+    const closeDir = join(commonDir, "agent-pipeline", "publication-close", "lc-mini-bundle");
+    mkdirSync(join(closeDir, "evidence"), { recursive: true });
+    writeFileSync(join(closeDir, "evidence", "final-verification.json"), JSON.stringify({
+      schema: "pipeline.close-final-verification.v1",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      verifyStatus: "green",
+      securityStatus: "green",
+      criticStatus: "skipped-mini-low-risk",
+    }));
+    writeFileSync(join(closeDir, "coordinator.json"), JSON.stringify({
+      featureId: "feat-mini",
+      candidateOid: closeCommit,
+      candidateTree: closeTree,
+      phase: "closed-local",
+    }));
+
+    put("audit-bundles/feat-mini/bundle.json", "{}\n");
+    put("specs/feat-mini/result.md", "# Result\n");
+    git("add", ".");
+    git("commit", "-qm", "chore: close follow-up audit bundle");
+    const bundleCommit = git("rev-parse", "HEAD");
+    const bundleTree = git("rev-parse", "HEAD^{tree}");
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: bundleCommit, headTree: bundleTree, repoDir }), "skipped-mini-low-risk");
+
+    put("audit-bundles/other-feat/bundle.json", "{}\n");
+    git("add", ".");
+    git("commit", "-qm", "chore: foreign bundle");
+    const foreignCommit = git("rev-parse", "HEAD");
+    const foreignTree = git("rev-parse", "HEAD^{tree}");
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: foreignCommit, headTree: foreignTree, repoDir }), null);
+
+    git("checkout", "-q", "-b", "prod-after", bundleCommit);
+    put("src/extra.mjs", "export const extra = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "feat: post-close product edit");
+    const prodCommit = git("rev-parse", "HEAD");
+    const prodTree = git("rev-parse", "HEAD^{tree}");
+    assert.equal(prr.sealedMiniCloseStatus({ commonDir, headCommit: prodCommit, headTree: prodTree, repoDir }), null);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+if (cases.length !== 21) throw new Error("publication review case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

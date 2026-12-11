@@ -22,7 +22,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
@@ -127,19 +127,6 @@ function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path, 
     fail("CDP-EVIDENCE-MODE", `Invalid Critic diagnostic evidence: ${path}`, { diagnosticCode, reason });
   }
   return { path, sha256: sha256(bytes), candidate: { commit: candidateCommit, tree: candidateTree }, diagnostic };
-}
-
-/** C66 WP-8: the file names of the one-command evidence repair; null without a feature (nothing to place under specs/<feature>/evidence/). */
-function evidenceRepairNames(featureId, candidateCommit) {
-  if (featureId === null) return null;
-  const dir = `specs/${featureId}/evidence/`, tag = candidateCommit.slice(0, 12);
-  return { dir, verifyOut: `${dir}critic-verify-${tag}.json`, diagnosticLog: `${dir}critic-diagnostic-${tag}.log`, diagnosticOut: `${dir}critic-diagnostic-${tag}.json` };
-}
-function verifyCaptureCommand(names, candidateCommit, baseCommit) {
-  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} --commit ${candidateCommit} --out ${names.verifyOut}`;
-}
-function diagnosticCaptureCommand(names, specPath, candidateCommit, baseCommit) {
-  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec ${specPath} --log ${names.diagnosticLog} --out ${names.diagnosticOut} --candidate ${candidateCommit}${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} -- <check command>`;
 }
 
 /**
@@ -449,6 +436,21 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   } else if (deferredBindingsRefusal !== null) {
     stage = "candidate";
     throw deferredBindingsRefusal;
+  }
+
+  if (courseAdmission?.round === 1 && scope === null && baseCommit !== null && featureId !== null) {
+    const preBaseUncovered = listUncoveredCriticRecords({ root: realRoot, range: { base: null, head: baseCommit } }).records;
+    const uncoveredCommitSet = new Set(preBaseUncovered.map((entry) => entry?.candidateCommit).filter((c) => OID.test(c ?? "")));
+    const coveredCommits = new Set();
+    for (const { record } of walkDispatchRecordsForReview(realRoot, []).records) {
+      const delivered = record?.outcome === "completed" || record?.outcomeClassification?.kind === "authored-commit" || record?.criticEvidence != null;
+      if (!delivered) continue;
+      for (const c of [record?.candidateCommit, ...(Array.isArray(record?.commits) ? record.commits : [])]) {
+        if (OID.test(c ?? "") && !uncoveredCommitSet.has(c)) coveredCommits.add(c);
+      }
+    }
+    const gap = roundOneRangeGapRefusal({ root: realRoot, featureId, baseCommit, candidateCommit, uncoveredRecords: preBaseUncovered, coveredCommits });
+    if (gap !== null) fail("CDP-CRITIC-RANGE-GAP", gap.message, gap.details);
   }
 
   // N13: the dispatch record admission `session-critic-finalizer admit` applies later, asked now, so this tool no longer

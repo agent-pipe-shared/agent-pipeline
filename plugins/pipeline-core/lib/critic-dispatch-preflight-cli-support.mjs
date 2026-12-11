@@ -6,6 +6,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import { earliestCommitByAncestry, featureRangeBase, findPreBaseUncoveredProductCommits } from "./close-commit-split.mjs";
 
 export const CRITIC_DISPATCH_PREFLIGHT_SCHEMA = "pipeline.critic-dispatch-preflight.v1";
 
@@ -196,4 +197,61 @@ export function localEvidence(root, path) {
   const stat = lstatSync(absolute);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > EVIDENCE_MAX_BYTES) fail("CDP-EVIDENCE-FILE", `Evidence is not a bounded regular file: ${path}`);
   return readFileSync(absolute);
+}
+
+/** C66 WP-8: the file names of the one-command evidence repair; null without a feature (nothing to place under specs/<feature>/evidence/). */
+export function evidenceRepairNames(featureId, candidateCommit) {
+  if (featureId === null) return null;
+  const dir = `specs/${featureId}/evidence/`, tag = candidateCommit.slice(0, 12);
+  return { dir, verifyOut: `${dir}critic-verify-${tag}.json`, diagnosticLog: `${dir}critic-diagnostic-${tag}.log`, diagnosticOut: `${dir}critic-diagnostic-${tag}.json` };
+}
+export function verifyCaptureCommand(names, candidateCommit, baseCommit) {
+  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} --commit ${candidateCommit} --out ${names.verifyOut}`;
+}
+export function diagnosticCaptureCommand(names, specPath, candidateCommit, baseCommit) {
+  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec ${specPath} --log ${names.diagnosticLog} --out ${names.diagnosticOut} --candidate ${candidateCommit}${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} -- <check command>`;
+}
+
+/** Round 1 early range-gap preflight check (CDP-CRITIC-RANGE-GAP). */
+export function roundOneRangeGapRefusal({ root, featureId, baseCommit, candidateCommit, uncoveredRecords = [], coveredCommits = new Set() } = {}) {
+  if (typeof root !== "string" || root === "" || typeof featureId !== "string" || !OID.test(baseCommit ?? "") || !OID.test(candidateCommit ?? "")) {
+    return null;
+  }
+  const runGit = (args) => {
+    const out = gitOrNull(root, args);
+    return out === null ? { status: 1, stdout: "" } : { status: 0, stdout: out };
+  };
+  const range = featureRangeBase({ rootDir: root, featureId, head: candidateCommit, runGit });
+  if (range.status !== "found") return null;
+  const lowerBound = range.base ?? range.first;
+  if (!OID.test(lowerBound ?? "")) return null;
+  const isAncestor = gitOrNull(root, ["merge-base", "--is-ancestor", lowerBound, baseCommit]) !== null;
+  const uncoveredProductCommits = isAncestor
+    ? findPreBaseUncoveredProductCommits({ rootDir: root, featureId, lowerBound, genesisBase: baseCommit, coveredCommits, runGit })
+    : [];
+  const recordCommits = (Array.isArray(uncoveredRecords) ? uncoveredRecords : [])
+    .map((r) => (typeof r === "string" ? r : r?.candidateCommit))
+    .filter((c) => OID.test(c ?? ""));
+  const combined = [...new Set([...uncoveredProductCommits.map((entry) => entry.commit), ...recordCommits])];
+  if (combined.length === 0) return null;
+  const earliest = earliestCommitByAncestry(combined, runGit);
+  if (!OID.test(earliest ?? "")) return null;
+  const parent = gitOrNull(root, ["rev-parse", "--verify", "--quiet", `${earliest}^`]);
+  if (typeof parent !== "string" || !/^[0-9a-f]{40}$/u.test(parent) || parent === baseCommit || parent === candidateCommit) return null;
+  if (gitOrNull(root, ["cat-file", "-e", `${parent}:specs/${featureId}/lifecycle.json`]) === null) return null;
+  const reason = `Round 1 range ${baseCommit}..${candidateCommit} omits ${combined.length} earlier uncovered product commit(s) starting at ${earliest} (before --base ${baseCommit}). Rerun with --base ${parent} so the Round 1 Critic reviews the complete product implementation.`;
+  return {
+    message: `Round 1 Critic range omits pre-base product commit(s) starting at ${earliest}; rerun with --base ${parent}.`,
+    details: {
+      reason,
+      featureId,
+      givenBase: baseCommit,
+      candidateCommit,
+      recommendedBase: parent,
+      earliestUncoveredCommit: earliest,
+      uncoveredProductCommits,
+      uncoveredRecords,
+      repair: `Rerun with --base ${parent} (and regenerate candidate evidence/bindings for the wider range if required).`,
+    },
+  };
 }

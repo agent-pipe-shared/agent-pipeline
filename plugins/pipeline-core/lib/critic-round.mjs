@@ -23,6 +23,7 @@ import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
 import { releaseCriticPacket } from "./critic-packet-release.mjs";
 import { moveFile } from "./session-authority-registry-part-1.mjs";
 import { parseArchitectureDesign } from "./architecture-design.mjs";
+import { deriveFeatureRoundOneBase } from "./close-commit-split.mjs";
 
 export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
@@ -408,7 +409,13 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
   const nextRound = maxRound + 1;
   if (out.base === undefined) {
     if (lastLineageCommit !== null && lastLineageCommit !== out.candidate) out.base = lastLineageCommit;
-    else if (FULL_HEX_40.test(String(out.candidate ?? ""))) { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
+    else if (FULL_HEX_40.test(String(out.candidate ?? ""))) {
+      const derivedBase = featureId
+        ? deriveFeatureRoundOneBase({ rootDir: root, featureId, candidate: out.candidate, runGit: (args) => { try { return spawn("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch { return null; } } })
+        : null;
+      if (derivedBase !== null && FULL_HEX_40.test(derivedBase) && derivedBase !== out.candidate) out.base = derivedBase;
+      else { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
+    }
   }
   if (
     maxRound >= 1

@@ -855,3 +855,193 @@ test("C78-W4-2 / W4b-1 (PO Decision 1A revised): deriveAutoRoundInputs defaults 
     assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "claude", options: { root: fx.root, auto: true, candidate: r1, effort: "low" } }).effort, "low");
   } finally { cleanup(fx); }
 });
+
+test("C95-1 close-commit-split: isCriticRangeProductPath, earliestCommitByAncestry, findPreBaseUncoveredProductCommits, and deriveFeatureRoundOneBase", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  assert.equal(typeof ccs.isCriticRangeProductPath, "function");
+  assert.equal(typeof ccs.earliestCommitByAncestry, "function");
+  assert.equal(typeof ccs.findPreBaseUncoveredProductCommits, "function");
+  assert.equal(typeof ccs.deriveFeatureRoundOneBase, "function");
+
+  const fid = "feat-c95";
+  for (const setupPath of [
+    "docs/adr/0001-init.md",
+    "architecture/map/index.md",
+    ".claude/pipeline.yaml",
+    "project/evidence/x.json",
+    "project/design-approval-evidence/a.json",
+    "project/architecture-chat-selections/a.json",
+    "project/design-decision-selections/a.json",
+    "project/.onboarding-staging/a.json",
+    "project/pipeline-state.json",
+    "project/pipeline.yaml",
+    "project/pipeline.json",
+    "project/guard-config.json",
+    "project/guard-audit.jsonl",
+    "project/guard-override.log.jsonl",
+    "project/architecture-decisions.compiled.json",
+    "project/push-threat-model.md",
+    "project/critical-human-proof.json",
+    "project/security-triage-receipts.json",
+    "project/resume-hint.json",
+    "project/.resume-hint-input.json",
+    "project/aggregate-design-model-policy-reference.json",
+    "project/model-role-approved-policy.v1.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "telemetry/costs.md",
+    ".codex/config.toml",
+    ".codex/agents/implementor.toml",
+    ".codex/agents/critic.toml",
+    ".codex/agents/critic-high-risk.toml",
+    ".codex/agents/browser-verifier.toml",
+    ".codex/agents/consult-advisor.toml",
+    `specs/${fid}/spec.md`,
+    `specs/${fid}/lifecycle.json`,
+    "evidence/r1.json",
+  ]) {
+    assert.equal(ccs.isCriticRangeProductPath(setupPath, fid), false, `expected setup/non-product false: ${setupPath}`);
+  }
+  for (const productPath of [
+    "src/app.mjs",
+    "app/page.tsx",
+    "lib/core.mjs",
+    "packages/sdk/index.ts",
+    "public/favicon.ico",
+    "index.html",
+    "package.json",
+    "scripts/build.mjs",
+    "tests/app.test.mjs",
+    "README.md",
+    "docs/contracts/api.md",
+    "project/consumer-verify.mjs",
+    "pipeline.user.yaml",
+  ]) {
+    assert.equal(ccs.isCriticRangeProductPath(productPath, fid), true, `expected product true: ${productPath}`);
+  }
+
+  const fx = fixture("antigravity");
+  try {
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    const put = (rel, content) => { mkdirSync(join(fx.root, rel, ".."), { recursive: true }); writeFileSync(join(fx.root, rel), content); };
+    const commitAll = (msg) => {
+      assert.equal(git("add", ".").status, 0);
+      assert.equal(git("commit", "-m", msg).status, 0);
+      return git("rev-parse", "HEAD").stdout.trim();
+    };
+
+    put("README.md", "# Init\n");
+    const cInit = commitAll("init");
+    assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: cInit }), null, "null when lifecycle.json absent");
+
+    put(`specs/${fid}/lifecycle.json`, JSON.stringify({ feature: { id: fid, rigor: 1 } }));
+    put(`specs/${fid}/spec.md`, "# Spec\n");
+    const cIntro = commitAll("add lifecycle");
+    assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: cIntro }), null, "null when introducing === candidate");
+
+    put("architecture/map/index.md", "# Map\n");
+    put("docs/adr/0001-init.md", "# ADR 1\n");
+    put("project/pipeline-state.json", "{}\n");
+    const cSetup = commitAll("materialize design setup");
+
+    put("src/a.mjs", "export const a = 1;\n");
+    const cProd1 = commitAll("feat: first product slice");
+
+    put("src/b.mjs", "export const b = 2;\n");
+    const cProd2 = commitAll("feat: second product slice");
+
+    put("tests/a.test.mjs", "import assert from 'node:assert/strict';\n");
+    const cProd3 = commitAll("test: add unit test");
+
+    put(`specs/${fid}/evidence/diag.json`, "{}\n");
+    const cCand = commitAll("evidence: register diag");
+
+    const gitRead = (args) => git(...args);
+    assert.equal(ccs.earliestCommitByAncestry([], gitRead), null);
+    assert.equal(ccs.earliestCommitByAncestry([cCand, cProd2, cProd1, cProd3], gitRead), cProd1);
+
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: fx.root,
+      featureId: fid,
+      lowerBound: cInit,
+      genesisBase: cProd3,
+      coveredCommits: new Set([cProd2]),
+    });
+    assert.deepEqual(uncovered.map((u) => u.commit), [cProd1, cProd3], "oldest-first order skipping setup and coveredCommits");
+    assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: cCand }), cSetup);
+
+    // Stops before a commit carrying Dispatch: <id> (goldfish) even if it only touches a non-product path
+    put("docs/adr/0002-goldfish.md", "# ADR 2\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "docs: goldfish adr", "--trailer", "Dispatch: T-GF (goldfish)").status, 0);
+    const cGoldfishAfterSetup = git("rev-parse", "HEAD").stdout.trim();
+    assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: cGoldfishAfterSetup }), cSetup);
+
+    // Also stops before a Goldfish commit right after cSetup when no product code preceded it
+    const fx2 = fixture("claude");
+    try {
+      const git2 = (...args) => spawnSync("git", ["-C", fx2.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+      const put2 = (rel, content) => { mkdirSync(join(fx2.root, rel, ".."), { recursive: true }); writeFileSync(join(fx2.root, rel), content); };
+      put2(`specs/${fid}/lifecycle.json`, "{}\n");
+      assert.equal(git2("add", ".").status, 0);
+      assert.equal(git2("commit", "-m", "intro").status, 0);
+      const intro2 = git2("rev-parse", "HEAD").stdout.trim();
+      put2("architecture/map/index.md", "# Map\n");
+      assert.equal(git2("add", ".").status, 0);
+      assert.equal(git2("commit", "-m", "setup").status, 0);
+      const setup2 = git2("rev-parse", "HEAD").stdout.trim();
+      put2("docs/adr/0002.md", "# ADR\n");
+      assert.equal(git2("add", ".").status, 0);
+      assert.equal(git2("commit", "-m", "gf doc", "--trailer", "Dispatch: G-1 (goldfish)").status, 0);
+      put2("src/x.mjs", "export const x = 1;\n");
+      assert.equal(git2("add", ".").status, 0);
+      assert.equal(git2("commit", "-m", "cand").status, 0);
+      const cand2 = git2("rev-parse", "HEAD").stdout.trim();
+      assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx2.root, featureId: fid, candidate: cand2 }), setup2);
+      assert.notEqual(setup2, intro2);
+    } finally { cleanup(fx2); }
+  } finally { cleanup(fx); }
+});
+
+test("C95-1 deriveAutoRoundInputs uses deriveFeatureRoundOneBase for Round 1 instead of HEAD~1 when lifecycle.json precedes multi-commit product history", async () => {
+  const mod = await lib();
+  const fx = fixture("antigravity");
+  try {
+    mkdirSync(join(fx.root, ".claude"), { recursive: true });
+    mkdirSync(join(fx.root, "specs", "feat-r1-auto", "evidence"), { recursive: true });
+    mkdirSync(join(fx.root, "architecture", "map"), { recursive: true });
+    mkdirSync(join(fx.root, "src"), { recursive: true });
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    writeFileSync(join(fx.root, "specs", "feat-r1-auto", "spec.md"), "# Spec\n");
+    writeFileSync(join(fx.root, "specs", "feat-r1-auto", "prd.md"), "# PRD\n");
+    writeFileSync(join(fx.root, "specs", "feat-r1-auto", "lifecycle.json"), JSON.stringify({ featureId: "feat-r1-auto", artifacts: [] }));
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "intro").status, 0);
+
+    writeFileSync(join(fx.root, "architecture", "map", "index.md"), "# Map\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "setup").status, 0);
+    const setupCommit = git("rev-parse", "HEAD").stdout.trim();
+
+    writeFileSync(join(fx.root, "src", "one.mjs"), "export const one = 1;\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "impl 1").status, 0);
+
+    writeFileSync(join(fx.root, "src", "two.mjs"), "export const two = 2;\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "impl 2").status, 0);
+    const head = git("rev-parse", "HEAD").stdout.trim();
+    const headParent = git("rev-parse", "HEAD~1").stdout.trim();
+
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-r1-auto", planPath: "specs/feat-r1-auto/prd.md" },
+      planSubmission: { featureId: "feat-r1-auto", specPath: "specs/feat-r1-auto/spec.md", planPath: "specs/feat-r1-auto/prd.md" },
+    }));
+
+    const derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true } });
+    assert.equal(derived.candidate, head);
+    assert.equal(derived.base, setupCommit, "Round 1 auto base uses pre-product setup commit, not HEAD~1");
+    assert.notEqual(derived.base, headParent);
+  } finally { cleanup(fx); }
+});

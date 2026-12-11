@@ -361,7 +361,8 @@ function isPostClosePushSetupPath(path, featureId = null) {
     if (path.startsWith(`${prefix}evidence/`)
       || path === `${prefix}lifecycle.json`
       || path === `${prefix}acceptance.md`
-      || path === `${prefix}result.md`) return true;
+      || path === `${prefix}result.md`
+      || path.startsWith(`audit-bundles/${featureId}/`)) return true;
   }
   return false;
 }

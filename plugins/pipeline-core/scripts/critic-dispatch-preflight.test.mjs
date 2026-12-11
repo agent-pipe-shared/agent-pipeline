@@ -3433,4 +3433,132 @@ test("CLD17-1 packet-ready emits explicit recommendedAgentType and agentTypeGuid
   } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
 });
 
+test("C95-1 Round 1 early range-gap preflight refuses with CDP-CRITIC-RANGE-GAP only when recommendedBase holds lifecycle.json", () => {
+  const featureId = "gap-feature", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+  const root = mkdtempSync(join(tmpdir(), "cdp-r1-gap-"));
+  try {
+    git(root, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n/scratch/\n");
+    commit(root, "base");
+
+    mkdirSync(join(root, prefix, "design"), { recursive: true });
+    mkdirSync(join(root, prefix, "evidence"), { recursive: true });
+    writeFileSync(join(root, specPath), "# Complete behavior\nAC-1: deliver complete behavior\n");
+    writeFileSync(join(root, unitPath), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver behavior", specPath, logicalWorkIds: ["scope-one", "scope-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+    const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${prefix}/${rel}`;
+      writeFileSync(join(root, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: sha256(readFileSync(join(root, p))), authority, mutability, retention };
+    });
+    const manifest = { schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+      { class: "spec", path: specPath, sha256: sha256(readFileSync(join(root, specPath))), authority: true, mutability: "mutable", retention: "active" },
+      { class: "design", path: unitPath, sha256: sha256(readFileSync(join(root, unitPath))), authority: false, mutability: "immutable", retention: "retain" },
+      ...topo,
+    ] };
+    writeFileSync(join(root, manifestPath), JSON.stringify(manifest));
+    commit(root, "introduce feature package");
+
+    mkdirSync(join(root, "architecture", "map"), { recursive: true });
+    writeFileSync(join(root, "architecture", "map", "index.md"), "# Map\n");
+    const setupCommit = commit(root, "materialize setup");
+
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "first.mjs"), "export const first = 1;\n");
+    const cProd1 = commit(root, "first product commit");
+
+    writeFileSync(join(root, "src", "second.mjs"), "export const second = 2;\n");
+    const cProd2 = commit(root, "second product commit");
+    const d1 = parentRegisterDiagnostic(root, featureId, cProd2, "r1");
+
+    const gapError = cdpRefusal(() => preflightCriticDispatch({
+      root, base: cProd1, candidate: cProd2, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    }), "CDP-CRITIC-RANGE-GAP");
+    assert.equal(gapError.details.recommendedBase, setupCommit);
+
+    const wider = preflightCriticDispatch({
+      root, base: setupCommit, candidate: cProd2, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    });
+    assert.equal(wider.status, "packet-ready");
+
+    // Covered pre-base product commit (evidenced dispatch record) is skipped
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", "dispatch-record-C95-COVERED.json"), JSON.stringify({
+      schema: "pipeline.dispatch-record.v3",
+      taskId: "C95-COVERED",
+      agentType: "goldfish-implementor",
+      model: "flash",
+      effort: "high",
+      rulesetSha: "a".repeat(40),
+      dispatcher: "elephant",
+      outcome: "completed",
+      commits: [cProd1],
+      candidateCommit: cProd1,
+      resultSha256: "b".repeat(64),
+      log: [{ phase: "implement", toolUseCount: 1 }],
+      report: { text: "ok", changedFiles: ["src/first.mjs"] },
+      criticRequired: { schema: "pipeline.critic-skip-decision.v1", skip: true, reason: "covered" },
+    }));
+    const withCoveredPreBase = preflightCriticDispatch({
+      root, base: cProd1, candidate: cProd2, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    });
+    assert.equal(withCoveredPreBase.status, "packet-ready");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+
+  // Synthetic fixture where lifecycle.json and initial source share the introducing commit: parent lacks lifecycle.json -> no CDP-CRITIC-RANGE-GAP
+  const synthFeature = "synth-gap", synthPrefix = `specs/${synthFeature}`, synthSpec = `${synthPrefix}/spec.md`, synthManifest = `${synthPrefix}/lifecycle.json`, synthUnit = `${synthPrefix}/design/critic-review-unit.json`;
+  const synthRoot = mkdtempSync(join(tmpdir(), "cdp-r1-synth-"));
+  try {
+    git(synthRoot, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(synthRoot, ".claude"), { recursive: true });
+    mkdirSync(join(synthRoot, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(synthRoot, "governance", "policies"), { recursive: true });
+    writeFileSync(join(synthRoot, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(synthRoot, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(synthRoot, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(synthRoot, ".gitignore"), "/evidence/\n/scratch/\n");
+    commit(synthRoot, "base");
+
+    mkdirSync(join(synthRoot, synthPrefix, "design"), { recursive: true });
+    mkdirSync(join(synthRoot, synthPrefix, "evidence"), { recursive: true });
+    mkdirSync(join(synthRoot, "src"), { recursive: true });
+    writeFileSync(join(synthRoot, "src", "init.mjs"), "export const init = 1;\n");
+    writeFileSync(join(synthRoot, synthSpec), "# Complete behavior\nAC-1: deliver complete behavior\n");
+    writeFileSync(join(synthRoot, synthUnit), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver behavior", specPath: synthSpec, logicalWorkIds: ["scope-one", "scope-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(synthRoot, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+    const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${synthPrefix}/${rel}`;
+      writeFileSync(join(synthRoot, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: sha256(readFileSync(join(synthRoot, p))), authority, mutability, retention };
+    });
+    const manifest = { schema: "pipeline.feature-package.v1", feature: { id: synthFeature, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+      { class: "spec", path: synthSpec, sha256: sha256(readFileSync(join(synthRoot, synthSpec))), authority: true, mutability: "mutable", retention: "active" },
+      { class: "design", path: synthUnit, sha256: sha256(readFileSync(join(synthRoot, synthUnit))), authority: false, mutability: "immutable", retention: "retain" },
+      ...topo,
+    ] };
+    writeFileSync(join(synthRoot, synthManifest), JSON.stringify(manifest));
+    const genesis = commit(synthRoot, "genesis with initial source");
+
+    writeFileSync(join(synthRoot, "src", "next.mjs"), "export const next = 2;\n");
+    const cNext = commit(synthRoot, "next product commit");
+    const dSynth = parentRegisterDiagnostic(synthRoot, synthFeature, cNext, "r1");
+    const res = preflightCriticDispatch({
+      root: synthRoot, base: genesis, candidate: cNext, specPath: synthSpec, guardrailPaths: [], evidencePaths: [dSynth.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId: synthFeature, registrationCommit: dSynth.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    });
+    assert.equal(res.status, "packet-ready");
+  } finally { rmSync(synthRoot, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
