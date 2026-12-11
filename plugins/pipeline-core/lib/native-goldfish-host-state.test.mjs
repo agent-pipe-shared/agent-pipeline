@@ -513,8 +513,8 @@ const cases = [
     // C92-E1: explicit disjoint wave-queued Codex pendings bind in deterministic FIFO queueSeq order.
     {
       const waveSession = "session-codex-wave";
-      const w1 = makeBinding({ dispatchId: "TASK-WAVE-1", commit, tree, runner: "codex", allowedPaths: ["src/a.mjs"] });
-      const w2 = makeBinding({ dispatchId: "TASK-WAVE-2", commit, tree, runner: "codex", allowedPaths: ["src/b.mjs"] });
+      const w1 = { ...makeBinding({ dispatchId: "TASK-WAVE-1", commit, tree, runner: "codex" }), allowedPaths: ["src/a.mjs"] };
+      const w2 = { ...makeBinding({ dispatchId: "TASK-WAVE-2", commit, tree, runner: "codex" }), allowedPaths: ["src/b.mjs"] };
       assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
         input: toolInput("codex", { root, session: waveSession, toolUseId: `prepared-codex-wave-01-${"a".repeat(32)}`, binding: w1 }) }, dependencies).ok, true);
       assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
