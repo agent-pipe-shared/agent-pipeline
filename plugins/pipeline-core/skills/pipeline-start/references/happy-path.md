@@ -130,7 +130,7 @@ In signature mode (default unless committed `pipeline.user.yaml` `gates.human_ap
 
 Owner: `skills/close-feature/SKILL.md`. **The normal entry on every runner is one command, after the Critic passed and its packet is consumed, on a clean tree:**
 
-`finish-feature.mjs --one-shot --by <name> --architecture-impact <impact> [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
+`finish-feature.mjs --one-shot --by <name> --architecture-impact <impact> --started-note "<how you started/opened the result>" [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
 
 Collects close evidence in order: candidate Verify bound to Critic packet, registration, package `verifying`->`completed`, audit request, Continuity Result bootstrap if needed, coordinator phases. At most two signatures close a feature, acceptance and push (C68, `docs/adr/draft-two-signatures-at-the-end.md`): `caller-authored-fallback` rounds need no separate signature (named in acceptance request; mismatch stops `CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED`, rerun identically; older acknowledgement still counts). Asks acceptance after Verify, prints needed commit; stops name code and rerun. Writes dispatch-record Critic addenda itself (ignore `CRITIC-COVERAGE-PENDING` notice; stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` + commit). Rerunning after commit re-qualifies HEAD.
 
