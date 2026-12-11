@@ -295,7 +295,14 @@ const groupKeyOf = (finding) => [finding?.tool, finding?.rule, String(finding?.p
 const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
 const clipLine = (line) => (line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line);
 function groupLine({ finding, members }) {
-  if (members.length === 1) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
+  if (members.length === 1) {
+    if (finding === null) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
+    const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/")) || "an unknown file";
+    const where = path.length > 60 ? `...${path.slice(-57)}` : path;
+    const loc = Number.isInteger(finding?.line) && finding.line >= 1 ? `${where}:${finding.line}` : where;
+    const rule = (oneLine(finding?.rule ?? "unknown rule") || "unknown rule").slice(0, 60);
+    return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}) ${rule} in ${loc}: ${oneLine(members[0].reason)}`);
+  }
   const ids = members.map((entry) => entry.findingId).sort();
   const digest = idsDigest(ids);
   const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/"));

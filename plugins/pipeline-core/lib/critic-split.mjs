@@ -645,11 +645,15 @@ function projectionOnlyUnverifiable(verdict) {
   return verdict.pass === false && verdict.trajectory_verdict === "not verifiable" && verdict.briefing_violations.length === 0
     && verdict.findings.every(({ severity }) => severity === "minor") && absent.length > 0 && absent.every((clause) => PROJECTION_TOPIC.test(clause));
 }
-function childScopeProblem(split, entry, verdict) {
+const FINDING_OWN_TEXT_FIELDS = ["evidence", "location", "file", "description", "title", "gap"];
+const findingCitesOwnPath = (entry, finding) => FINDING_OWN_TEXT_FIELDS.some(
+  (field) => typeof finding?.[field] === "string" && entry.paths.some((path) => cites(finding[field], path)),
+);
+export function childScopeProblem(split, entry, verdict) {
   if (isSeamsEntry(entry)) return null; // C73 G8: the cross-cutting pass reviews the seams between the parts, so its findings may cite any path of the range
   const others = split.entries.filter((other) => other.id !== entry.id);
   for (const finding of verdict.findings) {
-    if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+    if (!findingCitesOwnPath(entry, finding) && typeof finding?.evidence === "string" && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
       return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id, Math.min(declaredAttempt(verdict) + 1, 9))} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
     }
   }
@@ -720,8 +724,8 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
       const nonSeamsOthers = isSeamsEntry(entry) ? [] : split.entries.filter((other) => other.id !== entry.id && !isSeamsEntry(other));
       for (const finding of verdict.findings) {
         // MAC18-8 (PO Option 1A): when a non-seams entry cites only path(s) of other reviewed entry/entries in the same split, deduplicate it if every cited path is already reported by its reviewed owning entry.
-        if (!isSeamsEntry(entry) && !entry.paths.some((path) => cites(finding.evidence, path))) {
-          const citedOthers = nonSeamsOthers.flatMap((other) => other.paths.filter((path) => cites(finding.evidence, path)).map((path) => ({ owner: other, path })));
+        if (!isSeamsEntry(entry) && !findingCitesOwnPath(entry, finding)) {
+          const citedOthers = typeof finding?.evidence === "string" ? nonSeamsOthers.flatMap((other) => other.paths.filter((path) => cites(finding.evidence, path)).map((path) => ({ owner: other, path }))) : [];
           if (citedOthers.length > 0) {
             const coveredByOwners = citedOthers.every(({ owner, path }) => {
               if (!reviewedById.has(owner.id)) return false;

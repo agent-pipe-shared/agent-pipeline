@@ -3821,7 +3821,7 @@ test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding 
     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
     const requestPath = requestPathOf(asked.stop);
     const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
-    assert.deepEqual(request.openChecks, [`${DISMISSAL_PREFIX} ${id} (accepted-with-reason): the query binds its parameters`, STANDING_CHECK], "the dismissal is signed content; a fixed finding is no dismissal");
+    assert.deepEqual(request.openChecks, [`${DISMISSAL_PREFIX} ${id} (accepted-with-reason) pipeline-default-sql-string-build in src/db.js:7: the query binds its parameters`, STANDING_CHECK], "the dismissal is signed content; a fixed finding is no dismissal");
     assert.ok(describeFeatureAcceptanceRequest(request, request.intentSha256).lines.some((line) => line.includes(`${DISMISSAL_PREFIX} ${id}`)), "the signing card the PO reads shows it");
     const signed = signAcceptance(f, requestPath);
     const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
@@ -3865,7 +3865,7 @@ test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed st
     await writeReceipts(long, [receiptOf(fakeId(20), { reason: `${"very long reason ".repeat(100)}` })]);
     const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, [fakeFinding(20)]) }).stop)), "utf8"));
     assert.equal(request.openChecks.length, 2); assert.ok(request.openChecks[0].length <= 200 && request.openChecks[0].endsWith("..."), request.openChecks[0]);
-    assert.ok(request.openChecks[0].startsWith(`${DISMISSAL_PREFIX} ${fakeId(20)} (accepted-with-reason): very long reason`));
+    assert.ok(request.openChecks[0].startsWith(`${DISMISSAL_PREFIX} ${fakeId(20)} (accepted-with-reason) fixture-rule-20 in src/fixture-20.js:20: very long reason`));
   } finally { rmSync(long.root, { recursive: true, force: true }); }
 });
 test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question and the record, and are never turned into open-check backlog items", async () => {
@@ -5326,6 +5326,147 @@ test("C91-2a2 (AC-264): one-shot stop bundles additional unmet preconditions int
     assert.match(deSentence, /Signatur/u);
     assert.match(enSentence, /Security findings proposed by the agent/u);
   } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C93-2B P0-2: oneShotClose stops with ONESHOT-CRITIC-RANGE-GAP when uncovered Critic-required records or authored product commits precede genesisCandidate.base, and passes when covered", () => {
+  // (1) Uncovered Critic-required dispatch record before genesisCandidate.base
+  const f1 = oneShotFixture({ acceptance: false });
+  try {
+    mkdirSync(join(f1.root, "src"), { recursive: true });
+    writeFileSync(join(f1.root, "src/early.mjs"), "export const early = 1;\n");
+    f1.git("add", "--", "src/early.mjs");
+    f1.git("commit", "-q", "-m", "feat: early slice", "--trailer", "Dispatch: TASK-EARLY (goldfish)", "--trailer", "AI-Assisted: true");
+    const earlyCommit = f1.git("rev-parse", "HEAD").trim();
+    const reportText = "Early slice report\n";
+    mkdirSync(join(f1.root, "evidence"), { recursive: true });
+    writeFileSync(join(f1.root, "evidence/dispatch-record-TASK-EARLY.json"), `${JSON.stringify({
+      schema: "pipeline.dispatch-record.v4", taskId: "TASK-EARLY", runner: "claude", agentType: "goldfish-implementor",
+      model: "sonnet", effort: "medium", rulesetSha: "a".repeat(64), dispatcher: "elephant",
+      candidateCommit: earlyCommit, resultSha256: sha256Of(reportText), outcome: "succeeded",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" }, commits: [earlyCommit],
+      log: [{ phase: "implement", toolUseCount: 2 }],
+      report: { text: reportText, changedFiles: ["src/early.mjs"] },
+      criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" },
+    }, null, 2)}\n`);
+    writeFileSync(join(f1.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(f1.root, "specs/feature-abc/spec.md"), "# Spec\n");
+    writeFileSync(join(f1.root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, state: "implementing", artifacts: [] })}\n`);
+    f1.git("add", "-A");
+    f1.git("commit", "-q", "-m", "chore: feature package");
+    const genesisBase = f1.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f1.root, "src/late.mjs"), "export const late = 2;\n");
+    f1.git("add", "--", "src/late.mjs");
+    f1.git("commit", "-q", "-m", "feat: late slice");
+    const lateCommit = f1.git("rev-parse", "HEAD").trim();
+    const resolveCourse = () => ({ history: [{ courseBinding: { genesisCandidate: { base: genesisBase, commit: lateCommit, tree: f1.git("rev-parse", `${lateCommit}^{tree}`).trim() } }, diff: { base: genesisBase }, candidate: { commit: lateCommit } }] });
+    const stopped = oneShotClose({ ...f1.input, humanAcceptance: "yes, I accept" }, { runCommand: f1.runner, resolveCriticCourseFn: resolveCourse });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-RANGE-GAP");
+    assert.match(stopped.stop.reason, /TASK-EARLY/u);
+    assert.ok(stopped.stop.reason.includes(earlyCommit.slice(0, 12)), stopped.stop.reason);
+    assert.match(stopped.stop.repair, /TASK-EARLY/u);
+    assert.ok(stopped.stop.repair.includes(genesisBase.slice(0, 12)), stopped.stop.repair);
+  } finally { rmSync(f1.root, { recursive: true, force: true }); }
+
+  // (2) Authored product commit inside featureRangeBase..genesisCandidate.base vs clean design-only base
+  const f2 = oneShotFixture({ acceptance: false });
+  try {
+    writeFileSync(join(f2.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(f2.root, "specs/feature-abc/spec.md"), "# Spec\n");
+    writeFileSync(join(f2.root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, state: "implementing", artifacts: [] })}\n`);
+    f2.git("add", "-A");
+    f2.git("commit", "-q", "-m", "docs: design package");
+    const designCommit = f2.git("rev-parse", "HEAD").trim();
+    mkdirSync(join(f2.root, "src"), { recursive: true });
+    writeFileSync(join(f2.root, "src/unreviewed.mjs"), "export const x = 1;\n");
+    f2.git("add", "--", "src/unreviewed.mjs");
+    f2.git("commit", "-q", "-m", "feat: unreviewed product commit");
+    const unreviewedCommit = f2.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f2.root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, state: "verifying", artifacts: [] })}\n`);
+    f2.git("add", "--", "specs/feature-abc/lifecycle.json");
+    f2.git("commit", "-q", "-m", "chore: bump manifest");
+    const lateBase = f2.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f2.root, "src/reviewed.mjs"), "export const y = 2;\n");
+    f2.git("add", "--", "src/reviewed.mjs");
+    f2.git("commit", "-q", "-m", "feat: reviewed product commit");
+    const reviewedCommit = f2.git("rev-parse", "HEAD").trim();
+
+    const gapped = oneShotClose(f2.input, {
+      runCommand: f2.runner,
+      resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: lateBase, commit: reviewedCommit, tree: f2.git("rev-parse", `${reviewedCommit}^{tree}`).trim() } }, diff: { base: lateBase }, candidate: { commit: reviewedCommit } }] }),
+    });
+    assert.equal(gapped.status, "stopped");
+    assert.equal(gapped.stop.code, "ONESHOT-CRITIC-RANGE-GAP");
+    assert.ok(gapped.stop.reason.includes(unreviewedCommit.slice(0, 12)), gapped.stop.reason);
+    assert.match(gapped.stop.reason, /src\/unreviewed\.mjs/u);
+
+    const clean = oneShotClose({ ...f2.input, humanAcceptance: "yes, I accept" }, {
+      runCommand: f2.runner,
+      resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: designCommit, commit: reviewedCommit, tree: f2.git("rev-parse", `${reviewedCommit}^{tree}`).trim() } }, diff: { base: designCommit }, candidate: { commit: reviewedCommit } }] }),
+    });
+    assert.equal(clean.status, "commit-required", JSON.stringify(clean));
+  } finally { rmSync(f2.root, { recursive: true, force: true }); }
+});
+
+test("C93-2B P0-2: CDP-REVIEW-ADMISSION surfaces exact readFindings, reason, and path in error message, details, and CLI refusal line", async () => {
+  const { preflightCriticDispatch, criticDispatchPreflightRefusalLine, CriticDispatchPreflightError } = await import("./critic-dispatch-preflight.mjs");
+  const { planVerifySelection } = await import("../lib/verify-selection.mjs");
+  const root = mkdtempSync(join(tmpdir(), "cdp-admission-detail-"));
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "specs/feature-abc/evidence"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    git("init", "-q"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.invalid");
+    writeFileSync(join(root, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeFileSync(join(root, "specs/feature-abc/spec.md"), "# Spec\n");
+    git("add", "."); git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(root, "specs/feature-abc/spec.md"), "# Spec\nupdated\n");
+    git("add", "."); git("commit", "-q", "-m", "candidate");
+    const candidate = git("rev-parse", "HEAD");
+    const tree = git("rev-parse", "HEAD^{tree}");
+    writeFileSync(join(root, "evidence/verify.json"), JSON.stringify({
+      schema: "pipeline.verify-evidence.v0", commit: candidate, tree, exitCode: 0,
+      steps: [{ name: "fixture-check", exitCode: 0 }],
+      selection: planVerifySelection({ mode: "critic", candidateCommit: candidate, registeredSuiteIds: ["fixture-check"], policy: { schema: "pipeline.verify-selection.v1", baseline: ["fixture-check"], areas: [{ id: "all", paths: ["**"], suites: ["fixture-check"] }] } }),
+    }));
+    const reportText = "Delivered\n";
+    writeFileSync(join(root, "evidence/dispatch-record-TASK-STALE.json"), JSON.stringify({
+      schema: "pipeline.dispatch-record.v4", taskId: "TASK-STALE", runner: "claude", agentType: "goldfish-implementor",
+      model: "sonnet", effort: "medium", rulesetSha: "a".repeat(64), dispatcher: "elephant",
+      candidateCommit: candidate, resultSha256: sha256Of(reportText), outcome: "succeeded",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" }, commits: [candidate],
+      log: [{ phase: "implement", toolUseCount: 1 }], report: { text: reportText, changedFiles: ["specs/feature-abc/spec.md"] },
+      criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" },
+    }));
+    const staleArtifactPath = "evidence/stale-critic-report.json";
+    writeFileSync(join(root, "evidence/dispatch-critic-addendum-TASK-STALE.json"), JSON.stringify({
+      schema: "pipeline.critic-disposition-addendum.v1",
+      taskId: "TASK-STALE",
+      recordPath: "evidence/dispatch-record-TASK-STALE.json",
+      recordSha256: sha256Of(readFileSync(join(root, "evidence/dispatch-record-TASK-STALE.json"), "utf8")),
+      candidateCommit: candidate,
+      criticPacketId: "a".repeat(32),
+      reviewCandidateCommit: candidate,
+      criticReceiptSha256: "b".repeat(64),
+      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "TASK-STALE", candidateCommit: candidate, path: staleArtifactPath, sha256: "c".repeat(64) },
+    }));
+    let caught = null;
+    try {
+      preflightCriticDispatch({ root, base, candidate, specPath: "specs/feature-abc/spec.md", guardrailPaths: [], evidencePaths: ["evidence/verify.json"], taskId: "TASK-STALE" });
+    } catch (err) { caught = err; }
+    assert.ok(caught instanceof CriticDispatchPreflightError);
+    assert.equal(caught.code, "CDP-REVIEW-ADMISSION");
+    assert.ok(caught.message.includes(staleArtifactPath), caught.message);
+    assert.ok(caught.details && Array.isArray(caught.details.readFindings) && caught.details.readFindings.length > 0, JSON.stringify(caught.details));
+    assert.ok(typeof caught.details.reason === "string" && caught.details.reason.includes(staleArtifactPath), JSON.stringify(caught.details));
+    assert.ok(Array.isArray(caught.details.paths) && caught.details.paths.includes(staleArtifactPath), JSON.stringify(caught.details));
+    const parsed = JSON.parse(criticDispatchPreflightRefusalLine(caught));
+    assert.equal(parsed.code, "CDP-REVIEW-ADMISSION");
+    assert.ok(Array.isArray(parsed.readFindings) && parsed.readFindings.some((f) => f.includes(staleArtifactPath)), JSON.stringify(parsed));
+    assert.ok(typeof parsed.reason === "string" && parsed.reason.includes(staleArtifactPath), JSON.stringify(parsed));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 

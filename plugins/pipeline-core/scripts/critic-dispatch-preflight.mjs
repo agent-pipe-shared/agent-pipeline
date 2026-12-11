@@ -458,7 +458,11 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
     if (scope !== null) fail("CDP-ARGUMENT", "--task-id needs an exact base-to-candidate range, not a review scope.");
     const admission = evaluateReviewAdmission({ root: realRoot, taskId, baseCommit, candidateCommit });
     if (!admission.ok) {
-      fail("CDP-REVIEW-ADMISSION", `Critic review admission would refuse task id ${taskId}: ${(admission.readFindings ?? []).join("; ")}`);
+      const readFindings = Array.isArray(admission.readFindings) ? admission.readFindings : [];
+      const detail = readFindings.length > 0 ? readFindings.join("; ") : "no matching review admission target was found";
+      const paths = [...new Set([...(Array.isArray(admission.pendingRecordPaths) ? admission.pendingRecordPaths : []), ...readFindings.flatMap((f) => (String(f).match(/(?:specs|evidence|backlog|project)\/[A-Za-z0-9._/-]+/gu) ?? []).map((p) => p.replace(/[.,;)]+$/u, "")))])];
+      const msg = `Critic review admission would refuse task id ${taskId}: ${detail}`;
+      fail("CDP-REVIEW-ADMISSION", msg, { reason: msg, taskId, readFindings, ...(paths.length > 0 ? { paths, path: paths[0] } : {}) });
     }
     reviewAdmission = { taskId, mode: admission.admittedByDescendant ? "descendant" : "exact" };
   }
@@ -528,15 +532,10 @@ export function preflightCriticDispatchWithCoverage(input, observer = null) {
 // call. Everything stays read-only (no packet, no file, no state); the coordinator writes the request file itself.
 // ---------------------------------------------------------------------------------------------------------------------------------------
 const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
-
 const ADMIT_SCRIPT = "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs";
-
 const ADMIT_REQUEST_V2 = "pipeline.session-critic-finalization-request.v2";
-
 const ADMIT_REQUEST_V3 = "pipeline.session-critic-finalization-request.v3";
-
 const TASK_ID_CANDIDATE_LIMIT = 25;
-
 const fillPlaceholder = (path, hint) => `<FILL ${path}: ${hint}>`;
 
 /** The calibration project name in the form admit accepts (SAFE_ID, lower case), or null. Read-only. */

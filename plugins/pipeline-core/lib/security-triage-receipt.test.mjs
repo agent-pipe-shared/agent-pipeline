@@ -121,7 +121,7 @@ test("C73 G13 (2): the aggregated line binds the exact id set: the same count wi
   assert.equal(first.length, 1); assert.equal(second.length, 1);
   assert.notEqual(first[0], second[0], "swapping one finding for another of the same rule and file changes the signed line");
   writeRows(root, [row(ids[0], "accepted-with-reason")]);
-  assert.deepEqual(lib.dismissalCheckLines(root, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${ids[0]} (accepted-with-reason): reviewed`], "one finding: the exact line of before");
+  assert.deepEqual(lib.dismissalCheckLines(root, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${ids[0]} (accepted-with-reason) ${RULE} in src/a.js:1: reviewed`], "one finding includes rule, path:line, and reason");
 });
 
 test("C73 G13 (2): a later fixed receipt leaves the group; different reasons of one group are all named; two rules in one file are two lines; no scan evidence means no grouping", (t) => {
@@ -417,4 +417,26 @@ test("C91-1a: when evidence/security-latest.v2.json is present, stale receipts n
   const standing = lib.standingDismissalRows(root, { now: T0 });
   assert.deepEqual(standing.map((r) => r.findingId).sort(), [activeId, shiftedId].sort(), "standingDismissalRows omits stale receipt and keeps active ones");
   assert.equal(standing.some((r) => r.rule === null || r.path === null), false, "standingDismissalRows has no null rule/path");
+});
+
+test("C93-2B P1-4: single-finding dismissalCheckLines include rule, path, optional :line, decision, and reason bounded to 200 chars, with fallback when scan evidence is absent", (t) => {
+  const noLine = { tool: "trivy", rule: "CVE-2026-0001", severity: "medium", path: "package-lock.json" };
+  const withLine = domFinding("src/deep/module.js", 42);
+  const root = projectOf(t, [withLine, noLine]);
+  const [idWithLine, idNoLine] = idsOf([withLine, noLine]);
+  writeRows(root, [
+    row(idWithLine, "accepted-with-reason", { reason: "validated ".repeat(30) }),
+    row(idNoLine, "accepted-with-reason", { reason: "dev dependency only" }),
+  ]);
+  const lines = lib.dismissalCheckLines(root, T0);
+  assert.equal(lines.length, 2);
+  const lineA = lines.find((l) => l.includes(idWithLine));
+  const lineB = lines.find((l) => l.includes(idNoLine));
+  assert.ok(lineA && lineA.length <= 200 && lineA.endsWith("..."), lineA);
+  assert.ok(lineA.startsWith(`${lib.TRIAGE_DISMISSAL_PREFIX} ${idWithLine} (accepted-with-reason) ${RULE} in src/deep/module.js:42: `), lineA);
+  assert.equal(lineB, `${lib.TRIAGE_DISMISSAL_PREFIX} ${idNoLine} (accepted-with-reason) CVE-2026-0001 in package-lock.json: dev dependency only`);
+  const bare = mkdtempSync(join(tmpdir(), "triage-single-bare-"));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  writeRows(bare, [row(idWithLine, "accepted-with-reason")]);
+  assert.deepEqual(lib.dismissalCheckLines(bare, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${idWithLine} (accepted-with-reason): reviewed`]);
 });
