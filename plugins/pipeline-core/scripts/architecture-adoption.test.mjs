@@ -844,4 +844,21 @@ describe("D162 S2: adoption retires the new deferral and names the migration", (
     assert.equal(completeRes.status, 0, completeRes.stderr);
     assert.doesNotMatch(completeRes.stderr, /ADOPTION-CLASS9-SCOPE-GAP/u);
   });
+
+  it("C97-2: CLI prepare --out keeps stdout pure JSON and prints clean apply command on stderr without --scope/--rationale/--by", () => {
+    fs.mkdirSync(path.join(root, "scratch"), { recursive: true });
+    const outRel = "scratch/adoption-request.json";
+    const res = spawnSync(process.execPath, [
+      script, "prepare", "--root", root, "--decision", "approved-scoped",
+      "--scope", "src/", "--scope", "architecture", "--scope", "project", "--scope", "pipeline.user.yaml",
+      "--rationale", "Scoped adoption with out hint", "--decision-ref", "C97-2-OUT-1",
+      "--decided-at", "2026-02-01T00:00:00.000Z", "--out", outRel,
+    ], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const parsedStdout = JSON.parse(res.stdout);
+    assert.equal(parsedStdout.schema, "pipeline.adoption-approval-request.v1");
+    assert.equal(fs.readFileSync(path.join(root, outRel), "utf8"), res.stdout);
+    assert.match(res.stderr, /apply --root .+ --decision approved-scoped --request scratch\/adoption-request\.json --proof scratch\/adoption-proof\.json/u);
+    assert.doesNotMatch(res.stderr, /apply[^\n]*(?:--scope|--rationale|--by)/u);
+  });
 });

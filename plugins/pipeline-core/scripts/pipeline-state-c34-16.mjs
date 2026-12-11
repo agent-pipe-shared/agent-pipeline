@@ -8,8 +8,8 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
-import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "../lib/stage0-commit-footprint.mjs";
-import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+import { inspectArchitectureDesign } from "../lib/architecture-design.mjs";
+import { buildEnterImplementationCommitPlan, runPrepareMiniPlan } from "../lib/mini-express-plan.mjs";
 import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
 import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
 import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
@@ -912,13 +912,29 @@ export function handleStateVerb_39(sCtx) {
     finally { console.log = origLog; }
   };
   const steps = [];
-  const readiness = (deps.architectureEntryReadiness ?? ((root, planPath, options) => inspectArchitectureEntryReadiness(root, planPath, options)))(dir, base.activeFeature.planPath, { designDeps: deps });
-  if (initialPhase !== "implementation" && readiness?.status === "materialization-required") {
+  const readiness = deps.architectureEntryReadiness
+    ? deps.architectureEntryReadiness(dir, base.activeFeature.planPath, { designDeps: deps })
+    : inspectArchitectureEntryReadiness({
+        rootDir: dir,
+        taskScope: base.activeFeature.planPath,
+        now: new Date(sCtx.now()),
+        deps: {
+          inspectArchitectureDesign: (root, scope) => inspectArchitectureDesign(root, scope, {
+            gitCandidate: deps.gitCandidate,
+            trustedAdvisorExecutablePath: deps.trustedAdvisorExecutablePath,
+            verifyReadinessExecution: deps.verifyDesignReadinessHostExecution,
+          }),
+        },
+      });
+  const needsMat = readiness?.status === "materialization-required"
+    || readiness?.code === "ARCHITECTURE-MATERIALIZATION-REQUIRED"
+    || readiness?.nextAction?.argv?.[1] === "materialize-architecture";
+  if (initialPhase !== "implementation" && needsMat) {
     const rc = runStep(["materialize-architecture"]);
     if (rc !== 0) return rc;
     steps.push({ step: "materialize-architecture", status: "done" });
   } else {
-    steps.push({ step: "materialize-architecture", status: "skipped", reason: readiness?.status ?? "ready" });
+    steps.push({ step: "materialize-architecture", status: "skipped", reason: readiness?.code ?? readiness?.status ?? "ready" });
   }
   const postMat = readState(dir);
   const curPhase = postMat.status === "ok" ? (postMat.state?.activeFeature?.phase ?? null) : initialPhase;
@@ -937,20 +953,33 @@ export function handleStateVerb_39(sCtx) {
   } else {
     steps.push({ step: "materialize-push-threat-model", status: "skipped", reason: "already-present" });
   }
-  let nextCommit = null;
+  let nextCommit = null, calibrationCommit = null;
   const gitStat = spawnSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
   if (gitStat.status === 0 && typeof gitStat.stdout === "string") {
     const dirty = [...new Set(gitStat.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)))]
       .filter((p) => p && !p.startsWith("scratch/") && !p.endsWith(".lock")).sort();
-    const stage0Paths = dirty.filter((p) => isStage0CommitExemptPath(p) || isStage0WriterOutputPath(p));
-    const otherPaths = dirty.filter((p) => !isStage0CommitExemptPath(p) && !isStage0WriterOutputPath(p));
-    if (stage0Paths.length > 0) {
-      const msg = "chore(pipeline): enter implementation";
-      nextCommit = { paths: stage0Paths, message: msg, dispatch: "stage-0 (elephant)", steps: writerCommitSteps(stage0Paths, msg, "stage-0 (elephant)"), ...(otherPaths.length > 0 ? { otherPaths } : {}) };
-    } else if (otherPaths.length > 0) {
-      nextCommit = { paths: [], steps: [], otherPaths };
-    }
+    ({ nextCommit, calibrationCommit } = buildEnterImplementationCommitPlan(dirty));
   }
-  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, nextCommit }));
+  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, nextCommit, ...(calibrationCommit ? { calibrationCommit } : {}) }));
+  return 0;
+}
+
+/** ADR-0130 D3: one-command mini-profile express plan preparation. */
+export function handleStateVerb_40(sCtx) {
+  const { deps, dir, rest } = sCtx;
+  const parsed = parseExactFlags(rest, new Set(["by", "input"]));
+  if (!parsed.ok || isBlank(parsed.value?.by) || isBlank(parsed.value?.input)) {
+    console.error("Error: prepare-mini-plan requires --by <name> --input <scratch/file.json>.");
+    return 2;
+  }
+  const res = runPrepareMiniPlan({
+    dir, by: parsed.value.by, inputPath: parsed.value.input, deps,
+    runSubcommand: (subArgs, subDeps) => psFacadeOps.run(subArgs, subDeps),
+  });
+  if (!res.ok) {
+    console.error(`Error: prepare-mini-plan refused (${res.code}): ${res.message}`);
+    return 2;
+  }
+  console.log(JSON.stringify(res.payload, null, 2));
   return 0;
 }

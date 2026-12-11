@@ -31,7 +31,7 @@ import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-contin
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, parseApprovePlanEnterFlags, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation, validateApprovePlanEnterPolicy } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -608,26 +608,18 @@ export function handleStateVerb_11(sCtx) {
 export function handleStateVerb_12(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
-      const selection = inspectSelectedPlanProfile(dir, base);
-      if (!selection.ok) {
-        console.error(`Error: approve-plan refused (${selection.code}); approval of a plan cannot retroactively authorize a different selected profile.`);
-        return 2;
-      }
-      // `--dir` is a historical test/invocation wrapper accepted by this CLI's
-      // outer entry point. It never selects a filesystem root here (the root
-      // is already resolved before dispatch), so strip only that inert pair
-      // before applying the closed approval-argument grammar.
       const approvalArgv = [];
-      for (let index = 0; index < rest.length; index += 1) {
-        if (rest[index] === "--dir" && typeof rest[index + 1] === "string") {
-          index += 1;
-          continue;
-        }
-        approvalArgv.push(rest[index]);
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i] === "--dir" && typeof rest[i + 1] === "string") i += 1; else approvalArgv.push(rest[i]);
       }
+      const enterParsed = parseApprovePlanEnterFlags(approvalArgv);
+      const enterErr = validateApprovePlanEnterPolicy(enterParsed, base.planSubmission?.profile);
+      if (enterErr !== null) { console.error(`Error: approve-plan refused (${enterErr})`); return 2; }
+      const selection = inspectSelectedPlanProfile(dir, base);
+      if (!selection.ok) { console.error(`Error: approve-plan refused (${selection.code}); approval of a plan cannot retroactively authorize a different selected profile.`); return 2; }
       if (approvalArgv.includes("--design-workflow-approval-request")) { console.error("DWP-APPROVAL-REQUEST-RETIRED: use present-plan --review-receipt"); return 2; }
       if (base.planPresentation?.schema === PLAN_PRESENTATION_DWP_SCHEMA) { console.error("DWP2-INFLIGHT-PRESENTATION-RETIRED: use present-plan --review-receipt"); return 2; }
-      const parsedApproval = parseAllowedOptionalFlags(approvalArgv, new Set(["by", "bootstrap-acknowledgement-receipt", "design-approval-request", "mini-plan-approval-request"]));
+      const parsedApproval = parseAllowedOptionalFlags(enterParsed.restArgv, new Set(["by", "bootstrap-acknowledgement-receipt", "design-approval-request", "mini-plan-approval-request"]));
       if (!parsedApproval.ok) {
         console.error("Error: approve-plan accepts --by <name>, --bootstrap-acknowledgement-receipt <path>, --mini-plan-approval-request <path>, and --design-approval-request <path> only in the combinations shown by inspect.");
         return 2;
@@ -982,9 +974,8 @@ export function handleStateVerb_12(sCtx) {
       console.log(validPlanApprovalBriefing(approvedBriefing)
         ? `Briefing: ${summarizePlanApprovalBriefing(approvedBriefing)}`
         : "Briefing: not available (submission predates the human-legible approval briefing).");
-      return 0;
+      return enterParsed.enterImplementation ? psFacadeOps.run(["enter-implementation", ...(enterParsed.verifyCommand !== null ? ["--verify-command", enterParsed.verifyCommand] : [])], deps) : 0;
     }
-
 }
 
 export function handleStateVerb_25(sCtx) {

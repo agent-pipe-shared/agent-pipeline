@@ -453,7 +453,35 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
         verifyReadinessExecution: deps.verifyDesignReadinessHostExecution,
       }) },
     });
-    if (architecture.status !== "ready") return architecture.nextAction;
+    if (architecture.status !== "ready") {
+      if (state.planSubmission?.profile === "mini" && (architecture.code === "ARCHITECTURE-MATERIALIZATION-REQUIRED" || architecture.nextAction?.argv?.[1] === "materialize-architecture")) {
+        const scriptPath = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+        const verifyStatus = readCalibrationVerifyStatus(dir);
+        if (new Set(["configured", "baseline-only"]).has(verifyStatus.status)) {
+          return {
+            kind: "command",
+            executable: process.execPath,
+            argv: [scriptPath, "enter-implementation"],
+            mutation: true,
+            requiresConfirmation: false,
+            expected: { schema: INSPECT_SCHEMA, statuses: ["implementing"] },
+          };
+        }
+        const command = boundedCopySafeCommand({
+          executable: process.execPath,
+          argv: [scriptPath, "enter-implementation", "--verify-command", placeholder("<project verify command>")],
+        }).command;
+        return {
+          kind: "collect-input",
+          inputs: [{ name: "verify-command", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 32_768, singleLine: true, rejectNul: true }],
+          mutation: false,
+          requiresConfirmation: false,
+          guidance: `the plan is approved, but implementation is not ready because the project verify command is ${verifyStatus.status}. Ask for this project's real verification command, then replace the one placeholder and run: ${command}`,
+          expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
+        };
+      }
+      return architecture.nextAction;
+    }
     const verifyStatus = readCalibrationVerifyStatus(dir);
     if (!new Set(["configured", "baseline-only"]).has(verifyStatus.status)) {
       const scriptPath = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));

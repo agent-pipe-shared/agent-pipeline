@@ -150,7 +150,13 @@ function planSteps() {
 
 function implementSteps() {
   return [
-    inspectStep(["set-phase", "materialize-push-threat-model"]),
+    inspectStep(["enter-implementation", "set-phase", "materialize-push-threat-model"]),
+    scriptStep({
+      id: "enter-implementation", script: STATE, verb: "enter-implementation", closed: true, argv: ["enter-implementation"],
+      needs: ["the plan is approved (inspect status approved)"],
+      producer: "materializes architecture if pending, sets phase to implementation, materializes push threat model if absent, and emits commit plan",
+      next: ["dispatch-briefing"],
+    }),
     scriptStep({
       id: "set-phase", script: STATE, verb: "set-phase", closed: true, argv: ["set-phase", "--phase", "implementation"],
       needs: ["the plan is approved (inspect status approved)"], producer: "feature phase implementation; implementation writes are admitted",

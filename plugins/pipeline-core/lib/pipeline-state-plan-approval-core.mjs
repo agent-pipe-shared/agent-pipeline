@@ -517,3 +517,39 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = 
       sourceRefs:Object.freeze([...new Map(refs.map(ref=>[ref.path,ref])).values()].sort((a,b)=>a.path.localeCompare(b.path)))});
   } catch (error) { return unavailable(/^CVCT-[A-Z0-9-]+$/u.test(error?.message ?? "") ? error.message : error?.code === "ENOENT" ? "CVCT-SOURCE-MISSING" : "CVCT-APPROVAL-UNAVAILABLE", error?.windowsAuthorityCause); } // AC-140: keep the typed source failure
 }
+
+/** Parses mini-only `--enter-implementation` and `--verify-command <cmd>` flags from approve-plan argv. */
+export function parseApprovePlanEnterFlags(approvalArgv) {
+  let enterImplementation = false;
+  let verifyCommand = null;
+  const restArgv = [];
+  for (let i = 0; i < approvalArgv.length; i += 1) {
+    const tok = approvalArgv[i];
+    if (tok === "--enter-implementation") {
+      if (enterImplementation) return { ok: false, code: "APPROVE-PLAN-DUPLICATE-FLAG", message: "--enter-implementation may only be passed once." };
+      enterImplementation = true;
+    } else if (tok === "--verify-command") {
+      const val = approvalArgv[i + 1];
+      if (verifyCommand !== null || typeof val !== "string" || val.trim() === "" || val.startsWith("--")) {
+        return { ok: false, code: "APPROVE-PLAN-INVALID-VERIFY-FLAG", message: "--verify-command requires one non-empty command value." };
+      }
+      verifyCommand = val;
+      i += 1;
+    } else {
+      restArgv.push(tok);
+    }
+  }
+  return { ok: true, enterImplementation, verifyCommand, restArgv };
+}
+
+/** Validates mini-only `--enter-implementation` / `--verify-command` preconditions before any State write. */
+export function validateApprovePlanEnterPolicy(enterParsed, profile) {
+  if (!enterParsed?.ok) return enterParsed?.message ?? "invalid enter-implementation flags";
+  if ((enterParsed.enterImplementation || enterParsed.verifyCommand !== null) && profile !== "mini") {
+    return "APPROVE-PLAN-ENTER-MINI-ONLY: --enter-implementation and --verify-command are only admitted for mini profile.";
+  }
+  if (enterParsed.verifyCommand !== null && !enterParsed.enterImplementation) {
+    return "APPROVE-PLAN-VERIFY-REQUIRES-ENTER: --verify-command requires --enter-implementation.";
+  }
+  return null;
+}

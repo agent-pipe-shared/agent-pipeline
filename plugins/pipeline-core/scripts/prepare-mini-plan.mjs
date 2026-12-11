@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: SUL-1.0
+/** CLI wrapper for 1-command mini-profile express plan preparation (ADR-0130 D3). */
+import { resolve } from "node:path";
+import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { runPrepareMiniPlan } from "../lib/mini-express-plan.mjs";
+import { isBlank, parseExactFlags, projectDir } from "../lib/pipeline-state-core.mjs";
+import { run as runPipelineState } from "./pipeline-state.mjs";
+
+const USAGE = "Usage: node prepare-mini-plan.mjs --by <name> --input <scratch/file.json> [--root <dir>]";
+
+export function main(argv = process.argv.slice(2)) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(USAGE);
+    return 0;
+  }
+  const allowed = argv.includes("--root") ? new Set(["by", "input", "root"]) : new Set(["by", "input"]);
+  const parsed = parseExactFlags(argv, allowed);
+  if (!parsed.ok || isBlank(parsed.value?.by) || isBlank(parsed.value?.input)) {
+    console.error(`Error: prepare-mini-plan refused (MINI-PLAN-ARGS-INVALID). ${USAGE}`);
+    return 2;
+  }
+  const dir = parsed.value.root ? resolve(parsed.value.root) : projectDir();
+  const res = runPrepareMiniPlan({
+    dir,
+    by: parsed.value.by,
+    inputPath: parsed.value.input,
+    runSubcommand: runPipelineState,
+  });
+  if (!res.ok) {
+    console.error(`Error: prepare-mini-plan refused (${res.code}): ${res.message}`);
+    return 2;
+  }
+  console.log(JSON.stringify(res.payload, null, 2));
+  return 0;
+}
+
+if (isDirectInvocation(import.meta.url)) {
+  process.exitCode = main();
+}

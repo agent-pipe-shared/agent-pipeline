@@ -216,7 +216,12 @@ function runCli() {
           console.error(`Error: ${SCRATCH_OUT_REFUSAL}`);
           process.exit(1);
         }
-        console.error(`adoption request written: ${path.relative(rootDir, outTarget).split(path.sep).join("/")}`);
+        const relOut = path.relative(rootDir, outTarget).split(path.sep).join("/");
+        const proofRel = /request/u.test(path.basename(relOut))
+          ? relOut.replace(/request(?=[^/]*$)/u, "proof")
+          : relOut.replace(/(\.[^.]+)?$/u, "-proof$1");
+        console.error(`adoption request written: ${relOut}`);
+        console.error(`Next (after PO signs): node ${fileURLToPath(import.meta.url)} apply --root ${rootDir} --decision ${decision} --request ${relOut} --proof ${proofRel}`);
       }
       console.error(`Purpose: ${signaturePurposeForRepo(rootDir, "architecture-adoption").text}`);
       process.stdout.write(bytes);

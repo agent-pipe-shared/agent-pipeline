@@ -997,3 +997,439 @@ test("C94-2: buildMiniCriticChoiceStop, closedMiniCriticStatus, and close-coordi
     assert.equal(prep.json.code, "CLOSE-MINI-WAIVER-NOT-APPLICABLE");
   } finally { rmSync(featRepo.dir, { recursive: true, force: true }); }
 });
+
+function seedExpressMiniRepo(prefix, { approvalMode = "signature", verify } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), `c97-2-${prefix}-`));
+  const signer = createTestSigner("po-key");
+  const seededVerify = verify ?? "node -e \"console.error('pipeline: the verify contract of this project is not configured. Replace the verify command in project/pipeline.json with the real verification command for this project (for example its test suite), then run verify again.'); process.exit(1)\"";
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir });
+  writeText(join(dir, ".gitignore"), "scratch/\nproject/pipeline-state.json\n.claude/pipeline-state.json\n");
+  const scope = createGovernanceScopeController();
+  const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
+  scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+  const userYaml = `schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: ${approvalMode}\n`;
+  const runtimeYaml = "schema: pipeline.manifest.v0\nlanguage:\n  human_facing: en\n";
+  writeText(join(dir, "pipeline.user.yaml"), userYaml);
+  writeText(join(dir, ".claude/pipeline.yaml"), runtimeYaml);
+  writeText(join(dir, NEUTRAL_MANIFEST), runtimeYaml);
+  const cal = { schema: "pipeline.project.v1", project: "fixture", handover: "docs/state.md", verify: seededVerify };
+  writeJson(join(dir, NEUTRAL_CALIBRATION), cal);
+  writeJson(join(dir, LEGACY_CALIBRATION), cal);
+  writeJson(join(dir, "project/critical-human-proof.json"), {
+    schema: "pipeline.critical-human-proof-policy.v3",
+    requiredKinds: ["push"],
+    waivedKinds: [],
+    trustAnchors: [{ keyReference: signer.keyReference, publicKeySha256: signer.pubSha }],
+  });
+  writeText(join(dir, "AGENTS.md"), "# Agents\n\nSee [architecture map](architecture/map/index.md).\n");
+  writeText(join(dir, "docs/state.md"), "# State\n\n## Current state\n\n**Last updated:** 2026-12-11\n**Lifecycle phase:** no active feature\n\n## Next action\n\nNone.\n");
+  for (const t of initialGreenfieldMapTargets("fresh")) writeText(join(dir, t.path), t.bytes);
+  const commit = (msg) => {
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", `${msg}\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true`], { cwd: dir });
+  };
+  commit("chore(test): seed express mini repo");
+  const common = join(dir, ".git");
+  const receipt = createPoGateProfileReceipt({
+    repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: dir }),
+    primaryRoot: dir,
+    sourceBytes: Buffer.from(userYaml),
+    runtimeBytes: Buffer.from(runtimeYaml),
+    updatedAt: "2026-12-11T00:00:00.000Z",
+  });
+  const receiptPath = poGateProfileReceiptPath(common);
+  mkdirSync(dirname(receiptPath), { recursive: true, mode: 0o700 });
+  writeFileSync(receiptPath, serializePoGateProfileReceipt(receipt), { mode: 0o600 });
+  chmodSync(receiptPath, 0o600);
+  const deps = {
+    dir,
+    now: () => "2026-12-11T15:00:00.000Z",
+    toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+    readToolDeferral: () => null,
+    readHumanApprovalMode: () => ({ mode: approvalMode, source: "pipeline.user.yaml", key: "human_approval", scope: "global" }),
+  };
+  return { dir, signer, commit, deps };
+}
+
+test("C97-2 (a & b & c): express mini greenfield 1-command prepare -> sign -> approve-plan --enter-implementation, then follow-up inherit and additive ownedPaths/modules + ambiguous ownership refusal", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { dir, signer, commit, deps } = seedExpressMiniRepo("gf-followup", { approvalMode: "signature" });
+  try {
+    // (a) Greenfield mini express plan
+    const gfInputRel = "scratch/gf-input.json";
+    writeJson(join(dir, gfInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "gf-mini",
+      title: "Greenfield mini widget",
+      problem: "Build a concise greenfield widget module without manual architecture JSON.",
+      paths: ["src/widget.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [
+        { id: "AC-1", text: "WHEN renderWidget runs, THE SYSTEM SHALL return widget output. Journeys: initial render; repeat call. Asserts: output matches widget.", evidence: "tests/app.test.mjs" },
+      ],
+    });
+    const prepGf = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: gfInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prepGf.ok, true, JSON.stringify(prepGf));
+    assert.equal(prepGf.payload.schema, express.MINI_PLAN_PREPARED_SCHEMA);
+    assert.equal(prepGf.payload.architectureAction, "generated-greenfield");
+    assert.equal(prepGf.payload.approvalMode, "signature");
+    assert.match(prepGf.payload.approveCommand, /--enter-implementation/u);
+
+    const requestRel = prepGf.payload.requestPath;
+    const reqObj = JSON.parse(readFileSync(join(dir, requestRel), "utf8"));
+    const proofRel = prepGf.payload.proofPath;
+    writeJson(join(dir, proofRel), {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: reqObj.intentSha256,
+      keyReference: signer.keyReference,
+      publicKey: signer.pubPem,
+      signatureBase64: sign(null, Buffer.from(reqObj.intentSha256, "utf8"), signer.pair.privateKey).toString("base64"),
+    });
+    commit("docs(spec): commit greenfield mini spec and prd");
+
+    const fixtureHome = mkdtempSync(join(tmpdir(), "c97-2-deferral-home-"));
+    const origHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    for (const tool of ["gitleaks", "osv-scanner", "semgrep"]) recordToolDeferral(tool, "later", { homedirFn: () => fixtureHome });
+    process.env.HOME = fixtureHome;
+    process.env.USERPROFILE = fixtureHome;
+    let entered;
+    try {
+      entered = captureState(() => runPipelineState([
+        "approve-plan", "--mini-plan-approval-request", requestRel,
+        "--enter-implementation", "--verify-command", "node --test tests/app.test.mjs",
+      ], { dir, now: deps.now }));
+    } finally {
+      for (const [k, v] of Object.entries(origHome)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      rmSync(fixtureHome, { recursive: true, force: true });
+    }
+    assert.equal(entered.code, 0, entered.out);
+    const enterLine = entered.out.split("\n").find((l) => l.startsWith('{"schema":"pipeline.enter-implementation.v1"'));
+    assert.ok(enterLine, entered.out);
+    const enterReceipt = JSON.parse(enterLine);
+    assert.equal(enterReceipt.schema, "pipeline.enter-implementation.v1");
+    assert.equal(enterReceipt.phase, "implementation");
+    assert.equal(existsSync(join(dir, "architecture/design-materialization.json")), true);
+    assert.equal(existsSync(join(dir, "architecture/map/app.md")), true);
+    assert.equal(enterReceipt.nextCommit.paths.includes("project/pipeline.json"), false);
+    assert.equal(enterReceipt.nextCommit.paths.includes(".claude/pipeline.json"), false);
+    assert.ok(enterReceipt.calibrationCommit, "calibrationCommit must be separated from nextCommit");
+    assert.ok(enterReceipt.calibrationCommit.paths.includes("project/pipeline.json"));
+    assert.ok(enterReceipt.calibrationCommit.paths.includes(".claude/pipeline.json"));
+
+    // Implement gf-mini deliverables and close gf-mini cleanly in state so follow-up inherits closed predecessor
+    writeText(join(dir, "src/widget.mjs"), "export function renderWidget() { return '<div/>'; }\n");
+    writeText(join(dir, "tests/app.test.mjs"), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { renderWidget } from '../src/widget.mjs';\ntest('renderWidget', () => { assert.equal(renderWidget(), '<div/>'); });\n");
+    const st1 = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    st1.closedFeatures = [{ id: "gf-mini", planPath: prepGf.payload.planPath, closedAt: "2026-12-11T15:10:00.000Z", forCommit: null }];
+    delete st1.activeFeature;
+    delete st1.planApproval;
+    delete st1.planSubmission;
+    delete st1.planPresentation;
+    delete st1.miniPlanApproval;
+    delete st1.continuity;
+    st1.planApproved = false;
+    writeJson(join(dir, "project/pipeline-state.json"), st1);
+    commit("chore(arch): settle gf-mini materialization");
+
+    // (b) Follow-up mini inherit (all paths already owned by app)
+    const inhInputRel = "scratch/inherit-input.json";
+    writeJson(join(dir, inhInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "inherit-mini",
+      title: "Follow-up inherited helper",
+      problem: "Add helper inside existing src/ directory.",
+      paths: ["src/helper.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [
+        { id: "AC-1", text: "WHEN helper runs, THE SYSTEM SHALL return ok.", evidence: "tests/app.test.mjs" },
+      ],
+    });
+    const prepInh = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inhInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prepInh.ok, true, JSON.stringify(prepInh));
+    assert.equal(prepInh.payload.architectureAction, "inherited");
+    assert.doesNotMatch(readFileSync(join(dir, prepInh.payload.prdPath ?? prepInh.payload.planPath), "utf8"), /pipeline-architecture-design/u);
+    const reqInh = JSON.parse(readFileSync(join(dir, prepInh.payload.requestPath), "utf8"));
+    writeJson(join(dir, prepInh.payload.proofPath), {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: reqInh.intentSha256,
+      keyReference: signer.keyReference,
+      publicKey: signer.pubPem,
+      signatureBase64: sign(null, Buffer.from(reqInh.intentSha256, "utf8"), signer.pair.privateKey).toString("base64"),
+    });
+    commit("docs(spec): commit inherited mini spec and prd");
+    const enterInh = captureState(() => runPipelineState(["approve-plan", "--mini-plan-approval-request", prepInh.payload.requestPath, "--enter-implementation"], deps));
+    assert.equal(enterInh.code, 0, enterInh.out);
+    assert.equal(JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")).activeFeature.phase, "implementation");
+
+    // Close inherit-mini and test (c) ownedPaths auto-growth + extendModules + addModules + ambiguous refusal
+    writeText(join(dir, "src/helper.mjs"), "export function helper() { return 'ok'; }\n");
+    const st2 = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    st2.closedFeatures.push({ id: "inherit-mini", planPath: prepInh.payload.planPath, closedAt: "2026-12-11T15:20:00.000Z", forCommit: null });
+    delete st2.activeFeature; delete st2.planApproval; delete st2.planSubmission; delete st2.planPresentation; delete st2.miniPlanApproval; delete st2.continuity;
+    st2.planApproved = false;
+    writeJson(join(dir, "project/pipeline-state.json"), st2);
+    commit("chore(state): close inherit-mini");
+
+    // Single-module auto-growth for unowned lib/new-util.mjs
+    const growInputRel = "scratch/grow-input.json";
+    writeJson(join(dir, growInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "grow-mini",
+      title: "Auto-grow sole module",
+      problem: "Add lib/new-util.mjs to sole existing module.",
+      paths: ["lib/new-util.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN util runs, THE SYSTEM SHALL succeed.", evidence: "tests/app.test.mjs" }],
+    });
+    const prepGrow = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: growInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prepGrow.ok, true, JSON.stringify(prepGrow));
+    assert.equal(prepGrow.payload.architectureAction, "extended-predecessor");
+    assert.match(readFileSync(join(dir, prepGrow.payload.planPath), "utf8"), /lib\/new-util\.mjs/u);
+
+    // Clear draft grow-mini without approving and test addModules -> 2 modules -> MINI-PLAN-AMBIGUOUS-MODULE-OWNERSHIP
+    const st3 = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    delete st3.activeFeature; delete st3.planSubmission; delete st3.planPresentation; delete st3.continuity;
+    writeJson(join(dir, "project/pipeline-state.json"), st3);
+
+    const addInputRel = "scratch/add-mod-input.json";
+    writeJson(join(dir, addInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "add-mod-mini",
+      title: "Add cli module",
+      problem: "Extend app and add cli module.",
+      paths: ["cli/run.mjs"],
+      tests: ["tests/cli.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN cli runs, THE SYSTEM SHALL exit 0.", evidence: "tests/cli.test.mjs" }],
+      architecture: {
+        mode: "extend",
+        extendModules: [{ id: "app", addOwnedPaths: ["shared/**"] }],
+        addModules: [{
+          id: "cli",
+          responsibility: "CLI entry module",
+          ownedPaths: ["cli/**"],
+          publicContracts: ["cli/run.mjs"],
+          allowedDependencies: ["app"],
+          verificationEntryPoints: ["tests/cli.test.mjs"],
+        }],
+      },
+    });
+    const prepAdd = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: addInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prepAdd.ok, true, JSON.stringify(prepAdd));
+    assert.equal(prepAdd.payload.architectureAction, "extended-predecessor");
+    const reqAdd = JSON.parse(readFileSync(join(dir, prepAdd.payload.requestPath), "utf8"));
+    writeJson(join(dir, prepAdd.payload.proofPath), {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: reqAdd.intentSha256,
+      keyReference: signer.keyReference,
+      publicKey: signer.pubPem,
+      signatureBase64: sign(null, Buffer.from(reqAdd.intentSha256, "utf8"), signer.pair.privateKey).toString("base64"),
+    });
+    commit("docs(spec): commit add-mod-mini");
+    const enterAdd = captureState(() => runPipelineState(["approve-plan", "--mini-plan-approval-request", prepAdd.payload.requestPath, "--enter-implementation"], deps));
+    assert.equal(enterAdd.code, 0, enterAdd.out);
+    assert.equal(existsSync(join(dir, "architecture/map/cli.md")), true);
+
+    writeText(join(dir, "cli/run.mjs"), "export function runCli() { return 0; }\n");
+    writeText(join(dir, "tests/cli.test.mjs"), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { runCli } from '../cli/run.mjs';\ntest('runCli', () => { assert.equal(runCli(), 0); });\n");
+    const st4 = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    st4.closedFeatures.push({ id: "add-mod-mini", planPath: prepAdd.payload.planPath, closedAt: "2026-12-11T15:30:00.000Z", forCommit: null });
+    delete st4.activeFeature; delete st4.planApproval; delete st4.planSubmission; delete st4.planPresentation; delete st4.miniPlanApproval; delete st4.continuity;
+    st4.planApproved = false;
+    writeJson(join(dir, "project/pipeline-state.json"), st4);
+    commit("chore(state): close add-mod-mini");
+
+    const ambigRes = express.deriveMiniArchitectureDesign({
+      rootDir: dir,
+      featureId: "ambig-mini",
+      planPath: "specs/ambig-mini/prd_ambig-mini.md",
+      paths: ["unowned/foo.mjs"],
+      tests: ["tests/app.test.mjs"],
+      architecture: {},
+      state: st4,
+    });
+    assert.equal(ambigRes.ok, false);
+    assert.equal(ambigRes.code, "MINI-PLAN-AMBIGUOUS-MODULE-OWNERSHIP");
+    assert.deepEqual(ambigRes.unownedPaths, ["unowned/foo.mjs"]);
+    assert.deepEqual([...ambigRes.existingModules].sort(), ["app", "cli"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C97-2 (d): adopted repo mini adds a module via 1 signature while keeping brownfield baseline.json byte-identical", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { parseArchitectureDesign, architectureDesignTargets } = await import("./architecture-design.mjs");
+  const { dir, signer, commit, deps } = seedExpressMiniRepo("adopted-mini", { approvalMode: "signature", verify: "node --test tests/ui.test.mjs" });
+  try {
+    for (const t of initialGreenfieldMapTargets("fresh")) rmSync(join(dir, t.path), { force: true });
+    const coreMod = {
+      id: "core", responsibility: "Core module", nonResponsibilities: ["UI"], ownedPaths: ["src/core/**"],
+      publicContracts: ["src/core/index.mjs"], allowedDependencies: [], authorityEffects: [],
+      verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [],
+    };
+    const existingFitness = {
+      schema: "pipeline.fitness-model.v1",
+      profileId: "adopted-app",
+      revision: 1,
+      modules: [{ id: "core", ownedPaths: coreMod.ownedPaths, allowedDependencies: [], authorityEffects: [], verificationEntryPoints: coreMod.verificationEntryPoints }],
+      allowedBoundaryCrossings: [{ from: "core", to: "legacy" }],
+      antiFragmentationPolicy: { rejectTrivialFacades: true },
+      sizeBudgets: { maxFileLines: 300, maxModuleLines: 1200 },
+    };
+    const brownfieldBaselineText = `${JSON.stringify({
+      schema: "pipeline.architecture-baseline.v1",
+      baselineRevision: 1,
+      acceptedViolations: [{ classId: 2, target: "src/legacy.mjs", ruleId: "legacy" }],
+      ratchetMetrics: { totalAcceptedViolations: 1, cycleCount: 0, boundaryCrossingsCount: 0 },
+    }, null, 2)}\n`;
+    const baseDesign = parseArchitectureDesign(`\`\`\`pipeline-architecture-design\n${JSON.stringify({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["src/", "tests/", "architecture/", "specs/"], rationale: "Base adopted" },
+      modules: [coreMod],
+      implementationSurface: ["src/core/index.mjs"],
+      fitnessModel: existingFitness,
+    })}\n\`\`\``);
+    for (const t of architectureDesignTargets(baseDesign)) {
+      writeText(join(dir, t.path), t.path === "architecture/baseline.json" ? brownfieldBaselineText : t.bytes);
+    }
+    writeJson(join(dir, "architecture/adoption-state.json"), { schema: "pipeline.adoption-state.v1", state: "approved-scoped", scope: ["src/", "tests/", "architecture/", "specs/"] });
+    commit("chore(arch): seed adopted repo");
+
+    const inputRel = "scratch/adopted-mini.json";
+    writeJson(join(dir, inputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "adopted-ui",
+      title: "Add adopted UI module",
+      problem: "Add UI module on top of existing adopted core module.",
+      paths: ["src/ui/view.mjs"],
+      tests: ["tests/ui.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN view renders, THE SYSTEM SHALL output view html. [not user-facing: pure SSR helper]", evidence: "tests/ui.test.mjs" }],
+      architecture: {
+        mode: "extend",
+        addModules: [{ id: "ui", responsibility: "UI module", ownedPaths: ["src/ui/**"], publicContracts: ["src/ui/view.mjs"], allowedDependencies: ["core"], verificationEntryPoints: ["tests/ui.test.mjs"] }],
+      },
+    });
+    const prep = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prep.ok, true, JSON.stringify(prep));
+    assert.equal(prep.payload.architectureAction, "extended-adopted");
+    const req = JSON.parse(readFileSync(join(dir, prep.payload.requestPath), "utf8"));
+    writeJson(join(dir, prep.payload.proofPath), {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: req.intentSha256,
+      keyReference: signer.keyReference,
+      publicKey: signer.pubPem,
+      signatureBase64: sign(null, Buffer.from(req.intentSha256, "utf8"), signer.pair.privateKey).toString("base64"),
+    });
+    commit("docs(spec): commit adopted-ui spec and prd");
+    const entered = captureState(() => runPipelineState(["approve-plan", "--mini-plan-approval-request", prep.payload.requestPath, "--enter-implementation"], deps));
+    assert.equal(entered.code, 0, entered.out);
+    assert.equal(readFileSync(join(dir, "architecture/baseline.json"), "utf8"), brownfieldBaselineText, "baseline.json must remain byte-identical");
+    assert.equal(existsSync(join(dir, "architecture/map/ui.md")), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C97-2 (e & f & g): chat-mode mini enter-implementation, non-mini/input refusals, inspect routing, and unmocked enter-implementation", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { dir, commit, deps } = seedExpressMiniRepo("chat-mini", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+  try {
+    // (f) Invalid input & placeholder refusals
+    const badInput = express.validateMiniPlanInput({
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "bad-feat",
+      title: "TODO: placeholder title",
+      problem: "Valid problem.",
+      paths: ["../outside.mjs"],
+      criteria: [{ id: "AC-1", text: "Works", evidence: "tests/app.test.mjs" }],
+    });
+    assert.equal(badInput.ok, false);
+
+    // (e) Chat mode prepare-mini-plan + inspect routing + approve-plan --by PO --enter-implementation
+    const chatInputRel = "scratch/chat-input.json";
+    writeJson(join(dir, chatInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "chat-mini",
+      title: "Chat mode mini feature",
+      problem: "Deliver chat-approved mini feature cleanly.",
+      paths: ["src/chat.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN chat runs, THE SYSTEM SHALL return ok.", evidence: "tests/app.test.mjs" }],
+    });
+    const prep = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: chatInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prep.ok, true, JSON.stringify(prep));
+    assert.equal(prep.payload.approvalMode, "chat");
+    assert.match(prep.payload.approveCommand, /approve-plan --by <PO> --enter-implementation/u);
+    commit("docs(spec): commit chat-mini spec and prd");
+
+    // Non-mini refusal + --verify-command without --enter-implementation refusal (without mutating State)
+    const beforeState = readFileSync(join(dir, "project/pipeline-state.json"), "utf8");
+    const parsedState = JSON.parse(beforeState);
+    parsedState.selectedProfile = "feature";
+    parsedState.planSubmission.profile = "feature";
+    parsedState.planPresentation.submissionSha256 = sha256CanonicalJson(parsedState.planSubmission);
+    writeJson(join(dir, "project/pipeline-state.json"), parsedState);
+    const nonMiniRefusal = captureState(() => runPipelineState(["approve-plan", "--by", "PO", "--enter-implementation"], deps));
+    assert.equal(nonMiniRefusal.code, 2, nonMiniRefusal.out);
+    assert.match(nonMiniRefusal.out, /APPROVE-PLAN-ENTER-MINI-ONLY/u);
+    assert.equal(JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")).planApproved, false);
+
+    // Restore mini submission
+    writeText(join(dir, "project/pipeline-state.json"), beforeState);
+    const verifyWithoutEnter = captureState(() => runPipelineState(["approve-plan", "--by", "PO", "--verify-command", "node --test tests/app.test.mjs"], deps));
+    assert.equal(verifyWithoutEnter.code, 2, verifyWithoutEnter.out);
+    assert.match(verifyWithoutEnter.out, /APPROVE-PLAN-VERIFY-REQUIRES-ENTER/u);
+
+    // (g) Approve without --enter-implementation, then check inspect routing and real unmocked enter-implementation
+    const approvedOnly = captureState(() => runPipelineState(["approve-plan", "--by", "PO"], deps));
+    assert.equal(approvedOnly.code, 0, approvedOnly.out);
+    const inspectedConfigured = JSON.parse(captureState(() => runPipelineState(["inspect"], deps)).out);
+    assert.equal(inspectedConfigured.nextAction?.kind, "command");
+    assert.equal(inspectedConfigured.nextAction?.argv?.[1], "enter-implementation");
+
+    // Also verify missing verify calibration asks for enter-implementation --verify-command
+    const calPath = join(dir, "project/pipeline.json");
+    const legacyCalPath = join(dir, ".claude/pipeline.json");
+    const origCal = readFileSync(calPath, "utf8");
+    const origLegacyCal = readFileSync(legacyCalPath, "utf8");
+    rmSync(calPath);
+    rmSync(legacyCalPath);
+    const inspectedUnconfigured = JSON.parse(captureState(() => runPipelineState(["inspect"], deps)).out);
+    assert.equal(inspectedUnconfigured.nextAction?.kind, "collect-input");
+    assert.match(inspectedUnconfigured.nextAction?.guidance ?? "", /enter-implementation --verify-command/u);
+    writeText(calPath, origCal);
+    writeText(legacyCalPath, origLegacyCal);
+
+    // Real unmocked enter-implementation (no deps.architectureEntryReadiness!) materializes and enters implementation
+    const realEnter = captureState(() => runPipelineState(["enter-implementation"], deps));
+    assert.equal(realEnter.code, 0, realEnter.out);
+    const realReceipt = JSON.parse(realEnter.out.trim().split("\n").pop());
+    assert.equal(realReceipt.phase, "implementation");
+    assert.equal(realReceipt.steps.find((s) => s.step === "materialize-architecture")?.status, "done");
+    assert.equal(existsSync(join(dir, "architecture/design-materialization.json")), true);
+
+    // Conflict & already-approved refusals + handleStateVerb_40 + CLI prepare-mini-plan.mjs
+    const alreadyApproved = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: chatInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(alreadyApproved.ok, false);
+    assert.equal(alreadyApproved.code, "MINI-PLAN-ALREADY-APPROVED");
+
+    const otherInputRel = "scratch/other-input.json";
+    writeJson(join(dir, otherInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "other-mini",
+      title: "Other mini",
+      problem: "Should be refused while chat-mini is active.",
+      paths: ["src/other.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN other runs, THE SYSTEM SHALL return ok.", evidence: "tests/app.test.mjs" }],
+    });
+    const activeConflict = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: otherInputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(activeConflict.ok, false);
+    assert.equal(activeConflict.code, "MINI-PLAN-ACTIVE-FEATURE-CONFLICT");
+
+    const c3416 = await import("../scripts/pipeline-state-c34-16.mjs");
+    assert.equal(typeof c3416.handleStateVerb_40, "function");
+    const cliPrep = spawnSync(process.execPath, [resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/prepare-mini-plan.mjs"), "--root", dir, "--by", "Coordinator", "--input", otherInputRel], { encoding: "utf8" });
+    assert.equal(cliPrep.status, 2);
+    assert.match(cliPrep.stderr, /MINI-PLAN-ACTIVE-FEATURE-CONFLICT/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
