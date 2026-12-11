@@ -34,6 +34,7 @@ import { criticalActionAuthority } from "../lib/critical-action-authorization-re
 import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+import { wrapSignaturePurposeLines } from "../lib/critical-action-approval-card.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, hasSealedMiniLowRiskClose, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, threatModelRiskAcceptanceNotice } from "./push-prepare-cli-support.mjs";
 
@@ -909,6 +910,11 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const proofRelative = relative(dir, artifacts.proof).split(sep).join("/");
   const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand, expiresAt }) : null;
   if (awaitFields !== null) report.awaitSignature = awaitFields;
+  const formatGhNoticeLines = (notice) => {
+    if (notice === null) return [];
+    const at = notice.poCommand ? notice.message.indexOf(notice.poCommand) : -1;
+    return at < 0 ? wrapSignaturePurposeLines(notice.message, 72) : [...wrapSignaturePurposeLines(notice.message.slice(0, at), 72), notice.message.slice(at)];
+  };
   return {
     ok: true,
     report,
@@ -920,7 +926,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
         "paste back; never launch proof-wait.mjs), then run approve-push.",
       ].join("\n"),
       authorize: [
-        ...(ghNotice === null ? [] : [ghNotice.message]),
+        ...formatGhNoticeLines(ghNotice),
         "Human signature: authorizes only this prepared remote push.",
         "The configured approval directory is resolved automatically.",
         "It is not printed, and no second apply is needed.",

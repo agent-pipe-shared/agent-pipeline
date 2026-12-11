@@ -4964,9 +4964,9 @@ function d170Refusal(folder) {
 
 check("D170 the promote-plan folder SAFE_ID pattern stays equal to the registrar's", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const registrar = readFileSync(join(here, "feature-package-registration.mjs"), "utf8");
+  const registrar = readFileSync(join(here, "feature-package-registration-support.mjs"), "utf8");
   const continuity = readFileSync(join(here, "onboarding-continuity.mjs"), "utf8");
-  const pick = (text, name) => text.match(new RegExp(`^const ${name} = (/[^\\n]+/u);$`, "mu"))?.[1];
+  const pick = (text, name) => text.match(new RegExp(`^(?:export )?const ${name} = (/[^\\n]+/u);$`, "mu"))?.[1];
   assert.ok(pick(registrar, "SAFE_ID"), "registrar SAFE_ID line is readable");
   assert.equal(pick(continuity, "PROMOTION_FOLDER_SAFE_ID"), pick(registrar, "SAFE_ID"));
 });

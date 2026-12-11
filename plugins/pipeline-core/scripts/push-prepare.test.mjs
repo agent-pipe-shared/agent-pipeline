@@ -2446,7 +2446,11 @@ test("C76 P-2: push-prepare emits read-only gh account and remote owner notice b
     assert.ok(notice, `expected gh-account notice in ${JSON.stringify(ok.report.notices)}`);
     assert.match(notice.message, /octo-user/u);
     assert.match(notice.message, /octo-owner/u);
-    assert.ok(ok.lines.authorize.some((line) => line.includes("octo-user") && line.includes("octo-owner")), `expected notice before signature: ${JSON.stringify(ok.lines.authorize)}`);
+    const sigIdx = ok.lines.authorize.indexOf("Human signature: authorizes only this prepared remote push.");
+    assert.ok(sigIdx > 0, `expected notice before signature: ${JSON.stringify(ok.lines.authorize)}`);
+    const noticeBlock = ok.lines.authorize.slice(0, sigIdx).join(" ");
+    assert.ok(noticeBlock.includes("octo-user") && noticeBlock.includes("octo-owner"), `expected notice before signature: ${JSON.stringify(ok.lines.authorize)}`);
+    assert.equal(ok.lines.authorize.every((line) => line.length <= 72), true, JSON.stringify(ok.lines.authorize));
 
     const missingGh = withRemote({
       ghSpawn: () => ({ error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }), status: null, stdout: "", stderr: "" }),
@@ -2902,4 +2906,47 @@ test("C93-4B (P1-1): default signature expiry window uses DEFAULT_SIGNATURE_WIND
   assert.ok(Number.isFinite(expiresMs), `invalid expiresAt: ${capturedExpiresAt}`);
   assert.ok(expiresMs >= before + DEFAULT_SIGNATURE_WINDOW_MS - 1000, `expected >= 3h window, got ${expiresMs - before} ms`);
   assert.ok(expiresMs <= after + DEFAULT_SIGNATURE_WINDOW_MS + 1000, `expected <= 3h window, got ${expiresMs - after} ms`);
+});
+
+test("C93-W2-6B: ghNotice in lines.authorize wraps to <= 72 columns while keeping poCommand on one line and report.notices[].message raw", () => {
+  const { root, prepare } = c1Fixture({ model: true, mode: "remote-tracked" });
+  try {
+    const longOwner = "octo-long-org-owner";
+    const withRemote = (extra) => prepare({
+      spawn: (cmd, args) => {
+        if (cmd === "git" && args.includes("get-url")) return { status: 0, stdout: `git@github.com:${longOwner}/my-repo.git\n`, stderr: "" };
+        if (cmd === "git" && args.includes("remote")) return { status: 0, stdout: "origin\n", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+      ...extra,
+    });
+
+    const match = withRemote({
+      ghSpawn: () => ({ status: 0, stdout: `github.com\n  ✓ Logged in to github.com account ${longOwner} (keyring)\n  - Active account: true\n`, stderr: "" }),
+    });
+    assert.equal(match.report.ready, true);
+    const matchNotice = match.report.notices?.find((entry) => entry.code === "PUSH-GH-ACCOUNT-NOTICE");
+    assert.equal(matchNotice?.message, `Notice: active gh account "${longOwner}"; GitHub remote "origin" owner "${longOwner}".`);
+    assert.equal(match.lines.authorize.every((line) => line.length <= 72), true, JSON.stringify(match.lines.authorize));
+    const matchSigIdx = match.lines.authorize.indexOf("Human signature: authorizes only this prepared remote push.");
+    assert.ok(matchSigIdx > 1, "wrapped long notice spans multiple lines before signature");
+    assert.ok(match.lines.authorize.slice(0, matchSigIdx).join(" ").includes(longOwner));
+
+    const mismatch = withRemote({
+      ghSpawn: () => ({ status: 0, stdout: "github.com\n  ✓ Logged in to github.com account octo-user (keyring)\n  - Active account: true\n", stderr: "" }),
+    });
+    assert.equal(mismatch.report.ready, true);
+    const mismatchNotice = mismatch.report.notices?.find((entry) => entry.code === "PUSH-GH-ACCOUNT-NOTICE");
+    assert.equal(
+      mismatchNotice?.message,
+      `Notice: active gh account "octo-user"; GitHub remote "origin" owner "${longOwner}" (differs from remote owner; switch in your terminal before pushing: gh auth switch --user ${longOwner}).`,
+    );
+    assert.equal(mismatch.lines.authorize.every((line) => line.length <= 72), true, JSON.stringify(mismatch.lines.authorize));
+    assert.equal(mismatch.lines.authorize.some((line) => line.includes(`gh auth switch --user ${longOwner}`)), true, JSON.stringify(mismatch.lines.authorize));
+    let stderr = "";
+    printReport(mismatch, { write: () => {}, writeError: (text) => { stderr += text; } });
+    assert.equal(stderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
