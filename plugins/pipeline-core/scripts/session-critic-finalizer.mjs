@@ -371,7 +371,7 @@ export function writeCriticRoundLineage({ root, packetId } = {}, deps = {}) {
     return Object.freeze({
       status: "written", packetId, reviewId: outcome.reviewId, manifestPath: outcome.manifestPath, lineagePath: outcome.lineagePath,
       commitPaths: Object.freeze([...outcome.commitPaths]), commitMessageHint: outcome.commitMessageHint,
-      commitInstruction: `The lineage of this round was written into the working tree and nothing was staged or committed. Commit exactly these paths in one evidence-only commit BEFORE the next correction commit: git add -f -- ${paths}; then git commit (suggested subject: ${outcome.commitMessageHint}).`,
+      commitInstruction: `The lineage of this round was written into the working tree and nothing was staged or committed. Commit these paths (optionally bundled with this round's bound Critic export and registered candidate evidence under specs/<feature>/evidence/ into ONE single evidence-only commit) BEFORE the next correction commit: git add -f -- ${paths}; then git commit (suggested subject: ${outcome.commitMessageHint}).`,
     });
   }
   if (outcome?.status === "already-registered") {
