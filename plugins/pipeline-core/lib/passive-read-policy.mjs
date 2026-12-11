@@ -542,6 +542,45 @@ export function isAllowedPassiveReadTarget(raw, {
 }
 
 const SCRATCH_LS_GLOB = /^scratch\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\*[A-Za-z0-9._-]*$/u;
+const IN_ROOT_SINGLE_GLOB = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_.-]*\*[A-Za-z0-9._-]*$/u;
+
+/**
+ * C92-B4 (Rune_agy #5): admits a simple single-`*` basename glob strictly under `<rootDir>`
+ * (e.g. `src/core/*.mjs`, `tests/*.test.mjs`) for read-only `ls`/`wc`/`stat`/`head`/`tail`,
+ * provided no segment is hidden or `..`, no prefix directory is a symlink, the parent resolves
+ * inside `rootDir`, and no entry in the target directory is a credential name or an escaping symlink.
+ */
+export function isSafeInRootGlobOperand(raw, { rootDir, realpath = realpathSync.native ?? realpathSync } = {}) {
+  if (typeof raw !== "string" || typeof rootDir !== "string" || !rootDir || !IN_ROOT_SINGLE_GLOB.test(raw)) return false;
+  if ((raw.match(/\*/gu) ?? []).length !== 1) return false;
+  const parts = raw.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === ".." || part.startsWith("."))) return false;
+  let realRoot;
+  try { realRoot = realpath(rootDir); } catch { return false; }
+  const segments = parts.slice(0, -1);
+  let current = realRoot;
+  for (const segment of segments) {
+    current = resolve(current, segment);
+    let info;
+    try { info = lstatSync(current); }
+    catch (error) { return error?.code === "ENOENT"; }
+    if (info.isSymbolicLink() || !info.isDirectory()) return false;
+    try { if (realpath(current) !== current || !within(realRoot, current)) return false; } catch { return false; }
+  }
+  let entries;
+  try { entries = readdirSync(current, { withFileTypes: true }); } catch { return false; }
+  if (entries.length > ALL_FILES_ENTRY_LIMIT) return false;
+  for (const entry of entries) {
+    if (SECRET_BASENAME.test(entry.name)) return false;
+    if (entry.isSymbolicLink()) {
+      try {
+        const target = realpath(resolve(current, entry.name));
+        if (!within(realRoot, target) || SECRET_BASENAME.test(basename(target))) return false;
+      } catch { /* a dangling link exposes no target */ }
+    }
+  }
+  return true;
+}
 
 /**
  * C33b (AGY S8): admits a simple single-`*` basename glob strictly under `<rootDir>/scratch/` (e.g. `scratch/acceptance-*`)

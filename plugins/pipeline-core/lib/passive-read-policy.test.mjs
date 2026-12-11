@@ -671,3 +671,18 @@ process.stdout.write(JSON.stringify({ root: isAllowedPassiveReadTarget(root, con
   assert.equal(withoutRg.docs, true, "an ordinary subdirectory is admitted");
   assert.equal(withoutRg.link, false, "a target that IS a link to a directory holding a key keeps its refusal (D96 control)");
 });
+
+test("C92-B4: isSafeInRootGlobOperand admits clean in-root basename globs and refuses escapes, hidden segments, and secret files", () => {
+  const root = mkdtempSync(join(tmpdir(), "inroot-glob-"));
+  try {
+    mkdirSync(join(root, "src", "core"), { recursive: true });
+    writeFileSync(join(root, "src", "core", "app.mjs"), "export const x = 1;\n");
+    assert.equal(policyModule.isSafeInRootGlobOperand("src/core/*.mjs", { rootDir: root }), true);
+    assert.equal(policyModule.isSafeInRootGlobOperand("../*.mjs", { rootDir: root }), false);
+    assert.equal(policyModule.isSafeInRootGlobOperand("/etc/*", { rootDir: root }), false);
+    assert.equal(policyModule.isSafeInRootGlobOperand(".git/*", { rootDir: root }), false);
+    assert.equal(policyModule.isSafeInRootGlobOperand("src/**/*.mjs", { rootDir: root }), false);
+    writeFileSync(join(root, "src", "core", ".env"), "SECRET=1\n");
+    assert.equal(policyModule.isSafeInRootGlobOperand("src/core/*.mjs", { rootDir: root }), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

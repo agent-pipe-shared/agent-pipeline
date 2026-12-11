@@ -3,7 +3,7 @@
 import { readOnlyGitApplyCheckArguments } from "../protected-test-paths.mjs";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlobOperand, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeInRootGlobOperand, isSafeScratchLsGlobOperand, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
@@ -532,7 +532,9 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     // The single-command sibling of isOutsideRootBoundedDiagnosticRead's containment check --
     // see isOutsideRootSingleCommandRead() below, whose comment carries the item's done_when
     // marker.
-    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots) || (executable === "ls" && isSafeScratchLsGlobOperand(arg, { rootDir: root })));
+    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots)
+      || (executable === "ls" && isSafeScratchLsGlobOperand(arg, { rootDir: root }))
+      || (["wc", "stat"].includes(executable) && isSafeInRootGlobOperand(arg, { rootDir: root })));
   }
   if (executable === "nl") return isNumberedFileReadArgs(args, root, extraRoots);
   if (executable === "sed") {
