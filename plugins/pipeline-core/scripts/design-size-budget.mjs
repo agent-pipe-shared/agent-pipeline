@@ -45,9 +45,9 @@ export function runDesignSizeBudget(argv = process.argv.slice(2)) {
     return { exitCode: 0, report: { schema: "pipeline.spec-scaffold.v1", ok: true, profile, scaffold } };
   }
   if (lintMode) {
-    if (!single.has("--prd") || !single.has("--spec")) return usage("lint: --lint --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]");
+    if (!single.has("--prd") || !single.has("--spec")) return usage("lint: --lint --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <mini|feature|epic>]");
     const profile = single.get("--profile") ?? "feature";
-    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
+    if (!["mini", "feature", "epic"].includes(profile)) return usage("--profile must be mini, feature or epic");
     const result = lintDesignPackage({ root: resolve(single.get("--root") ?? process.cwd()), prdPath: single.get("--prd"), specPath: single.get("--spec"), adrPaths, profile });
     return { exitCode: result.ok ? 0 : 1, report: result };
   }

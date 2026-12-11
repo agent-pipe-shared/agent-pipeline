@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-plan-approval-core" (layer 2), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { verifyAgainstTrustAnchors as verifyAcceptedTrustAnchors, readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -324,6 +324,38 @@ export function buildMiniPlanApprovalRecord({ mini, by, approvedAt }) {
     proofSha256: mini.proofSha256,
     proof: mini.proof,
   };
+}
+
+const MINI_DDB_BLOCK_LINE_RE = /^```pipeline-design-decision-bindings\r?$/mu;
+const MINI_ADR_DRAFT_REF_RE = /^(?:\.\/)?docs\/adr\/draft-([a-z0-9][a-z0-9-]{0,63})\.md$/u;
+
+export function miniSubmitPlanAdrBindingRefusal({ dir, planPath, specPath, design = null, readFile = readFileSync } = {}) {
+  const offenders = new Set();
+  const safeRead = (rel) => { try { return String(readFile(join(dir, rel), "utf8")); } catch { return ""; } };
+  const dirs = [...new Set([planPath, specPath].filter((p) => typeof p === "string" && p.trim() !== "")
+    .map((p) => dirname(p.replace(/\\/gu, "/"))))];
+  for (const rel of [planPath, specPath]) {
+    if (typeof rel === "string" && rel !== "" && MINI_DDB_BLOCK_LINE_RE.test(safeRead(rel))) offenders.add(`${rel} (pipeline-design-decision-bindings block)`);
+  }
+  for (const featureDir of dirs) {
+    if (!featureDir || featureDir === ".") continue;
+    let names = [];
+    try { names = readdirSync(join(dir, featureDir)); } catch { names = []; }
+    for (const name of names) {
+      const rel = `${featureDir}/${name}`;
+      if (name === "prospective-architecture.json" || /^prospective-chat-selection-.+\.json$/u.test(name)) offenders.add(rel);
+      else if (name.endsWith(".md") && rel !== planPath && rel !== specPath && MINI_DDB_BLOCK_LINE_RE.test(safeRead(rel))) offenders.add(`${rel} (pipeline-design-decision-bindings block)`);
+    }
+  }
+  const draftCitations = [];
+  for (const mod of Array.isArray(design?.modules) ? design.modules : []) {
+    for (const ref of Array.isArray(mod?.adrReferences) ? mod.adrReferences : []) {
+      if (typeof ref === "string" && MINI_ADR_DRAFT_REF_RE.test(ref.trim())) draftCitations.push(`${mod.id}: ${ref.trim()}`);
+    }
+  }
+  if (offenders.size === 0 && draftCitations.length === 0) return null;
+  const details = [...[...offenders].sort(), ...(draftCitations.length > 0 ? [`draft adrReferences (${draftCitations.join(", ")})`] : [])].join("; ");
+  return `submit-plan blocked by MINI-ADR-BINDING-FORBIDDEN (${details}); the mini profile creates no feature/epic designApprovalBinding, so a pipeline-design-decision-bindings block or prospective ADR binding would fail materialize-architecture after PO signature with DDB-CURRENT-APPROVAL-REQUIRED. Remove the pipeline-design-decision-bindings block and prospective-*.json files, discard any unused docs/adr/draft-*.md via create-adr.mjs --discard, set adrReferences: [] in the PRD, commit, and re-run submit-plan --profile mini — or submit under --profile feature if formal ADR materialization is wanted. No submission or signature request was recorded.`;
 }
 
 export function reopenDesignManifestHint(dir, featureId) {

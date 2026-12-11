@@ -13,7 +13,7 @@ import { CURRENT_APPROVAL_SCHEMA, PLAN_SUBMISSION_SCHEMA, sha256CanonicalJson } 
 import { STAGE0_EXCEEDS_BOUND_FINDING_CODE, stage0CommitFindings } from "./stage0-commit-footprint.mjs";
 import { verifyCommit, gitDeps, VERDICT } from "./dispatch-authorship-verify-core.mjs";
 import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
-import { resolvePublicationReviewRequirement } from "./publication-review-requirement.mjs";
+import { assessMiniCloseCriticEligibility, resolvePublicationReviewRequirement } from "./publication-review-requirement.mjs";
 import { formatProfileComparison } from "./profile-comparison.mjs";
 import { initialGreenfieldAgentEntryTarget, initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PO_GATE_PRD_LANGUAGE_MARKER, createPoGateProfileReceipt, derivePoGateRepositoryFingerprint, poGateProfileReceiptPath, serializePoGateProfileReceipt } from "./po-gate-authority.mjs";
@@ -25,6 +25,10 @@ import { main as runOnboardingCli } from "../scripts/project-onboarding-v3.mjs";
 import { run as runPipelineState } from "../scripts/pipeline-state.mjs";
 import { recordToolDeferral } from "./toolchain-deferrals.mjs";
 import { finishFeature } from "../scripts/finish-feature.mjs";
+import { chosenUnmaterializedAdrDrafts, detectOpenAdrDrafts, isClosedMiniLowRiskClose } from "../scripts/finish-feature-support.mjs";
+import { runDesignSizeBudget } from "../scripts/design-size-budget.mjs";
+import { main as runCreateAdr } from "../scripts/create-adr.mjs";
+import { main as runBindAdr } from "../scripts/bind-adr-proposals.mjs";
 import * as criticSkipRange from "./critic-skip-coverage-range.mjs";
 import { normalizeCoordinatorOnly, packetContext } from "./critic-packet-preflight-read.mjs";
 import { deriveCriticExportView } from "./critic-export-policy.mjs";
@@ -704,4 +708,269 @@ test("C89-6: cross-runner guidance covers mini security-triage escalation, stage
   assert.match(implText, /SubagentStart[\s\S]{0,160}tool_use_id[\s\S]{0,200}one sibling/iu);
   assert.match(implText, /security-scan\.mjs[\s\S]{0,120}finish-feature --one-shot/iu);
   assert.match(implText, /Critic fix/iu);
+});
+
+test("C94-MINI-FULL-CHAIN: mini refuses ADR bindings pre-signature (bind-adr, lint, submit-plan), walks full greenfield chain through close without DDB-CURRENT-APPROVAL-REQUIRED, and preserves feature bind-adr afterwards", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "c94-mini-chain-"));
+  const signer = createTestSigner("po-key");
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir });
+    const scope = createGovernanceScopeController();
+    const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
+    scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+    const portable = planProjectOnboardingV3({ rootDir: dir, runner: "antigravity" });
+    assert.equal(applyProjectOnboardingV3(portable, { rootDir: dir, activate: true }).status, "applied");
+    const runtimePlan = planProjectOnboardingLifecycleV4({ rootDir: dir, operation: "runtime", runner: "antigravity" });
+    const runtimeDigest = runtimePlan.nextAction.argv[runtimePlan.nextAction.argv.indexOf("--plan-sha256") + 1];
+    applyProjectOnboardingLifecycleV4({ rootDir: dir, operation: "runtime", planSha256: runtimeDigest, activate: true, runner: "antigravity" });
+    const barrier = readRestartBarrier({ rootDir: dir });
+    if (barrier?.rawSha256) {
+      const issued = issueLaunchTicket({ rootDir: dir, barrierSha256: barrier.rawSha256, now: 40_000, codexExecutable: process.execPath });
+      consumeRuntimeReadback({
+        rootDir: dir, ticketId: issued.ticketId, token: issued.token, now: 40_001, codexExecutable: process.execPath,
+        receipt: {
+          schema: "pipeline.codex-project-runtime-readback.v1",
+          barrierSha256: barrier.rawSha256, repositoryFingerprint: barrier.barrier.repositoryFingerprint,
+          sourceSha256: barrier.barrier.sourceSha256, runtimeTargetsSha256: barrier.barrier.runtimeTargetsSha256,
+          readerGenerationSha256: "a".repeat(64), effectiveConfigSha256: "b".repeat(64), validatedAgentsSha256: "c".repeat(64),
+          ticketId: issued.ticketId, observedAtEpochMs: 40_001,
+        },
+      });
+    }
+    writeJson(join(dir, "project/critical-human-proof.json"), {
+      schema: "pipeline.critical-human-proof-policy.v3",
+      requiredKinds: ["push"],
+      waivedKinds: [],
+      trustAnchors: [{ keyReference: signer.keyReference, publicKeySha256: signer.pubSha }],
+    });
+    const commitFixture = (msg) => {
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", `${msg}\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true`], { cwd: dir });
+    };
+    commitFixture("chore(test): seed onboarded greenfield mini repo");
+
+    applyOnboardingIntakeConsent({ rootDir: dir, repositoryCapability: "local", granted: true, profile: "mini", language: "en", activate: true });
+    applyOnboardingIntakeCapture({ rootDir: dir, repositoryCapability: "local", text: "Build a greenfield mini utility.", activate: true });
+    applyOnboardingIntakeDesignQuestions({ rootDir: dir, repositoryCapability: "local", answers: [{ question: "Goal?", answer: "Build utility." }], activate: true });
+    const genPlan = planOnboardingIntakeGenerate({ rootDir: dir, repositoryCapability: "local" });
+    applyOnboardingIntakeGenerate({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: genPlan.planSha256, activate: true });
+
+    const obs = observeBootstrapBindAcknowledgement({ rootDir: dir, repositoryCapability: "local" });
+    const featureDir = dirname(obs.prd.path).replace(/\\/gu, "/");
+    const featureId = featureDir.split("/").pop();
+    const specText = [
+      "# Mini Spec",
+      "",
+      "| Field | Value |",
+      "| --- | --- |",
+      "| Risk class | low |",
+      "",
+      "**Slice order (vertical first).** Deliver `slice-app` end-to-end.",
+      "",
+      "### Module slice IDs",
+      "",
+      "| Module | Slice ID | Owned paths |",
+      "| --- | --- | --- |",
+      "| app | slice-app | src/**, tests/** |",
+      "",
+      "## Acceptance criteria",
+      "",
+      "| # | Criterion | Evidence |",
+      "| --- | --- | --- |",
+      "| AC-1 | WHEN greet runs, THE SYSTEM SHALL return hello. Journeys: CLI call; repeat call. Asserts: output matches greeting. | tests/app.test.mjs |",
+      "",
+    ].join("\n");
+    writeText(join(dir, obs.spec.path), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    const cleanPrd = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n<!-- technical-spec-sha256: ${specSha} -->\n# Mini PRD\n\n## Framing\n\nBuild a greenfield mini utility. Decision note: single-module ESM design.\n\n\`\`\`pipeline-architecture-design\n${greenfieldMiniDesignBlock(obs.prd.path)}\n\`\`\`\n`;
+    writeText(join(dir, obs.prd.path), cleanPrd);
+    const markerPlan = planOnboardingIntakeSpecMarker({ rootDir: dir, repositoryCapability: "local" });
+    if (markerPlan.status === "repair-required") {
+      applyOnboardingIntakeSpecMarker({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: markerPlan.planSha256, activate: true });
+    }
+    const bindPlan = planOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local" });
+    assert.equal(applyOnboardingBootstrapBind({ rootDir: dir, repositoryCapability: "local", expectedPlanSha256: bindPlan.planSha256, activate: true }).status, "applied");
+    commitFixture("docs(spec): bind mini greenfield design");
+
+    // Trap 1: create-adr + bind-adr-proposals must be refused under mini before writing any binding files.
+    assert.equal(captureState(() => runCreateAdr(["--root", dir, "--slug", "storage-choice", "--title", "Storage Choice"])).code, 0);
+    const draftMd = join(dir, "docs/adr/draft-storage-choice.md");
+    writeText(draftMd, readFileSync(draftMd, "utf8").replaceAll("REPLACE:", "Concrete decision detail:"));
+    assert.equal(captureState(() => runCreateAdr(["--root", dir, "--slug", "storage-choice", "--refresh"])).code, 0);
+    const bindRefused = captureState(() => runBindAdr(["--root", dir, "--feature", featureId, "--carrier", obs.prd.path, "--draft", "storage-choice"]));
+    assert.equal(bindRefused.code, 1, bindRefused.out);
+    assert.match(bindRefused.out, /ADR-MINI-BINDING-FORBIDDEN/u);
+    assert.equal(existsSync(join(dir, featureDir, "prospective-architecture.json")), false, "refused bind must write no prospective manifest");
+    assert.doesNotMatch(readFileSync(join(dir, obs.prd.path), "utf8"), /pipeline-design-decision-bindings/u);
+
+    // Trap 2: design-size-budget --lint --profile mini must advise --discard (never bind-adr-proposals.mjs) and flag any DDB block.
+    const lintUnbound = runDesignSizeBudget(["--lint", "--root", dir, "--prd", obs.prd.path, "--spec", obs.spec.path, "--profile", "mini"]);
+    assert.equal(lintUnbound.exitCode, 1);
+    const unboundFix = lintUnbound.report.fixes.find((f) => f.code === "LINT-ADR-DRAFT-UNBOUND");
+    assert.ok(unboundFix, JSON.stringify(lintUnbound.report));
+    assert.match(unboundFix.fix, /create-adr\.mjs --discard/u);
+    assert.doesNotMatch(unboundFix.fix, /Bind ADR proposals with bind-adr-proposals\.mjs/u);
+
+    // Trap 3: even if a pipeline-design-decision-bindings.v2 block or prospective-architecture.json is hand-planted,
+    // lint and submit-plan --profile mini MUST refuse BEFORE PO signature (never burning a signature on DDB-CURRENT-APPROVAL-REQUIRED).
+    const fakeDdbBlock = "\n```pipeline-design-decision-bindings\n{\"schema\":\"pipeline.design-decision-bindings.v2\",\"repositoryFingerprint\":\"" + "a".repeat(64) + "\",\"featureId\":\"" + featureId + "\",\"architectureDecisions\":[],\"modelPolicy\":null,\"prospectiveArchitecture\":{\"path\":\"" + featureDir + "/prospective-architecture.json\",\"sha256\":\"" + "b".repeat(64) + "\"}}\n```\n";
+    writeText(join(dir, obs.prd.path), `${cleanPrd}${fakeDdbBlock}`);
+    const lintPlanted = runDesignSizeBudget(["--lint", "--root", dir, "--prd", obs.prd.path, "--spec", obs.spec.path, "--profile", "mini"]);
+    assert.equal(lintPlanted.exitCode, 1);
+    assert.ok(lintPlanted.report.fixes.some((f) => f.code === "LINT-MINI-ADR-BINDING-FORBIDDEN"), JSON.stringify(lintPlanted.report));
+    const deps = {
+      dir,
+      now: () => "2026-12-11T15:00:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    const submitBlockedDdb = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submitBlockedDdb.code, 2, submitBlockedDdb.out);
+    assert.match(submitBlockedDdb.out, /MINI-ADR-BINDING-FORBIDDEN/u);
+    assert.equal(JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")).planSubmission, undefined, "blocked submit-plan must write no submission");
+
+    writeText(join(dir, obs.prd.path), cleanPrd);
+    writeJson(join(dir, featureDir, "prospective-architecture.json"), { schema: "pipeline.architecture-prospective-materialization.v1", decisions: [] });
+    const submitBlockedManifest = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submitBlockedManifest.code, 2, submitBlockedManifest.out);
+    assert.match(submitBlockedManifest.out, /MINI-ADR-BINDING-FORBIDDEN/u);
+    rmSync(join(dir, featureDir, "prospective-architecture.json"));
+
+    // Clean recovery: discard the unused draft and run the ENTIRE mini chain through close & post-close push check.
+    assert.equal(captureState(() => runCreateAdr(["--root", dir, "--slug", "storage-choice", "--discard", "--reason", "mini uses inline PRD notes"])).code, 0);
+    const lintClean = runDesignSizeBudget(["--lint", "--root", dir, "--prd", obs.prd.path, "--spec", obs.spec.path, "--profile", "mini"]);
+    assert.equal(lintClean.exitCode, 0, JSON.stringify(lintClean.report));
+    commitFixture("docs(spec): clean mini PRD and discard unused ADR draft");
+
+    assert.equal(captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps)).code, 0);
+    const presented = captureState(() => runPipelineState(["present-plan", "--by", "Coordinator"], deps));
+    assert.equal(presented.code, 0, presented.out);
+    const requestRel = signMiniPlanRequest(dir, presented.out, signer);
+    const approved = captureState(() => runPipelineState(["approve-plan", "--mini-plan-approval-request", requestRel], deps));
+    assert.equal(approved.code, 0, approved.out);
+    const approvedState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(approvedState.planApproved, true);
+    assert.equal(approvedState.planApproval.designApprovalBinding, null);
+
+    // Must materialize cleanly and enter implementation with ZERO DDB-CURRENT-APPROVAL-REQUIRED error.
+    const materialized = captureState(() => runPipelineState(["materialize-architecture"], deps));
+    assert.equal(materialized.code, 0, materialized.out);
+    assert.equal(existsSync(join(dir, "architecture/design-materialization.json")), true);
+    assert.equal(existsSync(join(dir, "architecture/map/app.md")), true);
+    commitFixture("chore(arch): materialize greenfield mini architecture");
+
+    const entered = setPhaseWithVerifyCommand(dir, "node --test tests/app.test.mjs", deps.now);
+    assert.equal(entered.code, 0, entered.out);
+
+    // Direct Elephant implementation (> 3 files and > 60 lines) + green test.
+    for (const mod of ["a", "b", "c"]) {
+      writeText(join(dir, `src/mod-${mod}.mjs`), Array.from({ length: 25 }, (_, i) => `export const ${mod}${i} = ${i};`).join("\n") + "\n");
+    }
+    writeText(join(dir, "src/index.mjs"), "export function greet() { return 'hello'; }\n");
+    writeText(join(dir, "tests/app.test.mjs"), "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { greet } from '../src/index.mjs';\ntest('greet', () => { assert.equal(greet(), 'hello'); });\n");
+    assert.equal(spawnSync(process.execPath, ["--test", "tests/app.test.mjs"], { cwd: dir, encoding: "utf8" }).status, 0);
+    commitFixture("feat(app): implement mini utility directly");
+
+    // Verify zero open/chosen ADR blockers exist for close.
+    assert.equal(detectOpenAdrDrafts(dir), null, "discarded ADR draft must not show as open at close");
+    assert.deepEqual(chosenUnmaterializedAdrDrafts(dir), [], "no chosen unmaterialized ADR draft at close");
+
+    // Ensure feature package is registered (approve-plan auto-registers mini lifecycle.json).
+    const reg = registerFeaturePackage({ root: dir, state: JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")), readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }) });
+    assert.ok(["registered", "already-registered"].includes(reg.status), JSON.stringify(reg));
+    if (reg.status === "registered") commitFixture("docs(lifecycle): register mini feature package");
+
+    // Bind Implementation Result via the real continuity-result-bootstrap-plan/apply flow (without tampering registered result.md),
+    // then close via real close-coordinator + pipeline-state close-feature.
+    const resultRel = `${featureDir}/result.md`;
+    const closeEvRel = `${featureDir}/close-evidence.txt`;
+    const closeReqRel = `${featureDir}/close-req.json`;
+    const closeEvText = "verified mini close\n";
+    writeText(join(dir, closeEvRel), closeEvText);
+    commitFixture("docs(close): write mini close evidence");
+    const bootstrapPlan = captureState(() => runPipelineState(["continuity-result-bootstrap-plan"], deps));
+    assert.equal(bootstrapPlan.code, 0, bootstrapPlan.out);
+    const bootstrapPlanJson = JSON.parse(bootstrapPlan.out.trim());
+    const bootstrapApplied = captureState(() => runPipelineState(bootstrapPlanJson.applyAction.argv.slice(1), deps));
+    assert.equal(bootstrapApplied.code, 0, bootstrapApplied.out);
+    const reconcilePlan = captureState(() => runPipelineState(["continuity-result-bootstrap-plan"], deps));
+    assert.equal(reconcilePlan.code, 0, reconcilePlan.out);
+    const reconcilePlanJson = JSON.parse(reconcilePlan.out.trim());
+    if (reconcilePlanJson.preview?.requiredAuthority === "agent" && typeof reconcilePlanJson.planSha256 === "string") {
+      const reconciled = captureState(() => runPipelineState(["feature-package-reconcile", "--root", dir, "--manifest", `${featureDir}/lifecycle.json`, "--plan-sha256", reconcilePlanJson.planSha256], deps));
+      assert.equal(reconciled.code, 0, reconciled.out);
+    }
+    commitFixture("docs(close): commit bootstrapped and reconciled mini result");
+    const afterBootstrap = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    const resultClosePlan = captureState(() => runPipelineState([
+      "continuity-result-close-plan",
+      "--feature-id", featureId,
+      "--expected-revision", String(afterBootstrap.continuity.revision),
+      "--result-path", afterBootstrap.continuity.authority.result.path,
+      "--result-sha256", afterBootstrap.continuity.authority.result.sha256,
+    ], deps));
+    assert.equal(resultClosePlan.code, 0, resultClosePlan.out);
+    const resultClosePlanJson = JSON.parse(resultClosePlan.out.trim());
+    const resultCloseApplied = captureState(() => runPipelineState(resultClosePlanJson.applyAction.argv.slice(1), deps));
+    assert.equal(resultCloseApplied.code, 0, resultCloseApplied.out);
+    const liveState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    const resultBytes = readFileSync(join(dir, resultRel));
+    writeJson(join(dir, closeReqRel), {
+      schema: "pipeline.continuity-close.v0",
+      featureId,
+      expectedRevision: liveState.continuity.revision,
+      result: { path: resultRel, sha256: hash(resultBytes) },
+      closeEvidence: { path: closeEvRel, sha256: hash(Buffer.from(closeEvText, "utf8")) },
+    });
+    commitFixture("docs(close): bind mini result and continuity close request");
+
+    const runCoord = (args) => {
+      const r = spawnSync(process.execPath, [CLOSE_COORDINATOR, ...args], { cwd: dir, encoding: "utf8" });
+      return { status: r.status, raw: `${r.stdout}\n${r.stderr}`, json: JSON.parse((r.stdout || "{}").trim().split("\n").pop()) };
+    };
+    const lc = "c94-mini-close";
+    const s = runCoord(["plan-start", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--close-intent", "durable-stop"]);
+    assert.equal(s.status, 0, s.raw);
+    assert.equal(runCoord(["apply-start", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--close-intent", "durable-stop", "--plan-sha256", s.json.planSha256, "--activate"]).status, 0);
+    const cp = runCoord(["plan-transition", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--phase", "checkpointed"]);
+    assert.equal(cp.status, 0, cp.raw);
+    assert.equal(runCoord(["apply-transition", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--phase", "checkpointed", "--plan-sha256", cp.json.planSha256, "--activate"]).status, 0);
+    const preCloseElig = assessMiniCloseCriticEligibility({ rootDir: dir, state: JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")), featureId });
+    assert.equal(preCloseElig.skipDecision.skip, true, `unexpected mini Critic requirement: ${JSON.stringify(preCloseElig)}`);
+    const prep = runCoord(["plan-transition", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", closeReqRel]);
+    assert.equal(prep.status, 0, prep.raw);
+    assert.equal(prep.json.criticStatus, "skipped-mini-low-risk");
+    const prepApplied = runCoord(["apply-transition", "--root", dir, "--lifecycle", lc, "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", closeReqRel, "--plan-sha256", prep.json.planSha256, "--activate"]);
+    assert.equal(prepApplied.status, 0, prepApplied.raw);
+
+    const closed = captureState(() => runPipelineState([
+      "close-feature", "--by", "PO", "--architecture-impact", "no-architecture-impact",
+      "--coordinator-lifecycle", lc, "--coordinator-sha256", prepApplied.json.stateSha256,
+      "--continuity-close-request", closeReqRel,
+    ], deps));
+    assert.equal(closed.code, 0, closed.out);
+    const finalState = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(finalState.activeFeature ?? null, null);
+    assert.ok(finalState.closedFeatures.some((entry) => entry.id === featureId), "mini feature recorded in closedFeatures");
+    assert.equal(isClosedMiniLowRiskClose({ root: dir, featureId, state: finalState }), true, "closed low-risk mini retains skipped-mini-low-risk identity for close/push/release");
+
+    // Non-regression: once feature 1 (mini) is closed, a follow-up feature using `feature` profile can bind ADRs normally.
+    assert.equal(captureState(() => runCreateAdr(["--root", dir, "--slug", "next-feature-arch", "--title", "Next Feature Arch"])).code, 0);
+    const nextDraft = join(dir, "docs/adr/draft-next-feature-arch.md");
+    writeText(nextDraft, readFileSync(nextDraft, "utf8").replaceAll("REPLACE:", "Feature 2 architectural rationale:"));
+    assert.equal(captureState(() => runCreateAdr(["--root", dir, "--slug", "next-feature-arch", "--refresh"])).code, 0);
+    writeText(join(dir, "specs/feat-two/design.md"), "# Feature Two Design\n");
+    const nextBind = captureState(() => runBindAdr(["--root", dir, "--feature", "feat-two", "--carrier", "specs/feat-two/design.md", "--draft", "next-feature-arch"]));
+    assert.equal(nextBind.code, 0, nextBind.out);
+    assert.equal(existsSync(join(dir, "specs/feat-two/prospective-architecture.json")), true);
+
+    // Pin updated guidance across docs & skills.
+    assert.match(readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md"), "utf8"), /Foundational ADR on greenfield architecture \(`feature`\/`epic` only\)[\s\S]{0,300}Under `mini`, do not run `bind-adr-proposals\.mjs`/u);
+    assert.match(readFileSync(resolve(CLONE_ROOT, "plugins/pipeline-core/skills/architecture-decision/SKILL.md"), "utf8"), /Do not run `bind-adr-proposals\.mjs` under the `mini` profile/u);
+    assert.match(readFileSync(resolve(CLONE_ROOT, "docs/usage.md"), "utf8"), /ADR drafts & companion binding \| Not used \(concise decision notes in PRD\/Spec; `bind-adr-proposals\.mjs` requires `feature`\/`epic`\)/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

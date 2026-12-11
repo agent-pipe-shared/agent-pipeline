@@ -138,14 +138,18 @@ export function requiresPublicationReview(state, options) {
 
 function resolveMiniApprovalCommit(rootDir, state, git) {
   if (typeof rootDir !== "string" || rootDir === "" || typeof git !== "function") return null;
-  const candidates = [
-    safeRepoRelativePath(state?.planApproval?.acceptedContract?.path) ? state.planApproval.acceptedContract.path : null,
+  const accepted = safeRepoRelativePath(state?.planApproval?.acceptedContract?.path) ? state.planApproval.acceptedContract.path : null;
+  if (accepted !== null) {
+    const listed = git(["log", "--first-parent", "-n", "1", "--format=%H", "--", accepted]);
+    const commitSha = String(listed?.stdout ?? "").trim();
+    if (listed?.status === 0 && COMMIT_SHA.test(commitSha)) return commitSha;
+  }
+  const designPaths = [
     safePath(state?.planSubmission?.specPath) ? state.planSubmission.specPath : null,
     safePath(state?.planSubmission?.planPath) ? state.planSubmission.planPath : null,
-  ];
-  for (const anchorPath of candidates) {
-    if (anchorPath === null) continue;
-    const listed = git(["log", "--first-parent", "-n", "1", "--format=%H", "--", anchorPath]);
+  ].filter(Boolean);
+  if (designPaths.length > 0) {
+    const listed = git(["log", "--first-parent", "-n", "1", "--format=%H", "--", ...designPaths]);
     const commitSha = String(listed?.stdout ?? "").trim();
     if (listed?.status === 0 && COMMIT_SHA.test(commitSha)) return commitSha;
   }
@@ -214,6 +218,29 @@ function unmodifiedPipelineArchitecturePaths(rootDir, featureId, { state = null,
       } catch { /* missing seed stays unexcluded */ }
     }
   }
+  try {
+    const discardedDir = join(rootDir, "docs", "adr", "discarded");
+    for (const name of readdirSync(discardedDir)) {
+      const match = /^draft-([a-z0-9][a-z0-9-]{0,63})\.json$/u.exec(name);
+      if (!match) continue;
+      const slug = match[1];
+      const discardRel = `docs/adr/discarded/${name}`;
+      const mdRel = `docs/adr/draft-${slug}.md`;
+      const sidecarRel = `docs/adr/draft-${slug}.json`;
+      try {
+        const rec = JSON.parse(readFileSync(join(rootDir, discardRel), "utf8"));
+        if (rec?.schema !== "pipeline.adr-draft-discard.v1" || rec.id !== `draft-${slug}`) continue;
+        const mdBytes = readFileSync(join(rootDir, mdRel));
+        const scBytes = readFileSync(join(rootDir, sidecarRel));
+        const sc = JSON.parse(scBytes.toString("utf8"));
+        if (sha256(mdBytes) === rec.markdownSha256 && sha256(scBytes) === rec.sidecarSha256 && sc?.status === "proposed") {
+          excluded.add(discardRel);
+          excluded.add(mdRel);
+          excluded.add(sidecarRel);
+        }
+      } catch { /* unreadable or drifted discarded draft stays unexcluded */ }
+    }
+  } catch { /* no discarded ADR directory */ }
   const git = runGit ?? ((args) => spawnSyncClosed("git", ["-C", rootDir, ...args], { encoding: "utf8", timeout: 15000 }));
   const approvalCommit = resolveMiniApprovalCommit(rootDir, state, git);
   if (approvalCommit !== null) {

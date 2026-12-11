@@ -31,7 +31,7 @@ import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-contin
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -270,6 +270,7 @@ export function handleStateVerb_5(sCtx) {
           }
         }
       }
+      if (profileName === "mini") { const miniAdrRefusal = miniSubmitPlanAdrBindingRefusal({ dir, planPath: authority.value.planPath, specPath: authority.value.specPath, design: submitDesignDraft?.design, readFile: deps.readFile }); if (miniAdrRefusal !== null) { console.error(`Error: ${miniAdrRefusal}`); return 2; } }
       // D165 D4: when no design package applies, a brownfield architecture hurdle
       // (missing map, open debt, adoption, ...) would only surface at set-phase
       // implementation, after the PO signed. Refuse it here, before any State write.

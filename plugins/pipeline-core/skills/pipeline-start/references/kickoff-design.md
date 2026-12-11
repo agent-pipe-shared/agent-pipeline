@@ -145,7 +145,7 @@ Recommendation: `feature` unless the work is visibly cross-package or
 trivially small.
 When configuring the Verify command, prefer explicit test paths or globs (e.g. `node --test tests/*.test.mjs`) rather than bare `node --test` so untracked files under `scratch/` are never picked up as tests, and ensure `.gitignore` includes `node_modules/` and `dist/` early in JS/web projects.
 - **Browser verification capability (web/UI projects):** check `browser-evidence-preflight.mjs` during Design so Playwright, the system Chromium/Chrome/Edge headless fallback (`systemBrowserFallback`), or a manual PO check is agreed upfront before implementation rather than discovered at Verify.
-- **Foundational ADR on greenfield architecture:** when materializing greenfield architecture, propose at least `ADR-0001` capturing the foundational architecture, persistence, and offline-behaviour decision.
+- **Foundational ADR on greenfield architecture (`feature`/`epic` only):** when materializing greenfield architecture under `feature` or `epic`, propose at least `ADR-0001` capturing the foundational architecture, persistence, and offline-behaviour decision. Under `mini`, do not run `bind-adr-proposals.mjs` or add a `pipeline-design-decision-bindings` block (record concise decision notes directly in the PRD/Spec and keep `adrReferences: []`).
 Never infer, silently select, or retrospectively claim a profile from the
 amount of text, an assistant's preferred route, or a model preflight. The
 profile is a PO input, not a second confirmation for an already authorized

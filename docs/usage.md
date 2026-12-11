@@ -111,7 +111,7 @@ and stakes:
 | Design & planning | PRD & Spec | Compact required (no fixed line/file cap) | Full structured PRD & Spec | Full structured PRD & Spec |
 | Design & planning | Architecture map & boundary policy | Minimal single-module baseline (non-blocking `MINI-MULTI-MODULE-ADVISORY` if >1 module) | Full module map & fitness model | Full module map & fitness model |
 | Design & planning | `readiness-reviewer` & optional `consult-advisor` | Skipped | Required `readiness-reviewer` (+ optional consented Advisor) | Required `readiness-reviewer` (+ optional consented Advisor) |
-| Design & planning | ADR drafts & companion binding | Optional | Required for architecture/design decisions | Full ADR chain |
+| Design & planning | ADR drafts & companion binding | Not used (concise decision notes in PRD/Spec; `bind-adr-proposals.mjs` requires `feature`/`epic`) | Required for architecture/design decisions | Full ADR chain |
 | Plan approval | `signature` / `chat` mode | 1 single-turn Ed25519 design-approval signature (`mini-plan-approval`; chat confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) |
 | Implementation | Who writes code (`EL-01` / Stage-0 cap) | Elephant directly by default (`M1`, no line/file cap; optional Goldfish slicing/dispatch permitted) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) |
 | Implementation | Slice queue, `prepare-dispatch`, `wave-check`, overlap guard | Optional (only if Elephant chooses to slice) | Active | Full multi-wave queue & dependencies |

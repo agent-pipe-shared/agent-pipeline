@@ -34,7 +34,7 @@ import {
 } from "../lib/architecture-prospective-materialization.mjs";
 import { parseDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
 import { featureIdProblem } from "../lib/feature-id.mjs";
-import { intakePrivateIdentifierFindings } from "../lib/onboarding-continuity.mjs";
+import { intakePrivateIdentifierFindings, readOnboardingIntakeCheckpoint } from "../lib/onboarding-continuity.mjs";
 import { derivePoGateRepositoryFingerprint, resolvePoGateRepositoryTopology } from "../lib/po-gate-authority.mjs";
 import { nextFreeNumber } from "./create-adr.mjs";
 
@@ -137,10 +137,29 @@ function commitAll(root, writes) {
   }
 }
 
+function isMiniProfileFeature(root, feature) {
+  let state = null;
+  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    const file = join(root, rel);
+    if (!existsSync(file)) continue;
+    try { state = JSON.parse(readFileSync(file, "utf8")); break; } catch { /* ignore unreadable state */ }
+  }
+  if (state?.planSubmission?.featureId === feature) return state.planSubmission.profile === "mini";
+  if (Array.isArray(state?.closedFeatures) && state.closedFeatures.length > 0) return false;
+  try {
+    const cp = readOnboardingIntakeCheckpoint({ rootDir: root });
+    if (cp?.status === "present" && cp.value?.values?.profile === "mini") return true;
+  } catch { /* ignore missing or non-intake repository */ }
+  return false;
+}
+
 function bind(root, values, slugs) {
   const feature = values.get("--feature");
   const featureProblem = featureIdProblem("--feature", feature);
   if (featureProblem) refuse(featureProblem);
+  if (isMiniProfileFeature(root, feature)) {
+    refuse("ADR-MINI-BINDING-FORBIDDEN: bind-adr-proposals.mjs is only for feature/epic designs; under mini, approve-plan creates no designApprovalBinding so a pipeline-design-decision-bindings.v2 block fails materialize-architecture with DDB-CURRENT-APPROVAL-REQUIRED. Keep concise decision notes directly in the PRD/Spec, discard unwanted drafts with create-adr.mjs --root <root> --slug <slug> --discard --reason \"...\", and keep adrReferences: [] — or switch to --profile feature for formal ADR materialization");
+  }
   const carrierPath = safeRelative("--carrier", values.get("--carrier"));
   const hasSelection = values.has("--selection");
   const selectionPath = hasSelection ? safeRelative("--selection", values.get("--selection")) : null;

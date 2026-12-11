@@ -18,7 +18,7 @@
  * profile `feature` | `epic` from the submitted plan. Words: whitespace-separated tokens holding a letter or digit, leaving out fenced code blocks and
  * everything from a `DE-REFERENCE-BELOW` marker line on (the German reference translation of a bilingual document).
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
 
 import { scanAcceptedCriterionRows } from "./critic-accepted-contract.mjs";
@@ -157,7 +157,8 @@ export function lintDesignPackage({ root, prdPath, specPath, adrPaths = [], prof
   checks.push({ id: "module-slice-ids", ok: sliceIdsOk });
 
   // 4. Size-budget fit
-  const size = measureDesignSize({ root, prdPath, specPath, adrPaths, profile });
+  const budgetProfile = profile === "mini" ? "feature" : profile;
+  const size = measureDesignSize({ root, prdPath, specPath, adrPaths, profile: budgetProfile });
   const overDocs = size.ok ? [...(size.prd.status === "over" ? [`PRD (${size.prd.words}/${size.prd.budget})`] : []), ...(size.spec.status === "over" ? [`Spec (${size.spec.words}/${size.spec.budget})`] : []), ...size.adrs.filter((a) => a.status === "over").map((a) => `${a.path} (${a.words}/${a.budget})`)] : [];
   const budgetOk = size.ok && overDocs.length === 0;
   checks.push({ id: "size-budget", ok: budgetOk });
@@ -175,7 +176,28 @@ export function lintDesignPackage({ root, prdPath, specPath, adrPaths = [], prof
       if (m !== null) { try { const parsed = JSON.parse(m[1]); if (Array.isArray(parsed?.modules)) rawModules = parsed.modules; } catch { /* ignore */ } }
     }
     const citedDrafts = rawModules.flatMap((mod) => (Array.isArray(mod?.adrReferences) ? mod.adrReferences : []).filter((r) => adrDraftReferenceSlug(r) !== null).map((r) => `${mod.id}:${r}`));
-    if (unbound.length > 0 || citedDrafts.length > 0) {
+    if (profile === "mini") {
+      const ddbFence = /^```pipeline-design-decision-bindings\r?$/mu;
+      const miniBindings = [];
+      if (ddbFence.test(prdText)) miniBindings.push(`${prdPath} (pipeline-design-decision-bindings block)`);
+      if (ddbFence.test(specText)) miniBindings.push(`${specPath} (pipeline-design-decision-bindings block)`);
+      for (const dir of featureDirs) {
+        if (!dir || dir === ".") continue;
+        let names = [];
+        try { names = readdirSync(resolve(root, dir)); } catch { names = []; }
+        for (const name of names) {
+          if (name === "prospective-architecture.json" || /^prospective-chat-selection-.+\.json$/u.test(name)) miniBindings.push(`${dir}/${name}`);
+        }
+      }
+      if (miniBindings.length > 0) {
+        adrOk = false;
+        addFix("LINT-MINI-ADR-BINDING-FORBIDDEN", `mini profile forbids feature/epic ADR decision bindings: ${miniBindings.join(", ")}`, "Remove the pipeline-design-decision-bindings block and prospective-*.json files, discard unused ADR drafts with create-adr.mjs --discard, and set adrReferences: [] — or switch to --profile feature.");
+      }
+      if (unbound.length > 0 || citedDrafts.length > 0) {
+        adrOk = false;
+        addFix("LINT-ADR-DRAFT-UNBOUND", [unbound.length > 0 ? `unbound ADR draft(s): ${unbound.map((u) => u.path).join(", ")}` : "", citedDrafts.length > 0 ? `module adrReferences cite draft(s): ${citedDrafts.join(", ")}` : ""].filter(Boolean).join("; "), "Under mini, discard unused ADR drafts with create-adr.mjs --discard --reason \"...\" and set adrReferences: [] (do not run bind-adr-proposals.mjs under mini; switch to --profile feature if formal ADR materialization is wanted).");
+      }
+    } else if (unbound.length > 0 || citedDrafts.length > 0) {
       adrOk = false;
       addFix("LINT-ADR-DRAFT-UNBOUND", [unbound.length > 0 ? `unbound ADR draft(s): ${unbound.map((u) => u.path).join(", ")}` : "", citedDrafts.length > 0 ? `module adrReferences cite draft(s): ${citedDrafts.join(", ")}` : ""].filter(Boolean).join("; "), "Bind ADR proposals with bind-adr-proposals.mjs (or discard with create-adr.mjs --discard) and cite accepted docs/adr/NNNN-*.md paths.");
     }
