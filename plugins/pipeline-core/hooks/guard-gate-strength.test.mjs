@@ -1131,6 +1131,20 @@ try {
     assert.doesNotMatch(shell(root, diagCommand(root)).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
   });
 
+  check("C93-P1-5-DIAG-GLOB-VERIFY calibrated verify with safe in-root glob (unquoted or quoted) is admitted with --guardrail project/pipeline.json, while traversal/recursive globs stay refused", () => {
+    for (const globVerify of ["node --test tests/*.test.mjs", "node --test 'tests/*.test.mjs'"]) {
+      const root = diagRoot(globVerify);
+      const admitted = diagCommand(root, { middle: " --guardrail project/pipeline.json", trailing: ` -- ${globVerify}` });
+      assert.doesNotMatch(shell(root, admitted).stderr, /GUARD-GATE-STRENGTH-SHELL/u, globVerify);
+      const wrongGlob = diagCommand(root, { middle: " --guardrail project/pipeline.json", trailing: " -- node --test other/*.test.mjs" });
+      gateRefused(root, wrongGlob);
+    }
+    for (const unsafeVerify of ["node --test ../tests/*.test.mjs", "node --test tests/**/*.test.mjs"]) {
+      const root = diagRoot(unsafeVerify);
+      gateRefused(root, diagCommand(root, { middle: " --guardrail project/pipeline.json", trailing: ` -- ${unsafeVerify}` }));
+    }
+  });
+
   check("C70-P-DIAG-REFUSE-COMMAND a trailing command that is not byte-identical to the calibrated verify command stays refused, and so does an uncalibrated or placeholder project", () => {
     const root = diagRoot();
     for (const trailing of [` -- ${DIAG_VERIFY} --quick`, " -- node harness/scripts/other.mjs", " -- touch project/guard-config.json", " -- node  harness/scripts/verify.mjs", " --", ""]) {

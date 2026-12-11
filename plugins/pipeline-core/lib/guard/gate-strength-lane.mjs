@@ -466,6 +466,8 @@ function calibratedVerifyCommand(root) {
 const DIAGNOSTIC_EVIDENCE_FLAGS = Object.freeze({ single: ["--root", "--spec", "--log", "--out", "--candidate", "--base", "--label", "--full-verify"], repeated: ["--guardrail", "--pending"] });
 // A literal word: no character the shell could expand or treat specially (quote, glob, brace, a leading tilde or `=`, `#`), so the words parsed here are what the script receives.
 const LITERAL_WORD = /^[A-Za-z0-9_@%+:,./^-][A-Za-z0-9_@%+=:,./~^-]*$/u;
+const DIAGNOSTIC_TRAILING_WORD = /^[A-Za-z0-9_@%+:,./^-][A-Za-z0-9_@%+=:,./~^*?-]*$/u;
+const isAdmittedTrailingVerifyWord = (word) => LITERAL_WORD.test(word) || (DIAGNOSTIC_TRAILING_WORD.test(word) && !word.includes("..") && !word.includes("**"));
 const DIAGNOSTIC_EVIDENCE_PATH = /^specs\/([a-z0-9]+(?:-[a-z0-9]+)*)\/evidence\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 // The repository-relative, dot-segment-free spelling `critic-diagnostic-evidence.mjs` itself accepts (`diagnosticPath()`).
 const isPlainRelativePath = (path) => typeof path === "string" && path !== "" && path.length <= 240 && !isAbsolute(path) && !/[\\\x00-\x1f]/u.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
@@ -513,13 +515,15 @@ function criticDiagnosticEvidenceCommandAdmission(command, root, dependencies = 
       if (flag !== "--root" && !LITERAL_WORD.test(value)) return false;
     }
   }
-  if (!["--root", "--spec", "--log", "--out"].every((flag) => given.has(flag)) || resolve(root, given.get("--root")) !== resolve(root)) return false;
+  const sameDir = (a, b) => a === b || (() => { try { return realpath(a) === realpath(b); } catch { return false; } })();
+  if (!["--root", "--spec", "--log", "--out"].every((flag) => given.has(flag)) || !sameDir(resolve(root, given.get("--root")), resolve(root))) return false;
   const [log, out] = [given.get("--log"), given.get("--out")];
   const [logMatch, outMatch] = [DIAGNOSTIC_EVIDENCE_PATH.exec(log), DIAGNOSTIC_EVIDENCE_PATH.exec(out)];
   if (!logMatch || !outMatch || logMatch[1] !== outMatch[1] || log === out || !isPlainRelativePath(given.get("--spec"))) return false;
   const verify = calibratedVerifyCommand(root);
+  const verifyWords = verify === null ? null : simpleWords(verify, root, nativeWin32 ? { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM } : {});
   const trailing = args.slice(split + 1);
-  if (verify === null || trailing.join(" ") !== verify || !command.endsWith(` -- ${verify}`) || !trailing.every((word) => LITERAL_WORD.test(word))) return false;
+  if (verify === null || !verifyWords || verifyWords.length === 0 || !command.endsWith(` -- ${verify}`) || trailing.length !== verifyWords.length || !trailing.every((word, idx) => word === verifyWords[idx] && isAdmittedTrailingVerifyWord(word))) return false;
   // The script word, the --root value, every other flag value and the trailing words are scanned; only --guardrail and --full-verify values (the only admitted homes of a gate-strength path) are not.
   const haystack = [...scanned, ...trailing].join(" ").replace(/\\/gu, "/").toLowerCase();
   const needles = GATE_STRENGTH_PATHS.map((rule) => gateStrengthShellNeedleFor(rule.path)).filter(isMeaningfulGateStrengthShellNeedle);
