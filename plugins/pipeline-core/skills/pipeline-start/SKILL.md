@@ -143,19 +143,17 @@ Temporary files go only in the repository's `scratch/`, never host temp or
 
 7. **Restart hint for material session input:** before a first kickoff **and
    before proposing, displaying, or performing any restart, session cut or
-   Compact after kickoff**, determine whether the user supplied material design
-   input, scope, constraints, or open questions since the last durable PRD/Spec
-   update or Resume-Hint capture. When they did, distil it into a bounded
-   context card and capture it (do not reduce it to a short kickoff goal or
-   promise to remember it). **Before a restart (not ready), only one argv shape
-   is admitted** (write the card to that path first):
+   Compact after kickoff**, check for material design input, scope, constraints,
+   or questions since the last PRD/Spec update or Resume-Hint capture, incl. input received
+   after a short kickoff goal has already initialized the project. Capture it as
+   a bounded card; do not reduce it to a new short kickoff goal or merely promise to remember it.
+   **Before a restart (not ready), only one argv shape is admitted** (write card there first):
    `node <plugin-root>/scripts/resume-hint.mjs capture --root <root> --card-file <root>/project/.resume-hint-input.json --consume-card`.
-   Read back `resume-hint.mjs inspect` after capture and state that the
-   `available` card will be used next session. At the start of the NEXT session,
-   when `inspect` reports `available`, read `project/resume-hint.json` in that
-   same turn before the bootstrap confirmation line (never a readiness gate).
-   Keys: `intent` (string), `constraints` (≤4), `scope` (≤4), `questions` (≤3).
-   Load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
+   Read back `resume-hint.mjs inspect` after a
+   successful capture. Next session, when `inspect` is `available`, read
+   `project/resume-hint.json` before the confirmation line (not a gate). Keys:
+   `intent`, `constraints`, `scope`, `questions` (`intent` is one string; the other three are **arrays** of
+   short strings, at most 4, 4 and 3 entries); load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
 
 8. **Normal restart is handover-only:** a same-topic restart, context cut, or
    request to save progress is not a block close. Update only the calibrated
