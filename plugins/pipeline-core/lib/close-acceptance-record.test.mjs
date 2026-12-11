@@ -278,3 +278,74 @@ test("C78 W2-3 GF17-3: acceptanceClosureClassification distinguishes technicalCl
   assert.match(summaryPending, /CHK-SAFARI/u);
   assert.match(summaryPending, /CHK-ANDROID/u);
 });
+
+test("C93-W2-3B GAP-8b: closedHandoverLines renders recorded push line when private push approval matches candidate/deliveryTip and remote-tracking ref contains it, and preserves default sentence otherwise", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const mod = await import("./close-acceptance-record.mjs");
+  const auth = await import("./critical-action-authorization.mjs");
+  const { ACCEPTED_FOLLOW_UP_RULE } = await import("./accepted-candidate-follow-up.mjs");
+  const DEFAULT_PUSH_LINE = "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`.";
+
+  const root = mkdtempSync(join(tmpdir(), "close-handover-push-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    mkdirSync(join(root, "specs/feature-abc"), { recursive: true });
+    writeFileSync(join(root, "specs/feature-abc/prd.md"), "# PRD\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const candidateCommit = git("rev-parse", "HEAD");
+    writeFileSync(join(root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, candidate: { commit: candidateCommit } })}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "close commit");
+    const closeCommit = git("rev-parse", "HEAD");
+
+    // 1. No private push approval -> exact default sentence byte-for-byte
+    assert.equal(mod.closedHandoverLines(root, "feature-abc", null).at(-1), DEFAULT_PUSH_LINE);
+
+    // 2. Private push approval for candidate exists, but remote-tracking ref does not -> exact default sentence byte-for-byte
+    const common = auth.resolveCriticalApprovalCommonDir(root);
+    assert.ok(common);
+    assert.equal(auth.writeCriticalApproval({
+      gitCommonDir: common,
+      kind: "push",
+      approval: { forCommit: candidateCommit, remote: "origin", destination: "refs/heads/main", approvedAt: "2026-12-11T10:00:00.000Z" },
+    }).ok, true);
+    assert.equal(mod.closedHandoverLines(root, "feature-abc", null).at(-1), DEFAULT_PUSH_LINE);
+
+    // 3. Remote-tracking ref contains candidateCommit (at tip, then behind a newer commit) -> explicit recorded-push line
+    git("update-ref", "refs/remotes/origin/main", candidateCommit);
+    const pushLineDirect = mod.closedHandoverLines(root, "feature-abc", null).at(-1);
+    assert.ok(!pushLineDirect.includes("not done by the close"), pushLineDirect);
+    assert.ok(pushLineDirect.includes("origin") && pushLineDirect.includes("refs/heads/main") && pushLineDirect.includes(candidateCommit), pushLineDirect);
+
+    // 4. Merged follow-up push approval matching deliveryTip, when remote-tracking ref contains deliveryTip (and newer commits exist on remote)
+    assert.equal(auth.writeCriticalApproval({
+      gitCommonDir: common,
+      kind: "push",
+      approval: {
+        forCommit: candidateCommit,
+        deliveryTip: closeCommit,
+        followUp: { rule: ACCEPTED_FOLLOW_UP_RULE, candidate: candidateCommit },
+        remote: "origin",
+        destination: "refs/heads/main",
+        approvedAt: "2026-12-11T11:00:00.000Z",
+      },
+    }).ok, true);
+    writeFileSync(join(root, "README.md"), "# Later\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "later");
+    const laterCommit = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", laterCommit);
+    const pushLineMerged = mod.closedHandoverLines(root, "feature-abc", null).at(-1);
+    assert.ok(!pushLineMerged.includes("not done by the close"), pushLineMerged);
+    assert.ok(pushLineMerged.includes("origin") && pushLineMerged.includes("refs/heads/main") && pushLineMerged.includes(closeCommit), pushLineMerged);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

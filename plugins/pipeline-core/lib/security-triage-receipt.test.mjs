@@ -440,3 +440,35 @@ test("C93-2B P1-4: single-finding dismissalCheckLines include rule, path, option
   writeRows(bare, [row(idWithLine, "accepted-with-reason")]);
   assert.deepEqual(lib.dismissalCheckLines(bare, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${idWithLine} (accepted-with-reason): reviewed`]);
 });
+
+test("C93-W2-3B GAP-9a: multi-finding dismissalCheckLines include sorted unique compact line numbers and individual finding IDs ahead of clipped reason text while keeping [ids <digest>] intact", (t) => {
+  const fHigh = domFinding("src/app.js", 211);
+  const fLow = domFinding("src/app.js", 184);
+  const root = projectOf(t, [fHigh, fLow]);
+  const [idHigh, idLow] = idsOf([fHigh, fLow]);
+  const longReason = "validated ".repeat(15).trim();
+  writeRows(root, [
+    row(idHigh, "accepted-with-reason", { reason: longReason }),
+    row(idLow, "accepted-with-reason", { reason: longReason }),
+  ]);
+  const lines = lib.dismissalCheckLines(root, T0);
+  assert.equal(lines.length, 1);
+  const [line] = lines;
+  assert.ok(line.length <= 200, `line too long (${line.length}): ${line}`);
+  assert.ok(line.includes("L184,L211"), `expected sorted compact lines L184,L211 in: ${line}`);
+  assert.match(line, /\[ids [0-9a-f]{12}\]/u, `expected [ids <digest>] intact in: ${line}`);
+  assert.ok(line.includes(idLow) && line.includes(idHigh), `expected both finding IDs in: ${line}`);
+  assert.ok(line.endsWith("..."), `expected clipped reason text in: ${line}`);
+  const idPos = Math.max(line.indexOf(idLow), line.indexOf(idHigh));
+  const reasonPos = line.indexOf("validated");
+  assert.ok(reasonPos > idPos, `expected finding IDs ahead of clipped reason text in: ${line}`);
+
+  const longRuleFinding1 = { tool: "semgrep", rule: "javascript.lang.security.audit.very-long-rule-name-exceeding-limit", severity: "medium", path: "plugins/pipeline-core/scripts/deep/nested/file-name-for-budget-test.mjs", line: 12 };
+  const longRuleFinding2 = { ...longRuleFinding1, line: 45 };
+  const longRoot = projectOf(t, [longRuleFinding1, longRuleFinding2]);
+  const [lrId1, lrId2] = idsOf([longRuleFinding1, longRuleFinding2]);
+  writeRows(longRoot, [row(lrId1, "accepted-with-reason"), row(lrId2, "accepted-with-reason")]);
+  const [longLine] = lib.dismissalCheckLines(longRoot, T0);
+  assert.ok(longLine.length <= 200, `long line exceeded 200: ${longLine}`);
+  assert.match(longLine, /\[ids [0-9a-f]{12}\]/u, `expected [ids <digest>] intact on long rule/path: ${longLine}`);
+});

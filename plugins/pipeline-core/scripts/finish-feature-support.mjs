@@ -69,7 +69,7 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
 };
 
 // C75 AB (V4 part) / C89-4: aligned with signed-proof-wait.mjs afterSigning so the acceptance stop never instructs starting waitAction before ending the turn.
-export const PROOF_WAIT_ORDER = "Order matters: write awaitSignature.poNow, with both its POSIX and PowerShell command lines, verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
+export const PROOF_WAIT_ORDER = "Order matters: write awaitSignature.poNow, with its signing command block(s), verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
 
 // C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
 export const proposedFindingsStopSentence = (root, language = "en") => {
@@ -102,13 +102,28 @@ export function recordAcceptanceOpenItems({ root, featureId, handoverPath, creat
   if (rows.length === 0) return;
   const dir = resolve(root, "backlog", "items"); mkdirSync(dir, { recursive: true });
   const existing = readdirSync(dir);
+  const openSignatures = new Set();
+  for (const name of existing) {
+    if (!/-open-minor-security-.*\.md$/u.test(name)) continue;
+    try {
+      const content = readFileSync(resolve(dir, name), "utf8");
+      const statusMatch = /^status:\s*([^\s#]+)/mu.exec(content);
+      if (!statusMatch || statusMatch[1].trim().toLowerCase() !== "open") continue;
+      const descMatch = /^## Description\s*\r?\n+(?:[ \t]*\r?\n)*([^\r\n]+)/mu.exec(content);
+      if (descMatch) openSignatures.add(descMatch[1].replace(/\s+/gu, " ").trim());
+    } catch { /* unreadable existing item */ }
+  }
   for (const row of rows) {
     if (existing.some((name) => name.endsWith(`-open-minor-security-${row.findingId}.md`))) continue;
+    const summaryLine = `${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}: ${row.reason}`;
+    const normalizedSig = summaryLine.replace(/\s+/gu, " ").trim();
+    if (openSignatures.has(normalizedSig)) continue;
     const decided = row.decidedBy === "po-acceptance" ? "decided by the PO's acceptance" : "proposed by the agent; no acceptance of the PO has decided it (an open item, not accepted)";
     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-security-${row.findingId}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\nsource: "security finding ${row.findingId} dismissed with a reason at the close of ${featureId}; ${decided}"\nsprint: none\ndone_when: manual\n---\n\n`
-      + `# Dismissed security finding ${row.findingId}\n\n## Description\n\n${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}: ${row.reason}\n\n## Triggering situation\n\nThe finding was dismissed (accepted-with-reason) and is ${decided}. The dismissal expires; the finding stays to be fixed or re-decided.\n\n`
+      + `# Dismissed security finding ${row.findingId}\n\n## Description\n\n${summaryLine}\n\n## Triggering situation\n\nThe finding was dismissed (accepted-with-reason) and is ${decided}. The dismissal expires; the finding stays to be fixed or re-decided.\n\n`
       + "## Affected artifact\n\nThe file named above, in the delivered result of the closed feature.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n";
     writeFileSync(resolve(dir, `${created}-open-minor-security-${row.findingId}.md`), text, { encoding: "utf8", flag: "wx" });
+    openSignatures.add(normalizedSig);
   }
 }
 
@@ -939,6 +954,31 @@ export const TELEMETRY_COSTS_SEED = [
   "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   "",
 ].join("\n");
+
+/** GAP-5: resolves an earlier prior closed feature commit that is a strict ancestor of `featureBase` to catch pre-PRD product commits on follow-up features. */
+export function resolvePriorClosedLowerBound({ root, featureId, featureBase, gitRead, deps = {} }) {
+  if (!/^[a-f0-9]{40}$/u.test(featureBase ?? "")) return null;
+  let state;
+  try { state = readFeatureState(root, deps); } catch { return null; }
+  const closed = Array.isArray(state?.closedFeatures) ? state.closedFeatures : [];
+  const read = deps.readFileSyncFn ?? readFileSync;
+  for (let index = closed.length - 1; index >= 0; index -= 1) {
+    const entry = closed[index];
+    const priorId = entry?.id;
+    if (typeof priorId !== "string" || priorId === featureId) continue;
+    const candidates = [];
+    if (FEATURE.test(priorId)) {
+      try { const lc = JSON.parse(read(resolve(root, `specs/${priorId}/lifecycle.json`), "utf8")); if (typeof lc?.candidate?.commit === "string") candidates.push(lc.candidate.commit); } catch { /* unreadable prior lifecycle */ }
+    }
+    for (const value of [entry?.forCommit, entry?.candidate?.commit, entry?.commit]) if (typeof value === "string") candidates.push(value);
+    for (const commit of candidates) {
+      if (!/^[a-f0-9]{40}$/u.test(commit) || commit === featureBase) continue;
+      const kind = gitRead(["cat-file", "-t", commit]);
+      if (kind?.status === 0 && String(kind.stdout ?? "").trim() === "commit" && gitRead(["merge-base", "--is-ancestor", commit, featureBase])?.status === 0) return commit;
+    }
+  }
+  return null;
+}
 
 /** Create-only seed helper for `telemetry/costs.md` with its standard Markdown table header. */
 export function seedTelemetryCostsHeader(root) {

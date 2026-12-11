@@ -529,3 +529,18 @@ test("C91-1b: resolveRepoSignatureLanguage resolves neutral project/pipeline-sta
   });
   assert.doesNotMatch(fixedOnly.text, /SECURITY DISMISSALS ACCEPTED BY THIS SIGNATURE/u);
 });
+
+test("C93-W2-3B GAP-8a: signatureHandoverPurpose normalizes de-* and de_* locales to German and non-de locales to English", () => {
+  const expectedDe = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "de" });
+  const expectedEn = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en" });
+  for (const locale of ["de", "de-DE", "de_AT", "DE", "de-ch"]) {
+    const actual = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: locale });
+    assert.equal(actual.language, "de", `expected 'de' for ${locale}`);
+    assert.equal(actual.text, expectedDe.text, `expected German text for ${locale}`);
+  }
+  for (const locale of ["en", "en-US", "fr", "", null, undefined]) {
+    const actual = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: locale });
+    assert.equal(actual.language, "en", `expected 'en' for ${String(locale)}`);
+    assert.equal(actual.text, expectedEn.text, `expected English text for ${String(locale)}`);
+  }
+});

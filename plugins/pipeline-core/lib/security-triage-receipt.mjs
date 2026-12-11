@@ -285,7 +285,8 @@ function dismissalGroups(root, now) {
     const entry = matchStandingReceipt(root, finding, index, now);
     if (entry === null || entry.decision !== "accepted-with-reason") continue;
     const key = groupKeyOf(finding);
-    if (!groups.has(key)) groups.set(key, { finding, members: [] });
+    if (!groups.has(key)) groups.set(key, { finding, findings: [], members: [] });
+    groups.get(key).findings.push(finding);
     groups.get(key).members.push(entry);
   }
   return groups;
@@ -294,7 +295,7 @@ function dismissalGroups(root, now) {
 const groupKeyOf = (finding) => [finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/")].map(String).join("\0");
 const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
 const clipLine = (line) => (line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line);
-function groupLine({ finding, members }) {
+function groupLine({ finding, findings, members }) {
   if (members.length === 1) {
     if (finding === null) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
     const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/")) || "an unknown file";
@@ -305,14 +306,67 @@ function groupLine({ finding, members }) {
   }
   const ids = members.map((entry) => entry.findingId).sort();
   const digest = idsDigest(ids);
-  const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/"));
-  const where = path.length > 60 ? `...${path.slice(-57)}` : path;
-  const head = clipLine([`${TRIAGE_DISMISSAL_PREFIX}s (${ids.length} accepted-with-reason)`, oneLine(finding?.rule ?? "unknown rule").slice(0, 60), "in", where, `[ids ${digest}]`].join(" "));
+  const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/")) || "an unknown file";
+  const lineNums = [...new Set((Array.isArray(findings) ? findings : (finding ? [finding] : [])).map((item) => item?.line).filter((line) => Number.isInteger(line) && line >= 1))].sort((a, b) => a - b);
+  let linesTag = "";
+  if (lineNums.length > 0) {
+    const tokens = [];
+    for (let i = 0; i < lineNums.length; i += 1) {
+      const next = `L${lineNums[i]}`;
+      const candidate = [...tokens, next].join(",");
+      if (tokens.length > 0 && candidate.length > 32) { tokens.push(`+${lineNums.length - i}`); break; }
+      tokens.push(next);
+    }
+    linesTag = `:${tokens.join(",")}`;
+  }
+  const prefix = `${TRIAGE_DISMISSAL_PREFIX}s (${ids.length} accepted-with-reason)`;
+  const suffix = `[ids ${digest}]`;
+  const midBudget = MAX_CHECK_LINE - prefix.length - suffix.length - 6; // spaces + " in "
+  let rule = (oneLine(finding?.rule ?? "unknown rule") || "unknown rule").slice(0, 60);
+  let where = path.length > 60 ? `...${path.slice(-57)}` : path;
+  if (rule.length + where.length + linesTag.length > midBudget) {
+    const lineAllow = Math.min(linesTag.length, Math.max(0, Math.floor(midBudget * 0.25)));
+    if (linesTag.length > lineAllow) linesTag = "";
+    const rwBudget = Math.max(8, midBudget - linesTag.length);
+    if (rule.length + where.length > rwBudget) {
+      const half = Math.max(4, Math.floor(rwBudget / 2));
+      if (rule.length > half && where.length > rwBudget - half) {
+        rule = rule.slice(0, half);
+        const wLen = rwBudget - half;
+        where = path.length > wLen ? `...${path.slice(-Math.max(1, wLen - 3))}` : path;
+      } else if (where.length > rwBudget - rule.length) {
+        const wLen = Math.max(4, rwBudget - rule.length);
+        where = path.length > wLen ? `...${path.slice(-Math.max(1, wLen - 3))}` : path;
+      } else {
+        rule = rule.slice(0, Math.max(4, rwBudget - where.length));
+      }
+    }
+  }
+  const head = `${prefix} ${rule} in ${where}${linesTag} ${suffix}`;
   const reasons = [...new Set(members.map((entry) => oneLine(entry.reason)))].join(" | ");
-  const withReasons = clipLine(`${head}: ${reasons.length > 70 ? `${reasons.slice(0, 67).trimEnd()}...` : reasons}`);
-  const room = MAX_CHECK_LINE - withReasons.length - 8;
-  const fit = Math.max(0, Math.min(ids.length, Math.floor((room - 12) / 20)));
-  return fit === 0 ? withReasons : clipLine(`${withReasons} (${ids.slice(0, fit).join(" ")}${fit < ids.length ? ` +${ids.length - fit} more` : ""})`);
+  const tailBudget = MAX_CHECK_LINE - head.length - 2;
+  const formatIds = (count, budget) => {
+    if (count <= 0) return "";
+    const shown = ids.slice(0, count).join(" ");
+    if (count >= ids.length) return ` (${shown})`;
+    const fullMore = ` (${shown} +${ids.length - count} more)`;
+    if (fullMore.length <= budget) return fullMore;
+    const shortMore = ` (${shown} +${ids.length - count})`;
+    return shortMore.length <= budget ? shortMore : "";
+  };
+  const allIds = formatIds(ids.length, tailBudget);
+  if (allIds.length + reasons.length <= tailBudget) return `${head}${allIds}: ${reasons}`;
+  const reservedReason = reasons.length <= 60 ? Math.min(reasons.length, Math.max(0, tailBudget)) : Math.min(reasons.length, 24);
+  const idBudget = Math.max(0, tailBudget - reservedReason);
+  let idPart = "";
+  for (let count = ids.length; count >= 1; count -= 1) {
+    const candidate = formatIds(count, idBudget);
+    if (candidate !== "" && candidate.length <= idBudget) { idPart = candidate; break; }
+  }
+  const reasonRoom = Math.max(0, tailBudget - idPart.length);
+  if (reasonRoom <= 0) return clipLine(`${head}${idPart}`);
+  const clippedReason = reasons.length > reasonRoom ? (reasonRoom > 3 ? `${reasons.slice(0, reasonRoom - 3).trimEnd()}...` : reasons.slice(0, reasonRoom)) : reasons;
+  return clipLine(`${head}${idPart}: ${clippedReason}`);
 }
 
 /**

@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
-import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+import { isMergedFollowUpRecord, readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { rebuildRunAuditManifestsAfterPush, resolveAuditStore } from "../lib/run-audit-manifest.mjs";
@@ -54,7 +54,7 @@ export function runAuditProofFollowUp({ root: rootInput, remote, destination, au
   const head = git(["rev-parse", "HEAD"]);
   if (head === null || git(["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}`]) !== head) return { status: "not-published", reason: "HEAD is not the published tip of this destination; run this right after the push" };
   const common = resolveCriticalApprovalCommonDir(root);
-  if (common === null || !readPrivateApprovals(common, "push").some((entry) => entry.approval?.forCommit === head && entry.approval.remote === remote && entry.approval.destination === destination)) return { status: "no-push-approval", reason: "no push approval is recorded for HEAD and this destination" };
+  if (common === null || !readPrivateApprovals(common, "push").some((entry) => (entry.approval?.forCommit === head || (isMergedFollowUpRecord(entry.approval) && entry.approval?.deliveryTip === head)) && entry.approval.remote === remote && entry.approval.destination === destination)) return { status: "no-push-approval", reason: "no push approval is recorded for HEAD and this destination" };
   const featureId = latestClosedFeature(root);
   if (featureId === null) return { status: "no-bundle" };
   const prepared = prepareAuditProofFollowUp({ root, featureId, approvedCommit: head, common, releaseProof: null, releaseApproval: null });

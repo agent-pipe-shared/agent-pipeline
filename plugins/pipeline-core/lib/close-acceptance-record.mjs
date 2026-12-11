@@ -20,6 +20,7 @@ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
 import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, proposedFindingLine } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
 import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord, renderStructuredAcceptanceLines } from "./close-acceptance-record-read.mjs";
+import { isMergedFollowUpRecord, readPrivateApprovals, resolveCriticalApprovalCommonDir } from "./critical-action-authorization.mjs";
 
 // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
 export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord };
@@ -607,17 +608,49 @@ function technicalCloseLine(entry) {
   return `**Technical close:** recorded in Pipeline State at \`${recorded}\`${by === null ? "" : ` by \`${by}\``}, close lifecycle \`${lifecycle}\`${phase === null ? "" : `, recorded phase \`${phase}\``}. ${tail}`;
 }
 
+function confirmedFeaturePush(root, commits) {
+  try {
+    if (!(commits instanceof Set) || commits.size === 0) return null;
+    const common = resolveCriticalApprovalCommonDir(root);
+    if (common === null) return null;
+    const approvals = readPrivateApprovals(common, "push");
+    for (let index = approvals.length - 1; index >= 0; index -= 1) {
+      const approval = approvals[index]?.approval;
+      if (!approval) continue;
+      const matches = (typeof approval.forCommit === "string" && commits.has(approval.forCommit))
+        || (typeof approval.deliveryTip === "string" && commits.has(approval.deliveryTip));
+      if (!matches) continue;
+      if (!/^[A-Za-z0-9._-]{1,64}$/u.test(approval.remote ?? "") || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(approval.destination ?? "")) continue;
+      const commit = isMergedFollowUpRecord(approval) && typeof approval.deliveryTip === "string" && /^[a-f0-9]{40,64}$/u.test(approval.deliveryTip)
+        ? approval.deliveryTip
+        : approval.forCommit;
+      if (typeof commit !== "string" || !/^[a-f0-9]{40,64}$/u.test(commit)) continue;
+      const remoteRef = `refs/remotes/${approval.remote}/${approval.destination.slice("refs/heads/".length)}`;
+      const hasRef = spawnSync("git", ["-C", root, "rev-parse", "--verify", "--quiet", remoteRef], { encoding: "utf8", timeout: 5000 });
+      if (hasRef.status !== 0) continue;
+      const contained = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, remoteRef], { encoding: "utf8", timeout: 5000 });
+      if (contained.status === 0) return { remote: approval.remote, destination: approval.destination, commit, remoteRef };
+    }
+  } catch { /* best-effort read-only push check */ }
+  return null;
+}
+
 /** The generated closed-state lines of the handover (technical close, product acceptance and push as three different facts), or null when the feature has no readable package. `entry` is the feature's closedFeatures entry. */
 export function closedHandoverLines(root, featureId, entry = null) {
   if (!FEATURE.test(featureId ?? "")) return null;
   let candidate = null; try { const value = JSON.parse(readFileSync(resolve(root, `specs/${featureId}/lifecycle.json`), "utf8"))?.candidate?.commit; candidate = typeof value === "string" ? value : null; } catch { candidate = null; }
   const record = readAcceptanceRecord(root, featureId);
+  const featureCommits = new Set([candidate, record?.candidate, entry?.forCommit].filter((v) => typeof v === "string" && /^[a-f0-9]{40,64}$/u.test(v)));
+  const pushed = confirmedFeaturePush(root, featureCommits);
+  const pushLine = pushed === null
+    ? "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."
+    : `**Push:** recorded for \`${pushed.remote}\` \`${pushed.destination}\` at commit \`${pushed.commit}\` (confirmed in local remote-tracking ref \`${pushed.remoteRef}\`). What a remote holds is read with \`<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>\`.`;
   return [`Feature \`${featureId}\` is closed locally; its verified candidate is ${candidate === null ? "not readable from its package" : `\`${candidate}\``}, and the close commit that carries this text is the one the close then freezes as the candidate.`,
     technicalCloseLine(entry),
     record === null ? "**Product acceptance:** not recorded in this feature's acceptance record; the human has not answered the acceptance question through the close."
       : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (${record.basis === "signature" ? `a signed acceptance by the PO's key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof}; the close verified the proof when it wrote the record, it is not verified again here` : "an attribution record of the human's answer, not a signature"}); open checks: ${record.openChecks.join("; ")}.`,
     ...(record?.poTestNote ? [`**PO manual test confirmation (confirmed-by-po-in-chat):** ${record.poTestNote.note} (${record.poTestNote.recordedAt})`] : []),
-    "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."];
+    pushLine];
 }
 
 /** Renders a handover acceptance summary distinguishing technical close from functional acceptance (open vs resolved manual checks). */

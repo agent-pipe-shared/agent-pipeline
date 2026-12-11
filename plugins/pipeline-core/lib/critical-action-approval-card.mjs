@@ -719,7 +719,7 @@ function triageReceiptSentence(receipts, lang) {
 export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null, triageReceipts = [] } = {}) {
   const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
   if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
-  const lang = language === "de" ? "de" : "en";
+  const lang = /^de(?:[-_]|$)/iu.test(String(language ?? "")) ? "de" : "en";
   const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
   const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
   const receipted = kind === "feature-acceptance" || merged ? triageReceiptSentence(triageReceipts, lang) : "";

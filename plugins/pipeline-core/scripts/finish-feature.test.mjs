@@ -5469,6 +5469,166 @@ test("C93-2B P0-2: CDP-REVIEW-ADMISSION surfaces exact readFindings, reason, and
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C93-W2-3B GAP-3: runAuditProofFollowUp accepts merged follow-up push approval matching deliveryTip", async () => {
+  const { runAuditProofFollowUp } = await import("./audit-proof-followup.mjs");
+  const { writeCriticalApproval, resolveCriticalApprovalCommonDir } = await import("../lib/critical-action-authorization.mjs");
+  const { ACCEPTED_FOLLOW_UP_RULE } = await import("../lib/accepted-candidate-follow-up.mjs");
+  const root = mkdtempSync(join(tmpdir(), "gap3-followup-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "specs/feature-abc/evidence"), { recursive: true });
+    writeFileSync(join(root, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeFileSync(join(root, ".claude/pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [{ id: "feature-abc", planPath: "specs/feature-abc/prd.md" }] })}\n`);
+    writeFileSync(join(root, "specs/feature-abc/prd.md"), "# PRD\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "candidate A");
+    const candidateA = git("rev-parse", "HEAD");
+    writeFileSync(join(root, "specs/feature-abc/evidence/verify-final.json"), JSON.stringify({ schema: "pipeline.verify-evidence.v0", exitCode: 0 }));
+    git("add", "-A");
+    git("commit", "-q", "-m", "close commit H");
+    const deliveryTipH = git("rev-parse", "HEAD");
+    mkdirSync(join(root, `audit-bundles/feature-abc/${deliveryTipH}`), { recursive: true });
+    writeFileSync(join(root, `audit-bundles/feature-abc/${deliveryTipH}/manifest.json`), JSON.stringify({ schema: "pipeline.audit-bundle.v1", featureId: "feature-abc", candidate: { commit: deliveryTipH }, proofs: [] }));
+    git("update-ref", "refs/remotes/origin/main", deliveryTipH);
+    const common = resolveCriticalApprovalCommonDir(root);
+    assert.equal(writeCriticalApproval({
+      gitCommonDir: common,
+      kind: "push",
+      approval: {
+        forCommit: candidateA,
+        deliveryTip: deliveryTipH,
+        followUp: { rule: ACCEPTED_FOLLOW_UP_RULE, candidate: candidateA },
+        remote: "origin",
+        destination: "refs/heads/main",
+        approvedAt: "2026-12-11T12:00:00.000Z",
+      },
+    }).ok, true);
+    const result = runAuditProofFollowUp({ root, remote: "origin", destination: "refs/heads/main" });
+    assert.notEqual(result.status, "no-push-approval", JSON.stringify(result));
+    assert.equal(result.status, "written", JSON.stringify(result));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C93-W2-3B GAP-5: oneShotClose lowers Critic range bound to prior closed feature commit and catches pre-PRD product commits on follow-up features", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    // Feature 1 closed at c1Close, recorded in state.closedFeatures and specs/feature-one/lifecycle.json
+    mkdirSync(join(f.root, "specs/feature-one"), { recursive: true });
+    writeFileSync(join(f.root, "specs/feature-one/prd.md"), "# F1\n");
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "feat: feature one");
+    const c1Close = f.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f.root, "specs/feature-one/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-one", rigor: 1 }, candidate: { commit: c1Close } })}\n`);
+    f.git("add", "--", "specs/feature-one/lifecycle.json");
+    f.git("commit", "-q", "-m", "chore: close feature one");
+
+    // Pre-PRD product commit authored between Feature 1 close and specs/feature-two creation
+    mkdirSync(join(f.root, "src"), { recursive: true });
+    writeFileSync(join(f.root, "src/pre-prd.mjs"), "export const prePrd = 1;\n");
+    f.git("add", "--", "src/pre-prd.mjs");
+    f.git("commit", "-q", "-m", "feat: pre-prd product commit");
+    const prePrdCommit = f.git("rev-parse", "HEAD").trim();
+
+    // Now create Feature 2 package and product commit
+    mkdirSync(join(f.root, "specs/feature-two"), { recursive: true });
+    writeFileSync(join(f.root, "specs/feature-two/prd.md"), "# F2 PRD\n");
+    writeFileSync(join(f.root, "specs/feature-two/spec.md"), "# F2 Spec\n");
+    writeFileSync(join(f.root, "specs/feature-two/result.md"), "# F2 Result\n");
+    writeFileSync(join(f.root, "specs/feature-two/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-two", rigor: 1 }, state: "implementing", artifacts: [] })}\n`);
+    writeFileSync(join(f.root, ".claude/pipeline-state.json"), `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "feature-two", planPath: "specs/feature-two/prd.md", phase: "implementation" },
+      closedFeatures: [{ id: "feature-one", planPath: "specs/feature-one/prd.md", closedAt: "2026-12-10T10:00:00.000Z", forCommit: c1Close }],
+    }, null, 2)}\n`);
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "docs: feature-two design package");
+    const f2PrdCommit = f.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(f.root, "src/in-feature2.mjs"), "export const f2 = 2;\n");
+    f.git("add", "--", "src/in-feature2.mjs");
+    f.git("commit", "-q", "-m", "feat: feature-two work");
+    const f2Candidate = f.git("rev-parse", "HEAD").trim();
+
+    // Critic course starts at f2PrdCommit (or prePrdCommit), leaving prePrdCommit unreviewed!
+    const stopped = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, {
+      runCommand: f.runner,
+      resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: f2PrdCommit, commit: f2Candidate, tree: f.git("rev-parse", `${f2Candidate}^{tree}`).trim() } }, diff: { base: f2PrdCommit }, candidate: { commit: f2Candidate } }] }),
+    });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-RANGE-GAP");
+    assert.ok(stopped.stop.reason.includes(prePrdCommit.slice(0, 12)), stopped.stop.reason);
+    assert.match(stopped.stop.reason, /src\/pre-prd\.mjs/u);
+
+    // When Critic course starts at c1Close (covering prePrdCommit), no gap!
+    const covered = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, {
+      runCommand: f.runner,
+      resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: c1Close, commit: f2Candidate, tree: f.git("rev-parse", `${f2Candidate}^{tree}`).trim() } }, diff: { base: c1Close }, candidate: { commit: f2Candidate } }] }),
+    });
+    assert.equal(covered.status, "commit-required", JSON.stringify(covered));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C93-W2-3B GAP-9b: recordAcceptanceOpenItems deduplicates open security backlog items by rule+path+reason across shifted findingIds while recreating when closed, and PROOF_WAIT_ORDER uses block(s) wording", async () => {
+  const { PROOF_WAIT_ORDER, recordAcceptanceOpenItems } = await import("./finish-feature-support.mjs");
+  const { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA, securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const { writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
+  assert.ok(PROOF_WAIT_ORDER.includes("with its signing command block(s)"), PROOF_WAIT_ORDER);
+  assert.ok(!PROOF_WAIT_ORDER.includes("with both its POSIX and PowerShell command lines"), PROOF_WAIT_ORDER);
+
+  const root = mkdtempSync(join(tmpdir(), "gap9b-dedup-"));
+  try {
+    mkdirSync(join(root, "backlog/items"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "specs/feature-two"), { recursive: true });
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+    writeAcceptanceRecord({ root, featureId: "feature-two", record: { candidate: "a".repeat(40), answer: "yes", openChecks: ["any manual or real-device check of the product, which this close does not run"] } });
+
+    const shiftedFinding = { tool: "semgrep", rule: "pipeline-default-dom-sink", severity: "medium", path: "src/a.js", line: 20 };
+    const shiftedId = securityFindingId(shiftedFinding);
+    writeFileSync(join(root, "evidence/security-latest.json"), JSON.stringify({ findings: [shiftedFinding], execution: null }));
+    writeFileSync(join(root, SECURITY_TRIAGE_RECEIPTS_PATH), JSON.stringify({
+      schema: SECURITY_TRIAGE_RECEIPT_SCHEMA,
+      receipts: [{ findingId: shiftedId, decision: "accepted-with-reason", reason: "sanitized upstream", recordedAt: "2026-12-11T10:00:00.000Z" }],
+    }));
+
+    const oldFile = join(root, "backlog/items/2026-12-01-open-minor-security-sf-1111111111111111.md");
+    const openItemBody = [
+      "---",
+      "schema: pipeline.backlog-item.v1",
+      "id: pipeline.open-security-sf-1111111111111111",
+      "type: defect",
+      "owner: pipeline",
+      "status: open",
+      "created: 2026-12-01",
+      "---",
+      "",
+      "# Dismissed security finding sf-1111111111111111",
+      "",
+      "## Description",
+      "",
+      "pipeline-default-dom-sink in src/a.js: sanitized upstream",
+      "",
+    ].join("\n");
+    writeFileSync(oldFile, openItemBody);
+
+    recordAcceptanceOpenItems({ root, featureId: "feature-two", handoverPath: "docs/state.md", created: "2026-12-11" });
+    assert.deepEqual(readdirSync(join(root, "backlog/items")), ["2026-12-01-open-minor-security-sf-1111111111111111.md"]);
+
+    // When the prior item is closed (not open), a new open item is created
+    writeFileSync(oldFile, openItemBody.replace("status: open", "status: done"));
+    recordAcceptanceOpenItems({ root, featureId: "feature-two", handoverPath: "docs/state.md", created: "2026-12-11" });
+    assert.deepEqual(
+      readdirSync(join(root, "backlog/items")).sort(),
+      ["2026-12-01-open-minor-security-sf-1111111111111111.md", `2026-12-11-open-minor-security-${shiftedId}.md`].sort(),
+    );
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 
 
 
