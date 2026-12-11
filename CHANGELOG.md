@@ -11,18 +11,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 87 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 92 (`0` open
 `sprint: alfred` backlog items at Candidate 65). The last recorded clean full
 count is the Candidate 65 Full Verify (`1,239 / 1,239` GREEN on `b7ff07ea1`,
-security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 87
-passed `136 / 136` direct-importer suites and `10 / 10` `post-sitting-checks`
-under Node `v26.15.0`). Status words match `0.6.2`: **built**, **gated**,
-**wired**, **exercised**. Greenfield runs completed across Claude Code, Codex,
-and Antigravity (Linux/WSL, macOS, Windows). Final `0.7.0` qualification (fresh
-`T7` reader review, `docs/doc-reconciliation.md`, SemVer `0.7.0` freeze, two
-pre-Verify blockers, Full Verify + CLEAN Security Scan, Critic / `ADR-0110`
-disposition, `GS-16/GS-17` close acknowledgement, signed PO acceptance) stays
-pending.
+security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 92
+passed `security-scan` CLEAN with `0` findings, `check-required-evidence-not-ignored`
+GREEN, `10 / 10` `post-sitting-checks`, and `0 / 0` `arch-release-numbers`
+under Node `v26.15.0`; both C87 pre-Verify blockers were resolved in C88).
+Status words match `0.6.2`: **built**, **gated**, **wired**, **exercised**.
+Greenfield runs completed across Claude Code, Codex, and Antigravity
+(Linux/WSL, macOS, Windows). Final `0.7.0` qualification (fresh `T7` reader
+review, `docs/doc-reconciliation.md`, SemVer `0.7.0` freeze, Full Verify +
+CLEAN Security Scan, Critic / `ADR-0110` disposition, `GS-16/GS-17` close
+acknowledgement, signed PO acceptance) stays pending.
 
 ### Added
 
@@ -178,6 +179,17 @@ pending.
   allowlist, enables `audit-proof-followup`, surfaces threat-model risk
   acceptances verbatim, and adds atomic `slice-queue.mjs wave-check`.
   **Built. Gated. Wired. Exercised.**
+- **Compact signing CLI, Codex parallel wave queue, 1-page auditor summary, and
+  system-Chromium fallback** (C88–C92): adds compact `sign --request` CLI alias
+  and single-line non-eval copy-safe renderer; disjoint-scope parallel wave
+  queue and `prepare-wave` CLI for Codex dispatches; 1-page auditor summary in
+  audit-bundle README, close checklist, and start-screen restore prompt;
+  built-in `--smoke-dir` probe and system-Chromium fallback for
+  `browser-evidence-preflight.mjs`; line-shift-resilient `contentFingerprint`
+  matching for security-triage receipts; minor-finding clearing and fresh
+  post-close quality snapshot on `feature`/`epic` closes; bundled Critic
+  lineage+export+evidence commits; and `telemetry/costs.md` portable seeding.
+  **Built. Gated. Wired. Exercised.**
 
 ### Changed
 
@@ -252,10 +264,10 @@ pending.
 - **Documentation correction batches** (Candidates 66, 67F): the documents that
   the T7 reader review named were corrected in two batches. Setup step 0 now
   holds the full consent copy and the kickoff contract lives in
-  `docs/onboarding-recovery.md`. Because Candidates 68–87 refreshed covered
+  `docs/onboarding-recovery.md`. Because Candidates 68–92 refreshed covered
   Reader inputs across >32 commits, final `0.7.0` qualification starts a fresh
   single-round T7 course on the frozen candidate. **Built.**
-- **Signing ceremony, compaction, and cross-OS hardening** (C71–C87, `ADR-0127`,
+- **Signing ceremony, compaction, and cross-OS hardening** (C71–C92, `ADR-0127`,
   `ADR-0128`): retired `proof-wait` in favour of copy-safe POSIX + PowerShell
   (`wsl.exe -d <distro> --`) signing commands with 3 h window & TTL; admitted
   Windows elevated `BUILTIN\Administrators` ownership (`isElevated === true`)
@@ -263,7 +275,11 @@ pending.
   preflight (~15.9 → ~11.0 KiB); cut Critic tokens ~68% / time ~3.3×; converted
   serial-depth cap to advisory; preserved SBOM across rollback & exempted
   `repositoryMode` promotion; added `model-role-bootstrap --non-interactive` and
-  Codex child token aggregation. **Built. Gated. Wired. Exercised.**
+  Codex child token aggregation; streamlined first-round onboarding defaults
+  with quiet unborn bootstrap; closed outside-root `cp`/session-copy and
+  recursive `ls` bypasses; disallowed built-in runner Advisor in Critic agents;
+  and resolved Node `v26.15.0`, Semgrep parse, and security-snapshot remote
+  regressions. **Built. Gated. Wired. Exercised.**
 
 ### Fixed
 
