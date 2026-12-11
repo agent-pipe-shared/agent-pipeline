@@ -22,6 +22,7 @@ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
 import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
 import { pipelineOwnedCommitRoute } from "./writer-commit-capability.mjs";
 import { COMMIT_PIPELINE_OWNED_SCRIPT } from "./pipeline-owned-files.mjs";
+import { additiveExtensionOf, diagnoseAdditiveExtensionFailure, inspectAdoptedAdditiveDesign, inspectFollowupArchitectureDesignDraft, miniInheritanceScopeCovers } from "./architecture-design-followup.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
@@ -327,11 +328,21 @@ export function architectureDraftRepairGuidance(designDraft) {
     : generic;
 }
 
-export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlanSha256 } = {}) {
+export function inspectArchitectureDesignDraft({ rootDir, planPath, expectedPlanSha256, profile } = {}) {
   const root = resolve(rootDir);
   try {
     const prdBytes = readFileSync(physical(root, planPath));
     if (hash(prdBytes) !== expectedPlanSha256) return { ok: false, code: "ARCHITECTURE-DESIGN-PRD-DIGEST-STALE", prdPath: planPath };
+    const prd = prdBytes.toString("utf8");
+    const followup = inspectFollowupArchitectureDesignDraft({
+      root, planPath, prd, profile,
+      helpers: {
+        parseArchitectureDesign, requireScopeCoverage, requireModuleChecks, architectureDesignTargets,
+        replaceOverRecorded, driftedDesignTargets, selectedArchitectureState, physical, bytes, hash, json,
+        covers, splitConceptNotes, architectureOverview, renderArchitectureOverview, architectureDesignFailureCode,
+      },
+    });
+    if (followup !== null) return followup;
     const scaffold = initialGreenfieldMapTargets("fresh");
     // This additional pre-submit check applies to the new greenfield scaffold,
     // not historical repositories that never had that scaffold. Partial or
@@ -374,7 +385,10 @@ export function inspectClosedFeatureArchitecture(rootDir) {
     const prd = bytes(root, receipt.planPath);
     requireValue(hash(prd) === receipt.planSha256, "ARCHITECTURE-DESIGN-RECEIPT-STALE");
     const input = parseArchitectureDesign(prd);
-    const targets = architectureDesignTargets(input);
+    const rawTargets = architectureDesignTargets(input);
+    const targets = receipt.adoptedBaselinePreserved === true
+      ? rawTargets.filter(target => target.path !== "architecture/baseline.json")
+      : rawTargets;
     requireValue(hash(json(input)) === receipt.designSha256
       && JSON.stringify(targets.map(target => ({ path: target.path, sha256: hash(target.bytes) }))) === JSON.stringify(receipt.targets), "ARCHITECTURE-DESIGN-RECEIPT-STALE");
     const drifted = driftedDesignTargets(root, targets);
@@ -405,55 +419,6 @@ function refreshReceiptAfterReapproval(root, stored, receipt, targets, modules) 
     || previous.planPath !== receipt.planPath || !Array.isArray(previous.targets)
     || (previous.planSha256 === receipt.planSha256 && previous.specSha256 === receipt.specSha256)) return null;
   return replaceOverRecorded(root, previous, targets, modules);
-}
-
-/**
- * K-13 (PO tile 2026-11-11): a follow-up epic may ADD modules to the design a CLOSED epic materialized. Only an addition qualifies: the closed predecessor's own plan must still be the
- * one its receipt names, and every module it declared must be in the new design, unchanged except for growth in its dependency, contract and test-entry-point lists
- * (see predecessorModuleKept). Removing or otherwise changing a predecessor module, or a missing or edited predecessor plan, is not an extension. The new plan signature stays the authority; the receipt only records what is materialized.
- */
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
-  return JSON.stringify(value);
-}
-function additiveExtensionOf(root, predecessor, input) {
-  let earlier;
-  try {
-    const prd = bytes(root, predecessor.planPath);
-    if (hash(prd) !== predecessor.planSha256) return false;
-    earlier = parseArchitectureDesign(prd);
-  } catch { return false; }
-  const current = new Map(input.modules.map(module => [module.id, module]));
-  return earlier.modules.length > 0 && earlier.modules.every(module => predecessorModuleKept(module, current.get(module.id))) && !hasDependencyCycle(input.modules);
-}
-
-/**
- * A predecessor module may only GROW in the three lists a new module forces onto it: the modules it may depend on (a page-owning module must reach each new module), the contracts it
- * publishes and its test entry points. Every other field (id, kind, ownedPaths, responsibility, authorityEffects, ...) and every earlier list entry stays exactly as it was (PO tile 2026-11-11).
- */
-const GROWING_MODULE_LISTS = Object.freeze(["allowedDependencies", "publicContracts", "verificationEntryPoints"]);
-function predecessorModuleKept(earlier, now) {
-  if (now === undefined || now === null || typeof now !== "object") return false;
-  const keys = new Set([...Object.keys(earlier), ...Object.keys(now)]);
-  return [...keys].every(key => GROWING_MODULE_LISTS.includes(key)
-    ? Array.isArray(earlier[key]) && Array.isArray(now[key]) && earlier[key].every(entry => now[key].includes(entry))
-    : stableJson(earlier[key]) === stableJson(now[key]));
-}
-
-/** Growth must not create a loop: a module reaching itself through its allowedDependencies, directly or over other modules. */
-function hasDependencyCycle(modules) {
-  const edges = new Map(modules.map(module => [module.id, module.allowedDependencies]));
-  const state = new Map();
-  const visit = id => {
-    if (state.get(id) === "done") return false;
-    if (state.get(id) === "open") return true;
-    state.set(id, "open");
-    const loops = (edges.get(id) ?? []).some(visit);
-    state.set(id, "done");
-    return loops;
-  };
-  return [...edges.keys()].some(visit);
 }
 
 /** Shared by a reopened design and a follow-up extension: each recorded target must still hold the recorded bytes (or its sealed prefix plus sanctioned Contract Notes) and is replaceable only over them; a recorded file the new design drops is refused. */
@@ -574,18 +539,26 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
     // inspectArchitectureDesignDraft applies at draft time, so draft time and
     // implementation entry agree. A repository with a materialization receipt
     // is always validated below, never exempted here.
-    if (!existsSync(physical(root, "architecture/design-materialization.json"))) {
+    const receiptPath = "architecture/design-materialization.json";
+    if (!existsSync(physical(root, receiptPath))) {
+      if (existsSync(physical(root, "architecture/adoption-state.json")) && /^```pipeline-architecture-design\r?\n/mu.test(prd)) {
+        const input = parseArchitectureDesign(prd);
+        requireScopeCoverage(input, authority.planPath, taskScope);
+        const adopted = inspectAdoptedAdditiveDesign({ root, input, profile: state.planSubmission?.profile, architectureDesignTargets, physical, bytes, hash, json, splitConceptNotes, architectureOverview, renderArchitectureOverview });
+        const receipt = { schema: "pipeline.architecture-design-materialization.v1", featureId: state.activeFeature.id, planPath: authority.planPath, ...observation, designSha256: hash(json(input)),
+          ...(adopted.adoptedBaselinePreserved ? { adoptedBaselinePreserved: true } : {}), targets: adopted.receiptTargets.map(t => ({ path: t.path, sha256: hash(t.bytes) })) };
+        return { ok: true, status: "materialization-required", input, targets: adopted.targets, receipt, scope: input.disposition.scope, disposition: "approved-scoped", authority: "approved-design-package" };
+      }
       const greenfieldScaffold = initialGreenfieldMapTargets("fresh");
       if (greenfieldScaffold.every(target => !existsSync(join(root, target.path)))
         || !greenfieldScaffold.every(target => bytes(root, target.path) === target.bytes)) {
         return prospective?.required && prospective.targets.length
-          ? { ok: true, status: "materialization-required", required: true, scope: null,
-            materializationKind: "prospective-adr-only", targets: prospective.targets }
+          ? { ok: true, status: "materialization-required", required: true, scope: null, materializationKind: "prospective-adr-only", targets: prospective.targets }
           : { ok: true, status: "not-required", required: false, scope: null };
       }
     } else if (state.planSubmission?.profile === "mini" && !/^```pipeline-architecture-design\r?\n/mu.test(prd)) {
       let predecessor = null;
-      try { predecessor = JSON.parse(bytes(root, "architecture/design-materialization.json")); } catch { /* fall through */ }
+      try { predecessor = JSON.parse(bytes(root, receiptPath)); } catch { /* fall through */ }
       if (predecessor !== null && typeof predecessor === "object"
         && predecessor.schema === "pipeline.architecture-design-materialization.v1"
         && typeof predecessor.featureId === "string" && predecessor.featureId !== state.activeFeature.id
@@ -593,19 +566,18 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
         const predecessorPrd = bytes(root, predecessor.planPath);
         requireValue(hash(predecessorPrd) === predecessor.planSha256, "ARCHITECTURE-DESIGN-RECEIPT-STALE");
         const predecessorInput = parseArchitectureDesign(predecessorPrd);
-        const predecessorTargets = architectureDesignTargets(predecessorInput);
-        requireValue(hash(json(predecessorInput)) === predecessor.designSha256
-          && JSON.stringify(predecessorTargets.map(target => ({ path: target.path, sha256: hash(target.bytes) }))) === JSON.stringify(predecessor.targets),
-        "ARCHITECTURE-DESIGN-RECEIPT-STALE");
-        requireScopeCoverage(predecessorInput, authority.planPath, taskScope);
+        const rawPredecessorTargets = architectureDesignTargets(predecessorInput);
+        const predecessorTargets = predecessor.adoptedBaselinePreserved === true ? rawPredecessorTargets.filter(t => t.path !== "architecture/baseline.json") : rawPredecessorTargets;
+        requireValue(hash(json(predecessorInput)) === predecessor.designSha256 && JSON.stringify(predecessorTargets.map(t => ({ path: t.path, sha256: hash(t.bytes) }))) === JSON.stringify(predecessor.targets), "ARCHITECTURE-DESIGN-RECEIPT-STALE");
+        const coverage = miniInheritanceScopeCovers(predecessorInput, predecessor.planPath, authority.planPath, taskScope, covers);
+        if (!coverage.ok) {
+          const shown = [...new Set(coverage.uncovered)].slice(0, 6).map(p => String(p).slice(0, 96));
+          rejectField("ARCHITECTURE-DESIGN-SCOPE-MISMATCH", "disposition.scope", `disposition.scope must cover every required path; not covered: ${shown.join(", ")}`, shown[0]);
+        }
         requireValue(driftedDesignTargets(root, predecessorTargets).length === 0, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
-        const pendingPhysicalSurfaces = [...new Set([...predecessorInput.implementationSurface,
-          ...predecessorInput.modules.flatMap(module => [...module.publicContracts, ...module.verificationEntryPoints]),
-        ])].filter(name => { try { return bytes(root, name).trim().length === 0; } catch { return true; } });
-        return { ok: true, status: "materialized",
-          inheritedFrom: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 },
-          input: predecessorInput, targets: predecessorTargets, receipt: predecessor, scope: predecessorInput.disposition.scope,
-          disposition: "approved-scoped", authority: "approved-design-package", pendingPhysicalSurfaces, planningSurface: null };
+        const pendingPhysicalSurfaces = [...new Set([...predecessorInput.implementationSurface, ...predecessorInput.modules.flatMap(m => [...m.publicContracts, ...m.verificationEntryPoints])])].filter(name => { try { return bytes(root, name).trim().length === 0; } catch { return true; } });
+        return { ok: true, status: "materialized", inheritedFrom: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 },
+          input: predecessorInput, targets: predecessorTargets, receipt: predecessor, scope: predecessorInput.disposition.scope, disposition: "approved-scoped", authority: "approved-design-package", pendingPhysicalSurfaces, planningSurface: null };
       }
     }
     const input = parseArchitectureDesign(prd);
@@ -614,11 +586,15 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
     // Architecture materialization establishes design authority. Physical
     // contracts and tests are authored by their implementation owners later.
     // A materialized design is never proof that those files exist or pass.
-    const targets = architectureDesignTargets(input);
+    let existingReceipt = null;
+    if (existsSync(physical(root, receiptPath))) { try { existingReceipt = JSON.parse(bytes(root, receiptPath)); } catch { existingReceipt = null; } }
+    const preserveAdoptedBaseline = existingReceipt?.adoptedBaselinePreserved === true;
+    const rawTargets = architectureDesignTargets(input);
+    const targets = preserveAdoptedBaseline ? rawTargets.filter(t => t.path !== "architecture/baseline.json") : rawTargets;
     const receipt = { schema: "pipeline.architecture-design-materialization.v1", featureId: state.activeFeature.id,
       planPath: authority.planPath, ...observation, designSha256: hash(json(input)),
+      ...(preserveAdoptedBaseline ? { adoptedBaselinePreserved: true } : {}),
       targets: targets.map(target => ({ path: target.path, sha256: hash(target.bytes) })) };
-    const receiptPath = "architecture/design-materialization.json";
     if (existsSync(physical(root, receiptPath))) {
       const stored = bytes(root, receiptPath);
       let inheritedFrom = null;
@@ -640,8 +616,17 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
         const equalDesign = endedPredecessor && predecessor.designSha256 === receipt.designSha256 && JSON.stringify(predecessor.targets) === JSON.stringify(receipt.targets);
         if (!equalDesign) {
           // K-13: a different design is accepted only as an addition to the closed predecessor's; everything else stays stale.
-          const extended = closedPredecessor && Array.isArray(predecessor.targets) && typeof predecessor.planPath === "string" && additiveExtensionOf(root, predecessor, input)
-            ? replaceOverRecorded(root, predecessor, targets, input.modules) : null;
+          const allowOwnedPathsGrowth = state.planSubmission?.profile === "mini";
+          let extended = null;
+          if (closedPredecessor && Array.isArray(predecessor.targets) && typeof predecessor.planPath === "string") {
+            let earlier = null;
+            try { const predPrd = bytes(root, predecessor.planPath); if (hash(predPrd) === predecessor.planSha256) earlier = parseArchitectureDesign(predPrd); } catch { earlier = null; }
+            if (earlier !== null) {
+              const extFailure = diagnoseAdditiveExtensionFailure(earlier.modules, input.modules, { allowOwnedPathsGrowth });
+              if (extFailure !== null) rejectField("ARCHITECTURE-DESIGN-RECEIPT-STALE", extFailure.field, extFailure.expected, extFailure.rejectedValue);
+              if (additiveExtensionOf(root, predecessor, input, { allowOwnedPathsGrowth, bytes, hash, parseArchitectureDesign })) extended = replaceOverRecorded(root, predecessor, targets, input.modules);
+            }
+          }
           if (extended !== null) {
             return { ok: true, status: "materialization-required", input, targets: extended, receipt, receiptPreimageSha256: hash(stored), scope: input.disposition.scope,
               extendsClosedFeature: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 } };

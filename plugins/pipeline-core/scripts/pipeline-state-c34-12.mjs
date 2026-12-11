@@ -541,7 +541,7 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
       return gate?.ok ? null : { code: gate?.code ?? "PO-GATE-AUTHORITY-INVALID", path: submitted.planPath, message: gate?.reason ?? null, repair: gate?.repair ?? null };
     } },
     { id: "architecture-design", run: () => {
-      designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir, planPath: submitted.planPath, expectedPlanSha256: submitted.planSha256 });
+      designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir, planPath: submitted.planPath, expectedPlanSha256: submitted.planSha256, profile: submitted.profile });
       if (designDraft.ok) return null;
       const field = typeof designDraft.field === "string" ? `field ${designDraft.field}: ${designDraft.expected}${typeof designDraft.rejectedValue === "string" ? `; rejected value ${designDraft.rejectedValue}` : ""}` : null;
       return { code: designDraft.code, path: designDraft.prdPath ?? submitted.planPath, message: field, repair: "Correct the architecture design block in the PRD, commit it, and run submit-plan again." };

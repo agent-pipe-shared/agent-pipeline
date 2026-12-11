@@ -196,11 +196,11 @@ export function handleStateVerb_5(sCtx) {
       if (typeof threatModelVerdict.notice === "string") console.error(threatModelVerdict.notice);
       const miniGreenfield = profileName === "mini" && (typeof deps.architectureDesignDraft === "function"
         || initialGreenfieldMapTargets("fresh").every((t) => existsSync(join(dir, t.path)) && readFileSync(join(dir, t.path), "utf8") === t.bytes)
+        || existsSync(join(dir, "architecture", "design-materialization.json"))
         || /^```pipeline-architecture-design\r?\n/mu.test((() => { try { return (deps.readFile ?? readFileSync)(join(dir, authority.value.planPath), "utf8"); } catch { return ""; } })()));
       let submitDesignDraft = null;
       if (["epic", "feature"].includes(profileName) || miniGreenfield) {
-        const designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir,
-          planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256 });
+        const designDraft = (deps.architectureDesignDraft ?? inspectArchitectureDesignDraft)({ rootDir: dir, planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256, profile: profileName });
         if (!designDraft.ok) {
           // Candidate 19 (Q7): the inspection already carries the invalid field and what it expects; the message dropped them.
           const designDraftDetail = typeof designDraft.field === "string"

@@ -89,14 +89,19 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
   }
   if (lifecycle.status === "draft") {
     const draftProfile = resolveDraftPlanSubmissionDefaults(dir).profile;
-    const greenfieldMiniDraft = draftProfile === "mini" && initialGreenfieldMapTargets("fresh").every(
-      (target) => existsSync(join(dir, target.path)) && readFileSync(join(dir, target.path), "utf8") === target.bytes,
-    );
+    const draftPrdHasBlock = draftProfile === "mini" && typeof state.activeFeature?.planPath === "string" && /^```pipeline-architecture-design\r?\n/mu.test((() => {
+      try { return readFileSync(join(dir, state.activeFeature.planPath), "utf8"); } catch { return ""; }
+    })());
+    const greenfieldMiniDraft = draftProfile === "mini" && (draftPrdHasBlock
+      || existsSync(join(dir, "architecture", "design-materialization.json"))
+      || initialGreenfieldMapTargets("fresh").every(
+        (target) => existsSync(join(dir, target.path)) && readFileSync(join(dir, target.path), "utf8") === target.bytes,
+      ));
     if (["epic", "feature"].includes(draftProfile) || greenfieldMiniDraft) {
       const authority = checkPoGateAuthority({ repoRoot: dir }, deps);
       if (authority?.ok && authority.value?.planPath === state.activeFeature?.planPath) {
         const designDraft = inspectArchitectureDesignDraft({ rootDir: dir,
-          planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256 });
+          planPath: authority.value.planPath, expectedPlanSha256: authority.value.planSha256, profile: draftProfile });
         if (!designDraft.ok) return {
           kind: designDraft.code === "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED" ? "architecture-design-required" : "repair-required",
           ...(designDraft.code === "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED" ? { prdPath: designDraft.prdPath } : {}),
@@ -149,7 +154,7 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
     const requiresWorkflowPackage = ["epic", "feature"].includes(submission.profile);
     if (requiresWorkflowPackage) {
       const designDraft = inspectArchitectureDesignDraft({ rootDir: dir, planPath: submission.planPath,
-        expectedPlanSha256: submission.planSha256 });
+        expectedPlanSha256: submission.planSha256, profile: submission.profile });
       if (!designDraft.ok) {
         const scriptPath = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
         const by = resolveRecordedActorName(dir, deps);
