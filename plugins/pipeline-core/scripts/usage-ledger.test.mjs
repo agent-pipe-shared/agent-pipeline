@@ -2068,8 +2068,8 @@ test("GF16-24: timeline correlation fields and run summary separate cacheReadTok
   try {
     const resp = JSON.parse(run(["--timeline", f.file, "--json"]).stdout).responses[0], s = core.buildRunSummary("codex", { total: 2 }, [{ units: [{ id: "main-1", own: true, role: "main", agentType: null, records: 10, steps: 2, toolCalls: 3, guardRefusals: 0, scriptStops: 0, tokens: { input: 200, output: 50, cacheWrite: 0, cacheRead: 1000 }, activeMs: 1000, grossMs: 2000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 5, steps: 1, toolCalls: 2, guardRefusals: 0, scriptStops: 0, tokens: { input: 80, output: 20, cacheWrite: 0, cacheRead: 300 }, activeMs: 500, grossMs: 1000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
     assert.deepEqual({ r: resp.runId, t: resp.turnIndex, d: resp.dispatchId, c: resp.candidateCommit, u: resp.usage.uncachedInputTokens, cr: resp.usage.cacheReadTokens, o: resp.usage.outputTokens }, { r: "run-123", t: 1, d: "c77-w2-agy", c: commit, u: 120, cr: 900, o: 40 });
-    assert.deepEqual(s.tokenBreakdown, { uncachedInputTokens: 280, cacheReadTokens: 1300, cacheWriteTokens: 0, outputTokens: 70 });
-    assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
+    assert.deepEqual(s.tokenBreakdown, { uncachedInputTokens: 0, cacheReadTokens: 1300, cacheWriteTokens: 0, outputTokens: 70 });
+    assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 0, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
@@ -2190,7 +2190,7 @@ test("C87-W6B (codex): runUnitsOfDigest consumes child.usage tokens and buildRun
   assert.equal(coveredByUsage.completeness, "complete", JSON.stringify(coveredByUsage.incompleteReasons));
   assert.deepEqual(coveredByUsage.incompleteReasons, []);
   assert.deepEqual(coveredByUsage.total.tokens, { input: 1400, output: 280, cacheWrite: null, cacheRead: 650 });
-  assert.deepEqual(coveredByUsage.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: null, uncachedInputTokens: 400, cacheReadTokens: 150, cacheWriteTokens: null, outputTokens: 80, activeMs: null, grossMs: 4000 });
+  assert.deepEqual(coveredByUsage.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: null, uncachedInputTokens: 250, cacheReadTokens: 150, cacheWriteTokens: null, outputTokens: 80, activeMs: null, grossMs: 4000 });
 
   const parentMissingChildUsage = runUnitsOfDigest("codex", mkDigest("codex-main", [{ childId: "codex-c2", agentType: "goldfish-deep", recordCount: 3, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:05"), usage: { status: "unavailable" } }]), 100);
   const childOwn = runUnitsOfDigest("codex", { ...mkDigest("codex-c2", []), summary: { ...mkDigest("codex-c2", []).summary, sessionRole: { child: true, agentType: "goldfish-deep" }, usage: childUsage } }, 100);
@@ -2223,7 +2223,7 @@ test("C87-W6B (codex --run): end-to-end child rollout with token_count aggregate
     assert.equal(data.completeness, "complete", JSON.stringify(data.incompleteReasons));
     assert.deepEqual(data.incompleteReasons, []);
     assert.deepEqual(data.total.tokens, { input: 1500, output: 150, cacheWrite: null, cacheRead: 600 });
-    assert.deepEqual(data.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: 1, uncachedInputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: null, outputTokens: 50, activeMs: 10000, grossMs: 10000 });
+    assert.deepEqual(data.parallelChildUsage, { sessions: 1, records: 3, steps: null, toolCalls: 1, uncachedInputTokens: 300, cacheReadTokens: 200, cacheWriteTokens: null, outputTokens: 50, activeMs: 10000, grossMs: 10000 });
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
@@ -2327,4 +2327,104 @@ test("C91-4a: non-guard tool error result carrying CM1-W-2026 is not counted as 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("C93-W2-5 (GAP-6): Codex uncachedInputTokens subtracts cached_input_tokens in buildTimeline and buildRunSummary while preserving raw total.tokens.input and leaving Claude/Antigravity unchanged", async () => {
+  const core = await import("../lib/usage-ledger-core.mjs");
+  const codexRecords = [
+    { type: "session_meta", timestamp: "2026-12-10T10:00:00.000Z", payload: { id: "s-codex", cwd: "/tmp/p" } },
+    { type: "event_msg", timestamp: "2026-12-10T10:00:01.000Z", payload: { type: "user_message", message: "go" } },
+    {
+      type: "event_msg",
+      timestamp: "2026-12-10T10:00:02.000Z",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 100 },
+          total_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 100 },
+        },
+      },
+    },
+    {
+      type: "event_msg",
+      timestamp: "2026-12-10T10:00:03.000Z",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: 50, cached_input_tokens: 200, output_tokens: 10 },
+          total_token_usage: { input_tokens: 1050, cached_input_tokens: 600, output_tokens: 110 },
+        },
+      },
+    },
+    {
+      type: "event_msg",
+      timestamp: "2026-12-10T10:00:04.000Z",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: 120, output_tokens: 20 },
+          total_token_usage: { input_tokens: 1170, cached_input_tokens: 600, output_tokens: 130 },
+        },
+      },
+    },
+  ];
+  const codexTimeline = core.buildTimeline("codex", codexRecords, "main", 0);
+  assert.deepEqual(codexTimeline.responses.map((r) => r.usage), [
+    { inputTokens: 1000, uncachedInputTokens: 600, outputTokens: 100, cacheWriteTokens: null, cacheReadTokens: 400 },
+    { inputTokens: 50, uncachedInputTokens: 0, outputTokens: 10, cacheWriteTokens: null, cacheReadTokens: 200 },
+    { inputTokens: 120, uncachedInputTokens: 120, outputTokens: 20, cacheWriteTokens: null, cacheReadTokens: null },
+  ]);
+
+  const claudeRecords = [
+    claudeUser("2026-08-19T10:00:00.000Z", "go"),
+    claudeAssistant("2026-08-19T10:00:05.000Z", "m1", { input_tokens: 1000, cache_read_input_tokens: 400, cache_creation_input_tokens: 50, output_tokens: 100 }),
+  ];
+  const claudeTimeline = core.buildTimeline("claude", claudeRecords, "main", 0);
+  assert.equal(claudeTimeline.responses[0].usage.inputTokens, 1000);
+  assert.equal(claudeTimeline.responses[0].usage.uncachedInputTokens, 1000);
+
+  const agyRecords = [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-08-19T10:00:00.000Z", content: "go" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-19T10:00:05.000Z", input_tokens: 1000, output_tokens: 100, cache_read_tokens: 400, tool_calls: [] },
+  ];
+  const agyTimeline = core.buildTimeline("antigravity-steps", agyRecords, "main", 0);
+  assert.equal(agyTimeline.responses[0].usage.inputTokens, 1000);
+  assert.equal(agyTimeline.responses[0].usage.uncachedInputTokens, 1000);
+
+  const mkEntry = (id, role, tokens) => ({
+    units: [{ id, own: true, role, agentType: role === "main" ? null : "goldfish-implementor", records: 5, steps: 1, toolCalls: 1, guardRefusals: 0, scriptStops: 0, tokens, activeMs: 1000, grossMs: 1000 }],
+    refusalsByCode: {},
+    reasons: [],
+    countingRule: core.COUNTING_RULE,
+  });
+  const codexSummary = core.buildRunSummary("codex", { total: 2 }, [
+    mkEntry("main-1", "main", { input: 1000, output: 100, cacheWrite: null, cacheRead: 400 }),
+    mkEntry("child-1", "goldfish", { input: 500, output: 50, cacheWrite: null, cacheRead: 200 }),
+  ]);
+  assert.deepEqual(codexSummary.total.tokens, { input: 1500, output: 150, cacheWrite: null, cacheRead: 600 });
+  assert.deepEqual(codexSummary.tokenBreakdown, { uncachedInputTokens: 900, cacheReadTokens: 600, cacheWriteTokens: null, outputTokens: 150 });
+  assert.deepEqual(codexSummary.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 1, uncachedInputTokens: 300, cacheReadTokens: 200, cacheWriteTokens: null, outputTokens: 50, activeMs: 1000, grossMs: 1000 });
+
+  const codexClamped = core.buildRunSummary("codex", { total: 1 }, [
+    mkEntry("main-1", "main", { input: 100, output: 10, cacheWrite: null, cacheRead: 300 }),
+  ]);
+  assert.equal(codexClamped.total.tokens.input, 100);
+  assert.equal(codexClamped.tokenBreakdown.uncachedInputTokens, 0);
+
+  const codexNullCache = core.buildRunSummary("codex", { total: 1 }, [
+    mkEntry("main-1", "main", { input: 250, output: 10, cacheWrite: null, cacheRead: null }),
+  ]);
+  assert.equal(codexNullCache.tokenBreakdown.uncachedInputTokens, 250);
+
+  const claudeSummary = core.buildRunSummary("claude", { total: 2 }, [
+    mkEntry("main-1", "main", { input: 1000, output: 100, cacheWrite: 50, cacheRead: 400 }),
+    mkEntry("child-1", "goldfish", { input: 500, output: 50, cacheWrite: 10, cacheRead: 200 }),
+  ]);
+  assert.equal(claudeSummary.tokenBreakdown.uncachedInputTokens, 1500);
+  assert.equal(claudeSummary.parallelChildUsage.uncachedInputTokens, 500);
+
+  const agySummary = core.buildRunSummary("antigravity", { total: 1 }, [
+    mkEntry("main-1", "main", { input: 1000, output: 100, cacheWrite: null, cacheRead: 400 }),
+  ]);
+  assert.equal(agySummary.tokenBreakdown.uncachedInputTokens, 1000);
 });

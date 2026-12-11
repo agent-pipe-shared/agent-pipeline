@@ -315,7 +315,7 @@ test("ABC11 budgets carried by the fitness model are reported per module and sta
 
 // C33-AFE (AC-108, plan F change 3): a repository without configured sizeBudgets lists no open size-budget class, however large its files are.
 test("ABC11b without configured sizeBudgets no size-budget class is open and no over-budget entry is listed", () => {
-  const root = fixture({ files: { "src/app/main.mjs": lines(501), "src/lib/a.mjs": lines(900), "src/lib/b.mjs": lines(900), "src/lib/c.mjs": lines(900) } });
+  const root = fixture({ deps: {}, files: { "src/app/main.mjs": lines(501), "src/lib/a.mjs": lines(900), "src/lib/b.mjs": lines(900), "src/lib/c.mjs": lines(900) } });
   const candidate = "b".repeat(40);
   const result = measureArchitecture({ rootDir: root }, { readCandidate: () => candidate, now: () => new Date("2026-11-20T10:00:00.000Z") });
   assert.equal(result.status, "pass");
@@ -444,6 +444,7 @@ test("ABC15 the preview names a PRD it cannot read as a typed refusal, never a p
 // C31-M3 (L2, AC-112): a test file counts to the module it tests, derived on read from what the checker sees; nothing is stored and no exception is written.
 test("M3-01 a test file named after its module, inside a directory named after it, mirroring an owned file or declared as an entry point is owned by that module", () => {
   const root = fixture({
+    deps: {},
     entries: { app: ["tests/e2e/flow.test.mjs"] },
     files: {
       "src/app/main.mjs": "export {};\n", "src/lib/x.mjs": "export {};\n",
@@ -503,7 +504,7 @@ test("M3-05 an accepted unowned-path exception also covers a test that maps to t
     "src/app/shared.mjs": "export {};\n", "src/lib/shared.mjs": "export {};\n", "tests/shared.test.mjs": "export {};\n",
     "src/app/main.mjs": "export {};\n", "tests/main.test.mjs": "export {};\n",
   };
-  const accepted = checkArchitectureBoundaries({ rootDir: fixture({ files, policy: unownedPolicy("tests/shared.test.mjs") }) });
+  const accepted = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files, policy: unownedPolicy("tests/shared.test.mjs") }) });
   assert.equal(accepted.status, "pass", JSON.stringify(accepted.violations));
   assert.deepEqual(accepted.staleExceptions, []);
   assert.deepEqual([...accepted._measured.usage].map(([id, row]) => [id, row.files]).sort(), [["app", 3], ["lib", 1]], "tests/main.test.mjs is not named, so it is still derived to app");
@@ -779,7 +780,7 @@ test("CTX04 the module report flags more than 8 allowed dependencies, a concept 
   const ids = Array.from({ length: 9 }, (_unused, index) => `m${index + 1}`);
   const modules = { hub: ["src/hub/**"], e8: ["src/e8/**"], ...Object.fromEntries(ids.map((id) => [id, [`src/${id}/**`]])) };
   const hubConcept = `${concept("hub", ["src/hub/**"], ids)}${"x".repeat(14 * KIB)}\n`;
-  const files = { "architecture/map/hub.md": hubConcept, "src/hub/x.mjs": "export {};\n", "src/e8/x.mjs": "export {};\n", ...Object.fromEntries(ids.map((id) => [`src/${id}/x.mjs`, "export {};\n"])) };
+  const files = { "architecture/map/hub.md": hubConcept, "src/hub/x.mjs": 'import "../m1/x.mjs";\n', "src/e8/x.mjs": "export {};\n", ...Object.fromEntries(ids.map((id) => [`src/${id}/x.mjs`, "export {};\n"])) };
   const root = fixture({ modules, deps: { hub: ids, e8: ids.slice(0, 8) }, files });
   const measured = measureArchitecture({ rootDir: root });
   assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
@@ -2735,7 +2736,7 @@ report(out);`);
 const sharedGlobalFiles = (writer, reader) => ({ "src/app/ui.js": reader, "src/lib/store.js": writer });
 
 test("C71E-01 two modules coupled through window.familyStore are unverified, naming both files and the property; exit stays 0", () => {
-  const root = fixture({ files: sharedGlobalFiles("window.familyStore = { members: [] };\n", "const n = window.familyStore.members.length;\nexport { n };\n") });
+  const root = fixture({ deps: {}, files: sharedGlobalFiles("window.familyStore = { members: [] };\n", "const n = window.familyStore.members.length;\nexport { n };\n") });
   const result = checkArchitectureBoundaries({ rootDir: root });
   assert.equal(result.status, "unverified", JSON.stringify(result));
   assert.deepEqual(result.violations, []);
@@ -2761,22 +2762,22 @@ test("C71E-01 two modules coupled through window.familyStore are unverified, nam
 
 test("C71E-02 globalThis, self and document expandos count, a comparison is a read, and the reader may be in either module", () => {
   for (const [rootName, write] of [["globalThis", "globalThis.cfg = 1;\n"], ["self", "self.cfg ||= 1;\n"], ["document", "document.cfg = 1;\n"]]) {
-    const result = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles(write, `if (${rootName}.cfg === 1) {}\n`) }) });
+    const result = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: sharedGlobalFiles(write, `if (${rootName}.cfg === 1) {}\n`) }) });
     assert.equal(result.status, "unverified", rootName);
     assert.equal(result.sharedGlobals[0].root, rootName);
   }
-  const compared = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("if (window.cfg == 1) {}\n", "if (window.cfg === 2) {}\n") }) });
+  const compared = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: sharedGlobalFiles("if (window.cfg == 1) {}\n", "if (window.cfg === 2) {}\n") }) });
   assert.equal(compared.status, "pass", "two reads and no write are no coupling");
 });
 
 test("C71E-03 a property only one module touches, or a write and read in one module, or a test file, stays a pass", () => {
-  const single = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("window.a = 1;\n", "window.b = 2;\n") }) });
+  const single = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: sharedGlobalFiles("window.a = 1;\n", "window.b = 2;\n") }) });
   assert.equal(single.status, "pass");
   assert.equal(single.sharedGlobals, undefined);
   assert.equal(single.openItems, undefined, "no unconfirmed edge, no open item");
   const sameModule = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/app/a.js": "window.x = 1;\n", "src/app/b.js": "const y = window.x;\nexport { y };\n" } }) });
   assert.equal(sameModule.status, "pass");
-  const lookalike = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("this.window.x = 1;\n", "const y = mywindow.x;\nexport { y };\n") }) });
+  const lookalike = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: sharedGlobalFiles("this.window.x = 1;\n", "const y = mywindow.x;\nexport { y };\n") }) });
   assert.equal(lookalike.status, "pass");
 });
 
@@ -2790,7 +2791,7 @@ test("C71E-04 a real finding stays findings, and the shared global is still list
 
 // C85-W1 (AC-264): chained property/bracket writes on shared globals and surfacing unconfirmed-boundary-edge in verdict.reportOnlyOpen.
 test("C85W1-01 cross-module chained global writes (dot, bracket, compound) are unverified and surfaced in verdict.reportOnlyOpen; comparisons stay reads", () => {
-  const root = fixture({ files: sharedGlobalFiles("globalThis.App.store = { items: [] };\n", "const v = globalThis.App.store.get();\nexport { v };\n") });
+  const root = fixture({ deps: {}, files: sharedGlobalFiles("globalThis.App.store = { items: [] };\n", "const v = globalThis.App.store.get();\nexport { v };\n") });
   const result = checkArchitectureBoundaries({ rootDir: root });
   assert.equal(result.status, "unverified", JSON.stringify(result));
   assert.deepEqual(result.sharedGlobals, [{ root: "globalThis", property: "App", writers: ["src/lib/store.js"], readers: ["src/app/ui.js"] }]);
@@ -2803,6 +2804,7 @@ test("C85W1-01 cross-module chained global writes (dot, bracket, compound) are u
 
   const deep = checkArchitectureBoundaries({
     rootDir: fixture({
+      deps: {},
       files: sharedGlobalFiles(
         'window.Ns.a.b = 1;\nglobalThis.App["key"] = 2;\nself.Cfg.x ??= 3;\n',
         'const a = window.Ns.a.b;\nconst b = globalThis.App["key"];\nconst c = self.Cfg.x;\nexport { a, b, c };\n',
@@ -2815,7 +2817,7 @@ test("C85W1-01 cross-module chained global writes (dot, bracket, compound) are u
 
   const cmpCode = "if (window.Ns.a == 1 || window.Ns.b === 2 || window.Ns.c != 3 || window.Ns.d !== 4 || window.Ns.e <= 5 || window.Ns.f >= 6) {}\nconst fn = (x = window.Ns.g) => x;\n";
   assert.ok(extractGlobalAccesses(cmpCode).every((entry) => entry.write === false), "comparisons and arrow-default reads must not count as writes");
-  const cmpOnly = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles(cmpCode, "const y = window.Ns.a;\nexport { y };\n") }) });
+  const cmpOnly = checkArchitectureBoundaries({ rootDir: fixture({ deps: {}, files: sharedGlobalFiles(cmpCode, "const y = window.Ns.a;\nexport { y };\n") }) });
   assert.equal(cmpOnly.status, "pass");
 });
 
@@ -2864,9 +2866,11 @@ test("C91-5a multi-module repo with 0 analyzable edges reports edgeCoverage zero
     },
   });
   const result = checkArchitectureBoundaries({ rootDir: zeroRoot });
-  assert.equal(result.status, "pass");
+  assert.equal(result.status, "unverified");
   assert.equal(exitCodeForBoundaryCheck(result), 0);
   assert.equal(result.edgeCoverage, "zero-edges-unverified");
+  assert.equal(result.openItems[0].kind, "unconfirmed-boundary-edge");
+  assert.equal(result.verdict.reportOnlyOpen[0].classId, "unconfirmed-boundary-edge");
   const run = spawnSync(process.execPath, [SCRIPT, "--root", zeroRoot], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /0 import\/script edges analyzed across 3 modules; global\/runtime wiring was NOT verified/u);
@@ -2886,4 +2890,64 @@ test("C91-5a multi-module repo with 0 analyzable edges reports edgeCoverage zero
     files: { "src/app/main.js": "function initApp() { return 1; }\n" },
   });
   assert.equal(checkArchitectureBoundaries({ rootDir: singleRoot }).edgeCoverage, undefined);
+});
+
+test("C93-W2-5 (GAP-11): zeroEdges with declared allowedDependencies sets status unverified (exit 0) with unconfirmed-boundary-edge reportOnlyOpen and openItems, while independent-modules and single-module stay pass", () => {
+  const declaredDepsZeroRoot = fixture({
+    modules: { app: ["src/app/**"], lib: ["src/lib/**"] },
+    deps: { app: ["lib"] },
+    files: {
+      "src/app/main.js": "function initApp() { return 1; }\n",
+      "src/lib/store.js": "function createStore() { return {}; }\n",
+    },
+  });
+  const declaredRes = checkArchitectureBoundaries({ rootDir: declaredDepsZeroRoot });
+  assert.equal(declaredRes.status, "unverified", JSON.stringify(declaredRes));
+  assert.equal(exitCodeForBoundaryCheck(declaredRes), 0);
+  assert.equal(declaredRes.edgeCoverage, "zero-edges-unverified");
+  assert.equal(declaredRes.verdict.verdict, "unverified");
+  assert.equal(declaredRes.verdict.reportOnlyOpen.length, 1);
+  assert.equal(declaredRes.verdict.reportOnlyOpen[0].classId, "unconfirmed-boundary-edge");
+  assert.equal(declaredRes.verdict.reportOnlyOpen[0].open, 1);
+  assert.match(declaredRes.verdict.reportOnlyOpen[0].detail, /0 import\/script edges/u);
+  assert.match(declaredRes.verdict.reportOnlyOpen[0].detail, /declared dependencies/u);
+  assert.equal(declaredRes.openItems.length, 1);
+  assert.equal(declaredRes.openItems[0].kind, "unconfirmed-boundary-edge");
+  assert.match(declaredRes.openItems[0].detail, /0 import\/script edges/u);
+  assert.match(declaredRes.openItems[0].detail, /declared dependencies/u);
+
+  const measured = measureArchitecture({ rootDir: declaredDepsZeroRoot });
+  assert.equal(measured.status, "unverified");
+  assert.equal(measured.verdict.reportOnlyOpen[0].classId, "unconfirmed-boundary-edge");
+
+  const cliRun = spawnSync(process.execPath, [SCRIPT, "--root", declaredDepsZeroRoot], { encoding: "utf8" });
+  assert.equal(cliRun.status, 0, cliRun.stderr);
+  assert.match(cliRun.stdout, /unverified/u);
+  assert.match(cliRun.stdout, /0 import\/script edges analyzed across 2 modules/u);
+
+  const independentRoot = fixture({
+    modules: { app: ["src/app/**"], lib: ["src/lib/**"] },
+    deps: {},
+    files: {
+      "src/app/main.js": "function initApp() { return 1; }\n",
+      "src/lib/store.js": "function createStore() { return {}; }\n",
+    },
+  });
+  const independentRes = checkArchitectureBoundaries({ rootDir: independentRoot });
+  assert.equal(independentRes.status, "pass");
+  assert.equal(exitCodeForBoundaryCheck(independentRes), 0);
+  assert.equal(independentRes.edgeCoverage, "zero-edges-unverified");
+  assert.equal(independentRes.openItems, undefined);
+  assert.deepEqual(independentRes.verdict.reportOnlyOpen, []);
+
+  const singleRoot = fixture({
+    modules: { app: ["src/app/**"] },
+    deps: {},
+    files: { "src/app/main.js": "function initApp() { return 1; }\n" },
+  });
+  const singleRes = checkArchitectureBoundaries({ rootDir: singleRoot });
+  assert.equal(singleRes.status, "pass");
+  assert.equal(singleRes.edgeCoverage, undefined);
+  assert.equal(singleRes.openItems, undefined);
+  assert.deepEqual(singleRes.verdict.reportOnlyOpen, []);
 });

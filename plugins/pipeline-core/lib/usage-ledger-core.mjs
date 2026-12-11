@@ -603,6 +603,8 @@ function renderRoleSummary(timeline) {
   return lines;
 }
 
+const uncachedInputOf = (runner, input, cacheRead) => (runner === "codex" && input !== null && cacheRead !== null ? Math.max(0, input - cacheRead) : input);
+
 export function buildTimeline(format, records, actor, malformed, partial = null, roles = null, counting = null) {
   const runner = format === "antigravity-steps" ? "antigravity" : format;
   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
@@ -675,7 +677,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
   let currentTurn = 0, responses = [];
   for (const e of events) {
     if (e.kind === "human") currentTurn += 1;
-    else if (e.kind === "response" && e.listed) responses.push({ at: e.ms === null ? null : new Date(e.ms).toISOString(), actor, model: e.model, ...(e.runId ? { runId: e.runId } : {}), ...(currentTurn > 0 ? { turnIndex: currentTurn } : {}), ...(e.dispatchId ? { dispatchId: e.dispatchId } : {}), ...(e.candidateCommit ? { candidateCommit: e.candidateCommit } : {}), usage: e.usage && { inputTokens: e.usage.input, uncachedInputTokens: e.usage.input, outputTokens: e.usage.output, cacheWriteTokens: e.usage.cacheWrite, cacheReadTokens: e.usage.cacheRead } });
+    else if (e.kind === "response" && e.listed) responses.push({ at: e.ms === null ? null : new Date(e.ms).toISOString(), actor, model: e.model, ...(e.runId ? { runId: e.runId } : {}), ...(currentTurn > 0 ? { turnIndex: currentTurn } : {}), ...(e.dispatchId ? { dispatchId: e.dispatchId } : {}), ...(e.candidateCommit ? { candidateCommit: e.candidateCommit } : {}), usage: e.usage && { inputTokens: e.usage.input, uncachedInputTokens: uncachedInputOf(runner, e.usage.input, e.usage.cacheRead), outputTokens: e.usage.output, cacheWriteTokens: e.usage.cacheWrite, cacheReadTokens: e.usage.cacheRead } });
   }
   const firstStamp = stamps.length > 0 ? Math.min(...stamps) : null;
   const lastStamp = stamps.length > 0 ? Math.max(...stamps) : null;
@@ -915,7 +917,7 @@ export function buildRunSummary(runner, list, entries, options = {}) {
     || options?.expectedChildRoles === true || (Array.isArray(options?.expectedChildRoles) && options.expectedChildRoles.length > 0)
     || (Number.isSafeInteger(options?.observedDispatches) && options.observedDispatches > 0);
   if ((childUnits.length > 0 && childUnits.some((u) => u.tokens === null)) || (expectChildren && childTokenSessions === 0)) reasons.add("child-tokens-unobserved");
-  const totalRollup = rollup(units), childRollup = rollup(childUnits), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
+  const totalRollup = rollup(units), childRollup = rollup(childUnits), tb = (r) => ({ uncachedInputTokens: uncachedInputOf(runner, r.tokens?.input ?? null, r.tokens?.cacheRead ?? null), cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
   const tokenBreakdown = tb(totalRollup), parallelChildUsage = { sessions: childRollup.sessions, records: childRollup.records, steps: childRollup.steps, toolCalls: childRollup.toolCalls, ...tb(childRollup), activeMs: childRollup.activeMs, grossMs: childRollup.grossMs };
   return {
     schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,

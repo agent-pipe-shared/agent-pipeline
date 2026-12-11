@@ -699,17 +699,28 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const staleExceptions = policy.exceptions
     .filter((entry) => !used.has(exceptionKey(entry.rule, entry.path, entry.target ?? null)))
     .map((entry) => ({ rule: entry.rule, path: entry.path, ...(entry.target ? { target: entry.target } : {}) }));
-  // C71-E (W12): modules coupled through a shared global are a coupling this check cannot see: never a pass, and never a failure either (exit 0). A real finding keeps the status `findings`.
-  const status = violations.length ? "findings" : sharedGlobals.length ? "unverified" : "pass";
-  const unconfirmedOpen = sharedGlobals.length > 0
-    ? [{ classId: "unconfirmed-boundary-edge", open: sharedGlobals.length, detail: `${plural(sharedGlobals.length, "unverified shared-global coupling edge", "unverified shared-global coupling edges")} not covered by static import checks` }]
-    : [];
+  // C71-E (W12) + C93-W2-5 (GAP-11): modules coupled through a shared global, or >=2 modules with declared dependencies and 0 analyzed edges, are unverified (exit 0); real findings stay `findings`.
   const zeroEdges = usage.size >= 2 && analyzedEdges === 0;
+  const zeroEdgesUnverified = zeroEdges && bundle.modules.some((mod) => Array.isArray(mod.allowedDependencies) && mod.allowedDependencies.length > 0);
+  const status = violations.length ? "findings" : (sharedGlobals.length || zeroEdgesUnverified) ? "unverified" : "pass";
+  const zeroEdgesDetail = zeroEdgesUnverified ? `0 import/script edges analyzed across ${usage.size} modules with declared dependencies` : null;
+  const unconfirmedDetails = [
+    ...(sharedGlobals.length > 0 ? [`${plural(sharedGlobals.length, "unverified shared-global coupling edge", "unverified shared-global coupling edges")} not covered by static import checks`] : []),
+    ...(zeroEdgesDetail ? [zeroEdgesDetail] : []),
+  ];
+  const unconfirmedOpen = unconfirmedDetails.length > 0
+    ? [{ classId: "unconfirmed-boundary-edge", open: sharedGlobals.length + (zeroEdgesUnverified ? 1 : 0), detail: unconfirmedDetails.join("; ") }]
+    : [];
+  const openItems = [
+    ...unconfirmedEdgeOpenItems(sharedGlobals),
+    ...(zeroEdgesDetail ? [{ kind: "unconfirmed-boundary-edge", edge: "zero-analyzed-edges", detail: zeroEdgesDetail, confirmedBy: UNCONFIRMED_EDGE_CONFIRMED_BY }] : []),
+  ];
   return {
     ...base,
     status,
     ...(zeroEdges ? { edgeCoverage: "zero-edges-unverified" } : {}),
-    ...(sharedGlobals.length ? { sharedGlobals, openItems: unconfirmedEdgeOpenItems(sharedGlobals) } : {}),
+    ...(sharedGlobals.length ? { sharedGlobals } : {}),
+    ...(openItems.length ? { openItems } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
     verdict: boundaryVerdictLabel(root, status, deps, unconfirmedOpen),
