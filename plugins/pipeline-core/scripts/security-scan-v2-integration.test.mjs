@@ -165,6 +165,13 @@ process.exit(128);
 
 const semgrepClean = writeFixtureBinary(
   "semgrep-clean",
+  `process.stdout.write(JSON.stringify({ version: "1.172.0", results: [] }));
+process.exit(0);
+`,
+);
+
+const semgrepNoVersion = writeFixtureBinary(
+  "semgrep-no-version",
   `process.stdout.write(JSON.stringify({ results: [] }));
 process.exit(0);
 `,
@@ -526,4 +533,48 @@ test("W3-CL2 4b: a scan that writes no v2 evidence removes an older security-lat
   assert.equal(second.exitCode, 2);
   assert.equal(second.evidenceV2, null, "no v2 envelope this time");
   for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) assert.equal(existsSync(join(rootDir, "evidence", name)), false, `${name} of the older scan is gone`);
+});
+
+const gitleaksVersioned = writeFixtureBinary(
+  "gitleaks-versioned",
+  `import { writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "version") {
+  process.stdout.write("v8.21.2\\n");
+  process.exit(0);
+}
+writeFileSync(args[args.indexOf("--report-path") + 1], "[]");
+process.exit(0);
+`,
+);
+
+test("C101-E: v1 evidence.scanners and v2 capabilities record semgrep and osv-scanner tool versions (and null when unreported)", async () => {
+  const rootDir = makeGitFixture("c101e-versions", { license: true });
+  const { evidence, evidenceV2 } = await scanFixture(rootDir, CLEAN_ENV);
+  const v1ByTool = Object.fromEntries(evidence.scanners.map((s) => [s.tool, s]));
+  const v2ByCap = Object.fromEntries(evidenceV2.capabilities.map((c) => [c.capabilityId, c]));
+
+  assert.equal(v1ByTool["semgrep"].toolVersion, "1.172.0");
+  assert.equal(v1ByTool["osv-scanner"].toolVersion, "2.0.3");
+  assert.equal(v2ByCap["cap.sast"].tool.version, "1.172.0");
+  assert.equal(v2ByCap["cap.sca"].tool.version, "2.0.3");
+
+  const noVerRoot = makeGitFixture("c101e-no-version", { license: true });
+  const noVerRes = await scanFixture(noVerRoot, { ...CLEAN_ENV, PIPELINE_SEMGREP_PATH: semgrepNoVersion });
+  const noVerSast = noVerRes.evidenceV2.capabilities.find((c) => c.capabilityId === "cap.sast");
+  assert.equal(noVerSast.tool.version, null);
+});
+
+test("C101-E: gitleaks real-spawn path probes `gitleaks version` and propagates toolVersion into v1 and v2 evidence", { skip: process.platform === "win32" ? "shebang fixture" : false }, async () => {
+  const rootDir = makeGitFixture("c101e-gitleaks-version", { license: true });
+  const { evidence, evidenceV2 } = await runSecurityScan({
+    rootDir,
+    env: { PIPELINE_GITLEAKS_PATH: gitleaksVersioned, PIPELINE_OSV_SCANNER_PATH: osvClean, PIPELINE_SEMGREP_PATH: semgrepClean },
+    timeoutMs: 10000,
+    assessTrustedExecutablePath: mockAssessFixtureBinary,
+  });
+  const glV1 = evidence.scanners.find((s) => s.tool === "gitleaks");
+  const glV2 = evidenceV2.capabilities.find((c) => c.capabilityId === "cap.secrets");
+  assert.equal(glV1.toolVersion, "8.21.2");
+  assert.equal(glV2.tool.version, "8.21.2");
 });

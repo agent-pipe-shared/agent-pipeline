@@ -287,7 +287,13 @@ async function runScan({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeoutM
     msg: r?.extra?.message ?? r?.check_id ?? "semgrep finding",
   }));
 
-  const completed = { status: findings.length > 0 ? "FINDINGS" : "PASS", classification: findings.length > 0 ? "findings" : "success", findings, raw: stdout };
+  const completed = {
+    status: findings.length > 0 ? "FINDINGS" : "PASS",
+    classification: findings.length > 0 ? "findings" : "success",
+    findings,
+    raw: stdout,
+    ...(typeof parsed.version === "string" && parsed.version.trim() !== "" ? { version: parsed.version.trim() } : {}),
+  };
   if (coverage) completed.coverage = coverage; // additive: absent means full coverage
   return completed;
 }

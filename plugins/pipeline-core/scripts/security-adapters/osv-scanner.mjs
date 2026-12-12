@@ -97,9 +97,9 @@ function spawnFailure(error) {
   };
 }
 
-function versionMajor(stdout) {
-  const match = String(stdout ?? "").match(/(?:^|[^0-9])v?(\d+)\.(\d+)\.(\d+)(?:$|[^0-9])/);
-  return match ? Number(match[1]) : null;
+function extractVersion(stdout) {
+  const match = String(stdout ?? "").match(/(?:^|[^0-9])v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)(?:$|[^0-9])/u);
+  return match ? match[1] : null;
 }
 
 function checkV2({ binaryPath, rootDir, spawnFn, timeoutMs }) {
@@ -107,39 +107,46 @@ function checkV2({ binaryPath, rootDir, spawnFn, timeoutMs }) {
   try {
     result = spawnFn(binaryPath, ["--version"], { cwd: rootDir, encoding: "utf8", timeout: timeoutMs, shell: false });
   } catch (error) {
-    return spawnFailure(error);
+    return { error: spawnFailure(error) };
   }
   if (result.error?.code === "ETIMEDOUT") {
     return {
-      status: "ERROR",
-      classification: "scanner_error",
-      findings: [],
-      raw: null,
-      reason: `osv-scanner version probe timed out after ${timeoutMs}ms`,
+      error: {
+        status: "ERROR",
+        classification: "scanner_error",
+        findings: [],
+        raw: null,
+        reason: `osv-scanner version probe timed out after ${timeoutMs}ms`,
+      },
     };
   }
-  if (result.error) return spawnFailure(result.error);
+  if (result.error) return { error: spawnFailure(result.error) };
   if (result.status !== 0) {
     return {
-      status: "ERROR",
-      classification: "scanner_error",
-      findings: [],
-      raw: result.stdout ?? null,
-      reason: `osv-scanner version probe exited ${result.status ?? "unknown"}: ${(result.stderr || "").trim().slice(0, 500)}`,
+      error: {
+        status: "ERROR",
+        classification: "scanner_error",
+        findings: [],
+        raw: result.stdout ?? null,
+        reason: `osv-scanner version probe exited ${result.status ?? "unknown"}: ${(result.stderr || "").trim().slice(0, 500)}`,
+      },
     };
   }
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-  const major = versionMajor(output);
+  const version = extractVersion(output);
+  const major = version ? Number(version.split(".")[0]) : null;
   if (major !== 2) {
     return {
-      status: "ERROR",
-      classification: "incompatible_major",
-      findings: [],
-      raw: output,
-      reason: `osv-scanner major version ${major ?? "unknown"} is incompatible; install OSV-Scanner v2`,
+      error: {
+        status: "ERROR",
+        classification: "incompatible_major",
+        findings: [],
+        raw: output,
+        reason: `osv-scanner major version ${major ?? "unknown"} is incompatible; install OSV-Scanner v2`,
+      },
     };
   }
-  return null;
+  return { ok: true, version };
 }
 
 function mapOsvSeverity(vuln) {
@@ -257,8 +264,9 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
     return { status: "SKIPPED", classification: "binary_missing", findings: [], raw: null, reason: resolved.reason };
   }
 
-  const v2Failure = checkV2({ binaryPath: resolved.path, rootDir, spawnFn, timeoutMs });
-  if (v2Failure) return v2Failure;
+  const v2Check = checkV2({ binaryPath: resolved.path, rootDir, spawnFn, timeoutMs });
+  if (!v2Check.ok) return v2Check.error;
+  const versionField = v2Check.version ? { version: v2Check.version } : {};
 
   const args = ["scan", "source", "--format", "json", "-r", rootDir];
 
@@ -291,6 +299,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
         classification: "success",
         findings: [],
         raw: res.stdout ?? null,
+        ...versionField,
         reason: "no package sources in project (osv-scanner: \"No package sources found\", exit 128)",
       };
     }
@@ -335,7 +344,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
     return { status: "ERROR", classification: "scanner_error", findings: [], raw: stdout, reason: `osv-scanner output shape not recognized: ${err.message}` };
   }
 
-  return { status: findings.length > 0 ? "FINDINGS" : "PASS", classification: findings.length > 0 ? "findings" : "success", findings, raw: stdout };
+  return { status: findings.length > 0 ? "FINDINGS" : "PASS", classification: findings.length > 0 ? "findings" : "success", findings, raw: stdout, ...versionField };
 }
 
 /**

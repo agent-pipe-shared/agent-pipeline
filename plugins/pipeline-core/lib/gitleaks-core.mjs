@@ -413,6 +413,23 @@ function cleanupTmp(tmpDir) {
   }
 }
 
+function probeGitleaksVersion(binaryPath, rootDir, timeoutMs) {
+  try {
+    const res = nodeSpawnSync(binaryPath, ["version"], {
+      cwd: rootDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: Math.min(timeoutMs, 10000),
+      shell: false,
+    });
+    if (res.error || res.status !== 0) return null;
+    const output = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+    return output.match(/v?(\d+\.\d+\.\d+)/u)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Runs gitleaks against `rootDir`. `config.binaryPath` (set by the runner) short-circuits
  * resolution; otherwise resolves via `env` (defaults to process.env). `spawnFn` defaults to
@@ -574,11 +591,14 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
     return base;
   });
 
+  const version = spawnFn === nodeSpawnSync ? probeGitleaksVersion(resolved.path, rootDir, timeoutMs) : null;
+
   return {
     status: findings.length > 0 ? "FINDINGS" : "PASS",
     classification: findings.length > 0 ? "findings" : "success",
     findings,
     raw,
+    ...(version ? { version } : {}),
     ignored: {
       policy: "pipeline.gitleaks-content-fingerprint.v1",
       authorityPath: contentAuthority.path,

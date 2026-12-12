@@ -156,3 +156,29 @@ test("CAPABILITY_CONTRACT_V2.timeoutContract matches run()'s real default and me
 test("CAPABILITY_CONTRACT_V2.evidenceFields matches the real extractFindings() finding-object shape", () => {
   assert.deepEqual(CAPABILITY_CONTRACT_V2.evidenceFields, ["tool", "severity", "rule", "path", "line", "msg"]);
 });
+
+test("C101-E: run() extracts full semver from --version probe and attaches it to PASS and no-package-sources SKIPPED results", async () => {
+  const passRes = await run({
+    rootDir: tmpdir(),
+    config: { binaryPath: "osv-scanner-fixture-binary" },
+    timeoutMs: 5000,
+    spawnFn: (_command, args) => {
+      if (args[0] === "--version") return { status: 0, stdout: "osv-scanner version: 2.0.3-rc.1\n", stderr: "" };
+      return { status: 0, stdout: JSON.stringify({ results: [] }), stderr: "" };
+    },
+  });
+  assert.equal(passRes.status, "PASS");
+  assert.equal(passRes.version, "2.0.3-rc.1");
+
+  const skipRes = await run({
+    rootDir: tmpdir(),
+    config: { binaryPath: "osv-scanner-fixture-binary" },
+    timeoutMs: 5000,
+    spawnFn: (_command, args) => {
+      if (args[0] === "--version") return V2_VERSION;
+      return { status: 128, stdout: "", stderr: "No package sources found" };
+    },
+  });
+  assert.equal(skipRes.status, "SKIPPED");
+  assert.equal(skipRes.version, "2.0.0");
+});

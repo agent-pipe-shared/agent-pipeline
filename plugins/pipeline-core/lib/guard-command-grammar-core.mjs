@@ -97,13 +97,16 @@ export function isBoundedFilenameFilter(value) {
   if (isBoundedStemGlob(value)) return true;
   // D232 (PO instruction, 2026-11-01): a NEGATED filter only excludes. It can never add a file the unfiltered search would not
   // visit, never lifts an ignore rule (only a positive glob overrides one) and never reaches a hidden name, so it narrows the
-  // traversal and is read-only. Admitted exclusions: a bounded extension (`!*.patch`, `!*.min.js`, `!**/*.log`) and a plain
-  // directory or file name (`!node_modules`, `!scratch/`). The positive forms above stay exactly as they were.
+  // traversal and is read-only. Admitted exclusions: a bounded extension (`!*.patch`, `!*.min.js`, `!**/*.log`), a plain
+  // directory or file name (`!node_modules`, `!scratch/`), a bounded directory-tree (`!scratch/**`, `!docs/adr/**`), or
+  // a bounded literal filename (`!report.md`, `!**/report.md`). The positive forms above stay exactly as they were.
   if (!value.startsWith("!")) return false;
   const excluded = value.slice(1);
   return /^(?:\*\*\/)?\*\.(?:[A-Za-z0-9][A-Za-z0-9_-]{0,15}\.){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/u.test(excluded)
     || isBoundedStemGlob(excluded)
-    || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/?$/u.test(excluded);
+    || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/?$/u.test(excluded)
+    || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}){0,2}\/\*\*$/u.test(excluded)
+    || /^(?:\*\*\/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}){1,3}$/u.test(excluded);
 }
 
 function denied(code = "GUARD-PARSE-UNSUPPORTED") {

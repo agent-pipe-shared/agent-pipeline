@@ -124,3 +124,23 @@ test("C49-5 two admitted filters are blamed only for the directory outside the p
   const inside = run("rg --files docs/adr -g '*.md' -g '*.mjs'", project);
   assert.equal(inside.exitCode, 0, inside.text);
 }));
+
+test("C101-E negated directory-tree and literal-filename exclusion globs are admitted over an in-project directory, while unsafe negated or positive forms stay refused", () => withFixture(({ project }) => {
+  for (const command of [
+    "rg --files . -g '!scratch/**'",
+    "rg -n needle . -g '!audit-bundles/**'",
+    "rg --files . -g '!docs/adr/**'",
+    "rg -n needle . -g '!report.md'",
+    "rg --files . -g '!package-lock.json'",
+    "rg -n needle . -g '!**/report.md'",
+    "rg -n needle . -g '!**/*.min.js'",
+    "rg --files docs/adr -g '!scratch/**' -g '!report.md'",
+  ]) {
+    const result = run(command, project);
+    assert.equal(result.exitCode, 0, `${command}\n${result.text}`);
+  }
+  for (const glob of ["!../*", "!docs/../**", "!.*", "!.git/**", "!.env", "!/etc/**", "![a-z]*", "!{a,b}", "scratch/**", "report.md"]) {
+    const result = run(`rg --files docs/adr -g '${glob}'`, project);
+    assert.equal(result.exitCode, 2, `rg -g '${glob}' must stay refused\n${result.text}`);
+  }
+}));

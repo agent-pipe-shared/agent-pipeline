@@ -404,3 +404,17 @@ test("C68 D6 a WARNING DOM-injection-sink result is a medium finding of the ship
   assert.deepEqual(triageRequiredFindings([{ ...result.findings[0], severity: "high" }, { ...result.findings[0], tool: "gitleaks" }]).map((finding) => [finding.tool, finding.severity]), [["semgrep", "high"]], "a high semgrep finding needs a receipt, a gitleaks finding does not");
   assert.deepEqual(resolveBlockOn(null), ["critical", "high"], "the block threshold does not change");
 });
+
+test("C101-E: run() propagates trimmed parsed.version when non-empty and omits version when missing or blank", async () => {
+  const withVersion = await runFixture({ version: " 1.172.0 ", results: [], errors: [], paths: { scanned: [] } });
+  assert.equal(withVersion.status, "PASS");
+  assert.equal(withVersion.version, "1.172.0");
+
+  const withoutVersion = await runFixture({ results: [], errors: [], paths: { scanned: [] } });
+  assert.equal(withoutVersion.status, "PASS");
+  assert.equal("version" in withoutVersion, false);
+
+  const blankVersion = await runFixture({ version: "   ", results: [], errors: [], paths: { scanned: [] } });
+  assert.equal(blankVersion.status, "PASS");
+  assert.equal("version" in blankVersion, false);
+});

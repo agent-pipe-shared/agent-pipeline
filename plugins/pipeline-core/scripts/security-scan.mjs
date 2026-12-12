@@ -171,7 +171,7 @@ function v2Coverage(entry, snapshotAt) {
 function v2CapabilityRecord(entry, capabilityId, rulePackRef, allFindings, snapshotAt) {
   return {
     capabilityId,
-    tool: { name: entry.tool, version: null },
+    tool: { name: entry.tool, version: isNonEmptyStr(entry.toolVersion) ? entry.toolVersion : null },
     rulePack: { ref: rulePackRef, digest: null },
     status: entry.status,
     classification: isNonEmptyStr(entry.classification) ? entry.classification : "unspecified",
@@ -487,6 +487,7 @@ export async function runSecurityScan({
           const result = await adapter.run(runArgs);
           rawByTool[adapter.name] = result.raw ?? null; // CYB-2E: additive capture (see decl above)
           entry = scannerEntry(adapter, result, fileSha256(inst.path));
+          if (isNonEmptyStr(result.version)) entry.toolVersion = result.version.trim();
           entry.ruleSet = describeRuleSet(key, builtConfig, scanRoot); // CGR-10: what really ran, from the config the adapter was handed
           if (key === "semgrep" && (result.status === "PASS" || result.status === "FINDINGS")) {
             semgrepRun = { adapter, config: adapterConfig, findings: result.findings };
