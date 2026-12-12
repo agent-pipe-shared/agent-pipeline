@@ -359,7 +359,7 @@ const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approv
 const APPROVAL_REQUEST_PATHS = Object.freeze({ design: /^scratch\/(?:design-approval-request|mini-plan-approval-request)-[a-f0-9]{64}\.json$/u, push: /^scratch\/critical-push-request-[a-f0-9]{8,64}\.json$/u });
 // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
 const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
-const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
+const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "design-approval", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
 function gateChangesRecordHolds(record) {
   return record !== null && typeof record === "object" && record.schema === GATE_CHANGES_SCHEMA && record.status === "proven" && Array.isArray(record.changes) && Array.isArray(record.unproven) && record.unproven.length === 0
     && record.changes.every((change) => change !== null && typeof change === "object" && OID.test(change.commit ?? "") && typeof change.path === "string" && /^[AMD]$/u.test(change.change ?? "")
@@ -833,7 +833,7 @@ export async function verifyAuditBundleSignature({ bundleRoot, verify } = {}) {
 // a caller read from the usage ledger (`runSummaryOfAudit(...).run`, never a second transcript reader). Every accepted fact is closed by a pattern below, so nothing free-form can enter. A figure nobody supplied is `null` with a typed reason.
 export const RUN_AUDIT_MANIFEST_SCHEMA = "pipeline.run-audit-manifest.v1"; export const RUN_AUDIT_MANIFEST_FILE = "run-audit-manifest.json";
 export const RUN_AUDIT_PHASES = Object.freeze(["Setup", "Design/Plan", "Implementation", "Verify", "Review", "Close"]);
-const RAM_KINDS = ["plan-approval", "verify", "security", "critic", "acceptance", "push"]; const RAM_ROLES = ["elephant", "goldfish", "critic", "readiness", "unclassified"]; const RAM_TOKENS = ["input", "cacheRead", "cacheWrite", "output"];
+const RAM_KINDS = ["plan-approval", "verify", "security", "critic", "acceptance", "push"]; const RAM_ROLES = ["elephant", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"]; const RAM_TOKENS = ["input", "cacheRead", "cacheWrite", "output"];
 const RAM_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u; const RAM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u; const RAM_REASON = /^[A-Za-z][A-Za-z0-9:._-]{0,95}$/u;
 const RAM_RUNNER = /^[a-z][a-z-]{0,31}$/u; const RAM_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$/u; const RAM_PATH = /^(?:artifacts\/[0-9]{3}-[a-z-]+|proofs\/[0-9]{3}-[a-z-]+\.json)$/u;
 const ramObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -841,7 +841,7 @@ const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value :
 // The ledger names the counters input / output / cacheWrite / cacheRead; the manifest orders them in / cache read / cache write / out. All four null reads as no counters.
 function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
 // The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
-function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" ? "critic" : name === "readiness-reviewer" ? "readiness" : "unclassified"; }
+function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" || name === "critic-high-risk" ? "critic" : name === "readiness-reviewer" ? "readiness" : name === "browser-verifier" ? "browser-verifier" : "unclassified"; }
 function ramPluginVersion(runner = null) {
   const paths = runner === "codex" ? ["../.codex-plugin/plugin.json", "../.claude-plugin/plugin.json"]
     : runner === "antigravity" ? ["../plugin.json", "../.claude-plugin/plugin.json"]

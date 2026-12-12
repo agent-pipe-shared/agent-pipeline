@@ -51,3 +51,9 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
   Spec names one. A red report is a finding, never a verdict on the delivery.
 - **Honest scope.** Report only what you opened and saw. A path you did not exercise is reported as not exercised, never as passing.
 - Stop and report when the briefing names no `Report path:`, names a path outside `evidence/`, or asks for any other write.
+
+## Antigravity / runner tool rules
+
+- Prefer native `read_file` (with absolute `<worktree-root>/<repo-relative-path>`) for in-repo files.
+- Run at most one simple shell command per tool call (no `&&`, `;`, pipes/subshells, redirects, or inline `node -e`).
+- Write ONLY the exact `Report path:` named in your briefing (for example `specs/<feature>/evidence/browser-verifier-report.md`) via `write_file`.

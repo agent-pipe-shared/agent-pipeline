@@ -502,7 +502,7 @@ export function skipInheritedCodexRecords(records) {
 // C66 TG2 (T1/T18): role buckets and phases. A subagent is classified ONLY by an agent type its own record names (a Claude meta file, a Codex
 // session_meta role field); anything else is `unclassified`, counted and named, never guessed from a file name or a prompt.
 // product = the goldfish-* agent types; review = the names below; admin = the main session's own turns. The `pipeline-core:` prefix is optional.
-export const REVIEW_AGENT_TYPES = ["critic", "readiness-reviewer", "plan-verifier", "consult-advisor"];
+export const REVIEW_AGENT_TYPES = ["critic", "critic-high-risk", "readiness-reviewer", "plan-verifier", "consult-advisor", "browser-verifier"];
 
 export function bucketOfAgentType(value) {
   if (typeof value !== "string") return null;
@@ -780,14 +780,15 @@ export const RUN_SCHEMA = "pipeline.usage-run.v1";
 // Active time of a session = the sum of the gaps between consecutive records that are at most this long; a longer gap is idle or human wait.
 export const RUN_IDLE_GAP_MS = 600000;
 
-export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "unclassified"];
+export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"];
 
 // Face value only (the review bucket of the timeline is a different question): goldfish-* is goldfish, critic is critic, readiness-reviewer is readiness.
 export function roleOfAgentType(value) {
   if (typeof value !== "string") return "unclassified";
   const name = value.replace(/^pipeline-core:/u, "");
   if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "goldfish";
-  if (name === "critic") return "critic";
+  if (name === "critic" || name === "critic-high-risk") return "critic";
+  if (name === "browser-verifier") return "browser-verifier";
   return name === "readiness-reviewer" ? "readiness" : "unclassified";
 }
 

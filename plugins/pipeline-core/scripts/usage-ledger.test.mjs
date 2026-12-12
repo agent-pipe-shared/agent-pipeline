@@ -1578,7 +1578,7 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     const data = JSON.parse(result.stdout);
     assert.equal(data.schema, "pipeline.usage-run.v1");
     assert.equal(data.runner, "claude");
-    assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "unclassified"]);
+    assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"]);
     const roles = runRoles(data);
     // C75 AG (QG-04 restatement): refusals are the two labelled counts (both denials here are guard refusals), and the active time is the counting rule's net time on the merged main and subagent timeline:
     // 39 s for the first session (0-34 s with the four children inside it, then the 5 s after the second prompt; the hour between is a gap over ten minutes) and 31 s for the prior one = 70 s.
@@ -1587,7 +1587,7 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     assert.deepEqual([roles.critic.sessions, roles.critic.records, roles.critic.grossMs], [1, 2, 8000]);
     assert.deepEqual([roles.readiness.sessions, roles.readiness.records, roles.readiness.grossMs], [1, 2, 2000]);
     assert.deepEqual([roles.unclassified.sessions, roles.unclassified.records, roles.unclassified.grossMs], [1, 2, 1000]);
-    for (const child of ["goldfish", "critic", "readiness", "unclassified"]) assert.deepEqual([roles[child].steps, roles[child].toolCalls, roles[child].tokens, roles[child].activeMs], [null, null, null, null], `${child}: not recorded by the audit route is n/a, never zero`);
+    for (const child of ["goldfish", "critic", "readiness", "browser-verifier", "unclassified"]) assert.deepEqual([roles[child].steps, roles[child].toolCalls, roles[child].tokens, roles[child].activeMs], [null, null, null, null], `${child}: not recorded by the audit route is n/a, never zero`);
     assert.deepEqual(data.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1, "GUARD-READ-COMMAND-UNSUPPORTED": 1 });
     assert.deepEqual(data.unclassifiedAgentTypes, [RUN_USER]);
     assert.equal(data.total.sessions, 6);
@@ -1734,6 +1734,18 @@ test("C73 G9a the PII check: home paths of every system, the user name and e-mai
   assert.deepEqual(piiHits("", identity), { homePath: 0, userName: 0, email: 0 });
   assert.deepEqual([roleOfAgentType(null), roleOfAgentType("pipeline-core:goldfish-mechanic"), roleOfAgentType("goldfish-implementor"), roleOfAgentType("critic"), roleOfAgentType("pipeline-core:readiness-reviewer"), roleOfAgentType("plan-verifier"), roleOfAgentType("x")],
     ["unclassified", "goldfish", "goldfish", "critic", "readiness", "unclassified", "unclassified"], "face value only; the review bucket of the timeline is left alone");
+});
+
+test("C99-A: bucketOfAgentType and roleOfAgentType classify browser-verifier and critic-high-risk", async () => {
+  const { bucketOfAgentType, roleOfAgentType } = await import("../lib/usage-ledger-core.mjs");
+  assert.equal(bucketOfAgentType("browser-verifier"), "review");
+  assert.equal(bucketOfAgentType("pipeline-core:browser-verifier"), "review");
+  assert.equal(bucketOfAgentType("critic-high-risk"), "review");
+  assert.equal(bucketOfAgentType("pipeline-core:critic-high-risk"), "review");
+  assert.equal(roleOfAgentType("browser-verifier"), "browser-verifier");
+  assert.equal(roleOfAgentType("pipeline-core:browser-verifier"), "browser-verifier");
+  assert.equal(roleOfAgentType("critic-high-risk"), "critic");
+  assert.equal(roleOfAgentType("pipeline-core:critic-high-risk"), "critic");
 });
 
 test("C73 G9a --run: without --runner the runner is the one the environment names; none resolvable is a typed refusal, not a guess", () => {

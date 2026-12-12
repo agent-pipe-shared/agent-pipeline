@@ -461,15 +461,42 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
       }
     }
     let browserReport = null;
-    if (safeFeatureId !== null) {
-      const browserRel = `specs/${safeFeatureId}/evidence/browser-verifier-report.md`;
-      const bytes = readRegularFileBytes(root, browserRel);
-      if (bytes !== null) browserReport = { path: browserRel, sha256: sha256(bytes) };
+    if (typeof root === "string" && root !== "") {
+      const found = (safeFeatureId !== null ? findBrowserReport(resolve(root, `specs/${safeFeatureId}/evidence`)) : null)
+        ?? findBrowserReport(resolve(root, "evidence"));
+      if (found !== null) {
+        const rel = relative(resolve(root), found).split(sep).join("/");
+        const bytes = readRegularFileBytes(root, rel);
+        if (bytes !== null) browserReport = { path: rel, sha256: sha256(bytes) };
+      }
+    }
+    const criticReceipts = [];
+    if (safeFeatureId !== null && Array.isArray(manifest?.evidence?.items)) {
+      const seenPackets = new Set();
+      for (const entry of manifest.evidence.items) {
+        if (entry === null || typeof entry !== "object" || typeof entry.item !== "string" || (entry.status !== "carried" && entry.status !== "gap")) continue;
+        const match = /^critic-report:([a-f0-9]{32})$/u.exec(entry.item);
+        if (!match || seenPackets.has(match[1])) continue;
+        seenPackets.add(match[1]);
+        const packetId = match[1];
+        const bytes = readRegularFileBytes(root, `specs/${safeFeatureId}/evidence/critic/${packetId}/receipt.json`);
+        if (bytes === null) continue;
+        try {
+          const receipt = JSON.parse(bytes.toString("utf8"));
+          if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) continue;
+          criticReceipts.push({
+            packetId,
+            independence: typeof receipt.independence === "string" ? receipt.independence : "unknown",
+            freshContext: typeof receipt.freshContext === "boolean" ? String(receipt.freshContext) : "unknown",
+            historyInherited: typeof receipt.historyInherited === "boolean" ? String(receipt.historyInherited) : "unknown",
+          });
+        } catch { /* ignore malformed receipt */ }
+      }
     }
     const manifestGaps = Array.isArray(manifest?.evidence?.items)
       ? manifest.evidence.items.filter((entry) => entry !== null && typeof entry === "object" && entry.status === "gap" && typeof entry.item === "string")
       : [];
-    if (snapshot === null && browserReport === null && manifestGaps.length === 0) return "";
+    if (snapshot === null && browserReport === null && manifestGaps.length === 0 && criticReceipts.length === 0) return "";
     const snapshotRows = Array.isArray(snapshot?.rows)
       ? snapshot.rows.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.id === "string")
       : [];
@@ -505,6 +532,11 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
       parts.push(`| Browser verifier report | \`${browserReport.path}\` | \`${browserReport.sha256}\` |\n`);
     } else {
       parts.push("\nBrowser verifier report: not recorded.\n");
+    }
+    if (criticReceipts.length > 0) {
+      parts.push("\n### Critic round independence\n\n| Packet | Independence | Fresh context | History inherited |\n| --- | --- | --- | --- |\n");
+      parts.push(criticReceipts.map((entry) => `| ${sanitizeQualityCell(entry.packetId)} | ${sanitizeQualityCell(entry.independence)} | ${sanitizeQualityCell(entry.freshContext)} | ${sanitizeQualityCell(entry.historyInherited)} |`).join("\n"));
+      parts.push("\n");
     }
     if (openGaps.length > 0) {
       parts.push("\n## Open gaps\n\n| Source | Item | Status | Detail |\n| --- | --- | --- | --- |\n");

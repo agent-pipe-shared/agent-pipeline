@@ -502,3 +502,51 @@ test("C89-4a (AC-264): unexecuted/unavailable or empty browser-verifier reports 
     assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: mixed.root, featureId: "ui-feat", runner: mixed.runner }), false, "executed report alongside unexecuted report clears gap");
   } finally { mixed.cleanup(); }
 });
+
+test("C99-A: renderAuditBundleQualitySection discovers non-default browser report filenames, falls back to evidence/, and renders Critic round independence while preserving empty return", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { renderAuditBundleQualitySection } = await import("./close-quality-readback.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c99-a-cqr-"));
+  try {
+    const pkt = "a".repeat(32);
+    // Preserves empty return when no snapshot, browser report, gaps, or readable receipt exist.
+    assert.equal(
+      renderAuditBundleQualitySection({
+        root,
+        featureId: "feat-empty",
+        manifest: { evidence: { items: [{ item: `critic-report:${pkt}`, status: "carried", code: null }] } },
+      }),
+      "",
+      "returns empty string when no snapshot, browser report, gaps, or readable critic receipts exist",
+    );
+
+    // 1. Discovers non-default browser report filename in specs/<id>/evidence/ and reads sibling Critic receipt.json.
+    const f1 = "feat-c99-1";
+    mkdirSync(join(root, "specs", f1, "evidence", "critic", pkt), { recursive: true });
+    writeFileSync(join(root, "specs", f1, "evidence", "browser-check-smoke.md"), "# Browser Smoke\nStatus: PASS\n");
+    writeFileSync(
+      join(root, "specs", f1, "evidence", "critic", pkt, "receipt.json"),
+      JSON.stringify({ schema: "pipeline.session-critic-receipt.v1", independence: "source-issued-origin", freshContext: true, historyInherited: false }),
+    );
+    const sec1 = renderAuditBundleQualitySection({
+      root,
+      featureId: f1,
+      manifest: { evidence: { items: [{ item: `critic-report:${pkt}`, status: "carried", code: null }] } },
+    });
+    assert.ok(sec1.includes(`specs/${f1}/evidence/browser-check-smoke.md`), `expected non-default browser report path, got:\n${sec1}`);
+    assert.match(sec1, /### Critic round independence/u);
+    assert.match(sec1, new RegExp(`\\|\\s*${pkt}\\s*\\|\\s*source-issued-origin\\s*\\|\\s*true\\s*\\|\\s*false\\s*\\|`, "u"));
+
+    // 2. Falls back to root evidence/ when specs/<id>/evidence/ has no browser report.
+    const f2 = "feat-c99-2";
+    mkdirSync(join(root, "specs", f2, "evidence"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", "browser-verification.md"), "# Root Browser Report\nStatus: PASS\n");
+    const sec2 = renderAuditBundleQualitySection({ root, featureId: f2, manifest: null });
+    assert.ok(sec2.includes("evidence/browser-verification.md"), `expected fallback to root evidence/, got:\n${sec2}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

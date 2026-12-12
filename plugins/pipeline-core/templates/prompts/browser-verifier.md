@@ -40,3 +40,9 @@ Browser check of the built product (Verify phase). Paths only.
 - Write scope: {{REPORT_PATH}}
 - Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
 - Tool budget: {{TOOL_BUDGET}}
+
+## Antigravity / runner tool rules
+
+- Prefer native `read_file` (with absolute `<worktree-root>/<repo-relative-path>`) for in-repo files.
+- Run at most one simple shell command per tool call (no `&&`, `;`, pipes/subshells, redirects, or inline `node -e`).
+- Write ONLY the exact `Report path:` named above (for example `specs/<feature>/evidence/browser-verifier-report.md`) via `write_file`.

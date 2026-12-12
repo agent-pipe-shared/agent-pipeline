@@ -375,6 +375,18 @@ test("ADR-0096 the bundle carries the gate-definition change list, codes a label
   const foreign = gateChangesBundle(fixture(), record([], { head: "9".repeat(40) }));
   assert.deepEqual(foreign.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["gate-changes:gap:OTHER-CANDIDATE"]);
 });
+test("C99-A: gate-changes carries GS-16 design-approval proof as carried:null instead of gap:UNREADABLE", async () => {
+  const input = fixture();
+  try {
+    const gs16Change = { commit: "a".repeat(40), parent: "b".repeat(40), path: "architecture/boundary-policy.json", change: "M", blobSha256: "c".repeat(64), ruleId: "GS-16", proof: { kind: "design-approval", ref: "d".repeat(64), label: null } };
+    const gs16Record = { schema: "pipeline.gate-definition-changes.v1", status: "proven", base: null, head: CANDIDATE.commit, changes: [gs16Change], unproven: [] };
+    const plan = gateChangesBundle(input, gs16Record);
+    assert.deepEqual(plan.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["gate-changes:carried:null"]);
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+    assert.match(readFileSync(join(input.root, "bundle", "README.md"), "utf8"), /gate-changes: carried/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
 // C28c (PO decision 2026-11-11): the SBOM the close records is its own bundle section: the record, then the two documents it names, bound by digest and re-checked offline.
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/left-pad": { version: "1.3.0" } } });
 function sbomBundle(input, files, mutate = (value) => value) {

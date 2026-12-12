@@ -499,3 +499,21 @@ test("C81-W7-2A: audit-proof-followup.mjs no longer returns not-applicable for n
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C99-A: buildRunAuditManifest classifies critic-high-risk as critic and browser-verifier as browser-verifier and validates cleanly", async () => {
+  const ram = await import("./run-audit-manifest.mjs");
+  const built = ram.buildRunAuditManifest({
+    featureId: FEATURE,
+    candidate: { commit: COMMIT, tree: TREE },
+    receipts: [],
+    dispatches: [
+      { taskId: "C-1", agentType: "pipeline-core:critic-high-risk", model: "claude-opus-4-6" },
+      { taskId: "BV-1", agentType: "browser-verifier", model: "flash" },
+    ],
+    criticRounds: [],
+    pluginVersion: "0.7.0",
+  });
+  assert.equal(ram.validateRunAuditManifest(built).ok, true, JSON.stringify(ram.validateRunAuditManifest(built).findings));
+  assert.equal(built.roles.find((entry) => entry.id === "C-1")?.role, "critic");
+  assert.equal(built.roles.find((entry) => entry.id === "BV-1")?.role, "browser-verifier");
+});

@@ -6057,6 +6057,115 @@ test("C95-3: CLI --one-shot defaults autoCommit=true through closed-local + push
   assert.deepEqual(stagesFail, []);
 });
 
+test("C99-A: oneShotClose writes close-quality-snapshot.json before finishFeature seals the audit bundle and forwards --critic-packet-id to critic-addenda", async () => {
+  const { renderAuditBundleQualitySection } = await import("../lib/close-quality-readback.mjs");
+  const { buildAuditBundle, planAuditBundle } = await import("../lib/audit-bundle.mjs");
+  const f = oneShotFixture({ handover: true });
+  try {
+    writeFileSync(join(f.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(f.root, "specs/feature-abc/spec.md"), "# Spec\n");
+    writeFileSync(join(f.root, "specs/feature-abc/acceptance.md"), "# Acceptance\n");
+    writeFileSync(join(f.root, "specs/feature-abc/candidate.json"), "{}\n");
+    f.git("add", "--", "specs/feature-abc/prd.md", "specs/feature-abc/spec.md", "specs/feature-abc/acceptance.md", "specs/feature-abc/candidate.json");
+    f.git("commit", "-q", "-m", "docs: add feature package docs");
+    const head = f.git("rev-parse", "HEAD").trim();
+    const tree = f.git("rev-parse", "HEAD^{tree}").trim();
+    const artifacts = [
+      ...["prd", "spec", "acceptance", "result"].map((name) => ({
+        class: name,
+        path: `specs/feature-abc/${name}.md`,
+        sha256: sha256Of(readFileSync(join(f.root, `specs/feature-abc/${name}.md`))),
+        authority: name === "prd" || name === "spec",
+        mutability: "mutable",
+        retention: "active",
+      })),
+      {
+        class: "candidate-evidence",
+        path: "specs/feature-abc/candidate.json",
+        sha256: sha256Of(readFileSync(join(f.root, "specs/feature-abc/candidate.json"))),
+        authority: false,
+        mutability: "immutable",
+        retention: "active",
+      },
+    ];
+    writeFileSync(join(f.root, "specs/feature-abc/lifecycle.json"), JSON.stringify({
+      schema: "pipeline.feature-package.v1",
+      feature: { id: "feature-abc", rigor: 1 },
+      state: "completed",
+      artifacts,
+      candidate: { commit: head, tree },
+      supersedes: null,
+    }));
+
+    const addendaArgvs = [];
+    let snapshotBeforeBundle = false;
+    let builtReadmePath = null;
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      const sub = argv?.[1];
+      if (script === "close-coordinator.mjs" && sub === "critic-addenda") addendaArgvs.push(argv);
+      if (script === "close-coordinator.mjs" && sub === "plan-start") {
+        snapshotBeforeBundle = existsSync(join(f.root, "specs/feature-abc/evidence/close-quality-snapshot.json"));
+      }
+      const res = f.runner(executable, argv);
+      if (script === "close-coordinator.mjs" && sub === "apply-transition" && argv.includes("feature-close-prepared") && res.status === 0) {
+        const plan = planAuditBundle({
+          repositoryRoot: f.root,
+          manifestPath: "specs/feature-abc/lifecycle.json",
+          bundleId: "feature-abc",
+          coreVersion: "0.7.0",
+          packs: [{
+            schema: "pipeline.organization-policy-pack.v1",
+            packId: "pipeline-core-baseline",
+            revision: "a".repeat(64),
+            compatibility: { minimumCoreVersion: "0.4.0", maximumCoreVersion: "0.9.0" },
+            governanceFloors: { requireHumanDecisionLedger: true, allowExternalAuthority: false },
+            documentClasses: [{ class: "security", mode: "controlled-publication", approvalRequired: true }],
+          }],
+        });
+        const extraReadmeSection = renderAuditBundleQualitySection({ root: f.root, featureId: "feature-abc", manifest: plan });
+        const outputPath = `audit-bundles/feature-abc/${head}`;
+        // Seal bundle synchronously via buildAuditBundle helper? buildAuditBundle is async; render README assertion via extraReadmeSection and buildAuditBundle after oneShotClose or check extraReadmeSection.
+        builtReadmePath = join(f.root, outputPath, "README.md");
+        mkdirSync(join(f.root, outputPath), { recursive: true });
+        writeFileSync(builtReadmePath, `# Bundle\n${extraReadmeSection}`);
+      }
+      return res;
+    };
+    const res = oneShotClose(f.input, { runCommand: runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    assert.equal(addendaArgvs.length, 1);
+    const idx = addendaArgvs[0].indexOf("--critic-packet-id");
+    assert.notEqual(idx, -1, `expected --critic-packet-id in ${JSON.stringify(addendaArgvs[0])}`);
+    assert.equal(addendaArgvs[0][idx + 1], f.packetId);
+    assert.equal(snapshotBeforeBundle, true, "close-quality-snapshot.json must exist BEFORE finishFeature starts close-coordinator");
+    assert.ok(builtReadmePath !== null && existsSync(builtReadmePath));
+    const readme = readFileSync(builtReadmePath, "utf8");
+    assert.match(readme, /\| Quality row \| Status \| Evidence \|/u);
+    assert.doesNotMatch(readme, /Close quality snapshot: not recorded/u);
+    // Also seal a real bundle using buildAuditBundle to confirm full integration.
+    const plan = planAuditBundle({
+      repositoryRoot: f.root,
+      manifestPath: "specs/feature-abc/lifecycle.json",
+      bundleId: "feature-abc",
+      coreVersion: "0.7.0",
+      packs: [{
+        schema: "pipeline.organization-policy-pack.v1",
+        packId: "pipeline-core-baseline",
+        revision: "a".repeat(64),
+        compatibility: { minimumCoreVersion: "0.4.0", maximumCoreVersion: "0.9.0" },
+        governanceFloors: { requireHumanDecisionLedger: true, allowExternalAuthority: false },
+        documentClasses: [{ class: "security", mode: "controlled-publication", approvalRequired: true }],
+      }],
+    });
+    const extraReadmeSection = renderAuditBundleQualitySection({ root: f.root, featureId: "feature-abc", manifest: plan });
+    await buildAuditBundle({ repositoryRoot: f.root, outputPath: `audit-bundles/feature-abc/${head}-real`, plan, extraReadmeSection });
+    const sealedReadme = readFileSync(join(f.root, `audit-bundles/feature-abc/${head}-real`, "README.md"), "utf8");
+    assert.match(sealedReadme, /\| Quality row \| Status \| Evidence \|/u);
+    assert.doesNotMatch(sealedReadme, /Close quality snapshot: not recorded/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 
 
 

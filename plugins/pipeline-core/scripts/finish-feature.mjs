@@ -468,7 +468,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       }
       // C21E: the close writes the Critic addenda itself, and their commit moves HEAD. Doing that here, before Verify, keeps the candidate of the Verify below current.
       let addenda = null;
-      if (!miniLowRiskSkip) { try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; } }
+      if (!miniLowRiskSkip) { try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root, ...(typeof packet === "string" && packet !== "" ? ["--critic-packet-id", packet] : [])], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; } }
       if (addenda?.status === "written") {
         stages.push("critic-addenda");
         if (!autoCommitCloseOutputs({ runner, root, paths: addenda.commitPaths, message: addenda.subject, forceAdd: true, stages })) {
@@ -773,6 +773,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     }
     // C29 (C2): point A, before the close coordinator starts: the generated evidence (dispatch projection, Critic exports, acceptance, SBOM) is checked while nothing is irreversible.
     if (typeof featureId === "string") {
+      writeTrackedCloseEvidenceSnapshot({ root, featureId, handoverPath, architectureImpact, evidenceDir: `specs/${featureId}/evidence` });
       stages.push("close-postimage-scan");
       const postimageStop = closePostimageScanStop(runner, root, featureId);
       if (postimageStop !== null) return stopResult("close-postimage-scan", "ONESHOT-CLOSE-POSTIMAGE-SECRET", closePostimageScanText(postimageStop), `nothing irreversible was written (the feature is still open). ${POSTIMAGE_REPAIR}; then rerun the identical command: ${rerun(resumeLifecycleId)}`, { postimageScan: postimageStop, ...(resumeLifecycleId === null ? {} : { resumeLifecycleId, next: rerun(resumeLifecycleId) }) });
