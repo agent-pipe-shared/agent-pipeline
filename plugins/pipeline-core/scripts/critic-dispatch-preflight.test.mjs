@@ -3753,4 +3753,64 @@ test("C96-1 --range-gap-backfill accepts descendant HEAD Verify/diagnostic evide
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C99-B2 Round 1 range-gap preflight recommends prdCommit for pre-lifecycle.json contract commit and succeeds on rerun", () => {
+  const featureId = "c99-pre-lc-gap", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+  const root = mkdtempSync(join(tmpdir(), "cdp-c99-b2-"));
+  try {
+    git(root, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n/scratch/\n");
+    commit(root, "base");
+
+    mkdirSync(join(root, prefix), { recursive: true });
+    writeFileSync(join(root, `${prefix}/prd.md`), "# PRD\n");
+    writeFileSync(join(root, specPath), "# Complete behavior\nAC-1: deliver complete behavior\n");
+    const prdCommit = commit(root, "commit prd and spec");
+
+    mkdirSync(join(root, "docs", "contracts"), { recursive: true });
+    writeFileSync(join(root, "docs", "contracts", "mod.md"), "# Module contract\n");
+    commit(root, "commit contract before lifecycle.json");
+
+    mkdirSync(join(root, prefix, "design"), { recursive: true });
+    mkdirSync(join(root, prefix, "evidence"), { recursive: true });
+    writeFileSync(join(root, unitPath), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver behavior", specPath, logicalWorkIds: ["scope-one", "scope-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+    const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${prefix}/${rel}`;
+      if (rel !== "prd.md") writeFileSync(join(root, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: sha256(readFileSync(join(root, p))), authority, mutability, retention };
+    });
+    const manifest = { schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+      { class: "spec", path: specPath, sha256: sha256(readFileSync(join(root, specPath))), authority: true, mutability: "mutable", retention: "active" },
+      { class: "design", path: unitPath, sha256: sha256(readFileSync(join(root, unitPath))), authority: false, mutability: "immutable", retention: "retain" },
+      ...topo,
+    ] };
+    writeFileSync(join(root, manifestPath), JSON.stringify(manifest));
+    const lifecycleCommit = commit(root, "introduce lifecycle.json");
+
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "impl.mjs"), "export const impl = 1;\n");
+    const cImpl = commit(root, "product commit");
+    const d1 = parentRegisterDiagnostic(root, featureId, cImpl, "r1");
+
+    const gapError = cdpRefusal(() => preflightCriticDispatch({
+      root, base: lifecycleCommit, candidate: cImpl, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    }), "CDP-CRITIC-RANGE-GAP");
+    assert.equal(gapError.details.recommendedBase, prdCommit);
+
+    const wider = preflightCriticDispatch({
+      root, base: prdCommit, candidate: cImpl, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath],
+      priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    });
+    assert.equal(wider.status, "packet-ready");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

@@ -1331,3 +1331,39 @@ test("C98-1: .gitignore is a setup path (not product); post-close PR branch .git
     assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: mixedRepo.sneakyCommit, paths: ["src/sneaky.py"] }]);
   } finally { cleanup(mixedRepo.fx); }
 });
+
+test("C99-B2 deriveFeatureRoundOneBase returns prdCommit before pre-lifecycle.json docs/contracts/mod.md commit", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const fx = fixture("antigravity");
+  const fid = "feat-c99-b2";
+  try {
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    const put = (rel, content) => { mkdirSync(join(fx.root, rel, ".."), { recursive: true }); writeFileSync(join(fx.root, rel), content); };
+    const commitAll = (msg) => {
+      assert.equal(git("add", ".").status, 0);
+      assert.equal(git("commit", "-m", msg).status, 0);
+      return git("rev-parse", "HEAD").stdout.trim();
+    };
+
+    put("README.md", "# Init\n");
+    commitAll("init");
+
+    put(`specs/${fid}/prd.md`, "# PRD\n");
+    put(`specs/${fid}/spec.md`, "# Spec\n");
+    const prdCommit = commitAll("add prd and spec");
+
+    put("docs/contracts/mod.md", "# Contract\n");
+    commitAll("add contract before lifecycle.json");
+
+    put(`specs/${fid}/lifecycle.json`, JSON.stringify({ feature: { id: fid, rigor: 1 } }));
+    commitAll("add lifecycle.json");
+
+    put("architecture/map/index.md", "# Map\n");
+    commitAll("setup");
+
+    put("src/impl.mjs", "export const impl = 1;\n");
+    const candCommit = commitAll("deliver impl");
+
+    assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: candCommit }), prdCommit);
+  } finally { cleanup(fx); }
+});

@@ -2063,4 +2063,80 @@ test("C72-K1 (B9) CCA-MANIFEST-READ keeps its typed recovery: the command that f
   assert.match(repair, /git log --diff-filter=A --format=%H -- specs\/<id>\/lifecycle\.json/u);
   assert.match(repair, /--successor-of <feature id of the discarded predecessor>/u);
 });
+test("C99-B2 Round-1 pre-manifest design base admits specs/<fid>/prd.md before docs/contracts/mod.md and keeps CCA-MANIFEST-READ before specs/<fid>/", () => {
+  const root = mkdtempSync(join(tmpdir(), "cca-pre-manifest-"));
+  try {
+    const featureId = "pre-manifest-feat", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.name", "Fixture"]);
+    git(root, ["config", "user.email", "fixture@example.invalid"]);
+    const commitAll = (msg) => { git(root, ["add", "."]); git(root, ["commit", "-qm", msg]); return git(root, ["rev-parse", "HEAD"]); };
+
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n/scratch/\n");
+    const pre = commitAll("initial repo without specs/<fid>");
+
+    mkdirSync(join(root, prefix), { recursive: true });
+    writeFileSync(join(root, `${prefix}/prd.md`), "# PRD\n");
+    writeFileSync(join(root, specPath), "# Spec\nAC-1: pre-manifest base\n");
+    const prdCommit = commitAll("add prd and spec");
+
+    mkdirSync(join(root, "docs", "contracts"), { recursive: true });
+    writeFileSync(join(root, "docs", "contracts", "mod.md"), "# Contract\n");
+    commitAll("add pre-lifecycle contract doc");
+
+    mkdirSync(join(root, prefix, "design"), { recursive: true });
+    mkdirSync(join(root, prefix, "evidence"), { recursive: true });
+    const unit = { schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver feature", specPath, logicalWorkIds: ["w-one", "w-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null };
+    writeFileSync(join(root, unitPath), JSON.stringify(unit));
+    const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${prefix}/${rel}`;
+      if (!rel.startsWith("prd")) writeFileSync(join(root, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: hash(readFileSync(join(root, p))), authority, mutability, retention };
+    });
+    const artifacts = [
+      { class: "spec", path: specPath, sha256: hash(readFileSync(join(root, specPath))), authority: true, mutability: "mutable", retention: "active" },
+      { class: "design", path: unitPath, sha256: hash(readFileSync(join(root, unitPath))), authority: false, mutability: "immutable", retention: "retain" },
+      ...topo,
+    ];
+    const manifest = { schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", candidate: null, supersedes: null, artifacts };
+    writeFileSync(join(root, manifestPath), `${JSON.stringify(manifest)}\n`);
+    const lifecycleCommit = commitAll("introduce lifecycle.json and unit");
+    const introManifestSha = hash(`${git(root, ["show", `${lifecycleCommit}:${manifestPath}`])}\n`);
+
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "code.mjs"), "export const v = 1;\n");
+    const candidate = commitAll("deliver implementation");
+
+    const logPath = `${prefix}/evidence/targeted.log`, diagnosticPath = `${prefix}/evidence/diagnostic.json`;
+    const diagnostic = produceCriticDiagnostic({ root, candidate, specPath, command: [process.execPath, "-e", "process.exit(0)"], logPath });
+    writeFileSync(join(root, diagnosticPath), `${JSON.stringify(diagnostic)}\n`);
+    for (const p of [logPath, diagnosticPath]) {
+      artifacts.push({ class: "candidate-evidence", path: p, sha256: hash(readFileSync(join(root, p))), authority: false, mutability: "immutable", retention: "retain" });
+    }
+    writeFileSync(join(root, manifestPath), `${JSON.stringify({ ...manifest, artifacts })}\n`);
+    const registrationCommit = commitAll("register diagnostic");
+
+    const identity = resolveRegisteredCriticCourseIdentity({ repoRoot: root, featureId, baseCommit: prdCommit, candidateCommit: candidate, registrationCommit, acceptedReference: null });
+    assert.equal(identity.ok, true, JSON.stringify(identity));
+    assert.equal(identity.value.courseIdentity.genesisCandidate.base, prdCommit);
+    assert.equal(identity.value.courseIdentity.originalManifestSha256, introManifestSha);
+    assert.equal(identity.value.courseIdentity.successor, undefined);
+
+    const admission = readCriticCourseAdmission({ repoRoot: root, featureId, baseCommit: prdCommit, candidateCommit: candidate, registrationCommit, requestedMode: "full", acceptedReference: null, criterionLocator: null, deltaRequestPath: null });
+    assert.equal(admission.decision.status, "admitted", JSON.stringify(admission));
+    assert.equal(admission.decision.mode, "full");
+
+    const preIdentity = resolveRegisteredCriticCourseIdentity({ repoRoot: root, featureId, baseCommit: pre, candidateCommit: candidate, registrationCommit, acceptedReference: null });
+    assert.equal(preIdentity.ok, false);
+    assert.equal(preIdentity.code, "CCA-MANIFEST-READ");
+    const preAdmission = readCriticCourseAdmission({ repoRoot: root, featureId, baseCommit: pre, candidateCommit: candidate, registrationCommit, requestedMode: "full", acceptedReference: null, criterionLocator: null, deltaRequestPath: null });
+    assert.equal(preAdmission.decision.code, "CCA-MANIFEST-READ");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});

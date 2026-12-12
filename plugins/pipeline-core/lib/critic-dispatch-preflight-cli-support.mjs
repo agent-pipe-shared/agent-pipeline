@@ -240,7 +240,9 @@ export function roundOneRangeGapRefusal({ root, featureId, baseCommit, candidate
   if (!OID.test(earliest ?? "")) return null;
   const parent = gitOrNull(root, ["rev-parse", "--verify", "--quiet", `${earliest}^`]);
   if (typeof parent !== "string" || !/^[0-9a-f]{40}$/u.test(parent) || parent === baseCommit || parent === candidateCommit) return null;
-  if (gitOrNull(root, ["cat-file", "-e", `${parent}:specs/${featureId}/lifecycle.json`]) === null) return null;
+  const hasFeatureDir = gitOrNull(root, ["cat-file", "-e", `${parent}:specs/${featureId}/lifecycle.json`]) !== null
+    || gitOrNull(root, ["cat-file", "-e", `${parent}:specs/${featureId}`]) !== null;
+  if (!hasFeatureDir) return null;
   const reason = `Round 1 range ${baseCommit}..${candidateCommit} omits ${combined.length} earlier uncovered product commit(s) starting at ${earliest} (before --base ${baseCommit}). Rerun with --base ${parent} so the Round 1 Critic reviews the complete product implementation.`;
   return {
     message: `Round 1 Critic range omits pre-base product commit(s) starting at ${earliest}; rerun with --base ${parent}.`,

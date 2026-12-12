@@ -31,7 +31,7 @@ repository-relative path too. Do not invent or infer any of these values.
 
 Invoke `node "${PIPELINE_PLUGIN_ROOT}/scripts/finish-feature.mjs"` with
 `--root <physical-repository-root>`, `--by <actor>`,
-`--architecture-impact <architecture-conforms|architecture-changed|no-architecture-impact>`,
+`--architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact>`,
 `--audit-request <repo-relative-json>`, and
 `--critic-verify-lifecycle <exact-64-hex-id>`; add
 `--continuity-close-request <repo-relative-json>` when required. Pass these

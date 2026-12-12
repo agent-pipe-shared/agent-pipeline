@@ -1790,3 +1790,154 @@ test("C89-7d: writeTrackedCloseEvidenceSnapshot persists close-quality-snapshot.
     assert.equal(readFileSync(join(existingFx.root, "specs/feat-a/evidence/browser-verifier-report.md"), "utf8"), "# Already Tracked\n", "existing tracked report is preserved");
   } finally { rmSync(existingFx.root, { recursive: true, force: true }); }
 });
+
+test("C99-B2 (a) preferOwnRangeCover tie-breaks multi-cover ambiguity with preferredPacketId and stays null without it or on mismatch", async () => {
+  const { preferOwnRangeCover } = await import("../lib/review-admission-read-support-1.mjs");
+  const p1 = "a".repeat(32), p2 = "b".repeat(32), p3 = "c".repeat(32);
+  const covers = [{ packetId: p1 }, { packetId: p2 }];
+  // Single cover always returns itself regardless of options
+  assert.deepEqual(preferOwnRangeCover([{ packetId: p1 }], () => false), { packetId: p1 });
+  assert.deepEqual(preferOwnRangeCover([{ packetId: p1 }], () => false, { preferredPacketId: p2 }), { packetId: p1 });
+  // Unique own-range wins verbatim
+  assert.deepEqual(preferOwnRangeCover(covers, (c) => c.packetId === p1, { preferredPacketId: p2 }), { packetId: p1 });
+  // Ambiguous own-range (both true or both false): stays null without preferredPacketId, selects match with preferredPacketId, returns null on mismatch
+  assert.equal(preferOwnRangeCover(covers, () => true), null);
+  assert.equal(preferOwnRangeCover(covers, () => false), null);
+  assert.deepEqual(preferOwnRangeCover(covers, () => true, { preferredPacketId: p2 }), { packetId: p2 });
+  assert.deepEqual(preferOwnRangeCover(covers, () => false, { preferredPacketId: p1 }), { packetId: p1 });
+  assert.equal(preferOwnRangeCover(covers, () => true, { preferredPacketId: p3 }), null);
+  assert.equal(preferOwnRangeCover(covers, () => true, { preferredPacketId: "" }), null);
+});
+
+test("C99-B2 (b) close-coordinator critic-addenda tie-breaks two independent full-range Critic receipts via --critic-packet-id", async () => {
+  const { produceCriticDiagnostic } = await import("../lib/critic-diagnostic-producer.mjs");
+  const { admitSessionCriticReview, finalizeSessionCriticReview } = await import("./session-critic-finalizer.mjs");
+  const { parseCriticDispatchPreflightArgs } = await import("./critic-dispatch-preflight.mjs");
+  const { SLICE_QUEUE_SCHEMA } = await import("../lib/slice-queue.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c99-b2-addenda-"));
+  try {
+    b22Git(root, ["init", "-q", "-b", "main"]);
+    b22Put(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    b22Put(root, "governance/guidelines/review.md", "Review changed code.\n");
+    b22Put(root, "governance/policies/checklist.md", "- verify\n");
+    b22Put(root, ".gitignore", "/project/pipeline-state.json\n/.claude/pipeline-state.json\n/scratch/\n/evidence/*-targeted-*.log\n");
+    b22Put(root, "evidence/close.txt", "seed\n");
+    const closing = { prd: "specs/feature/prd.md", spec: "specs/feature/spec.md", result: "specs/feature/result.md" };
+    for (const [k, p] of Object.entries(closing)) b22Put(root, p, `# ${k}\n`);
+    const prdSha256 = digest(readFileSync(join(root, closing.prd))), specSha256 = digest(readFileSync(join(root, closing.spec)));
+    const planSubmission = { schema: PLAN_SUBMISSION_SCHEMA, featureId: "feature", planPath: closing.prd, planSha256: prdSha256, specPath: closing.spec, specSha256, profile: "mini", profileSha256: h("a"), submittedBy: "fixture", submittedAt: "2026-10-24T00:00:00.000Z" };
+    b22Put(root, ".claude/pipeline-state.json", `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "feature", planPath: closing.prd, phase: "implementation" },
+      planSubmission,
+      planApproved: true,
+    }, null, 2)}\n`);
+    b22Put(root, B22_COURSE, `${JSON.stringify({ schema: SLICE_QUEUE_SCHEMA, feature: "feature", slices: [{ id: "TASK-ONE", title: "slice TASK-ONE", state: "ready", dependsOn: [], writeScope: ["src/TASK-ONE.mjs"], readScope: [], tier: "implementor", commitMode: "host-commit", loadClass: "light" }] }, null, 2)}\n`);
+    b22Commit(root, ["."], "base");
+
+    const prefix = `specs/${B22_FEATURE}`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
+    const prefix2 = `specs/${B22_FEATURE}-2`, specPath2 = `${prefix2}/spec.md`, manifestPath2 = `${prefix2}/lifecycle.json`, unitPath2 = `${prefix2}/design/critic-review-unit.json`;
+    const sha = (p) => digest(readFileSync(join(root, p)));
+    const initPkg = (px, sp, mp, up, workIds) => {
+      b22Put(root, sp, "# Complete behavior\nAC-1: deliver complete behavior\n");
+      b22Put(root, up, JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver one behavior", specPath: sp, logicalWorkIds: workIds, criterionIds: ["AC-1"], deliveryBoundary: { mainRef: b22Git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+      const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+        const p = `${px}/${rel}`; b22Put(root, p, `${klass}\n`); return { class: klass, path: p, sha256: sha(p), authority, mutability, retention };
+      });
+      const m = { schema: "pipeline.feature-package.v1", feature: { id: px.slice("specs/".length), rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+        { class: "spec", path: sp, sha256: sha(sp), authority: true, mutability: "mutable", retention: "active" },
+        { class: "design", path: up, sha256: sha(up), authority: false, mutability: "immutable", retention: "retain" }, ...topo] };
+      b22Put(root, mp, JSON.stringify(m));
+      return m;
+    };
+    initPkg(prefix, B22_SPEC, manifestPath, unitPath, ["scope-one", "scope-two"]);
+    initPkg(prefix2, specPath2, manifestPath2, unitPath2, ["scope-three", "scope-four"]);
+    const genesis = b22Commit(root, [prefix, prefix2], "declare feature review units");
+
+    b22Put(root, "src/TASK-ONE.mjs", "export const taskOne = 1;\n");
+    const taskCommit = b22Commit(root, ["src/TASK-ONE.mjs"], "feat(x): TASK-ONE\n\nAI-Assisted: true\nDispatch: TASK-ONE (goldfish)");
+    b22Put(root, "scratch/briefing-TASK-ONE.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "TASK-ONE", candidateCommit: genesis, runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: ["src/TASK-ONE.mjs"], criticDecision: b22Required() })}\n-->\n`);
+    b22Put(root, "scratch/handback-TASK-ONE.txt", "Slice TASK-ONE delivered; host committed.\n");
+    b22Put(root, "evidence/TASK-ONE-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError\n--- stderr ---\n");
+    b22Put(root, "scratch/attested-TASK-ONE.json", `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-TASK-ONE.md", handbackPath: "scratch/handback-TASK-ONE.txt", commits: [taskCommit] }, null, 2)}\n`);
+    const written = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-TASK-ONE.json"]);
+    assert.equal(written.status, 0, written.text);
+    b22Commit(root, ["evidence/dispatch-record-TASK-ONE.json"], "persist slice record");
+
+    const packets = [];
+    for (const [n, px, sp, mp] of [[1, prefix, B22_SPEC, manifestPath], [2, prefix2, specPath2, manifestPath2]]) {
+      const tag = `ind${n}`, packetId = `c${n}`.repeat(16);
+      b22Put(root, `src/extra-${n}.mjs`, `export const extra${n} = ${n};\n`);
+      const candidate = b22Commit(root, [`src/extra-${n}.mjs`], `feat: extra ${n}`);
+      const manifestFile = JSON.parse(readFileSync(join(root, mp), "utf8"));
+      const logPath = `${px}/evidence/targeted-${tag}.log`, diagnosticPath = `${px}/evidence/diagnostic-${tag}.json`, capturedPath = `evidence/${B22_FEATURE}-${n}-targeted-${tag}.log`;
+      const produced = produceCriticDiagnostic({ root, candidate, specPath: sp, guardrailPaths: B22_GUARDRAILS, command: [process.execPath, "-e", "process.exit(0)"], logPath: capturedPath });
+      b22Put(root, logPath, readFileSync(join(root, capturedPath))); produced.targeted.log.path = logPath; b22Put(root, diagnosticPath, JSON.stringify(produced));
+      for (const p of [logPath, diagnosticPath]) manifestFile.artifacts.push({ class: "candidate-evidence", path: p, sha256: sha(p), authority: false, mutability: "immutable", retention: "retain" });
+      writeFileSync(join(root, mp), JSON.stringify(manifestFile));
+      const registration = b22Commit(root, [mp, logPath, diagnosticPath], `register ${tag}`);
+      const argv = ["--root", root, "--base", genesis, "--candidate", candidate, "--spec", sp, "--evidence", diagnosticPath, "--registration-commit", registration];
+      const preflight = b22Cli("./critic-dispatch-preflight.mjs", argv);
+      assert.equal(preflight.body?.status, "packet-ready", `preflight ${tag}: ${preflight.text}`);
+      const taskId = `critic-ind-${n}`;
+      b22Put(root, `evidence/dispatch-record-${taskId}.json`, JSON.stringify({ schema: "pipeline.dispatch-record.v3", taskId, agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0", dispatcher: "elephant", outcome: "completed", commits: [candidate], candidateCommit: candidate, resultSha256: h("a"), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: [sp] }, criticRequired: b22Required() }));
+      const request = { preflightInput: parseCriticDispatchPreflightArgs(argv), taskId, projectId: "pipeline", sessionId: `session-ind-${n}`, packetId,
+        route: { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "higher-capability", effortTier: "xhigh" },
+        verdict: { deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], findings: [], pass: true } };
+      admitSessionCriticReview(request, {});
+      const finalized = finalizeSessionCriticReview(request, { readOriginalSourceReturnFn: (q) => ({ schema: "pipeline.session-critic-source-return.v1", issuer: "source", packetId: q.packetId, packetDigest: q.packetDigest, claimant: q.claimant, sessionId: q.sessionId, verdictSha256: q.verdictSha256, issuedAtMs: Date.now() - 1000, expiresAtMs: Date.now() + 60000 }) });
+      assert.equal(finalized.status, "completed", `finalize ${tag}: ${JSON.stringify(finalized)}`);
+      b22Commit(root, finalized.lineage.commitPaths, `register lineage ${tag}`);
+      packets.push(packetId);
+    }
+
+    const ambiguous = b22Cli("./close-coordinator.mjs", ["critic-addenda", "--root", root]);
+    assert.equal(ambiguous.status, 0, ambiguous.text);
+    assert.equal(ambiguous.body.status, "unknown", `without --critic-packet-id, two own-range covers stay ambiguous: ${ambiguous.text}`);
+    assert.equal(existsSync(join(root, "evidence/dispatch-critic-addendum-TASK-ONE.json")), false);
+
+    const badArg = b22Cli("./close-coordinator.mjs", ["critic-addenda", "--root", root, "--critic-packet-id", "not-32-hex"]);
+    assert.equal(badArg.status, 2, badArg.text);
+    assert.equal(badArg.body?.code, "CLOSE-ARGS", badArg.text);
+
+    const chosen = packets[0];
+    const resolved = b22Cli("./close-coordinator.mjs", ["critic-addenda", "--root", root, "--critic-packet-id", chosen]);
+    assert.equal(resolved.status, 0, resolved.text);
+    assert.equal(resolved.body.status, "written", resolved.text);
+    const addendum = JSON.parse(readFileSync(join(root, "evidence/dispatch-critic-addendum-TASK-ONE.json"), "utf8"));
+    assert.equal(addendum.criticPacketId, chosen);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C99-B2 (c) architecture-impact enum lists match across close-coordinator, finish-feature-support, and antigravity-feature-close.md", async () => {
+  const { ARCHITECTURE_IMPACTS } = await import("./close-coordinator-support.mjs");
+  const { IMPACT, FINISH_HELP, parseOneShot, parse } = await import("./finish-feature-support.mjs");
+  const expected = [...ARCHITECTURE_IMPACTS];
+  assert.equal(expected.length, 5);
+  assert.deepEqual([...IMPACT].sort(), [...expected].sort());
+  assert.equal(IMPACT.has("architecture-changed"), false);
+  for (const val of expected) {
+    assert.ok(FINISH_HELP.includes(val), `FINISH_HELP missing ${val}`);
+  }
+  const agyCloseMd = readFileSync(fileURLToPath(new URL("../skills/pipeline-start/references/antigravity-feature-close.md", import.meta.url)), "utf8");
+  for (const val of expected) {
+    assert.ok(agyCloseMd.includes(val), `antigravity-feature-close.md missing ${val}`);
+  }
+  assert.equal(agyCloseMd.includes("architecture-changed"), false, "antigravity-feature-close.md must not list architecture-changed");
+  assert.throws(() => parseOneShot(["--bad"]), (err) => expected.every((val) => err.message.includes(val)));
+  assert.throws(() => parse(["--bad"]), (err) => expected.every((val) => err.message.includes(val)));
+
+  const root = mkdtempSync(join(tmpdir(), "c99-b2-impact-"));
+  try {
+    b22Git(root, ["init", "-q", "-b", "main"]);
+    b22Put(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\n");
+    b22Put(root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feat-x", planPath: "specs/feat-x/prd.md", phase: "implementation" } }));
+    b22Commit(root, [".claude/pipeline.yaml"], "init");
+    const res = b22Cli("./close-coordinator.mjs", ["plan-transition", "--root", root, "--lifecycle", "lc-1", "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "architecture-changed"]);
+    assert.equal(res.status, 2, res.text);
+    assert.equal(res.body?.code, "CLOSE-ARCHITECTURE-IMPACT", res.text);
+    for (const val of expected) {
+      assert.ok(res.body.message.includes(val), `CLOSE-ARCHITECTURE-IMPACT missing ${val}: ${res.body.message}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

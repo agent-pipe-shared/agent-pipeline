@@ -228,11 +228,15 @@ function courseChainFinding(addendum, bound, history, gitRead) {
  * holds only for a receipt whose own reviewed range contains the commit. One own-range cover decides among several valid covers; two own-range covers, or none, stay ambiguous (null),
  * and a single cover is used as before. This only chooses among receipts the binding rule already accepts; the writer verifies the chosen binding again.
  */
-export function preferOwnRangeCover(covers, ownRange) {
+export function preferOwnRangeCover(covers, ownRange, options = {}) {
   if (!Array.isArray(covers) || covers.length === 0) return null;
   if (covers.length === 1) return covers[0];
   const own = covers.filter((cover) => { try { return ownRange(cover) === true; } catch { return false; } });
-  return own.length === 1 ? own[0] : null;
+  if (own.length === 1) return own[0];
+  if (typeof options?.preferredPacketId === "string" && options.preferredPacketId !== "") {
+    return covers.find((cover) => cover?.packetId === options.preferredPacketId) ?? null;
+  }
+  return null;
 }
 
 function courseReceiptFinding(addendum, bound, gitRead, { root, readCourseHistory } = {}) {

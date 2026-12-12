@@ -46,8 +46,8 @@ import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, 
  * Nothing is staged or committed. A write failure removes every file this call created and refuses with its typed code.
  */
 import { deriveCriticAddenda as deriveCriticAddendaShared } from "./close-coordinator-support.mjs";
-function deriveCriticAddenda(root, uncoveredIds) {
-  return deriveCriticAddendaShared(root, uncoveredIds, { failOnWriteError: true });
+function deriveCriticAddenda(root, uncoveredIds, options = {}) {
+  return deriveCriticAddendaShared(root, uncoveredIds, { failOnWriteError: true, ...options });
 }
 
 /** C72 W2-K1 (B22): the refusal names the receipt the addendum binds to (the digest used to be dug out of the lineage files by hand). Empty when no consumed receipt can be read. */
@@ -59,7 +59,7 @@ function receiptDigestNote(root) {
   } catch { return ""; }
 }
 
-function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = false, miniCriticWaived = false }) {
+function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = false, miniCriticWaived = false, preferredPacketId = null }) {
   const directory = dirname(feature.planPath);
   // AC-108: the course is read through the shared reader (working copy under the Git common directory, else the tracked handover copy).
   let courseBytes;
@@ -91,7 +91,7 @@ function assertCourseCriticEvidence(root, feature, { audited, deriveAddenda = fa
       return (`feature close preparation is blocked: ${ids.join(", ")} require a Critic and carry no matching Critic evidence${why}; repair: if a passed, consumed Critic receipt already covers the record (its own task id, or a feature-wide Critic course whose reviewed range contains the record's commit), write the byte-bound addendum with node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json> once for EACH uncovered record (one addendum file per record; the request file is the pipeline.critic-disposition-addendum.v1 object; see the close-feature skill), then plan the transition again; a failed receipt never binds without a PO residual acceptance of its minor findings (the PO's own attended step: node <plugin-root>/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id>), and a course closed by a residual acceptance covers the records of all its registered rounds when the addendum names the course's last round (its criticPacketId and reviewCandidateCommit are that round's); otherwise run the Critic dispatch for each of them, then write the addendum the same way; follow-up = correction-diff Critic only, over the previously reviewed commit to the new candidate; no round cap since D190/D199; a further correction-diff Critic round is always allowed; the hand-written route above is the exception, not the default: the close writes the addendum itself for every record that exactly one consumed Critic receipt covers (it tries that when the transition is planned, so the ids named here are ones it could not derive: no consumed receipt covers them, several do, or a read failed), so write one by hand only for a record the close left in this list${receiptDigestNote(root)}`);
     };
     // D223 (slice 2): only plan-transition derives; apply-transition re-runs this check and must stay a pure check.
-    const derived = deriveAddenda ? deriveCriticAddenda(root, coverage.requiredTaskIds) : { written: [], commitPaths: [] };
+    const derived = deriveAddenda ? deriveCriticAddenda(root, coverage.requiredTaskIds, { preferredPacketId }) : { written: [], commitPaths: [] };
     if (derived.written.length > 0) {
       const remaining = coverage.requiredTaskIds.filter((id) => !derived.written.some((entry) => entry.taskId === id));
       // C30K-K20: derive (never store) which written paths the project's ignore rules hide from git status; the force flag only when one is.
@@ -138,7 +138,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   if (!ID.test(values.lifecycle ?? "") || !COORDINATOR_PHASES.includes(values.phase)
     || typeof values.actor !== "string" || values.actor.trim() === "") fail("CLOSE-ARGS", "transition identity is invalid");
   if (values.phase === "feature-close-prepared" && !ARCHITECTURE_IMPACTS.has(values.architectureImpact)) {
-    fail("CLOSE-ARCHITECTURE-IMPACT", "feature close preparation requires one typed architecture impact");
+    fail("CLOSE-ARCHITECTURE-IMPACT", `feature close preparation requires one typed architecture impact; allowed values: ${[...ARCHITECTURE_IMPACTS].join(", ")}`);
   }
   if (values.phase !== "feature-close-prepared" && values.architectureImpact !== undefined) {
     fail("CLOSE-ARCHITECTURE-IMPACT", "architecture impact is accepted only for feature-close-prepared");
@@ -798,10 +798,11 @@ try {
     } catch { emit({ schema: "pipeline.close-gate-changes.v1", status: "unknown" }); }
   } else if (command === "critic-addenda") {
     // C21E: the Critic addenda a close derives anyway, written BEFORE the one-shot close spends a Verify: their commit moves HEAD, so writing them inside the close made the candidate stale.
-    const parsed = checkedArgs("critic-addenda", argv, new Set(["root"]), new Set(), [ROOT_ROW]);
+    const parsed = checkedArgs("critic-addenda", argv, new Set(["root", "critic-packet-id"]), new Set(), [ROOT_ROW, { flag: "--critic-packet-id", form: "<32-hex>", valid: (value) => /^[a-f0-9]{32}$/u.test(value), required: false }]);
     const root = physicalRoot(parsed.values.root);
+    const preferredPacketId = parsed.values["critic-packet-id"] ?? null;
     try {
-      assertCourseCriticEvidence(root, activeFeature(stateSnapshot(root).state), { audited: true, deriveAddenda: true });
+      assertCourseCriticEvidence(root, activeFeature(stateSnapshot(root).state), { audited: true, deriveAddenda: true, preferredPacketId });
       emit({ schema: "pipeline.close-critic-addenda.v1", status: "none" });
     } catch (error) {
       if (error?.code === "CLOSE-CRITIC-ADDENDA-WRITTEN" && Array.isArray(error.criticAddenda?.commitPaths)) emit({ schema: "pipeline.close-critic-addenda.v1", status: "written", commitPaths: error.criticAddenda.commitPaths, subject: ADDENDA_COMMIT_SUBJECT, message: error.message });

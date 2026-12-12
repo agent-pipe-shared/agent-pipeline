@@ -276,6 +276,16 @@ export function deriveFeatureRoundOneBase({ rootDir, featureId, candidate = "HEA
   const added = okStdout(git(["log", "--diff-filter=A", "--format=%H", resolvedCandidate, "--", `specs/${featureId}/lifecycle.json`]));
   const introducing = added === null ? null : (added.split(/\r?\n/u).map((l) => l.trim()).filter((l) => OID.test(l)).at(-1) ?? null);
   if (introducing === null || introducing === resolvedCandidate) return null;
+  const range = featureRangeBase({ rootDir, featureId, head: resolvedCandidate, runGit: git });
+  if (range.status === "found" && OID.test(range.first) && range.first !== introducing) {
+    const lowerBound = OID.test(range.base ?? "") ? range.base : range.first;
+    const preUncovered = findPreBaseUncoveredProductCommits({ rootDir, featureId, lowerBound, genesisBase: introducing, runGit: git });
+    if (preUncovered.length > 0) {
+      const earliest = earliestCommitByAncestry(preUncovered.map((entry) => entry.commit), git);
+      const parent = earliest ? (okStdout(git(["rev-parse", "--verify", "--quiet", `${earliest}^`]))?.trim() ?? "") : "";
+      if (OID.test(parent) && parent !== resolvedCandidate) return parent;
+    }
+  }
   const log = okStdout(git(["log", "--first-parent", "--reverse", "--format=%x00%H%x01%(trailers:key=Dispatch,valueonly)", `${introducing}..${resolvedCandidate}`]));
   if (log === null) return null;
   let base = introducing;

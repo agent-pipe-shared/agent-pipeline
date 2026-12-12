@@ -582,6 +582,15 @@ function successorGenesis(root,predecessor,base,candidate,manifestPath,explicit=
  return {predecessorFeatureId:predecessor,introducingCommit,manifestSha256:manifestAt(root,introducingCommit,manifestPath).sha256};
 }
 
+function preManifestDesignGenesis(root,featureId,base,candidate,manifestPath){
+ try{gitBytes(root,['cat-file','-e',`${base}:specs/${featureId}`],'CCA-MANIFEST-READ');}catch{return null;}
+ const added=gitBytes(root,['log','--diff-filter=A','--format=%H',candidate,'--',manifestPath],'CCA-MANIFEST-READ').toString('utf8').trim().split('\n').filter(Boolean);
+ const intro=added.at(-1);
+ if(!intro||added.length>512||!OID.test(intro)||intro===base)return null;
+ try{gitBytes(root,['merge-base','--is-ancestor',base,intro],'CCA-MANIFEST-READ');gitBytes(root,['merge-base','--is-ancestor',intro,candidate],'CCA-MANIFEST-READ');}catch{return null;}
+ return {introducingCommit:intro,manifestSha256:manifestAt(root,intro,manifestPath).sha256};
+}
+
 // C30F-G4B: a later round carries neither the input nor a manifest relation, and the retained record stores only the course KEY. Recompute the key for each feature the State
 // records as discarded (a small finite set) and accept exactly the one that reproduces the retained key; more than one is refused, none leaves the ordinary derivation (whose
 // key check then refuses a mismatch as CCA-GENESIS-BINDING).
@@ -621,8 +630,10 @@ export function resolveRegisteredCriticCourseIdentity(input){try{
  // Probed only when a predecessor is supplied or a course is retained: every other course reads the base manifest exactly as before.
  const successor=!(alias.successorOf||binding)||manifestReadable(root,genesisCandidate.base,manifestPath)?null:alias.successorOf?successorGenesis(root,alias.successorOf,genesisCandidate.base,input.candidateCommit,manifestPath,alias.explicit===true)
   :binding?recoverSuccessor(root,genesisCandidate.base,input.candidateCommit,manifestPath,binding,{repositoryFingerprint:repo.repositoryFingerprint,originalFeatureId:alias.original,manifestPath,genesisCandidate}):null;
+ const preManifest=successor||manifestReadable(root,genesisCandidate.base,manifestPath)?null:preManifestDesignGenesis(root,alias.original,genesisCandidate.base,input.candidateCommit,manifestPath);
  if(successor&&binding&&binding.originalManifestSha256!==successor.manifestSha256)fail('CCA-GENESIS-BINDING');
- const originalManifestSha256=binding?.originalManifestSha256??successor?.manifestSha256??manifestAt(root,genesisCandidate.base,manifestPath).sha256;
+ if(preManifest&&binding&&binding.originalManifestSha256!==preManifest.manifestSha256)fail('CCA-GENESIS-BINDING');
+ const originalManifestSha256=binding?.originalManifestSha256??successor?.manifestSha256??preManifest?.manifestSha256??manifestAt(root,genesisCandidate.base,manifestPath).sha256;
  const successorSubject=successor?{successor:{predecessorFeatureId:successor.predecessorFeatureId,introducingCommit:successor.introducingCommit}}:{};
  const keySubject={repositoryFingerprint:repo.repositoryFingerprint,originalFeatureId:alias.original,manifestPath,originalManifestSha256,genesisCandidate,...successorSubject};
  const courseIdentity={courseKey:sha256Canonical(keySubject),repositoryFingerprint:repo.repositoryFingerprint,originalFeatureId:alias.original,manifestPath,originalManifestSha256,genesisCandidate,...successorSubject,submissionSha256:binding?.submissionSha256??accepted?.submissionSha256??null,envelopeSha256:binding?.envelopeSha256??accepted?.envelopeSha256??null,genesisRecordSha256:first?.recordSha256??null};

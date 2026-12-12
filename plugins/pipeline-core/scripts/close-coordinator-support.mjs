@@ -863,7 +863,7 @@ export function auditPackageIndex(root, coordinator) {
   return buildAuditIndex({ featureId: coordinator.featureId, prdPath, specPath, rows: readQualityRows(root, coordinator), readers });
 }
 
-export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = true } = {}) {
+export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = true, preferredPacketId = null } = {}) {
   const plans = [];
   try {
     const receipts = consumedCriticReceipts(root);
@@ -884,7 +884,7 @@ export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = tru
           try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
           catch { return false; }
         });
-        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null);
+        const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null, { preferredPacketId });
         if (cover === null) continue;
         const evidencePath = criticDispositionEvidencePath(taskId);
         const evidenceBytes = Buffer.from(criticDispositionEvidenceText({ taskId, recordPath, recordSha256: entry.sha256, candidateCommit: entry.record.candidateCommit,
