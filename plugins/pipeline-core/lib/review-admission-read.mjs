@@ -15,7 +15,7 @@ import { verifyAgainstTrustAnchors } from "./critical-human-proof-policy-read.mj
 import { sha256 } from "./critic-packet-preflight-read.mjs";
 import { AGY_HOST_OBSERVED_TRAILER, agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
 import { createPostReviewCarryLookup } from "./critic-dispatch-carry-read.mjs";
-import { ABANDONED_V3_OBSERVATION_SCHEMA, ABANDONED_V3_RECOVERY_INDEX_SCHEMA, ABANDONED_V3_TASKS, CRITIC_ADDENDUM_PATTERN, DEFAULT_ABANDONED_V3_RECOVERY_INDEX_PATH, DEFAULT_LEGACY_RECONCILE_INDEX_PATH, DEFAULT_ROOT, DESCENDANT_ROUTE_HINT, DISPATCH_RECORD_PATTERN, EVIDENCE_DIR, LEGACY_RECONCILE_SCHEMA, SCOPE, SHA256, abandonedV3RecordFinding, admittedKindOf, boundCriticReviewFinding, descendantTaskIdsOfDeliveredRecords, digest, digestMatches, exactObject, file, gitIsAncestor, gitIsAtOrBeforeBase, historicalAdmission, legacySchema, live, own, readBoundConsumedCriticReceipt, readCommitChangedPaths, readGit, readHistoricalFreshReviewAdmission, reconciledNoCommitFinding, terminalAuthoredDelivery, unavailable, verifyCandidateDescendsFromRecord } from "./review-admission-read-support-1.mjs";
+import { ABANDONED_V3_OBSERVATION_SCHEMA, ABANDONED_V3_RECOVERY_INDEX_SCHEMA, ABANDONED_V3_TASKS, CRITIC_ADDENDUM_PATTERN, DEFAULT_ABANDONED_V3_RECOVERY_INDEX_PATH, DEFAULT_LEGACY_RECONCILE_INDEX_PATH, DEFAULT_ROOT, DESCENDANT_ROUTE_HINT, DISPATCH_RECORD_PATTERN, EVIDENCE_DIR, LEGACY_RECONCILE_SCHEMA, OID, SCOPE, SHA256, abandonedV3RecordFinding, admittedKindOf, boundCriticReviewFinding, descendantTaskIdsOfDeliveredRecords, digest, digestMatches, exactObject, file, gitIsAncestor, gitIsAtOrBeforeBase, historicalAdmission, legacySchema, live, own, readBoundConsumedCriticReceipt, readCommitChangedPaths, readGit, readHistoricalFreshReviewAdmission, reconciledNoCommitFinding, terminalAuthoredDelivery, unavailable, verifyCandidateDescendsFromRecord } from "./review-admission-read-support-1.mjs";
 import { verifyQualityPackageIntegrationPostCommit } from "./review-admission-read-support-2.mjs";
 
 export { ABANDONED_V3_RECOVERY_INDEX_SCHEMA, CVL_OID, DEFAULT_ABANDONED_V3_RECOVERY_INDEX_PATH, DEFAULT_LEGACY_RECONCILE_INDEX_PATH, DEFAULT_ROOT, HISTORICAL_FRESH_REVIEW_REQUEST_SCHEMA, LEGACY_RECONCILE_SCHEMA, OID, PACKET, QUALITY_PACKAGE_COMMIT_AUTHORIZATION_SCHEMA, QUALITY_PACKAGE_POLICY_PATH, RESIDUAL_ACCEPTANCE_BASIS, RESIDUAL_ACCEPTANCE_CLASS_BASIS, ROUTE_NO_OBSERVATION, SCOPE, SHA256, SIGNED_QUALITY_PACKAGE_SCHEMA, abandonedV3RecordFinding, authorizationDirectory, bytesSha256, candidate, context, cvlFail, digest, exact, fail, gitReportedPathIsSamePhysicalPath, hfrDigest, historicalAdmission, isCanonicalPhysicalQualityPackagePath, legacySchema, live, makeHandle, observe, own, physicalQualityPackageFile, qualityPackageIntentSha256, readBoundConsumedCriticReceipt, readCommitChangedPaths, readGit, readHistoricalFreshReviewAdmission, readHistoricalFreshReviewApproval, readSnapshot, receiptModeBitsRefused, reconciledNoCommitFinding, requestFor, residualFindingId, runGit, serialized, sha, sqpFail, sqpOwn, terminalAuthoredDelivery, unavailable } from "./review-admission-read-support-1.mjs";
@@ -313,6 +313,19 @@ export function verifyCriticEvidence(root, sourcePath, reference) {
   return actual === reference.sha256 ? null : `${sourcePath}: criticEvidence digest mismatch for ${reference.path}`;
 }
 
+/** True when `baseCommit..candidateCommit` contains a Goldfish `Dispatch:` trailer. */
+export function hasUnattestedGoldfishCommitInRange(root, baseCommit, candidateCommit, options = {}) {
+  if (typeof baseCommit !== "string" || !OID.test(baseCommit) || typeof candidateCommit !== "string" || !OID.test(candidateCommit)) return false;
+  try {
+    const gitFn = options.readGit ?? readGit;
+    if (String(gitFn(root, ["cat-file", "-t", baseCommit], options) ?? "").trim() !== "commit") return false;
+    const out = gitFn(root, ["log", "--format=%B", `${baseCommit}..${candidateCommit}`], options);
+    return /^Dispatch:\s+\S+\s+\(goldfish\)$/mu.test(String(out ?? ""));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Admit exactly one current dispatch record to independent review without
  * treating any pending Critic disposition as completion. Coverage remains a
@@ -448,30 +461,48 @@ export function evaluateReviewAdmissionCore(options = {}, historicalEntries = []
   }
   for (const [path, addendum] of addenda.entriesByPath) if (!usedAddenda.has(path)) findings.push(`${addendum.path}: orphan critic addendum has no applicable pending record`);
   if (signedImportAnchor !== null) admittedCount = 1;
-  if (admittedCount === 0 && findings.length === 0 && applicableRecordCount === 0) {
-    let state = null;
-    for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
-      const candidatePath = join(root, rel);
-      if (!existsSync(candidatePath)) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(candidatePath, "utf8"));
-        if (parsed?.planApproved === true
-          && parsed?.planSubmission?.profile === "mini"
-          && typeof parsed?.activeFeature?.id === "string"
-          && parsed.activeFeature.id !== "") {
-          state = parsed;
-          break;
+  let miniDirectHint = "";
+  if (admittedCount === 0 && findings.length === 0) {
+    const priorRecordsCovered = applicableRecordCount === 0
+      || pendingRecordCount === 0
+      || evaluateRepositoryCriticSkipCoverage({
+        root,
+        readChangedPaths: options.readChangedPaths,
+        gitRead: options.gitRead,
+        readBoundCriticReceipt: options.readBoundCriticReceipt,
+        loadResidualDeps: options.loadResidualDeps,
+      }).ok === true;
+    if (priorRecordsCovered) {
+      let state = null;
+      for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+        const candidatePath = join(root, rel);
+        if (!existsSync(candidatePath)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(candidatePath, "utf8"));
+          if (parsed?.planApproved === true
+            && parsed?.planSubmission?.profile === "mini"
+            && typeof parsed?.activeFeature?.id === "string"
+            && parsed.activeFeature.id !== "") {
+            state = parsed;
+            break;
+          }
+        } catch { /* try next state candidate */ }
+      }
+      if (state !== null && isSafeTaskId(taskId)
+        && !hasUnattestedGoldfishCommitInRange(root, options.baseCommit, candidateCommit, options)) {
+        const expectedMiniDirectTaskId = `mini-direct-${state.activeFeature.id}`;
+        if (applicableRecordCount > 0 && taskId !== expectedMiniDirectTaskId) {
+          miniDirectHint = `; for direct mini implementation without Goldfish slices, omit --task-id or pass --task-id ${expectedMiniDirectTaskId}`;
+        } else {
+          try {
+            const verified = (options.readGit ?? readGit)(root, ["rev-parse", "--verify", `${candidateCommit}^{commit}`], options);
+            if (typeof verified === "string" && verified.trim() !== "") {
+              admittedCount = 1;
+              admittedRecordKind = "mini-direct-candidate";
+            }
+          } catch { /* commit is not a real commit in root */ }
         }
-      } catch { /* try next state candidate */ }
-    }
-    if (state !== null && isSafeTaskId(taskId)) {
-      try {
-        const verified = (options.readGit ?? readGit)(root, ["rev-parse", "--verify", `${candidateCommit}^{commit}`], options);
-        if (typeof verified === "string" && verified.trim() !== "") {
-          admittedCount = 1;
-          admittedRecordKind = "mini-direct-candidate";
-        }
-      } catch { /* commit is not a real commit in root */ }
+      }
     }
   }
   if (admittedCount !== 1) {
@@ -479,7 +510,7 @@ export function evaluateReviewAdmissionCore(options = {}, historicalEntries = []
     const missingRecordHint = admittedCount === 0
       ? `; ${DESCENDANT_ROUTE_HINT}${descendantTaskIds.length === 0 ? "" : ` This candidate descends from the delivered record of task id ${descendantTaskIds.join(", ")}: use that task id for this round.`} Otherwise the expected record is evidence/dispatch-record-${taskId}.json, which the host writes at the end of a foreground goldfish dispatch (host commit) and which cannot be authored by hand; a background dispatch leaves none of that kind, and its sanctioned route is the Git-verified orchestrator-attested record written by node plugins/pipeline-core/scripts/dispatch-record-write.mjs --repo-root . --attested-request <request.json>, admitted as weaker assurance than a host-observed record (for a runner other than claude the record also labels its model declared-unobserved: the briefing's declaration, never an observation, and the briefing must be the file dispatch-briefing.mjs wrote, whose allowedPaths are exact files); a range with no dispatch history is reconstructed from the briefing, the hand-back and the Dispatch-trailered commits through that request (item pipeline.critic-admission-requires-a-dispatch-record-a-project-cannot-have)`
       : "";
-    findings.push(`review admission requires exactly one matching target for ${taskId}@${candidateCommit}; found ${admittedCount}${missingRecordHint}`);
+    findings.push(`review admission requires exactly one matching target for ${taskId}@${candidateCommit}; found ${admittedCount}${missingRecordHint}${miniDirectHint}`);
   }
   const ok = findings.length === 0 && admittedCount === 1;
   return { ok, finding: !ok, taskId, candidateCommit, admittedCount, applicableRecordCount, coveredRecordCount,

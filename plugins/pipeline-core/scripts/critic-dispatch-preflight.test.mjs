@@ -31,6 +31,7 @@ import { loadRunnerProfilesV3Registry } from "../lib/runner-profiles-v3.mjs";
 import { sha256Canonical } from "../lib/review-economy.mjs";
 import { criticCourseRepair } from "../lib/critic-course-admission.mjs";
 import { CRITIC_CORRECTION_INPUT_BINDINGS_SCHEMA, CriticCorrectionInputBindingsError, FINDING_RECORDS_FIELD, bindingsRoleCounts, criticExcludedRole, deriveCriticCorrectionInputBindings } from "../lib/critic-correction-input-bindings.mjs";
+import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 function verifyValue(commit, tree, exitCode = 0) {
   return { schema: "pipeline.verify-evidence.v0", commit, tree, exitCode, steps: [{ name: "fixture-check", exitCode }], selection: planVerifySelection({ mode: "critic", candidateCommit: commit, registeredSuiteIds: ["fixture-check"], policy: { schema: "pipeline.verify-selection.v1", baseline: ["fixture-check"], areas: [{ id: "all", paths: ["**"], suites: ["fixture-check"] }] } }) };
@@ -3810,6 +3811,128 @@ test("C99-B2 Round 1 range-gap preflight recommends prdCommit for pre-lifecycle.
       courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
     });
     assert.equal(wider.status, "packet-ready");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C100-1: preflightCriticDispatchWithAdmitRequest auto-resolves mini-direct-<featureId> with covered prior dispatch records and leaves unresolved when unattested Goldfish commit is in range", () => {
+  const featureId = "mini-c100", prefix = `specs/${featureId}`, specPath = `${prefix}/spec.md`, manifestPath = `${prefix}/lifecycle.json`;
+  const root = mkdtempSync(join(tmpdir(), "cdp-c100-1-"));
+  try {
+    git(root, ["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    mkdirSync(join(root, "src"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    mkdirSync(join(root, prefix, "evidence"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n/scratch/\n");
+    commit(root, "base");
+
+    writeFileSync(join(root, "src", "prior.mjs"), "export const prior = 1;\n");
+    git(root, ["add", "src/prior.mjs"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "feat(prior): prior slice\n\nDispatch: PRIOR-1 (goldfish)\nAI-Assisted: true"]);
+    const priorCommit = git(root, ["rev-parse", "HEAD"]);
+    const priorText = "prior done";
+    writeFileSync(join(root, "evidence", "dispatch-record-PRIOR-1.json"), JSON.stringify({
+      schema: "pipeline.dispatch-record.v4",
+      taskId: "PRIOR-1",
+      agentType: "goldfish-implementor",
+      model: "claude-sonnet-5",
+      effort: "medium",
+      rulesetSha: "0.7.0",
+      dispatcher: "Elephant",
+      runner: "claude",
+      candidateCommit: priorCommit,
+      resultSha256: sha256(Buffer.from(priorText, "utf8")),
+      outcome: "completed",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+      commits: [priorCommit],
+      log: [{ phase: "implement", toolUseCount: 1 }],
+      report: { text: priorText, changedFiles: ["src/prior.mjs"] },
+      criticSkip: {
+        schema: "pipeline.critic-skip-decision.v1",
+        trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 0, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } },
+        appliedRow: "T5",
+      },
+    }));
+
+    const prdPath = `${prefix}/prd.md`;
+    writeFileSync(join(root, prdPath), "# PRD\n");
+    writeFileSync(join(root, specPath), "# Spec\n\n- AC-1: deliver mini-direct\n");
+    const base = commit(root, "commit prd and spec");
+
+    mkdirSync(join(root, prefix, "design"), { recursive: true });
+    writeFileSync(join(root, `${prefix}/design/critic-review-unit.json`), JSON.stringify({
+      schema: "pipeline.critic-review-unit.v1",
+      kind: "feature-section",
+      purpose: "Deliver mini direct multi-feature Critic",
+      specPath,
+      logicalWorkIds: ["scope-one", "scope-two"],
+      criterionIds: ["AC-1"],
+      deliveryBoundary: { mainRef: git(root, ["symbolic-ref", "HEAD"]) },
+      singletonRationale: null,
+    }));
+    const state = {
+      schema: "pipeline.state.v0",
+      planApproved: true,
+      planSubmission: { schema: "pipeline.plan-submission.v2", featureId, profile: "mini", planPath: prdPath, specPath },
+      activeFeature: { id: featureId, planPath: prdPath, phase: "implementation" },
+    };
+    writeFileSync(join(root, "project", "pipeline-state.json"), `${JSON.stringify(state, null, 2)}\n`);
+    const approvalBytes = Buffer.from(`${JSON.stringify({ schema: "pipeline.mini-plan-approval-record.v1", featureId, manifestPath, submission: state.planSubmission, approval: { schema: "pipeline.plan-approval.v9" } }, null, 2)}\n`, "utf8");
+    const approvalSha = sha256(approvalBytes);
+    const approvalPath = `${prefix}/evidence/mini-plan-approval-${approvalSha}.json`;
+    writeFileSync(join(root, approvalPath), approvalBytes);
+    const topo = [["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"]].map(([klass, rel, authority, mutability, retention]) => {
+      const p = `${prefix}/${rel}`;
+      writeFileSync(join(root, p), `${klass}\n`);
+      return { class: klass, path: p, sha256: sha256(readFileSync(join(root, p))), authority, mutability, retention };
+    });
+    writeFileSync(join(root, manifestPath), JSON.stringify({
+      schema: "pipeline.feature-package.v1",
+      feature: { id: featureId, rigor: 1 },
+      state: "approved",
+      candidate: null,
+      supersedes: null,
+      artifacts: [
+        { class: "spec", path: specPath, sha256: sha256(readFileSync(join(root, specPath))), authority: true, mutability: "mutable", retention: "active" },
+        { class: "design", path: `${prefix}/design/critic-review-unit.json`, sha256: sha256(readFileSync(join(root, `${prefix}/design/critic-review-unit.json`))), authority: false, mutability: "immutable", retention: "retain" },
+        { class: "prd", path: prdPath, sha256: sha256(readFileSync(join(root, prdPath))), authority: true, mutability: "mutable", retention: "active" },
+        ...topo,
+        { class: "candidate-evidence", path: approvalPath, sha256: approvalSha, authority: false, mutability: "immutable", retention: "retain" },
+      ],
+    }));
+    commit(root, "register mini feature");
+
+    writeFileSync(join(root, "src", "feature.mjs"), "export const feature = 1;\n");
+    git(root, ["add", "src/feature.mjs"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "feat(mini): direct commit\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true"]);
+    const cImpl = git(root, ["rev-parse", "HEAD"]);
+    const d1 = parentRegisterDiagnostic(root, featureId, cImpl, "r1");
+
+    const ready = preflightModule.preflightCriticDispatchWithAdmitRequest({
+      root, base, candidate: cImpl, specPath, guardrailPaths: [], evidencePaths: [d1.diagnosticPath], priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: d1.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    }, { env: {} });
+    assert.equal(ready.status, "packet-ready", JSON.stringify(ready));
+    assert.equal(ready.admitRequest.taskId, `mini-direct-${featureId}`);
+    assert.equal(ready.taskIdResolution, undefined);
+
+    writeFileSync(join(root, "src", "ghost.mjs"), "export const ghost = 1;\n");
+    git(root, ["add", "src/ghost.mjs"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "feat(mini): unattested goldfish\n\nDispatch: GHOST-1 (goldfish)\nAI-Assisted: true"]);
+    const cGhost = git(root, ["rev-parse", "HEAD"]);
+    const dGhost = parentRegisterDiagnostic(root, featureId, cGhost, "r1b");
+
+    assert.equal(resolveMiniDirectTaskId(root, { baseCommit: base, candidateCommit: cGhost }), null);
+    cdpRefusal(() => preflightModule.preflightCriticDispatchWithAdmitRequest({
+      root, base, candidate: cGhost, specPath, guardrailPaths: [], evidencePaths: [dGhost.diagnosticPath], priorCriticEvidencePath: null,
+      courseContext: { featureId, registrationCommit: dGhost.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
+    }, { env: {} }), "CDP-INPUTS-MISSING");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

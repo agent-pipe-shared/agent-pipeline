@@ -744,7 +744,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   }
   if (taskId === null) {
     if (found.matching.length === 1) taskId = found.matching[0];
-    else if (found.matching.length === 0 && found.considered.length === 0) taskId = resolveMiniDirectTaskId(root);
+    else if (found.matching.length === 0 && found.considered.length === 0) taskId = resolveMiniDirectTaskId(root, { baseCommit: course?.fallbackFull === true ? course.courseBase : result.base.commit, candidateCommit: result.candidate.commit });
     if (taskId === null) {
       const candidateTaskIds = found.matching.length > 1 ? found.matching : found.considered;
       taskIdResolution = { status: "unresolved", candidateTaskIds,

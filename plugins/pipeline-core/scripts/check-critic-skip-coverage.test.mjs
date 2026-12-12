@@ -1550,3 +1550,83 @@ test("C81B-W1: approved mini feature with zero dispatch records admits mini-dire
   assert.equal(featureProfile.admittedCount, 0);
   assert.match(featureProfile.readFindings.join("\n"), /found 0/u);
 });
+
+test("C100-1: multi-feature approved mini with covered prior dispatch record admits mini-direct-candidate, hints canonical taskId on mismatch, and refuses unattested goldfish trailer in range", () => {
+  const repo = courseRepository();
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => execFileSync("git", args, { cwd: repo.root, env: cleanEnv, encoding: "utf8" }).trim();
+  const statePath = join(repo.root, "project", "pipeline-state.json");
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({
+    schema: "pipeline.state.v0",
+    planApproved: true,
+    planSubmission: { profile: "mini" },
+    activeFeature: { id: "mini-gf" },
+  }));
+  const priorText = "prior done";
+  writeFileSync(join(repo.root, "evidence", "dispatch-record-PRIOR-1.json"), json({
+    schema: "pipeline.dispatch-record.v4",
+    taskId: "PRIOR-1",
+    agentType: "goldfish-implementor",
+    model: "claude-sonnet-5",
+    effort: "medium",
+    rulesetSha: "0.7.0",
+    dispatcher: "Elephant",
+    runner: "claude",
+    candidateCommit: repo.first,
+    resultSha256: sha256(Buffer.from(priorText, "utf8")),
+    outcome: "completed",
+    outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+    commits: [repo.first],
+    log: [{ phase: "implement", toolUseCount: 1 }],
+    report: { text: priorText, changedFiles: ["first.txt"] },
+    criticSkip: skip(),
+  }));
+
+  const admitted = evaluateReviewAdmission({
+    root: repo.root,
+    taskId: "mini-direct-mini-gf",
+    baseCommit: repo.first,
+    candidateCommit: repo.second,
+    readChangedPaths: () => ["first.txt"],
+  });
+  assert.equal(admitted.ok, true, admitted.readFindings.join("\n"));
+  assert.equal(admitted.admittedCount, 1);
+  assert.equal(admitted.admittedRecordKind, "mini-direct-candidate");
+
+  const wrongTask = evaluateReviewAdmission({
+    root: repo.root,
+    taskId: "custom-mini-task",
+    baseCommit: repo.first,
+    candidateCommit: repo.second,
+    readChangedPaths: () => ["first.txt"],
+  });
+  assert.equal(wrongTask.ok, false);
+  assert.equal(wrongTask.admittedCount, 0);
+  assert.match(wrongTask.readFindings.join("\n"), /mini-direct-mini-gf/u);
+
+  writeFileSync(join(repo.root, "ghost.txt"), "ghost\n");
+  git("add", "ghost.txt");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "feat: ghost\n\nDispatch: GHOST-1 (goldfish)\nAI-Assisted: true");
+  const ghostHead = git("rev-parse", "HEAD");
+  const ghostRejected = evaluateReviewAdmission({
+    root: repo.root,
+    taskId: "mini-direct-mini-gf",
+    baseCommit: repo.first,
+    candidateCommit: ghostHead,
+    readChangedPaths: () => ["first.txt"],
+  });
+  assert.equal(ghostRejected.ok, false);
+  assert.equal(ghostRejected.admittedCount, 0);
+
+  writeFileSync(join(repo.root, "evidence", "dispatch-record-UNCOVERED-1.json"), json(v4("UNCOVERED-1", { criticRequired: required() })));
+  const uncoveredRejected = evaluateReviewAdmission({
+    root: repo.root,
+    taskId: "mini-direct-mini-gf",
+    baseCommit: repo.first,
+    candidateCommit: repo.second,
+    readChangedPaths: () => ["first.txt"],
+  });
+  assert.equal(uncoveredRejected.ok, false);
+  assert.equal(uncoveredRejected.admittedCount, 0);
+});

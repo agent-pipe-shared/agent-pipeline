@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { revalidateHistoricalFreshReviewPacketBinding, walkDispatchRecordsForReview } from "./review-admission-read.mjs";
+import { evaluateRepositoryCriticSkipCoverage, hasUnattestedGoldfishCommitInRange, revalidateHistoricalFreshReviewPacketBinding, walkDispatchRecordsForReview } from "./review-admission-read.mjs";
 import { isSafeTaskId } from "./dispatch-record.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
@@ -420,13 +420,16 @@ export function resolveAuthenticatedMiniDirectAnchor(root) {
   return { featureId, taskId: `mini-direct-${featureId}`, recordPath: artifact.path, recordSha256 };
 }
 
-/** Auto-resolve taskId `mini-direct-<featureId>` only for an authenticated mini feature with 0 dispatch records. */
-export function resolveMiniDirectTaskId(root) {
+/** Auto-resolve taskId `mini-direct-<featureId>` for an authenticated mini feature when prior records are covered and no unattested Goldfish commit is in range. */
+export function resolveMiniDirectTaskId(root, options = {}) {
   const anchor = resolveAuthenticatedMiniDirectAnchor(root);
   if (anchor === null) return null;
   try {
     const scan = walkDispatchRecordsForReview(root, []);
-    if (scan.findings.length > 0 || scan.records.length !== 0) return null;
+    if (scan.findings.length > 0) return null;
+    if (scan.records.length > 0 && evaluateRepositoryCriticSkipCoverage({ root }).ok !== true) return null;
+    if (options?.baseCommit && options?.candidateCommit
+      && hasUnattestedGoldfishCommitInRange(root, options.baseCommit, options.candidateCommit)) return null;
     return anchor.taskId;
   } catch { return null; }
 }

@@ -13,7 +13,7 @@ import { DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, validateDispat
 import { parseIntegrationTrailerBlock } from "./commit-message-policy.mjs";
 import { verifyQualityPackageIntegrationPostCommit } from "./signed-quality-package.mjs";
 import { checkRunnerManifestParity } from "./critic-runner-manifest-parity.mjs";
-import { OID, SHA256, readGit, terminalAuthoredDelivery, walkDispatchRecordsForReview, evaluateReviewAdmission, evaluateReviewAdmissionCore, historicalAdmission, evaluateRepositoryCriticSkipCoverage, historicalFreshReviewCaptureFacts, historicalFreshReviewPacketBinding } from "./review-admission-read.mjs";
+import { OID, SHA256, readGit, terminalAuthoredDelivery, walkDispatchRecordsForReview, evaluateReviewAdmission, evaluateReviewAdmissionCore, historicalAdmission, evaluateRepositoryCriticSkipCoverage, hasUnattestedGoldfishCommitInRange, historicalFreshReviewCaptureFacts, historicalFreshReviewPacketBinding } from "./review-admission-read.mjs";
 
 const RUNNER_MANIFESTS = Object.freeze([
   { runner: "codex", path: "plugins/pipeline-core/.codex-plugin/plugin.json" },
@@ -139,9 +139,10 @@ export function createLocalDispatchEvidenceBinding({ root, taskId, reviewCandida
   if (scan.findings.length > 0) throw Object.assign(new Error("local dispatch evidence source is unreadable"), { code: "LDE-SOURCE-UNREADABLE" });
   const matches = scan.records.filter(({ record }) => record?.taskId === taskId);
   if (matches.length !== 1) {
-    if (matches.length === 0 && scan.records.length === 0) {
+    if (matches.length === 0 && (scan.records.length === 0 || evaluateRepositoryCriticSkipCoverage({ root }).ok === true)) {
       const anchor = resolveAuthenticatedMiniDirectAnchor(root);
-      if (anchor !== null && taskId === anchor.taskId) {
+      if (anchor !== null && taskId === anchor.taskId
+        && !hasUnattestedGoldfishCommitInRange(root, baseCommit, reviewCandidateCommit)) {
         const binding = {
           schema: "pipeline.local-dispatch-evidence.v1",
           taskId: anchor.taskId,

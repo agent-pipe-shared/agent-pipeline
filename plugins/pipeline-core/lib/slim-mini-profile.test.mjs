@@ -12,7 +12,8 @@ import { createGovernanceScopeController } from "./governance-scope.mjs";
 import { CURRENT_APPROVAL_SCHEMA, PLAN_SUBMISSION_SCHEMA, sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 import { STAGE0_EXCEEDS_BOUND_FINDING_CODE, stage0CommitFindings } from "./stage0-commit-footprint.mjs";
 import { verifyCommit, gitDeps, VERDICT } from "./dispatch-authorship-verify-core.mjs";
-import { evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
+import { CRITIC_REQUIRED_SCHEMA, CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA, evaluateMiniLowRiskCriticSkip } from "./critic-skip-decision.mjs";
+import { evaluateReviewAdmission } from "./review-admission-read.mjs";
 import { assessMiniCloseCriticEligibility, resolvePublicationReviewRequirement } from "./publication-review-requirement.mjs";
 import { formatProfileComparison } from "./profile-comparison.mjs";
 import { initialGreenfieldAgentEntryTarget, initialGreenfieldDecisionRecordTargets, initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
@@ -1432,4 +1433,165 @@ test("C97-2 (e & f & g): chat-mode mini enter-implementation, non-mini/input ref
     assert.equal(cliPrep.status, 2);
     assert.match(cliPrep.stderr, /MINI-PLAN-ACTIVE-FEATURE-CONFLICT/u);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C100-1: multi-feature approved mini with covered prior Goldfish dispatch records admits mini-direct Critic reviews and refuses unattested/uncovered controls", () => {
+  const miniRepo = makeGovernedRepo("c100-1-multi", { profile: "mini" });
+  try {
+    const specBody = "# Spec\n\n| Field | Value |\n| --- | --- |\n| Risk class | low |\n\n- AC-1: Multi-feature mini direct Critic works.\n";
+    writeText(join(miniRepo.dir, "specs/mini-feat/spec.md"), specBody);
+    miniRepo.state.planSubmission.specSha256 = hash(Buffer.from(specBody, "utf8"));
+    miniRepo.state.planApproval.submissionSha256 = sha256CanonicalJson(miniRepo.state.planSubmission);
+    miniRepo.state.planApproval.poGateAuthority.specSha256 = miniRepo.state.planSubmission.specSha256;
+    writeJson(join(miniRepo.dir, "project/pipeline-state.json"), miniRepo.state);
+    writeText(join(miniRepo.dir, "project/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeText(join(miniRepo.dir, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeText(join(miniRepo.dir, "specs/mini-feat/acceptance.md"), "# Acceptance\n");
+    mkdirSync(join(miniRepo.dir, "evidence"), { recursive: true });
+    const reg = registerFeaturePackage({ root: miniRepo.dir, state: miniRepo.state, readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }) });
+    assert.equal(reg.status, "registered", JSON.stringify(reg));
+    gitCommit(miniRepo.dir, "docs(mini): register mini feature lifecycle");
+
+    writeText(join(miniRepo.dir, "src/prior/helper.mjs"), "export const prior = 1;\n");
+    gitCommit(miniRepo.dir, "feat(prior): prior closed feature\n\nDispatch: PRIOR-1 (goldfish)\nAI-Assisted: true");
+    const priorCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+    const priorText = "prior done";
+    writeJson(join(miniRepo.dir, "evidence/dispatch-record-PRIOR-1.json"), {
+      schema: "pipeline.dispatch-record.v4",
+      taskId: "PRIOR-1",
+      agentType: "goldfish-implementor",
+      model: "claude-sonnet-5",
+      effort: "medium",
+      rulesetSha: "0.7.0",
+      dispatcher: "Elephant",
+      runner: "claude",
+      candidateCommit: priorCommit,
+      resultSha256: hash(Buffer.from(priorText, "utf8")),
+      outcome: "completed",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+      commits: [priorCommit],
+      log: [{ phase: "implement", toolUseCount: 1 }],
+      report: { text: priorText, changedFiles: ["src/prior/helper.mjs"] },
+      criticSkip: {
+        schema: CRITIC_SKIP_SCHEMA,
+        trigger: { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 0, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } },
+        appliedRow: "T5",
+      },
+    });
+    gitCommit(miniRepo.dir, "chore(evidence): record prior covered dispatch");
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+
+    writeText(join(miniRepo.dir, "src/auth/mini-direct.mjs"), "export const mini = 1;\n");
+    gitCommit(miniRepo.dir, "feat(mini): direct elephant implementation\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+    const finalHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+
+    const diagnostic = produceCriticDiagnostic({
+      root: miniRepo.dir,
+      candidate: finalHead,
+      specPath: "specs/mini-feat/spec.md",
+      guardrailPaths: [],
+      command: [process.execPath, "-e", "process.exit(0)"],
+      logPath: "specs/mini-feat/evidence/targeted.log",
+    });
+    writeJson(join(miniRepo.dir, "specs/mini-feat/evidence/diagnostic.json"), diagnostic);
+    const addedDiag = addCriticDiagnosticEvidence({
+      root: miniRepo.dir,
+      state: miniRepo.state,
+      path: "specs/mini-feat/evidence/diagnostic.json",
+      readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }),
+    });
+    assert.equal(addedDiag.status, "diagnostic-added", JSON.stringify(addedDiag));
+    gitCommit(miniRepo.dir, "chore(evidence): register diagnostic evidence");
+
+    // (a) resolveMiniDirectTaskId resolves canonical mini-direct-<featureId>
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(miniRepo.dir, { baseCommit: base, candidateCommit: finalHead }), "mini-direct-mini-feat");
+
+    // (b) evaluateReviewAdmission admits mini-direct-candidate
+    const admitted = evaluateReviewAdmission({ root: miniRepo.dir, taskId: "mini-direct-mini-feat", baseCommit: base, candidateCommit: finalHead });
+    assert.equal(admitted.ok, true, admitted.readFindings.join("\n"));
+    assert.equal(admitted.admittedCount, 1);
+    assert.equal(admitted.admittedRecordKind, "mini-direct-candidate");
+
+    // (c) createLocalDispatchEvidenceBinding succeeds both with and without baseCommit with identical snapshotId
+    const bindingWithBase = criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+      baseCommit: base,
+    });
+    const bindingWithoutBase = criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+    });
+    assert.equal(bindingWithBase.taskId, "mini-direct-mini-feat");
+    assert.equal(bindingWithBase.assurance, "orchestrator-attested");
+    assert.equal(bindingWithoutBase.snapshotId, bindingWithBase.snapshotId);
+    assert.equal(JSON.stringify(bindingWithoutBase), JSON.stringify(bindingWithBase));
+
+    // (d) preflightCriticDispatchWithAdmitRequest auto-resolves taskId when --task-id is omitted
+    const preflightArgs = parseCriticDispatchPreflightArgs([
+      "--root", miniRepo.dir,
+      "--base", base,
+      "--candidate", finalHead,
+      "--spec", "specs/mini-feat/spec.md",
+      "--evidence", "specs/mini-feat/evidence/diagnostic.json",
+    ]);
+    const preflighted = preflightCriticDispatchWithAdmitRequest(preflightArgs);
+    assert.equal(preflighted.status, "packet-ready", JSON.stringify(preflighted));
+    assert.equal(preflighted.admitRequest?.taskId, "mini-direct-mini-feat");
+    assert.equal(preflighted.taskIdResolution, undefined);
+
+    // (e) Negative control 1: wrong taskId fails with actionable hint naming mini-direct-<featureId>
+    const wrongTask = evaluateReviewAdmission({ root: miniRepo.dir, taskId: "custom-mini-task", baseCommit: base, candidateCommit: finalHead });
+    assert.equal(wrongTask.ok, false);
+    assert.match(wrongTask.readFindings.join("\n"), /mini-direct-mini-feat/u);
+
+    // (f) Negative control 2: unattested Goldfish trailer in base..candidate causes all three to refuse
+    writeText(join(miniRepo.dir, "src/auth/ghost.mjs"), "export const ghost = 1;\n");
+    gitCommit(miniRepo.dir, "feat(mini): unattested goldfish slice\n\nDispatch: GHOST-1 (goldfish)\nAI-Assisted: true");
+    const ghostHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: miniRepo.dir, encoding: "utf8" }).trim();
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(miniRepo.dir, { baseCommit: base, candidateCommit: ghostHead }), null);
+    const ghostAdmitted = evaluateReviewAdmission({ root: miniRepo.dir, taskId: "mini-direct-mini-feat", baseCommit: base, candidateCommit: ghostHead });
+    assert.equal(ghostAdmitted.ok, false);
+    assert.throws(() => criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: ghostHead,
+      baseCommit: base,
+    }), { code: "LDE-SOURCE-RECORD-MISSING" });
+
+    // (g) Negative control 3: uncovered Critic-required Goldfish record in evidence/ causes all three to refuse
+    writeJson(join(miniRepo.dir, "evidence/dispatch-record-UNCOVERED-1.json"), {
+      schema: "pipeline.dispatch-record.v4",
+      taskId: "UNCOVERED-1",
+      agentType: "goldfish-implementor",
+      model: "claude-sonnet-5",
+      effort: "medium",
+      rulesetSha: "0.7.0",
+      dispatcher: "Elephant",
+      runner: "claude",
+      candidateCommit: finalHead,
+      resultSha256: hash(Buffer.from("uncovered", "utf8")),
+      outcome: "completed",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+      commits: [finalHead],
+      log: [{ phase: "implement", toolUseCount: 1 }],
+      report: { text: "uncovered", changedFiles: ["src/auth/mini-direct.mjs"] },
+      criticRequired: {
+        schema: CRITIC_REQUIRED_SCHEMA,
+        trigger: { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } },
+        appliedRow: "T3",
+      },
+    });
+    assert.equal(criticSkipRange.resolveMiniDirectTaskId(miniRepo.dir, { baseCommit: base, candidateCommit: finalHead }), null);
+    const uncoveredAdmitted = evaluateReviewAdmission({ root: miniRepo.dir, taskId: "mini-direct-mini-feat", baseCommit: base, candidateCommit: finalHead });
+    assert.equal(uncoveredAdmitted.ok, false);
+    assert.throws(() => criticSkipRange.createLocalDispatchEvidenceBinding({
+      root: miniRepo.dir,
+      taskId: "mini-direct-mini-feat",
+      reviewCandidateCommit: finalHead,
+      baseCommit: base,
+    }), { code: "LDE-SOURCE-RECORD-MISSING" });
+  } finally { rmSync(miniRepo.dir, { recursive: true, force: true }); }
 });
