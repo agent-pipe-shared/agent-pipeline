@@ -134,8 +134,8 @@ function writeState(dir, state, expectedState, options = {}) {
     if (options.transition) {
       try {
         transition = options.transition(observedBase);
-      } catch {
-        return { ok: false, committed: false, code: "PS-STATE-TRANSITION" };
+      } catch (err) {
+        return { ok: false, committed: false, code: typeof err?.message === "string" && /^[A-Z][A-Z0-9-]{2,64}$/u.test(err.message) ? err.message : "PS-STATE-TRANSITION" };
       }
       if (!transition?.ok) return { ok: false, committed: false, code: transition?.code ?? "PS-STATE-TRANSITION" };
       nextState = transition.state;

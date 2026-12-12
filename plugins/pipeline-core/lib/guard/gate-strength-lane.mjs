@@ -2,7 +2,7 @@
 // Guard module "gate-strength-lane" (layer 3), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { physicalQualityPackageFile, validateQualityPackageCommandArgs, relatedCommittedQualityPackageCommandAdmission } from "../signed-quality-package.mjs";
-import { isBoundedScratchOnlyWords } from "../physical-scratch-boundary.mjs";
+import { isBoundedScratchOnlyWords, isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { loadProtectedTestPathRules, protectedTestPathShellHit, TESTPATH_SHELL_DENIAL_CODE } from "../protected-test-paths.mjs";
@@ -12,9 +12,9 @@ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PLUGIN_ROOT } from "./constants.mjs
 import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { isPathWithinRealpathedRoot } from "./path-containment.mjs";
 import { isDeniedGitReadOption, isReadOnlyGitSubcommand } from "./shell-grammar-core-1.mjs";
-import { isReadOnlyDiagnosticCommand, simpleWords, splitTopLevelAndChain } from "./shell-grammar.mjs";
+import { isReadOnlyDiagnosticCommand, matchFlagSpec, simpleWords, splitTopLevelAndChain } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
-import { isNodeInterpreterWord } from "../path-spelling.mjs";
+import { isNodeInterpreterWord, sameNativePath } from "../path-spelling.mjs";
 
 /**
  * GS-1..GS-6 refuse an Edit or a Write. A shell command is neither.
@@ -212,6 +212,7 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
   if (prepareDispatchCriticCommandAdmission(command, root, dependencies)) return null;
   if (criticDiagnosticEvidenceCommandAdmission(command, root, dependencies)) return null;
   if (signedQualityPackageCommandAdmission(command, root, dependencies)) return null;
+  if (architectureAdoptionPrepareCommandAdmission(command, root, dependencies)) return null;
   // Needles are every entry of GATE_STRENGTH_PATHS (imported above), by basename -- not
   // restated here as a count or a fixed category, because that is what went stale last
   // time: this sentence used to say "the five configuration paths (GS-1..GS-5)" and the
@@ -449,6 +450,62 @@ function prepareDispatchCriticCommandAdmission(command, root, dependencies = {})
     if (needles.some((needle) => matchesProtectedBasename(trailingHaystack, needle.replace(/\\/gu, "/").toLowerCase()))) return false;
   }
   return true;
+}
+
+/**
+ * C97-HA: `architecture-adoption.mjs prepare` only reads Class-9 scope inputs (such as
+ * `--scope pipeline.user.yaml` and `--scope project/pipeline.json`) to hash them into the
+ * unsigned approval request and writes at most `--out scratch/<file>`. Admit only this exact
+ * plugin-bound `prepare` argv shape; `apply` and any non-scratch `--out` stay refused.
+ */
+function architectureAdoptionPrepareCommandAdmission(command, root, dependencies = {}) {
+  const words = simpleWords(command, root);
+  if (!words || words.length < 4 || words[2] !== "prepare") return false;
+  const platform = dependencies.platform ?? process.platform;
+  if (!isNodeInterpreterWord(words[0], { root, platform, trustedNode: dependencies.processExecPath ?? process.execPath })) return false;
+  const scriptArg = words[1];
+  if (typeof scriptArg !== "string" || scriptArg === "" || scriptArg.startsWith("-")
+    || scriptArg.replace(/\\/gu, "/").split("/").some((part) => part === "..")) return false;
+  const realpath = dependencies.realpathSyncFn ?? realpathSync;
+  let pluginRoot;
+  try { pluginRoot = realpath(PLUGIN_ROOT); } catch { return false; }
+  const resolvedScript = resolve(root, scriptArg);
+  const expectedScript = resolve(pluginRoot, "scripts", "architecture-adoption.mjs");
+  if (!sameNativePath(resolvedScript, expectedScript, { platform })
+    || !isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies)) return false;
+  const needles = GATE_STRENGTH_PATHS.map((rule) => gateStrengthShellNeedleFor(rule.path)).filter(isMeaningfulGateStrengthShellNeedle);
+  const namesGateFile = (val) => {
+    const h = String(val ?? "").replace(/\\/gu, "/").toLowerCase();
+    return needles.some((needle) => matchesProtectedBasename(h, needle.replace(/\\/gu, "/").toLowerCase()));
+  };
+  const rest = words.slice(3), others = [];
+  let scopes = 0;
+  for (let i = 0; i < rest.length; i += 1) {
+    if (rest[i] !== "--scope") { others.push(rest[i]); continue; }
+    const val = rest[i + 1];
+    if (++scopes > 8 || typeof val !== "string" || val.startsWith("/") || !/^[A-Za-z0-9._][A-Za-z0-9._/-]{0,200}$/u.test(val)) return false;
+    const parts = val.replace(/\/$/u, "").split("/");
+    if (parts.length === 0 || parts.some((p) => p === "" || p === "." || p === "..")) return false;
+    i += 1;
+  }
+  const sameRoot = (v) => typeof v === "string" && v.length > 0 && v.length <= 1024 && !/[\x00-\x1f]/u.test(v)
+    && !v.replace(/\\/gu, "/").split("/").some((p) => p === "..")
+    && (v === "." || sameNativePath(resolve(root, v), resolve(root), { platform }));
+  const text = (v) => typeof v === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._:,+@/()-]{0,400}$/u.test(v) && !namesGateFile(v);
+  const scratchOut = (v) => {
+    if (typeof v !== "string" || v.length === 0 || v.length > 1024 || /[\x00-\x1f]/u.test(v) || namesGateFile(v)) return false;
+    const slashed = v.replace(/\\/gu, "/");
+    if (slashed.split("/").some((p) => p === "." || p === "..")) return false;
+    const normRoot = resolve(root).replace(/\\/gu, "/").replace(/\/+$/u, "");
+    const fold = (p) => (/^[A-Za-z]:(?:\/|$)/u.test(p) ? p.toLowerCase() : p);
+    const rel = fold(slashed).startsWith(`${fold(normRoot)}/`) ? slashed.slice(normRoot.length + 1) : slashed;
+    return /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/u.test(rel) && isPhysicalScratchTarget(rel, { rootDir: root });
+  };
+  return matchFlagSpec(others, {
+    requiredValue: { "--root": sameRoot, "--decision": (v) => v === "approved-scoped" || v === "partial" },
+    optionalValue: { "--expires": text, "--review-date": text, "--decision-ref": text, "--decided-at": text, "--rationale": text, "--out": scratchOut },
+    optional: { "--json": true },
+  });
 }
 
 /** The project's calibrated verify command, read the way the Verify producer reads it (`readConsumerVerifyConfiguration().fullCommand`): the `verify` string, not blank, not the not-configured placeholder; null otherwise. */
