@@ -743,7 +743,9 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
       ...(!passed ? [`- Exit status: ${res?.status ?? "error"}${res?.error?.code ? ` (${res.error.code})` : ""}`] : []),
       ...(!passed && stderrExcerpt ? [`- Stderr excerpt: ${stderrExcerpt}`] : []),
       "",
-      "Interactive Playwright E2E not executed; static DOM render smoke verified via system browser.",
+      passed
+        ? "Static DOM render smoke verified via system browser (Playwright interactive E2E unavailable on this host)."
+        : "Browser check: not executed (system-browser smoke failed).",
       "",
     ];
     writeFileSync(reportCheck.absolute, lines.join("\n"), "utf8");

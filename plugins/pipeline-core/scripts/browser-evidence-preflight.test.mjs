@@ -13,6 +13,7 @@ function test(name, run) {
 }
 import * as bepModule from "./browser-evidence-preflight.mjs";
 import { detectSystemBrowser, parseBrowserEvidencePreflightArgs, preflightBrowserEvidence, runBrowserSmokeProbe, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
+import { isExecutedBrowserReport } from "../lib/close-quality-readback.mjs";
 
 function fixture(launchBody) {
   const root = mkdtempSync(join(tmpdir(), "browser-host-probe-"));
@@ -538,9 +539,11 @@ test("C101-G: runSystemBrowserSmoke validates reportPath, handles unavailable sy
     assert.equal(passed.browserKind, "chrome");
     assert.equal(passed.title, "Smoke App");
     assert.equal(passed.exitCode, 0);
-    const mdPassed = readFileSync(join(root, "evidence/browser-smoke-report.md"), "utf8");
+    const passedReportPath = join(root, "evidence/browser-smoke-report.md");
+    const mdPassed = readFileSync(passedReportPath, "utf8");
     assert.match(mdPassed, /Status:\s*PASSED \(system-browser-dump-dom\)/u);
-    assert.match(mdPassed, /Interactive Playwright E2E not executed; static DOM render smoke verified via system browser\./u);
+    assert.match(mdPassed, /Static DOM render smoke verified via system browser \(Playwright interactive E2E unavailable on this host\)\./u);
+    assert.equal(isExecutedBrowserReport(passedReportPath), true);
 
     const failed = await bepModule.runSystemBrowserSmoke(
       { rootDir: root, smokeDir: "dist", reportPath: "evidence/browser-smoke-fail.md" },
@@ -553,9 +556,12 @@ test("C101-G: runSystemBrowserSmoke validates reportPath, handles unavailable sy
     assert.equal(failed.code, "BEP-SYSTEM-SMOKE-FAILED");
     assert.equal(failed.testExecuted, true);
     assert.equal(failed.exitCode, 1);
-    const mdFailed = readFileSync(join(root, "evidence/browser-smoke-fail.md"), "utf8");
+    const failedReportPath = join(root, "evidence/browser-smoke-fail.md");
+    const mdFailed = readFileSync(failedReportPath, "utf8");
     assert.match(mdFailed, /Status:\s*FAILED/u);
     assert.match(mdFailed, /browser crashed on startup/u);
+    assert.match(mdFailed, /Browser check:\s*not executed \(system-browser smoke failed\)\./u);
+    assert.equal(isExecutedBrowserReport(failedReportPath), false);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
