@@ -118,7 +118,7 @@ export const GATE_STRENGTH_PATHS = Object.freeze([
   Object.freeze({
     id: "GS-17",
     path: "architecture/fitness-model.json",
-    reason: "the fitness model decides which architecture fitness checks run; its only writer is pipeline-state.mjs materialize-architecture from the PO-approved design, which arms its own commit (ADR-0096).",
+    reason: "the fitness model decides which architecture fitness checks run; its only writer is pipeline-state.mjs materialize-architecture from the PO-approved design, which arms its own commit (ADR-0096). In already-adopted repositories adding a new module, declare the additive pipeline-architecture-design block in the PRD (starter via architecture-adoption.mjs propose --json) and run pipeline-state.mjs materialize-architecture after PO approval — zero guard overrides needed.",
   }),
 ]);
 

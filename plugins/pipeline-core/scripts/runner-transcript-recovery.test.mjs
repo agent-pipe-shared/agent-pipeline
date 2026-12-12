@@ -997,3 +997,59 @@ test("C91-7b: a Codex parent session with function_call spawn_agent records and 
   });
 });
 
+test("C99-C (Antigravity): counts USER_INPUT / PLANNER_RESPONSE brain steps for turnCount, per-turn toolCallCount, and extractRunnerEffort answers while preserving legacy turn.started/turn.completed", () => {
+  withExportFixture(({ fixture, project, foreign }) => {
+    const { home, env } = agyBrainFixture(fixture, project, foreign);
+    const logs = join(home, ".gemini", "antigravity", "brain", AGY_MAIN, ".system_generated", "logs");
+    const brainRows = [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "first prompt" },
+      { step_index: 1, source: "SYSTEM", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:01.000Z", content: "hook injection" },
+      { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:05.000Z", input_tokens: 10, output_tokens: 4, tool_calls: [{ name: "read_file" }, { name: "run_command" }] },
+      { step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-09-01T10:00:06.000Z", content: `working in ${project}` },
+      { step_index: 4, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:01:00.000Z", content: "second prompt" },
+      { step_index: 5, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:01:10.000Z", input_tokens: 12, output_tokens: 5, tool_calls: [{ name: "edit_file" }] },
+    ];
+    writeFileSync(join(logs, "transcript.jsonl"), `${brainRows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+
+    const audited = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_MAIN], env);
+    assert.equal(audited.status, "available", JSON.stringify(audited));
+    assert.equal(audited.summary.turnCount, 2, "explicit USER_INPUT rows define two turns (SYSTEM USER_INPUT does not split)");
+    assert.equal(audited.summary.toolCallCount, 3);
+
+    const exported = recovery.exportRunnerTranscript({
+      rootDir: project,
+      runner: "antigravity",
+      excludeSession: AGY_MAIN,
+      sessionId: AGY_MAIN,
+      homedirFn: () => home,
+      antigravityArtifactHost: {
+        conversationId: AGY_MAIN,
+        artifactDirectoryPath: join(home, ".gemini", "antigravity", "brain", AGY_MAIN),
+        transcriptPath: join(logs, "transcript.jsonl"),
+        workspacePaths: [project],
+      },
+    });
+    assert.equal(exported.status, "available", JSON.stringify(exported));
+    assert.equal(exported.turns.count, 2);
+    assert.equal(exported.turns.markers[0].toolCallCount, 2);
+    assert.equal(exported.turns.markers[1].toolCallCount, 1);
+    assert.equal(exported.effort.answers.length, 2);
+    assert.equal(exported.effort.answers[0].intervalMs, 5000);
+    assert.equal(exported.effort.answers[1].intervalMs, 10000);
+
+    const plannerOnlyRows = brainRows.filter((row) => row.type !== "USER_INPUT");
+    const plannerEffort = recovery.extractRunnerEffort("antigravity", plannerOnlyRows);
+    assert.equal(plannerEffort.answers.length, 2, "planner-response fallback counts each PLANNER_RESPONSE when no USER_INPUT exists");
+
+    const legacyRows = [
+      { type: "turn.started", timestamp: "2026-09-01T10:00:00.000Z" },
+      { type: "PLANNER_RESPONSE", created_at: "2026-09-01T10:00:02.000Z", tool_calls: [{ name: "read_file" }] },
+      { type: "turn.completed", timestamp: "2026-09-01T10:00:05.000Z", usage: { input_tokens: 10, output_tokens: 3 } },
+    ];
+    const legacyEffort = recovery.extractRunnerEffort("antigravity", legacyRows);
+    assert.equal(legacyEffort.answers.length, 1);
+    assert.equal(legacyEffort.answers[0].startKind, "turn-started");
+    assert.equal(legacyEffort.answers[0].intervalMs, 5000);
+  });
+});
+

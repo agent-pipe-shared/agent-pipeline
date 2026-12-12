@@ -216,6 +216,7 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
 - **Why:** Pairs with the EL-05 one-turn-recon addendum: fewer reports to ingest (one-turn recon) plus less wall-clock (parallel-first) together mean fewer turns × smaller context — the rule must not be read as "more small dispatches, as long as they're parallel."
 - **Check:** The dispatch ledger records the outcome IDs, actual scope reservations, active owners, dependencies, shared-index commit queue and ready integration/review work. Overlapping write scopes launched concurrently or a commit raced through a shared index are lifecycle violations.
 - **Batch boundary:** predeclare meaningful membership and the review unit before the first item dispatch, then freeze actual member outcomes and integrated scope before review. Do not split or rename a batch to obtain another review budget. A singleton is for a substantial independent delivery or urgent isolated risk, not an automatic item-close cadence.
+- **Contract-frozen parallel slicing:** once module public contracts (`docs/contracts/*.md`) are frozen, dispatch independent module slices with disjoint `ownedPaths` in parallel (`prepare-dispatch.mjs wave`) instead of serializing them one by one.
 
 ### EL-23 (MUST) — the PO communication economy
 

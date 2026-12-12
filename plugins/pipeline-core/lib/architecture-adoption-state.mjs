@@ -162,6 +162,50 @@ export function resolveAdoptionState(rootDir = DEFAULT_ROOT, now = new Date()) {
 }
 
 /**
+ * Read-only additive design starter extracted from architecture/fitness-model.json when present and valid JSON.
+ * Fail-open returning null when absent or malformed; performs zero mutations.
+ */
+export function buildAdditiveDesignBlockTemplate(rootDir = DEFAULT_ROOT) {
+  const fitnessPath = path.join(rootDir, "architecture/fitness-model.json");
+  if (!fs.existsSync(fitnessPath)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(fitnessPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const rawModules = Array.isArray(parsed.modules) ? parsed.modules : [];
+  const currentModules = rawModules
+    .filter((m) => m !== null && typeof m === "object" && typeof m.id === "string" && m.id.trim() !== "")
+    .map((m) => ({
+      id: m.id,
+      ownedPaths: Array.isArray(m.ownedPaths) ? [...m.ownedPaths] : (Array.isArray(m.paths) ? [...m.paths] : []),
+      allowedDependencies: Array.isArray(m.allowedDependencies) ? [...m.allowedDependencies] : [],
+      ...(Array.isArray(m.authorityEffects) ? { authorityEffects: [...m.authorityEffects] } : {}),
+      ...(Array.isArray(m.verificationEntryPoints) ? { verificationEntryPoints: [...m.verificationEntryPoints] } : {}),
+    }));
+  const currentDependencies = Array.isArray(parsed.dependencies)
+    ? parsed.dependencies
+    : Array.isArray(parsed.allowedBoundaryCrossings)
+      ? parsed.allowedBoundaryCrossings
+      : Array.isArray(parsed.boundaries)
+        ? parsed.boundaries
+        : currentModules.flatMap((m) => m.allowedDependencies.map((to) => ({ from: m.id, to })));
+  return {
+    schema: "pipeline.additive-architecture-design-starter.v1",
+    currentModules,
+    template: {
+      schema: "pipeline.architecture-design.v1",
+      modules: currentModules,
+      dependencies: currentDependencies,
+      implementationSurface: [],
+    },
+    instructions: "To add a new module in this already-adopted repository with zero guard overrides: copy template into a fenced pipeline-architecture-design JSON block in the follow-up PRD, append the new module, its allowed dependencies, and implementationSurface paths, submit and PO-approve the plan, then run pipeline-state.mjs materialize-architecture (do not hand-edit architecture/fitness-model.json).",
+  };
+}
+
+/**
  * Produces a staged, priced adoption proposal.
  * Invariant: Generated artifacts carry { coverageClass, confidence } and cannot pass (deterministic-pass rule).
  */
@@ -309,6 +353,8 @@ export function generateAdoptionProposal(rootDir = DEFAULT_ROOT) {
       throw new Error(`Adoption proposal violates schema: ${val.errors.join("; ")}`);
     }
   }
+
+  proposal.additiveDesignBlockTemplate = buildAdditiveDesignBlockTemplate(rootDir);
 
   return proposal;
 }

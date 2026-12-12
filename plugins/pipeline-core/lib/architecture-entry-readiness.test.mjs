@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -933,4 +933,35 @@ test("C93-1 P0-1: preApprovalPreview blocks on missing planning surface, plannin
     assert.equal(decisionBlocked.code, "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED");
     assert.deepEqual(decisionBlocked.nextAction.planningSurfacePaths, ["src/app.mjs"]);
   } finally { rmSync(valid, { recursive: true, force: true }); }
+});
+
+test("C99-C: ARCHITECTURE-FITNESS-REPAIR guidance directs new-module additions through the 0-override additive route and roles/elephant.md stays synced", () => {
+  const result = inspectArchitectureEntryReadiness({
+    rootDir: repoRoot,
+    planningSurface: { planPath: "specs/f/prd.md", paths: ["src/new-mod.js"] },
+    deps: {
+      readCheckpointArchitectureDebt: clearCheckpointDebt,
+      checkPlanningAdoptionDisposition: readyDisposition,
+      evaluateArchitectureFitness: () => ({
+        overallStatus: "blocked",
+        summary: { passCount: 9, findingCount: 1, exceptedCount: 0, unavailableCount: 0, unsupportedCount: 0, unknownCount: 0, totalClasses: 10 },
+        outcomes: [
+          { classId: 1, propertyId: "module-identity-ownership", outcome: "finding", violations: ["src/new-mod.js"] },
+          ...Array.from({ length: 9 }, (_, index) => ({ classId: index + 2, outcome: "pass" })),
+        ],
+      }),
+    },
+  });
+  assert.equal(result.nextAction.code, "ARCHITECTURE-FITNESS-REPAIR");
+  assert.match(result.nextAction.guidance, /architecture-adoption\.mjs propose --json/u);
+  assert.match(result.nextAction.guidance, /additiveDesignBlockTemplate/u);
+  assert.match(result.nextAction.guidance, /pipeline-architecture-design/u);
+  assert.match(result.nextAction.guidance, /materialize-architecture/u);
+  assert.match(result.nextAction.guidance, /GS-17/u);
+
+  const canon = readFileSync(join(repoRoot, "roles/elephant.md"), "utf8");
+  const mirror = readFileSync(join(repoRoot, "plugins/pipeline-core/roles/elephant.md"), "utf8");
+  assert.equal(mirror, canon, "roles/elephant.md and plugins/pipeline-core/roles/elephant.md must be byte-identical");
+  assert.match(canon, /docs\/contracts\/\*\.md/u);
+  assert.match(canon, /prepare-dispatch\.mjs wave/u);
 });

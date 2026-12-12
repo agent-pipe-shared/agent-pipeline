@@ -5267,3 +5267,66 @@ console.log("C93-W2-2B mini-proof persistence, reopen hint, and poCommand comple
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 }
 console.log("C97-5 stale plan field cleanup complete.");
+
+// C99-C (AC-264): syncPublicCurrentState strips orphaned closed-feature promotion metadata lines while preserving active-feature lines and unrelated prose.
+{
+  const { syncPublicCurrentState } = await import("./pipeline-state.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "c99c-handover-strip-"));
+  try {
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    mkdirSync(join(dir, "specs/old-feat"), { recursive: true });
+    mkdirSync(join(dir, "specs/active-feat"), { recursive: true });
+    writeFileSync(join(dir, "specs/old-feat/lifecycle.json"), `${JSON.stringify({ candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, artifacts: [] })}\n`);
+    writeFileSync(join(dir, "docs/state.md"), [
+      "# State",
+      "",
+      "## Current state",
+      "",
+      "**Last updated:** 2026-12-01",
+      "**Lifecycle phase:** feature `old-feat` · phase `implementation`",
+      "",
+      "Feature `old-feat` is active in implementation (PO profile: `feature`).",
+      "PRD: `specs/old-feat/prd_old-feat.md`",
+      "Technical specification: `specs/old-feat/spec.md`",
+      "Design input this package was promoted from: `specs/old-feat/design-input.md`",
+      "PRD: `specs/other-closed/prd.md`",
+      "PRD: `specs/active-feat/prd_active-feat.md`",
+      "Technical specification: `specs/active-feat/spec.md`",
+      "Design input this package was promoted from: `specs/active-feat/design-input.md`",
+      "Unrelated project prose mentioning specs/old-feat/notes.md stays intact.",
+      "",
+      "## Decisions",
+      "",
+      "Keep this.",
+      "",
+    ].join("\n"), "utf8");
+
+    const activeState = {
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "active-feat", phase: "design" },
+      closedFeatures: [{ id: "old-feat", closedBy: "PO" }, { id: "other-closed", closedBy: "PO" }],
+    };
+    assert.equal(syncPublicCurrentState(dir, activeState, "docs/state.md", "2026-12-12T10:00:00.000Z"), "updated");
+    const afterActive = readFileSync(join(dir, "docs/state.md"), "utf8");
+    assert.doesNotMatch(afterActive, /specs\/old-feat\/prd_old-feat\.md/u);
+    assert.doesNotMatch(afterActive, /specs\/old-feat\/spec\.md/u);
+    assert.doesNotMatch(afterActive, /specs\/old-feat\/design-input\.md/u);
+    assert.doesNotMatch(afterActive, /specs\/other-closed\/prd\.md/u);
+    assert.match(afterActive, /PRD: `specs\/active-feat\/prd_active-feat\.md`/u);
+    assert.match(afterActive, /Technical specification: `specs\/active-feat\/spec\.md`/u);
+    assert.match(afterActive, /Design input this package was promoted from: `specs\/active-feat\/design-input\.md`/u);
+    assert.match(afterActive, /Unrelated project prose mentioning specs\/old-feat\/notes\.md stays intact\./u);
+
+    const closedState = {
+      schema: "pipeline.state.v0",
+      closedFeatures: [{ id: "old-feat", closedBy: "PO" }, { id: "active-feat", closedBy: "PO" }],
+    };
+    assert.equal(syncPublicCurrentState(dir, closedState, "docs/state.md", "2026-12-12T11:00:00.000Z"), "updated");
+    const afterClosed = readFileSync(join(dir, "docs/state.md"), "utf8");
+    assert.doesNotMatch(afterClosed, /specs\/active-feat\/prd_active-feat\.md/u);
+    assert.doesNotMatch(afterClosed, /specs\/active-feat\/spec\.md/u);
+    assert.doesNotMatch(afterClosed, /specs\/active-feat\/design-input\.md/u);
+    assert.match(afterClosed, /Unrelated project prose mentioning specs\/old-feat\/notes\.md stays intact\./u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+console.log("C99-C handover closed-feature promotion-line cleanup complete.");

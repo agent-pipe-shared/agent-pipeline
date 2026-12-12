@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
 import { countingFacts } from "../lib/usage-counting-rule.mjs";
 import { antigravityBrainRoots, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
-import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, antigravityStepToolCallCount, antigravityTurnMode, candidateMetadata, claimedSessionConflict, codexUsage, isAntigravityTurnEnd, isAntigravityTurnStart, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -94,10 +94,10 @@ function isClaudePrompt(row) {
   return Array.isArray(content) && content.length > 0 && !content.some((block) => block?.type === "tool_result");
 }
 
-function isEffortStart(runner, row) {
+function isEffortStart(runner, row, agyMode = "legacy") {
   if (runner === CLAUDE_RUNNER) return isClaudePrompt(row);
   if (runner === CODEX_RUNNER) return row?.type === "event_msg" && row.payload?.type === "user_message";
-  return row?.type === "turn.started";
+  return isAntigravityTurnStart(row, agyMode);
 }
 
 function effortModels(runner, slice) {
@@ -125,14 +125,14 @@ function effortUsage(runner, slice) {
   return usage.status === "available" ? usage : unobservedUsage();
 }
 
-function effortEndMs(runner, slice) {
+function effortEndMs(runner, slice, agyMode = "legacy") {
   let end = null, marker = null;
   for (const row of slice) {
     const ms = recordTimestampMs(row);
     if (ms === null) continue;
     const ends = runner === CLAUDE_RUNNER ? row?.type === "assistant"
       : runner === CODEX_RUNNER ? row?.type === "event_msg" && CODEX_TURN_END_MARKERS.has(row.payload?.type)
-        : row?.type === "turn.completed";
+        : isAntigravityTurnEnd(row, agyMode);
     if (ends && (marker === null || ms > marker)) marker = ms;
     if (end === null || ms > end) end = ms;
   }
@@ -142,15 +142,16 @@ function effortEndMs(runner, slice) {
 /** The effort record of one session: one entry per PO answer, plus the interval of each recorded child. Pure. */
 export function extractRunnerEffort(runner, records, children = []) {
   const known = [CLAUDE_RUNNER, CODEX_RUNNER, ANTIGRAVITY_RUNNER].includes(runner);
-  const starts = known && Array.isArray(records) ? records.flatMap((row, index) => (isEffortStart(runner, row) ? [index] : [])) : [];
+  const agyMode = runner === ANTIGRAVITY_RUNNER ? antigravityTurnMode(records) : "legacy";
+  const starts = known && Array.isArray(records) ? records.flatMap((row, index) => (isEffortStart(runner, row, agyMode) ? [index] : [])) : [];
   const answers = starts.slice(0, MAX_TURN_MARKERS).map((from, ordinal) => {
     const slice = records.slice(from, starts[ordinal + 1] ?? records.length);
     const startMs = recordTimestampMs(records[from]);
-    const endMs = effortEndMs(runner, slice);
+    const endMs = effortEndMs(runner, slice, agyMode);
     return {
       ordinal,
-      startKind: runner === ANTIGRAVITY_RUNNER ? "turn-started" : "po-prompt",
-      promptAt: runner === ANTIGRAVITY_RUNNER ? null : isoOrNull(startMs),
+      startKind: runner === ANTIGRAVITY_RUNNER && agyMode !== "user-input" ? "turn-started" : "po-prompt",
+      promptAt: runner === ANTIGRAVITY_RUNNER && agyMode !== "user-input" ? null : isoOrNull(startMs),
       startAt: isoOrNull(startMs),
       answerEndAt: isoOrNull(endMs),
       intervalMs: startMs !== null && endMs !== null && endMs >= startMs ? endMs - startMs : null,
@@ -317,9 +318,10 @@ function describeTurns(runner, records) {
       }
     });
   } else {
+    const agyMode = runner === ANTIGRAVITY_RUNNER ? antigravityTurnMode(records) : "legacy";
     const isTurnStart = runner === CODEX_RUNNER
       ? (row) => row?.type === "event_msg" && row.payload?.type === "task_started"
-      : (row) => row?.type === "turn.started";
+      : (row) => isAntigravityTurnStart(row, agyMode);
     records.forEach((row, index) => {
       if (isTurnStart(row)) {
         latest = markers.length;
@@ -351,6 +353,7 @@ function describeTurns(runner, records) {
       || (runner === CLAUDE_RUNNER && row?.type === "assistant")) {
       counters[turn].toolCallCount += runner === CLAUDE_RUNNER ? blocks.filter((block) => block?.type === "tool_use").length : 1;
     }
+    if (runner === ANTIGRAVITY_RUNNER) counters[turn].toolCallCount += antigravityStepToolCallCount(row);
   });
   markers.forEach((marker, ordinal) => {
     marker.endTimestamp = isoOrNull(counters[ordinal].taskEndMs ?? counters[ordinal].endMs);

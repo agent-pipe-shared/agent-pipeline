@@ -259,6 +259,10 @@ function runCli() {
         for (const item of proposal.whatIsNotProposed) {
           console.log(`  - ${item}`);
         }
+        if (proposal.additiveDesignBlockTemplate !== null && proposal.additiveDesignBlockTemplate !== undefined) {
+          console.log("\nAdditive design starter (0-override module additions in adopted repos):");
+          console.log(`  ${proposal.additiveDesignBlockTemplate.instructions}`);
+        }
       }
       process.exit(0);
       break;

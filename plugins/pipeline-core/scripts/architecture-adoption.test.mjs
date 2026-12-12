@@ -861,4 +861,50 @@ describe("D162 S2: adoption retires the new deferral and names the migration", (
     assert.match(res.stderr, /apply --root .+ --decision approved-scoped --request scratch\/adoption-request\.json --proof scratch\/adoption-proof\.json/u);
     assert.doesNotMatch(res.stderr, /apply[^\n]*(?:--scope|--rationale|--by)/u);
   });
+
+  it("C99-C: generateAdoptionProposal emits a read-only additiveDesignBlockTemplate when architecture/fitness-model.json exists and null when absent or malformed", () => {
+    const emptySnapshot = snapshot(root);
+    fs.rmSync(path.join(root, "architecture/fitness-model.json"), { force: true });
+    const absent = generateAdoptionProposal(root);
+    assert.equal(absent.additiveDesignBlockTemplate, null);
+
+    fs.mkdirSync(path.join(root, "architecture"), { recursive: true });
+    fs.writeFileSync(path.join(root, "architecture/fitness-model.json"), "{ invalid json");
+    const malformed = generateAdoptionProposal(root);
+    assert.equal(malformed.additiveDesignBlockTemplate, null);
+
+    const model = {
+      schema: "pipeline.fitness-model.v1",
+      profileId: "test-adopted",
+      revision: 1,
+      modules: [
+        { id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [] },
+        { id: "cli", ownedPaths: ["src/cli/**"], allowedDependencies: ["core"] },
+      ],
+      allowedBoundaryCrossings: [{ from: "cli", to: "core", rationale: "CLI invokes core" }],
+    };
+    fs.writeFileSync(path.join(root, "architecture/fitness-model.json"), JSON.stringify(model, null, 2));
+    const before = snapshot(root);
+    const proposal = generateAdoptionProposal(root);
+    assert.deepEqual(snapshot(root), before, "generateAdoptionProposal must never mutate files");
+    assert.ok(proposal.additiveDesignBlockTemplate !== null && typeof proposal.additiveDesignBlockTemplate === "object");
+    assert.equal(proposal.additiveDesignBlockTemplate.schema, "pipeline.additive-architecture-design-starter.v1");
+    assert.deepEqual(proposal.additiveDesignBlockTemplate.currentModules.map((m) => m.id), ["core", "cli"]);
+    assert.equal(proposal.additiveDesignBlockTemplate.template.schema, "pipeline.architecture-design.v1");
+    assert.deepEqual(proposal.additiveDesignBlockTemplate.template.modules, proposal.additiveDesignBlockTemplate.currentModules);
+    assert.deepEqual(proposal.additiveDesignBlockTemplate.template.dependencies, model.allowedBoundaryCrossings);
+    assert.deepEqual(proposal.additiveDesignBlockTemplate.template.implementationSurface, []);
+    assert.match(proposal.additiveDesignBlockTemplate.instructions, /pipeline-architecture-design/u);
+    assert.match(proposal.additiveDesignBlockTemplate.instructions, /materialize-architecture/u);
+    assert.match(proposal.additiveDesignBlockTemplate.instructions, /do not hand-edit architecture\/fitness-model\.json/u);
+
+    const cliJson = spawnSync(process.execPath, [script, "propose", "--root", root, "--json"], { encoding: "utf8" });
+    assert.equal(cliJson.status, 0, cliJson.stderr);
+    assert.equal(JSON.parse(cliJson.stdout).additiveDesignBlockTemplate.schema, "pipeline.additive-architecture-design-starter.v1");
+
+    const cliText = spawnSync(process.execPath, [script, "propose", "--root", root], { encoding: "utf8" });
+    assert.equal(cliText.status, 0, cliText.stderr);
+    assert.match(cliText.stdout, /materialize-architecture/u);
+    assert.ok(emptySnapshot);
+  });
 });

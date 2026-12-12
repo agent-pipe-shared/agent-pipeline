@@ -754,3 +754,27 @@ export function auditCurrentSessionId(runner, env = process.env) {
   const host = resolveModelRoleHostSessionIdentity({ runner, env });
   return host.ok ? host.sessionId : null;
 }
+
+/** Antigravity brain transcripts emit USER_INPUT / PLANNER_RESPONSE steps instead of legacy turn.started / turn.completed. */
+export function antigravityTurnMode(records) {
+  if (!Array.isArray(records)) return "legacy";
+  if (records.some((row) => row?.type === "turn.started" || row?.type === "turn.completed")) return "legacy";
+  if (records.some((row) => row?.type === "USER_INPUT" && row?.source !== "SYSTEM")) return "user-input";
+  if (records.some((row) => row?.type === "PLANNER_RESPONSE")) return "planner-response";
+  return "legacy";
+}
+
+export function isAntigravityTurnStart(row, mode) {
+  if (mode === "legacy") return row?.type === "turn.started";
+  if (mode === "user-input") return row?.type === "USER_INPUT" && row?.source !== "SYSTEM";
+  if (mode === "planner-response") return row?.type === "PLANNER_RESPONSE";
+  return false;
+}
+
+export function isAntigravityTurnEnd(row, mode) {
+  return mode === "legacy" ? row?.type === "turn.completed" : row?.type === "PLANNER_RESPONSE";
+}
+
+export function antigravityStepToolCallCount(row) {
+  return row?.type === "PLANNER_RESPONSE" && Array.isArray(row.tool_calls) ? row.tool_calls.length : 0;
+}

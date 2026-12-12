@@ -44,6 +44,8 @@ Parse STRICTLY as:
    reference-boundary `Briefing violation` or `trajectory_verdict: not verifiable`;
    verify authorship from commit trailers when pre-implementation commits carry no
    stripped dispatch records.
+   - Antigravity read-only command checklist: prefer `read_file` for in-repo reads and one simple `git`/`rg` command per `run_command` call (never `&&`, `;`, pipes other than bounded `| head`/`| tail`/`| rg`, subshells, or inline `node -e`).
+   - When sending the final verdict via `send_message`, set `Recipient` to the exact parent conversation ID observed by the host (never a guessed or child ID).
 
 **Grammar (confirmed, hard — no prose tolerance):** the `args`/parameter field of the
 Skill or subagent invocation that carries `$ARGUMENTS` is parsed as a strict,
