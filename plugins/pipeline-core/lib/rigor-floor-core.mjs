@@ -304,7 +304,9 @@ export function normalizeInputs(rawInputs = {}) {
  *
  * Evaluates minimum rigor floor deterministically.
  */
-export function deriveMinimumRigor(inputs, policy = null) {
+export function deriveMinimumRigor(inputs, policy = null, options = {}) {
+  const legacyEpoch = options?.legacyEpoch ?? null;
+  const isLegacyPreC78 = legacyEpoch === "pre-c78" || legacyEpoch === "pre-c78-raw-expansion";
   const normalized = normalizeInputs(inputs);
   const inputDigest = computeInputDigest(normalized);
 
@@ -417,12 +419,18 @@ export function deriveMinimumRigor(inputs, policy = null) {
   const plannedBreakdown = pp.status === "available" && Array.isArray(pp.value) ? countRigorPathClasses(pp.value) : null;
   const actualBreakdown = ap.status === "available" && Array.isArray(ap.value) ? countRigorPathClasses(ap.value) : null;
   if (pp.status === "available" && Array.isArray(pp.value) && ap.status === "available" && Array.isArray(ap.value)) {
-    if (plannedBreakdown.product > maxChangedFiles) {
+    if (isLegacyPreC78) {
+      if (pp.value.length > maxChangedFiles) {
+        escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned file count " + pp.value.length + " exceeds mini threshold " + maxChangedFiles);
+      }
+    } else if (plannedBreakdown.product > maxChangedFiles) {
       escalate("feature", "PLANNED_SURFACE_EXCEEDS_THRESHOLD", "Planned product file count " + plannedBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
     }
     const plannedSet = new Set(pp.value);
     // Antigravity greenfield 2026-11-08: the design course's own records (ADR drafts, the feature folder) counted as implementation that left the plan.
-    const expandedPaths = ap.value.filter((p) => !plannedSet.has(p) && !p.startsWith("docs/adr/") && !p.startsWith("specs/"));
+    const expandedPaths = legacyEpoch === "pre-c78-raw-expansion"
+      ? ap.value.filter((p) => !plannedSet.has(p))
+      : ap.value.filter((p) => !plannedSet.has(p) && !p.startsWith("docs/adr/") && !p.startsWith("specs/"));
     if (expandedPaths.length > 0) {
       escalate("feature", "SURFACE_EXPANSION", "Actual surface expanded beyond planned paths: " + expandedPaths.slice(0, 3).join(", "));
     }
@@ -438,15 +446,19 @@ export function deriveMinimumRigor(inputs, policy = null) {
   if (ds.status === "unavailable" || ds.status === "unknown") {
     escalate("feature", "UNAVAILABLE_OR_UNKNOWN_INPUT:diffStats", "Diff stats status is " + ds.status);
   } else if (ds.status === "available" && ds.value) {
-    const files = actualBreakdown !== null ? actualBreakdown.product : (ds.value.files || 0);
+    const files = !isLegacyPreC78 && actualBreakdown !== null ? actualBreakdown.product : (ds.value.files || 0);
     const lines = ds.value.lines || 0;
     if (files > maxChangedFiles || lines > maxChangedLines) {
       escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Diff stats exceeded mini threshold (files: " + files + " > " + maxChangedFiles + " or lines: " + lines + " > " + maxChangedLines + ")");
     }
   }
 
-  // Also check actualPaths product count against maxChangedFiles
-  if (actualBreakdown !== null && actualBreakdown.product > maxChangedFiles) {
+  // Also check actualPaths count against maxChangedFiles
+  if (isLegacyPreC78) {
+    if (ap.status === "available" && Array.isArray(ap.value) && ap.value.length > maxChangedFiles) {
+      escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual file count " + ap.value.length + " exceeds mini threshold " + maxChangedFiles);
+    }
+  } else if (actualBreakdown !== null && actualBreakdown.product > maxChangedFiles) {
     escalate("feature", "DIFF_SIZE_EXCEEDED_THRESHOLD", "Actual product file count " + actualBreakdown.product + " exceeds mini threshold " + maxChangedFiles);
   }
 
@@ -484,10 +496,6 @@ export function deriveMinimumRigor(inputs, policy = null) {
     }
   }
 
-  const pathBreakdown = actualBreakdown !== null && (actualBreakdown.total > 0 || plannedBreakdown === null || plannedBreakdown.total === 0)
-    ? actualBreakdown
-    : (plannedBreakdown ?? { product: 0, generated: 0, governance: 0, total: 0 });
-
   const result = {
     schema: SCHEMA_RIGOR_DERIVATION,
     minProfile,
@@ -495,9 +503,14 @@ export function deriveMinimumRigor(inputs, policy = null) {
     escalationTriggers,
     derivationRevision,
     inputDigest,
-    explanation,
-    pathBreakdown
+    explanation
   };
+
+  if (!isLegacyPreC78) {
+    result.pathBreakdown = actualBreakdown !== null && (actualBreakdown.total > 0 || plannedBreakdown === null || plannedBreakdown.total === 0)
+      ? actualBreakdown
+      : (plannedBreakdown ?? { product: 0, generated: 0, governance: 0, total: 0 });
+  }
 
   if (disagreementLog) {
     result.disagreementLog = disagreementLog;
@@ -646,7 +659,7 @@ export function inferInputsFromRepo(root, { execFileSyncFn = execFileSync, conti
  * reauthorization nor approve a profile. Durable publication remains that
  * writer's CAS/journal duty. Previous evidence must already be owner-validated.
  */
-export function deriveLifecycleRigorObservation({ boundary, featureId, candidate, inputs, previous = null, policy = null } = {}) {
+export function deriveLifecycleRigorObservation({ boundary, featureId, candidate, inputs, previous = null, policy = null, legacyEpoch = null } = {}) {
   if (!["plan-submission", "pre-close"].includes(boundary) || typeof featureId !== "string" || !BINDING_ID.test(featureId)
     || !exactBinding(candidate, ["commit", "tree"]) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.commit)
     || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.tree) || candidate.commit.length !== candidate.tree.length) {
@@ -656,7 +669,7 @@ export function deriveLifecycleRigorObservation({ boundary, featureId, candidate
     || previous.featureId !== featureId || !PROFILES.includes(previous.minProfile) || !SHA256.test(previous.inputDigest))) {
     throw new TypeError("RIGOR-LIFECYCLE-PREVIOUS");
   }
-  const derivation = deriveMinimumRigor(inputs, policy);
+  const derivation = deriveMinimumRigor(inputs, policy, { legacyEpoch });
   const retainedProfile = previous && PROFILE_RANKS[previous.minProfile] > PROFILE_RANKS[derivation.minProfile]
     ? previous.minProfile : derivation.minProfile;
   const normalized = normalizeInputs(inputs);

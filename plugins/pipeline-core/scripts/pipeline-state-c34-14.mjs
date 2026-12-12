@@ -359,8 +359,12 @@ export function handleStateVerb_5(sCtx) {
           });
           // AC07: derive from owner ports while the ordinary State lock is held.
           // This is an advisory journal, never profile or implementation authority.
-          submittedRigor = collectRigorJournalEntry({ rootDir: dir, state: observed,
-            boundary: "plan-submission", selectedProfile: profileName, observedAt: submittedAt });
+          try {
+            submittedRigor = collectRigorJournalEntry({ rootDir: dir, state: observed,
+              boundary: "plan-submission", selectedProfile: profileName, observedAt: submittedAt });
+          } catch (err) {
+            return { ok: false, code: typeof err?.message === "string" && /^[A-Z][A-Z0-9-]{2,64}$/u.test(err.message) ? err.message : "PS-STATE-TRANSITION" };
+          }
           return { ...transition, state: { ...transition.state, selectedProfile: profileName, updatedAt: submittedAt,
             planApprovalBriefing: submittedBriefing, rigorHistory: [...(observed.rigorHistory ?? []), submittedRigor] } };
         },
@@ -373,9 +377,13 @@ export function handleStateVerb_5(sCtx) {
           if (currentSelection.profile !== null && currentSelection.profile !== profileName) {
             return { ok: false, code: "PROFILE-CHANGE-REQUIRES-PO" };
           }
-          const rigorReadback = collectRigorJournalEntry({ rootDir: dir, state: base,
-            boundary: "plan-submission", selectedProfile: profileName, observedAt: submittedAt });
-          if (rigorReadback.entrySha256 !== submittedRigor.entrySha256) return { ok: false, code: "RIGOR-INPUT-STALE" };
+          try {
+            const rigorReadback = collectRigorJournalEntry({ rootDir: dir, state: base,
+              boundary: "plan-submission", selectedProfile: profileName, observedAt: submittedAt });
+            if (rigorReadback.entrySha256 !== submittedRigor.entrySha256) return { ok: false, code: "RIGOR-INPUT-STALE" };
+          } catch (err) {
+            return { ok: false, code: typeof err?.message === "string" && /^RIGOR-[A-Z0-9-]{1,58}$/u.test(err.message) ? err.message : "RIGOR-INPUT-STALE" };
+          }
           const nextAuthority = poGateAuthority({ repoRoot: dir });
           const nextProfile = (deps.poGateProfile ?? ((request) => validatePoGateProfileForRepository(request)))({ repoRoot: dir });
           return nextAuthority?.ok

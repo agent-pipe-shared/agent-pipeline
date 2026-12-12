@@ -7,6 +7,7 @@
 
 import { describe, it, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -15,13 +16,16 @@ import {
   inferInputsFromRepo,
   normalizeInputs,
   computeInputDigest,
+  canonicalJson,
   loadPolicy,
   SCHEMA_RIGOR_DERIVATION,
   DEFAULT_DERIVATION_REVISION
 } from "./rigor-floor.mjs";
 import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import * as rigorModule from "./rigor-floor.mjs";
-import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
+import { collectRigorJournalEntry, validateRigorHistory } from "../lib/rigor-lifecycle.mjs";
+import { run as runPipelineState, statePath as pipelineStatePath, SCHEMA_ID as PIPELINE_STATE_SCHEMA_ID } from "./pipeline-state.mjs";
+import { sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import os from "node:os";
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../");
@@ -708,5 +712,247 @@ describe("C78 W2-3 GF17-8: classifyRigorPath, countRigorPathClasses, and mini pr
     const numericOnly = deriveMinimumRigor({ diffStats: { files: 6, lines: 10 }, ...BINDINGS }, policy);
     assert.equal(numericOnly.minProfile, "feature");
     assert.ok(numericOnly.escalationTriggers.includes("DIFF_SIZE_EXCEEDED_THRESHOLD"));
+  });
+});
+
+// C97-4 (AC-264): pre-C78 rigorHistory compatibility, Windows CRLF candidate parsing, and typed rigor error surfacing.
+describe("C97-4: pre-C78 rigorHistory validation, CRLF currentCandidate, and typed submit-plan/close-feature errors", () => {
+  const CAND = { commit: "1".repeat(40), tree: "2".repeat(40) };
+  const BINDING_SNAP = {
+    protected: null, architectureProfile: null, fitnessModel: null, architectureBaseline: null,
+    architectureMap: null, interruptionSnapshot: null, candidateStable: false, baselineAncestry: "unavailable"
+  };
+  const hashCanon = (value) => createHash("sha256").update(canonicalJson(value)).digest("hex");
+
+  function buildLegacyRow({ featureId = "legacy-feat", planPath = "specs/legacy-feat/prd.md", boundary = "plan-submission",
+    observedAt = "2026-10-15T00:00:00.000Z", previousEntrySha256 = null, previousInputDigest = null,
+    previousMinProfile = null, rawInputs, derivation, fitnessProjection = null }) {
+    const inputs = normalizeInputs(rawInputs), ranks = { mini: 0, feature: 1, epic: 2 };
+    const retainedProfile = previousMinProfile && ranks[previousMinProfile] > ranks[derivation.minProfile]
+      ? previousMinProfile : derivation.minProfile;
+    const selected = inputs.selectedProfile.status === "available" ? inputs.selectedProfile.value : null;
+    const observation = {
+      schema: "pipeline.rigor-lifecycle-observation.v1", mode: "report-only", boundary, featureId,
+      candidate: { ...CAND }, derivation, retainedProfile, previousInputDigest,
+      disagreement: selected === null ? null : { selected, derived: retainedProfile, agrees: ranks[selected] >= ranks[retainedProfile] },
+      reauthorization: selected === null ? "selected-profile-unavailable"
+        : ranks[selected] < ranks[retainedProfile] ? "existing-profile-reauthorization-required-before-enforcing-promotion" : "not-required-by-floor",
+      promotionAuthority: "unavailable-no-threshold-promotion-granted",
+    };
+    const body = { featureId, planPath, boundary, observedAt, candidate: { ...CAND }, baselineCandidate: { ...CAND },
+      inputs, observation, bindings: BINDING_SNAP, fitnessProjection };
+    return { schema: "pipeline.rigor-journal-entry.v1", previousEntrySha256, entrySha256: hashCanon({ previousEntrySha256, body }), body };
+  }
+
+  function preC78Chain() {
+    const makeFitness = (boundary) => {
+      const projection = { schema: "pipeline.rigor-fitness-projection.v1", candidate: { ...CAND },
+        model: null, baseline: null, map: null, boundary,
+        outcomes: [{ classId: 1, propertyId: "context-locality", outcome: "pass" }], dispositions: [] };
+      return { projection, binding: { ...BINDINGS, fitnessOutcomes: {
+        value: { sourceSha256: hashCanon(projection), outcomes: projection.outcomes },
+        status: "available", sourceContract: "pipeline.rigor-fitness-projection.v1" } } };
+    };
+    const mixedPaths = ["backlog/items/1.md", "docs/state.md", "specs/legacy-feat/a.md", "specs/legacy-feat/b.md", "src/a.mjs", "src/b.mjs"];
+    const fit1 = makeFitness("plan-submission");
+    const inputs1 = normalizeInputs({
+      plannedPaths: mixedPaths, actualPaths: mixedPaths,
+      protectedTouches: false, contractDeltas: false, reversibility: "high",
+      diffStats: { files: 6, lines: 40 }, selectedProfile: "mini", ...fit1.binding,
+    });
+    const row1 = buildLegacyRow({
+      boundary: "plan-submission",
+      rawInputs: inputs1,
+      fitnessProjection: fit1.projection,
+      derivation: {
+        schema: SCHEMA_RIGOR_DERIVATION,
+        minProfile: "feature",
+        requiredEvidenceClasses: ["critic", "verify"],
+        escalationTriggers: ["PLANNED_SURFACE_EXCEEDS_THRESHOLD", "DIFF_SIZE_EXCEEDED_THRESHOLD"],
+        derivationRevision: DEFAULT_DERIVATION_REVISION,
+        inputDigest: computeInputDigest(inputs1),
+        explanation: "Derived minimum rigor floor is feature due to triggers: PLANNED_SURFACE_EXCEEDS_THRESHOLD, DIFF_SIZE_EXCEEDED_THRESHOLD. Planned file count 6 exceeds mini threshold 5; Diff stats exceeded mini threshold (files: 6 > 5 or lines: 40 > 150); Actual file count 6 exceeds mini threshold 5. Disagreement detected: selected profile 'mini' is below derived floor 'feature'.",
+        disagreementLog: {
+          selected: "mini", derived: "feature",
+          reason: "Selected profile 'mini' is below derived minimum rigor floor 'feature'. Escalation triggers: PLANNED_SURFACE_EXCEEDS_THRESHOLD, DIFF_SIZE_EXCEEDED_THRESHOLD",
+        },
+      },
+    });
+    const fit2 = makeFitness("pre-close");
+    const inputs2 = normalizeInputs({
+      plannedPaths: ["src/a.mjs"], actualPaths: ["specs/legacy-feat/spec.md", "src/a.mjs"],
+      protectedTouches: false, contractDeltas: false, reversibility: "high",
+      diffStats: { files: 2, lines: 20 }, selectedProfile: "mini", ...fit2.binding,
+    });
+    const row2 = buildLegacyRow({
+      boundary: "pre-close",
+      observedAt: "2026-10-16T00:00:00.000Z",
+      previousEntrySha256: row1.entrySha256,
+      previousInputDigest: row1.body.observation.derivation.inputDigest,
+      previousMinProfile: row1.body.observation.retainedProfile,
+      rawInputs: inputs2,
+      fitnessProjection: fit2.projection,
+      derivation: {
+        schema: SCHEMA_RIGOR_DERIVATION,
+        minProfile: "feature",
+        requiredEvidenceClasses: ["critic", "verify"],
+        escalationTriggers: ["SURFACE_EXPANSION"],
+        derivationRevision: DEFAULT_DERIVATION_REVISION,
+        inputDigest: computeInputDigest(inputs2),
+        explanation: "Derived minimum rigor floor is feature due to triggers: SURFACE_EXPANSION. Actual surface expanded beyond planned paths: specs/legacy-feat/spec.md. Disagreement detected: selected profile 'mini' is below derived floor 'feature'.",
+        disagreementLog: {
+          selected: "mini", derived: "feature",
+          reason: "Selected profile 'mini' is below derived minimum rigor floor 'feature'. Escalation triggers: SURFACE_EXPANSION",
+        },
+      },
+    });
+    return [row1, row2];
+  }
+
+  test("positive 1: authentic pre-C78 and pre-Nov-8 rigorHistory chain validates and collectRigorJournalEntry appends a C78+ row", () => {
+    const chain = preC78Chain();
+    assert.equal(validateRigorHistory(chain).length, 2);
+
+    const nextRow = collectRigorJournalEntry({
+      rootDir: REPO_ROOT,
+      state: { activeFeature: { id: "new-c78-feat", planPath: "specs/new-c78-feat/prd.md" }, rigorHistory: chain },
+      boundary: "plan-submission",
+      selectedProfile: "mini",
+      observedAt: "2026-12-01T00:00:00.000Z",
+    }, {
+      currentCandidate: () => CAND,
+      inferInputs: () => ({ actualPaths: { value: ["src/one.mjs"], status: "available", sourceContract: "git" }, diffStats: { value: { files: 1, lines: 5 }, status: "available", sourceContract: "git" } }),
+      planningSurface: () => ({ planPath: "specs/new-c78-feat/prd.md", paths: ["src/one.mjs"] }),
+      interruptionReport: () => ({ ok: false }),
+      protectedBaseline: () => ({ status: "unavailable" }),
+    });
+    assert.equal(nextRow.previousEntrySha256, chain[1].entrySha256);
+    assert.ok(nextRow.body.observation.derivation.pathBreakdown, "new C78+ row records pathBreakdown");
+    assert.equal(validateRigorHistory([...chain, nextRow]).length, 3);
+  });
+
+  test("positive 2: real submit-plan succeeds with pre-C78 rigorHistory and surfaces RIGOR-HISTORY-DERIVATION on tampered rows; close-feature surfaces typed error too", () => {
+    const chain = preC78Chain();
+    const setupRepo = (rigorHistory, phase = "design", planApproved = false) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "c97-4-ps-"));
+      const git = (...args) => execFileSync("git", ["-C", dir, ...args], { stdio: "pipe" });
+      git("init", "-q", "-b", "main");
+      git("config", "user.email", "t@example.invalid");
+      git("config", "user.name", "t");
+      fs.mkdirSync(path.join(dir, "project"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "specs", "c97-feat"), { recursive: true });
+      const specBytes = Buffer.from("# Spec\nC97-4 fixture\n");
+      const specSha = createHash("sha256").update(specBytes).digest("hex");
+      const planPath = "specs/c97-feat/prd.md";
+      const specPath = "specs/c97-feat/spec.md";
+      const planBytes = Buffer.from(`<!-- po-language: en -->\n<!-- technical-spec-sha256: ${specSha} -->\n# PRD\nc97-feat\n`);
+      const planSha = createHash("sha256").update(planBytes).digest("hex");
+      fs.writeFileSync(path.join(dir, specPath), specBytes);
+      fs.writeFileSync(path.join(dir, planPath), planBytes);
+      git("add", "-A");
+      git("commit", "-q", "-m", "init");
+      const head = git("rev-parse", "HEAD").toString("utf8").trim();
+      const tree = git("rev-parse", "HEAD^{tree}").toString("utf8").trim();
+      const profile = { schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en", sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64) };
+      const continuity = {
+        schema: "pipeline.continuity.v0", featureId: "c97-feat", revision: 0,
+        runtime: { humanFacingLanguage: "en", activeDuty: "Coordinator", sessionCleanup: null },
+        authority: { prd: { path: planPath, sha256: planSha }, spec: { path: specPath, sha256: specSha }, result: null },
+        queueHead: { packageId: "initial-planning", actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null },
+        blocker: null, acknowledgedFinal: null, resume: { mode: "immediate", sourceRevision: 0, reasonCode: "active-turn" }, recovery: null, decisionTxn: null,
+        capacity: { concurrencyLimit: 4, reservedCriticSlots: 1, reservedRecoverySlots: 1, fallbackPolicy: "defer" },
+      };
+      const state = {
+        schema: PIPELINE_STATE_SCHEMA_ID,
+        activeFeature: { id: "c97-feat", planPath, phase },
+        planApproved,
+        ...(planApproved
+          ? { selectedProfile: "mini", planApproval: { profile: "mini", profileSha256: sha256CanonicalJson(profile), poGateAuthority: { planPath, planSha256: planSha, specPath, specSha256: specSha } } }
+          : { continuity }),
+        rigorHistory,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      };
+      fs.writeFileSync(pipelineStatePath(dir), JSON.stringify(state, null, 2) + "\n");
+      const deps = {
+        dir, now: () => "2026-12-01T00:01:00.000Z",
+        gitCandidate: () => ({ ok: true, commit: head, tree }),
+        architectureEntryReadiness: () => ({ status: "ready", code: null, nextAction: null }),
+        poGateProfile: () => ({ ok: true, value: profile }),
+        poGateAuthority: () => ({ ok: true, value: { ...profile, schema: "pipeline.po-gate-authority.v2", planPath, planSha256: planSha, specPath, specSha256: specSha } }),
+      };
+      return { dir, deps };
+    };
+    const captureErr = (fn) => {
+      const orig = console.error;
+      const lines = [];
+      console.error = (...a) => lines.push(a.join(" "));
+      try { return { exit: fn(), err: lines.join("\n") }; } finally { console.error = orig; }
+    };
+
+    const okRepo = setupRepo(chain);
+    try {
+      const res = captureErr(() => runPipelineState(["submit-plan", "--by", "coordinator", "--profile", "mini"], okRepo.deps));
+      assert.equal(res.exit, 0, res.err);
+      const saved = JSON.parse(fs.readFileSync(pipelineStatePath(okRepo.dir), "utf8"));
+      assert.equal(saved.rigorHistory.length, 3);
+      assert.ok(saved.rigorHistory[2].body.observation.derivation.pathBreakdown);
+    } finally { fs.rmSync(okRepo.dir, { recursive: true, force: true }); }
+
+    const tampered = structuredClone(chain[0]);
+    tampered.body.observation.derivation.minProfile = "mini";
+    tampered.entrySha256 = hashCanon({ previousEntrySha256: tampered.previousEntrySha256, body: tampered.body });
+    const badSubmit = setupRepo([tampered]);
+    try {
+      const res = captureErr(() => runPipelineState(["submit-plan", "--by", "coordinator", "--profile", "mini"], badSubmit.deps));
+      assert.equal(res.exit, 2);
+      assert.match(res.err, /RIGOR-HISTORY-DERIVATION/u);
+      assert.doesNotMatch(res.err, /PS-STATE-TRANSITION/u);
+    } finally { fs.rmSync(badSubmit.dir, { recursive: true, force: true }); }
+
+    const badClose = setupRepo([tampered], "implementation", true);
+    try {
+      const res = captureErr(() => runPipelineState(["close-feature", "--by", "PO", "--architecture-impact", "no-architecture-impact"], { ...badClose.deps, allowLegacyClose: true }));
+      assert.equal(res.exit, 2);
+      assert.match(res.err, /RIGOR-HISTORY-DERIVATION/u);
+      assert.doesNotMatch(res.err, /RIGOR-HISTORY-INVALID/u);
+    } finally { fs.rmSync(badClose.dir, { recursive: true, force: true }); }
+  });
+
+  test("negative: tampered pre-C78 rows, mutated C78+ rows with pathBreakdown, and CRLF currentCandidate output", () => {
+    const [row1] = preC78Chain();
+    for (const mutate of [
+      (r) => { r.body.observation.derivation.minProfile = "mini"; },
+      (r) => { r.body.observation.derivation.explanation += " tampered"; },
+    ]) {
+      const bad = structuredClone(row1);
+      mutate(bad);
+      bad.entrySha256 = hashCanon({ previousEntrySha256: bad.previousEntrySha256, body: bad.body });
+      assert.throws(() => validateRigorHistory([bad]), /RIGOR-HISTORY-DERIVATION/u);
+    }
+
+    const c78Row = collectRigorJournalEntry({
+      rootDir: REPO_ROOT,
+      state: { activeFeature: { id: "c78-feat", planPath: "specs/c78-feat/prd.md" }, rigorHistory: [] },
+      boundary: "plan-submission", selectedProfile: "mini", observedAt: "2026-12-01T00:00:00.000Z",
+    }, {
+      currentCandidate: () => CAND,
+      inferInputs: () => ({ actualPaths: { value: ["src/a.mjs"], status: "available", sourceContract: "git" }, diffStats: { value: { files: 1, lines: 5 }, status: "available", sourceContract: "git" } }),
+      planningSurface: () => ({ planPath: "specs/c78-feat/prd.md", paths: ["src/a.mjs"] }),
+      interruptionReport: () => ({ ok: false }),
+      protectedBaseline: () => ({ status: "unavailable" }),
+    });
+    const mutatedC78 = structuredClone(c78Row);
+    mutatedC78.body.observation.derivation.pathBreakdown.product = 99;
+    mutatedC78.entrySha256 = hashCanon({ previousEntrySha256: mutatedC78.previousEntrySha256, body: mutatedC78.body });
+    assert.throws(() => validateRigorHistory([mutatedC78]), /RIGOR-HISTORY-DERIVATION/u);
+
+    const crlfEntry = collectRigorJournalEntry({
+      rootDir: REPO_ROOT, state: { activeFeature: { id: "crlf-feat", planPath: "specs/crlf-feat/prd.md" }, rigorHistory: [] },
+      boundary: "plan-submission", selectedProfile: "mini", observedAt: "2026-12-01T00:00:00.000Z",
+    }, {
+      execFileSyncFn: (_cmd, args) => args.includes("rev-parse") ? Buffer.from(`${CAND.commit}\r\n${CAND.tree}\r\n`) : Buffer.alloc(0),
+      planningSurface: () => null, interruptionReport: () => ({ ok: false }), protectedBaseline: () => ({ status: "unavailable" }),
+    });
+    assert.deepEqual(crlfEntry.body.candidate, CAND);
   });
 });

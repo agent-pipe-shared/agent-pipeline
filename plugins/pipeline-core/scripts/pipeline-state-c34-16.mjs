@@ -282,23 +282,30 @@ export function handleStateVerb_22(sCtx) {
         closedEntry.architectureFitness = closeArchitectureFitnessDisposition(next.rigorHistory, activeFeature.id, {
           candidate: designWorkflowGitCandidate(dir, deps), bindings: readCurrentArchitectureFitnessBindings(dir),
         });
-      } catch {
-        console.error("Error: RIGOR-HISTORY-INVALID: existing floor history cannot be authenticated; zero State mutation.");
+      } catch (err) {
+        const code = typeof err?.message === "string" && /^[A-Z][A-Z0-9-]{2,64}$/u.test(err.message) ? err.message : "RIGOR-HISTORY-INVALID";
+        console.error(`Error: ${code}: existing floor history cannot be authenticated; zero State mutation.`);
         return 2;
       }
-      if (!stateWriteSucceeded(psFacadeOps.writeState(dir, next, base, {
+      const closeWritten = psFacadeOps.writeState(dir, next, base, {
         beforeCommit: () => {
-          const readback = collectRigorJournalEntry({ rootDir: dir, state: base, boundary: "pre-close",
-            selectedProfile: base.selectedProfile ?? base.planSubmission?.profile, observedAt: closedAt });
-          const disposition = closeArchitectureFitnessDisposition([...(base.rigorHistory ?? []), readback], activeFeature.id, {
-            candidate: designWorkflowGitCandidate(dir, deps), bindings: readCurrentArchitectureFitnessBindings(dir),
-          });
-          return readback.entrySha256 === closedRigor.entrySha256
-            && sha256CanonicalJson(disposition) === sha256CanonicalJson(closedEntry.architectureFitness)
-            ? { ok: true } : { ok: false, code: "RIGOR-INPUT-STALE" };
+          try {
+            const readback = collectRigorJournalEntry({ rootDir: dir, state: base, boundary: "pre-close",
+              selectedProfile: base.selectedProfile ?? base.planSubmission?.profile, observedAt: closedAt });
+            const disposition = closeArchitectureFitnessDisposition([...(base.rigorHistory ?? []), readback], activeFeature.id, {
+              candidate: designWorkflowGitCandidate(dir, deps), bindings: readCurrentArchitectureFitnessBindings(dir),
+            });
+            return readback.entrySha256 === closedRigor.entrySha256
+              && sha256CanonicalJson(disposition) === sha256CanonicalJson(closedEntry.architectureFitness)
+              ? { ok: true } : { ok: false, code: "RIGOR-INPUT-STALE" };
+          } catch (err) {
+            return { ok: false, code: typeof err?.message === "string" && /^RIGOR-[A-Z0-9-]{1,58}$/u.test(err.message) ? err.message : "RIGOR-INPUT-STALE" };
+          }
         },
         requirePhysicalReadback: true,
-      }))) {
+      });
+      if (!stateWriteSucceeded(closeWritten)) {
+        console.error(`Error: close-feature failed before commit (${closeWritten.code}); zero State mutation.`);
         return 2;
       }
       psFacadeOps.syncNextActionDocs(dir, next);

@@ -37,8 +37,10 @@ function exact(value, keys) { return value !== null && typeof value === "object"
 function candidate(value) { return exact(value, ["commit", "tree"]) && OID.test(value.commit) && OID.test(value.tree)
   && value.commit.length === value.tree.length; }
 function physicalBytes(root, relativePath, max = 1048576) {
-  const parent = realpathSync(resolve(root));
-  if (parent !== resolve(root)) throw new Error("RIGOR-PHYSICAL-ROOT");
+  const rp = realpathSync.native ?? realpathSync;
+  const parent = rp(resolve(root));
+  const fold = (p) => /^[A-Za-z]:(?:[\\/]|$)/u.test(p) ? p.replace(/\\/gu, "/").toLowerCase() : p.replace(/\\/gu, "/");
+  if (fold(parent) !== fold(resolve(root))) throw new Error("RIGOR-PHYSICAL-ROOT");
   let path = parent;
   for (const part of relativePath.split("/")) {
     if (!part || part === "." || part === ".." || /[\\:\x00-\x1f]/u.test(part)) throw new Error("RIGOR-PATH");
@@ -65,7 +67,7 @@ function git(root, args, run = execFileSync) {
 function currentCandidate(root, run) {
   const bytes = git(root, ["rev-parse", "HEAD", "HEAD^{tree}"], run);
   if (!Buffer.isBuffer(bytes)) throw new Error("RIGOR-CANDIDATE");
-  const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim().split("\n");
+  const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim().split(/\r?\n/u);
   const result = { commit: lines[0], tree: lines[1] };
   if (lines.length !== 2 || !candidate(result)) throw new Error("RIGOR-CANDIDATE");
   return result;
@@ -89,7 +91,19 @@ export function validateRigorHistory(history) {
       || hash({ previousEntrySha256: preceding, body }) !== row.entrySha256) throw new Error("RIGOR-HISTORY-BINDING");
     const previous = floors.get(body.featureId) ?? null;
     const checked = observation(body, previous);
-    if (canonical(checked) !== canonical(body.observation)) throw new Error("RIGOR-HISTORY-DERIVATION");
+    const storedCanon = canonical(body.observation);
+    let effective = checked;
+    if (canonical(checked) !== storedCanon) {
+      if (body.observation?.derivation?.pathBreakdown !== undefined) throw new Error("RIGOR-HISTORY-DERIVATION");
+      const preC78 = observation(body, previous, "pre-c78");
+      if (canonical(preC78) === storedCanon) {
+        effective = preC78;
+      } else {
+        const preC78Raw = observation(body, previous, "pre-c78-raw-expansion");
+        if (canonical(preC78Raw) !== storedCanon) throw new Error("RIGOR-HISTORY-DERIVATION");
+        effective = preC78Raw;
+      }
+    }
     const normalized = normalizeInputs(body.inputs);
     if (normalized.fitnessOutcomes.status === "available"
       && (!body.fitnessProjection || hash(body.fitnessProjection) !== normalized.fitnessOutcomes.value.sourceSha256
@@ -106,7 +120,7 @@ export function validateRigorHistory(history) {
             && disposition.reason.length <= 1024;
         })) throw new Error("RIGOR-HISTORY-FITNESS-DISPOSITION");
     }
-    floors.set(body.featureId, { featureId: body.featureId, minProfile: checked.retainedProfile, inputDigest: checked.derivation.inputDigest });
+    floors.set(body.featureId, { featureId: body.featureId, minProfile: effective.retainedProfile, inputDigest: effective.derivation.inputDigest });
     preceding = row.entrySha256;
   }
   return history;
@@ -154,10 +168,10 @@ export function readCurrentArchitectureFitnessBindings(rootDir, deps = {}) {
     return { model, baseline, map };
   } catch { return null; }
 }
-function observation(body, previous) {
+function observation(body, previous, legacyEpoch = null) {
   if (body.candidate !== null) return deriveLifecycleRigorObservation({ boundary: body.boundary,
-    featureId: body.featureId, candidate: body.candidate, inputs: body.inputs, previous });
-  const derivation = deriveMinimumRigor(body.inputs);
+    featureId: body.featureId, candidate: body.candidate, inputs: body.inputs, previous, legacyEpoch });
+  const derivation = deriveMinimumRigor(body.inputs, null, { legacyEpoch });
   const retainedProfile = previous && RANK[previous.minProfile] > RANK[derivation.minProfile] ? previous.minProfile : derivation.minProfile;
   const selected = normalizeInputs(body.inputs).selectedProfile;
   const profile = selected.status === "available" ? selected.value : null;
