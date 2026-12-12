@@ -218,6 +218,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
   const ordinal = ordinalOf(preflight);
   const trigger = typeof preflight.admitRequest?.trigger === "string" ? preflight.admitRequest.trigger : "T1";
   const promptLines = Array.isArray(preflight.criticDispatchPromptLines) ? preflight.criticDispatchPromptLines : null;
+  const backfill = preflight?.coordinatorOnly?.rangeGapBackfill ?? (preflight?.admitRequest?.review?.rangeGapBackfill === true ? { headCommit: null } : null);
   const briefings = entries.map((entry) => {
     const facts = reviewFacts(preflight, entry, loadedId);
     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
@@ -226,8 +227,8 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
     // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
     const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId })
-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs, pluginRoot });
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, trigger, root, entry, ordinal, reviewPaths, sharedDirs, viewId, backfill })
+      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, supplementaryEvidence, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs, pluginRoot, backfill });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
@@ -283,7 +284,7 @@ function budgetCapForPaths({ root, facts, entry, paths }) {
   return criticToolBudget(paths.length, { diffLines, isSeams });
 }
 
-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null, pluginRoot = DEFAULT_PLUGIN_ROOT }) {
+function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null, pluginRoot = DEFAULT_PLUGIN_ROOT, backfill = null }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
@@ -309,7 +310,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
       ? strippedDispatchPaths.map((p) => `\`${p}\``).join(", ")
       : ordinal !== null
         ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
-        : "none (no stripped dispatch record is among the evidence paths)",
+        : backfill !== null
+          ? "none in evidence paths (range-gap-backfill: verify authorship from commit trailers and machine verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
+          : "none (no stripped dispatch record is among the evidence paths)",
     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
     EVIDENCE_PATHS: list([...facts.evidence, ...(Array.isArray(supplementaryEvidence) ? supplementaryEvidence : []), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
@@ -351,7 +354,13 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   const miniNote = isMiniActiveProfile(root)
     ? "Profile mini (M1): direct Elephant implementation commits without Goldfish slices are permitted; evaluate code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation."
     : null;
-  const batchExtras = [rationale, miniNote].filter((line) => line !== null);
+  const backfillHead = backfill !== null && typeof backfill.headCommit === "string" && /^[a-f0-9]{40,64}$/u.test(backfill.headCommit)
+    ? shortId(backfill.headCommit)
+    : "HEAD";
+  const backfillNote = backfill !== null
+    ? `Mode: range-gap-backfill (historical pre-course range; verify/diagnostic evidence bound to any commit on ${shortId(facts.candidate)}..${backfillHead} is valid per critic-protocol.md and MUST NOT be flagged as a CR-01a briefing violation or trajectory_verdict: not verifiable).`
+    : null;
+  const batchExtras = [rationale, miniNote, backfillNote].filter((line) => line !== null);
   if (batchExtras.length > 0) text = text.replace(/^(- Batch scope \(MP-07\): .*)$/mu, `$1\n${batchExtras.map((line) => `- ${line}`).join("\n")}`);
   const resolvedPluginRoot = String(pluginRoot ?? DEFAULT_PLUGIN_ROOT).replace(/\\/gu, "/").replace(/\/+$/u, "");
   text = text.replace(/<plugin-root>/gu, () => resolvedPluginRoot);
@@ -422,7 +431,7 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
   return { text: final, body: verifyCriticBriefing(final).body, slots };
 }
 
-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], sharedDirs = null, viewId = null }) {
+function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], supplementaryEvidence = [], sharedDirs = null, viewId = null, backfill = null }) {
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
@@ -454,6 +463,14 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
       lines.push(line.replace(`{{${name}}}`, trigger));
       if (isMiniActiveProfile(root)) {
         lines.push("profile: mini (M1: direct Elephant implementation commits without Goldfish slices are permitted; check code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation)");
+      }
+      lines.push(`assurance: ${FUNCTIONAL_EQUIVALENT_ASSURANCE}`);
+      lines.push("verdict: yes");
+      if (backfill !== null) {
+        lines.push("mode: range-gap-backfill");
+        if (typeof backfill.headCommit === "string" && /^[a-f0-9]{40,64}$/u.test(backfill.headCommit)) {
+          lines.push(`evidence-course-head: ${shortId(backfill.headCommit)}`);
+        }
       }
     }
     else if (name === "RULESET_SHA") {

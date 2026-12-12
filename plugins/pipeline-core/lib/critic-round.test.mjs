@@ -1085,7 +1085,7 @@ test("C96-1 close-commit-split: non-executable project/ metadata, backlog/README
   }
 });
 
-function createPrMergeWorkflowRepo({ sneakyOnPr = false, evilOnMerge = false, sideMergeAfter = false } = {}) {
+function createPrMergeWorkflowRepo({ sneakyOnPr = false, gitignoreOnPr = false, evilOnMerge = false, sideMergeAfter = false } = {}) {
   const fx = fixture("antigravity");
   const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
   const put = (rel, content) => { mkdirSync(join(fx.root, rel, ".."), { recursive: true }); writeFileSync(join(fx.root, rel), content); };
@@ -1108,9 +1108,10 @@ function createPrMergeWorkflowRepo({ sneakyOnPr = false, evilOnMerge = false, si
   commitAll("chore(feat-alpha): post-close audit bundle");
 
   let sneakyCommit = null;
-  if (sneakyOnPr) {
-    put("src/sneaky.py", "def sneaky():\n    return 99\n");
-    sneakyCommit = commitAll("feat(feat-alpha): sneaky post-close product edit");
+  if (gitignoreOnPr || sneakyOnPr) {
+    if (gitignoreOnPr) put(".gitignore", "/evidence/\n/scratch/\n");
+    if (sneakyOnPr) put("src/sneaky.py", "def sneaky():\n    return 99\n");
+    sneakyCommit = commitAll(sneakyOnPr ? "feat(feat-alpha): sneaky post-close product edit" : "chore(feat-alpha): add /evidence/ to .gitignore");
   }
 
   assert.equal(git("checkout", "main").status, 0);
@@ -1270,4 +1271,63 @@ test("C97-6 unrelated side-branch merge M2: when lowerBound is already an ancest
     assert.notEqual(gap, null);
     assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: repo.sideMergeCommit, paths: ["src/side.py"] }]);
   } finally { cleanup(repo.fx); }
+});
+
+test("C98-1: .gitignore is a setup path (not product); post-close PR branch .gitignore-only commit yields clean PR merge while .gitignore + src/sneaky.py still catches src/sneaky.py", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const { criticCourseRangeGap } = await import("./finish-feature-verify-reuse.mjs");
+  assert.equal(ccs.isCriticRangeProductPath(".gitignore", "feat-c98"), false, ".gitignore is a pre-course setup path");
+
+  const cleanRepo = createPrMergeWorkflowRepo({ gitignoreOnPr: true });
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: cleanRepo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: cleanRepo.priorForCommit,
+      genesisBase: cleanRepo.designCommit,
+    });
+    assert.deepEqual(uncovered, []);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: cleanRepo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: cleanRepo.priorForCommit,
+      mergeCommit: cleanRepo.mergeCommit,
+    }), true);
+    const gap = criticCourseRangeGap({
+      root: cleanRepo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: cleanRepo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: cleanRepo.designCommit, commit: cleanRepo.betaImpl } }, diff: { base: cleanRepo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => cleanRepo.priorForCommit,
+    });
+    assert.equal(gap, null);
+  } finally { cleanup(cleanRepo.fx); }
+
+  const mixedRepo = createPrMergeWorkflowRepo({ gitignoreOnPr: true, sneakyOnPr: true });
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: mixedRepo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: mixedRepo.priorForCommit,
+      genesisBase: mixedRepo.designCommit,
+    });
+    assert.deepEqual(uncovered, [{ commit: mixedRepo.sneakyCommit, paths: ["src/sneaky.py"] }]);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: mixedRepo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: mixedRepo.priorForCommit,
+      mergeCommit: mixedRepo.mergeCommit,
+    }), false);
+    const gap = criticCourseRangeGap({
+      root: mixedRepo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: mixedRepo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: mixedRepo.designCommit, commit: mixedRepo.betaImpl } }, diff: { base: mixedRepo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => mixedRepo.priorForCommit,
+    });
+    assert.notEqual(gap, null);
+    assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: mixedRepo.sneakyCommit, paths: ["src/sneaky.py"] }]);
+  } finally { cleanup(mixedRepo.fx); }
 });

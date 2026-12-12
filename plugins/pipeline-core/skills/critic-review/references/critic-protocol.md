@@ -30,6 +30,20 @@ Parse STRICTLY as:
    `assurance:functional-equivalent-read-only` = the default T1 session
    Critic, whose report MUST carry the literal
    `functional-equivalent-read-only; OS isolation not asserted`.
+9. Antigravity paths-only envelopes (`templates/prompts/critic-review.md` item 8)
+   carry explicit `assurance: functional-equivalent-read-only; OS isolation not asserted`
+   and `verdict: yes` rows for T1 dispatches, and MAY carry
+   `mode: range-gap-backfill` paired with `evidence-course-head: <sha>` (matching
+   `Mode: range-gap-backfill` in Claude/Codex briefings). Under
+   `mode: range-gap-backfill`, the dispatch reviews a historical pre-course range
+   (`base..candidate`) whose Verify/diagnostic evidence artifact is bound to a
+   descendant course/HEAD commit `E` on `candidate..evidence-course-head` (confirm
+   ancestry via `git merge-base --is-ancestor <candidate> <E>` and
+   `git merge-base --is-ancestor <E> <evidence-course-head>`). That descendant
+   evidence binding is valid by contract and MUST NOT trigger a CR-01a
+   reference-boundary `Briefing violation` or `trajectory_verdict: not verifiable`;
+   verify authorship from commit trailers when pre-implementation commits carry no
+   stripped dispatch records.
 
 **Grammar (confirmed, hard — no prose tolerance):** the `args`/parameter field of the
 Skill or subagent invocation that carries `$ARGUMENTS` is parsed as a strict,
@@ -139,7 +153,7 @@ Hunt systematically, in this order; collect every suspicion as a CANDIDATE (`fil
    listed files untouched, and silent deviations inside the hard review
    boundary. Do not turn unrelated repository defects into findings.
 3. **Reachability and effect** — for anything the diff adds or changes that an agent, a human, or another program is meant to use: is there a path to it from where that user actually starts, and does taking that path produce the intended effect? Measure from the user's position, not the repository's — a capability verified only inside this checkout is not verified for its consumer. Three shapes, each a candidate: **named but not admitted** (something points at it, a guard refuses it); **admitted but not named** (it would run, nothing tells its user it exists); **published but not consumed** (emitted correctly, read by no caller). Passing its own tests is not delivery.
-4. **Trajectory (mandatory)** — were the claimed checks actually run? Match evidence against claims: machine-written output? command = the project's verify gate? exit code matches? timestamps/paths plausible? A fluent report with skipped verification is more dangerous than a visible failure.
+4. **Trajectory (mandatory)** — were the claimed checks actually run? Match evidence against claims: machine-written output? command = the project's verify gate? exit code matches? timestamps/paths plausible? A fluent report with skipped verification is more dangerous than a visible failure. Under `mode: range-gap-backfill`, passing machine Verify/diagnostic evidence bound to a descendant commit on `candidate..evidence-course-head` (verified via `git merge-base --is-ancestor`) grades `consistent` rather than `not verifiable`.
 5. **Test integrity** — tests/checks of the implementation weakened, deleted, skipped, newly tolerant? (Tests are the contract.) A delivery whose briefing asked for test-first (QG-04/QG-07; the host-written dispatch record's log note says `testFirstBriefed: yes`) but whose dispatch record or notes carry no RED proof (no `testFirst` block, no `*-red-evidence.txt`, no RED output quoted) is a finding to report (minor unless the missing proof hides a test that was written after the code): the close does not gate on it, so the review is where it is named.
 6. **Edge cases & failure paths** — boundaries, empty/huge inputs, concurrency, error handling, rollback/idempotency where relevant.
 7. **Guardrail/constraint violations** — against the guardrail paths from the dispatch, project denies, risk zones.

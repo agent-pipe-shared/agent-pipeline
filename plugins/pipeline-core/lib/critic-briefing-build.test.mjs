@@ -752,3 +752,131 @@ test("C89-1b: Antigravity Critic envelope MODEL hint names agents/critic.md pro 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C98-1: Antigravity T1 Critic envelope emits assurance and verdict rows, passes CRITIC_DISPATCH_PROSE and contamination checks, and preserves verifyAgyCriticEnvelope across MODEL fill", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const root = projectRoot("# Spec\n");
+  try {
+    const rendered = briefing(root, { runner: "antigravity" });
+    const lines = rendered.split("\n");
+    assert.ok(lines.includes("assurance: functional-equivalent-read-only; OS isolation not asserted"), "envelope carries T1 assurance row");
+    assert.ok(lines.includes("verdict: yes"), "envelope carries verdict: yes row");
+    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "envelope triggers zero CRITIC_DISPATCH_PROSE words");
+    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true }, "envelope stamp stays valid across MODEL fill");
+    assert.deepEqual(
+      dispatchFindings({ subagentType: "critic", prompt: filled, transport: "antigravity" }).findings,
+      [],
+      "filled Antigravity envelope emits zero dispatch/contamination findings",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C98-1: rangeGapBackfill surfaces mode and short evidence-course-head on Antigravity and Mode + trailer note on Claude/Codex, while normal dispatches omit them", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const courseHead = "e".repeat(40);
+  const root = projectRoot("# Spec\n");
+  try {
+    // 1. Normal non-backfill dispatch omits backfill markers on all runners
+    for (const runner of ["antigravity", "claude", "codex"]) {
+      const normal = briefing(root, { runner });
+      assert.equal(normal.includes("mode: range-gap-backfill"), false, `${runner}: normal omits mode: range-gap-backfill`);
+      assert.equal(normal.includes("evidence-course-head:"), false, `${runner}: normal omits evidence-course-head:`);
+      assert.equal(normal.includes("Mode: range-gap-backfill"), false, `${runner}: normal omits Mode: range-gap-backfill`);
+    }
+
+    // 2. coordinatorOnly.rangeGapBackfill with full headCommit
+    const backfillWithHead = {
+      ...preflight(),
+      coordinatorOnly: { rangeGapBackfill: { headCommit: courseHead } },
+    };
+    const agyHead = renderCriticBriefings({
+      preflight: backfillWithHead,
+      templateText: TEMPLATE,
+      commits: [BASE, HEAD],
+      runner: "antigravity",
+      root,
+      projectName: "p",
+    }).briefings[0].text;
+    const agyLines = agyHead.split("\n");
+    assert.ok(agyLines.includes("mode: range-gap-backfill"), "Antigravity envelope emits mode: range-gap-backfill");
+    assert.ok(agyLines.includes(`evidence-course-head: ${courseHead.slice(0, 12)}`), "Antigravity envelope emits 12-char evidence-course-head");
+    const agyWithoutStamp = agyLines.filter((l) => !l.includes("pipeline-agy-critic-envelope:")).join("\n");
+    assert.deepEqual(agyWithoutStamp.match(/[0-9a-f]{40,}/gu) ?? [], [], "no 40+ hex hash in Antigravity envelope outside stamp");
+    assert.equal(CRITIC_DISPATCH_PROSE.test(agyHead), false, "backfill Antigravity envelope triggers zero CRITIC_DISPATCH_PROSE words");
+    const agyFilled = agyHead.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(agyFilled), { ok: true });
+    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: agyFilled, transport: "antigravity" }).findings, []);
+
+    for (const runner of ["claude", "codex"]) {
+      const body = renderCriticBriefings({
+        preflight: backfillWithHead,
+        templateText: TEMPLATE,
+        commits: [BASE, HEAD],
+        runner,
+        root,
+        projectName: "p",
+      }).briefings[0].text;
+      assert.match(body, new RegExp(`Mode: range-gap-backfill \\(historical pre-course range; verify\\/diagnostic evidence bound to any commit on ${HEAD.slice(0, 12)}\\.\\.${courseHead.slice(0, 12)} is valid per critic-protocol\\.md`, "u"), `${runner}: body includes Mode: range-gap-backfill note`);
+      assert.match(body, /none in evidence paths \(range-gap-backfill: verify authorship from commit trailers and machine verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections\)/u, `${runner}: DISPATCH_LIST_PATH carries backfill trailer note`);
+      assert.deepEqual(body.match(/[0-9a-f]{40,}/gu) ?? [], [], `${runner}: no 40+ hex hash in body`);
+      const contam = dispatchFindings({ subagentType: "critic", prompt: body, transport: runner === "codex" ? "codex" : "direct" })
+        .findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-"));
+      assert.deepEqual(contam, [], `${runner}: zero contamination findings`);
+    }
+
+    // 3. Fallback admitRequest.review.rangeGapBackfill: true (no coordinatorOnly.rangeGapBackfill)
+    const fallbackPreflight = {
+      status: "packet-ready",
+      admitRequest: { trigger: "T1", review: { rangeGapBackfill: true } },
+      dispatch: preflight().dispatch,
+    };
+    const agyFallback = renderCriticBriefings({
+      preflight: fallbackPreflight,
+      templateText: TEMPLATE,
+      commits: [BASE, HEAD],
+      runner: "antigravity",
+      root,
+      projectName: "p",
+    }).briefings[0].text;
+    assert.ok(agyFallback.split("\n").includes("mode: range-gap-backfill"), "fallback emits mode: range-gap-backfill");
+    assert.equal(agyFallback.includes("evidence-course-head:"), false, "fallback without headCommit omits evidence-course-head");
+    assert.equal(CRITIC_DISPATCH_PROSE.test(agyFallback), false);
+    const agyFallbackFilled = agyFallback.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(agyFallbackFilled), { ok: true });
+    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: agyFallbackFilled, transport: "antigravity" }).findings, []);
+
+    for (const runner of ["claude", "codex"]) {
+      const bodyFallback = renderCriticBriefings({
+        preflight: fallbackPreflight,
+        templateText: TEMPLATE,
+        commits: [BASE, HEAD],
+        runner,
+        root,
+        projectName: "p",
+      }).briefings[0].text;
+      assert.match(bodyFallback, new RegExp(`Mode: range-gap-backfill .*${HEAD.slice(0, 12)}\\.\\.(?:HEAD)`, "u"), `${runner}: fallback uses HEAD`);
+      assert.match(bodyFallback, /range-gap-backfill: verify authorship from commit trailers/u);
+      const contam = dispatchFindings({ subagentType: "critic", prompt: bodyFallback, transport: runner === "codex" ? "codex" : "direct" })
+        .findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-"));
+      assert.deepEqual(contam, []);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C98-1: critic-protocol.md documents Antigravity T1 assurance/verdict rows and range-gap-backfill CR-01a/trajectory admission", () => {
+  const protocol = readFileSync(fileURLToPath(new URL("../skills/critic-review/references/critic-protocol.md", import.meta.url)), "utf8");
+  assert.match(protocol, /assurance: functional-equivalent-read-only; OS isolation not asserted/u);
+  assert.match(protocol, /verdict: yes/u);
+  assert.match(protocol, /mode: range-gap-backfill/u);
+  assert.match(protocol, /evidence-course-head/u);
+  assert.match(protocol, /git merge-base --is-ancestor/u);
+  assert.match(protocol, /CR-01a/u);
+  assert.match(protocol, /grades `consistent` rather than `not verifiable`/u);
+});

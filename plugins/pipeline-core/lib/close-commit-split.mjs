@@ -133,6 +133,7 @@ const CRITIC_RANGE_SETUP_EXACT_PATHS = new Set([
   "telemetry/costs.md",
   "backlog/README.md",
   ".gitleaksignore",
+  ".gitignore",
 ]);
 
 const EXECUTABLE_CODE_EXT = /\.(?:m?js|cjs|ts|tsx|jsx)$/u;
