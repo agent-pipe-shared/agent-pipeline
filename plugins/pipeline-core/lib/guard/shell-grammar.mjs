@@ -22,7 +22,7 @@ export { PASSIVE_READ_CREDENTIAL_ROOTS };
  * admitted `&&` chain would fail there after the guard let it through. The hook process of that host is `guard-lifecycle-ready.mjs --runner antigravity` on win32; the
  * test seam is `options.platform` / `options.runner`. Every other host keeps the chain.
  */
-function hostRefusesAndChain(options = {}) {
+export function hostRefusesAndChain(options = {}) {
   const argv = options.argv ?? process.argv;
   // The guard runs either as its own process (`guard-lifecycle-ready.mjs --runner antigravity`) or in the adapter's process (`antigravity-pretool-guard.mjs`, ADR-0127 in-process evaluation).
   const runner = options.runner ?? (argv.includes("--runner") ? argv[argv.indexOf("--runner") + 1] : /(?:^|[\\/])antigravity-pretool-guard(?:-[a-z0-9-]+)?\.mjs$/u.test(String(argv[1] ?? "")) ? "antigravity" : undefined);

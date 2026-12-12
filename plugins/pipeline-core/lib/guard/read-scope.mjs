@@ -9,7 +9,7 @@ import { readClaudeTaskOutputReadScope } from "../claude-task-output-read-scope.
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, MAX_CLAUDE_TASK_OUTPUT_READ_BYTES } from "./constants.mjs";
 import { commandPath, isPathWithinRoot, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isNullDeviceOutputRedirect, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
+import { GLOB_CAUSE, hostRefusesAndChain, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isNullDeviceOutputRedirect, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
 
@@ -353,10 +353,11 @@ export function isOutsideRootSingleCommandRead(parsed, root) {
  * consumer picks WHICH refusal is printed, never whether the command is admitted --
  * isBoundedReadOnlyAndChain(), called with the real roots, is still the one that decides that.
  */
-export function isOutsideRootReadOnlyAndChain(command, root) {
+export function isOutsideRootReadOnlyAndChain(command, root, options = {}) {
+  if (hostRefusesAndChain(options)) return false;
   const parts = splitTopLevelAndChain(command);
   if (!parts) return false;
-  if (isBoundedReadOnlyAndChain(command, root)) return false;
+  if (isBoundedReadOnlyAndChain(command, root, [], options)) return false;
   const scopeLifted = parts.flatMap((part) => {
     const parsedPart = parseGuardCommand(part, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
     if (parsedPart.parseStatus !== "accepted" || parsedPart.segments.length !== 1) return [];
