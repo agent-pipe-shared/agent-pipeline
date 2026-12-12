@@ -188,6 +188,7 @@ export const DISPATCH_RECORD_WRITE_SCRIPT = fileURLToPath(new URL("../../scripts
 export const SESSION_CAPABILITY_DIAGNOSE_SCRIPT = fileURLToPath(new URL("../../scripts/session-capability-diagnose.mjs", import.meta.url));
 
 export const PIPELINE_STATE_SCRIPT = fileURLToPath(new URL("../../scripts/pipeline-state.mjs", import.meta.url));
+export const PREPARE_MINI_PLAN_SCRIPT = fileURLToPath(new URL("../../scripts/prepare-mini-plan.mjs", import.meta.url));
 
 // D64 (catalogue-admit-prescribed-lifecycle-verbs): fixed installed entry points the Pipeline prescribes before the
 // first implementation dispatch. Their closed argument grammars live in command-catalogue.mjs.

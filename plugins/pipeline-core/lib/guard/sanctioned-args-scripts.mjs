@@ -556,22 +556,44 @@ export function sanctionedPipelineStateArgs(args, root) {
     };
     const designReqRe = /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u;
     const workflowReqRe = /^scratch\/design-workflow-approval-request-[a-f0-9]{64}\.json$/u;
-    if (args.length === 3) {
-      if (args[1] === "--by") return validBy(args[2]);
-      if (args[1] === "--design-approval-request") return isScratchFile(args[2], designReqRe);
-      if (args[1] === "--mini-plan-approval-request") return isScratchFile(args[2], /^scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json$/u);
-      return args[1] === "--bootstrap-acknowledgement-receipt"
-        && /^scratch\/bootstrap-plan-acknowledgement-receipt-[a-f0-9]{64}\.json$/u.test(args[2] ?? "");
+    const rest = args.slice(1);
+    let enterImpl = false, verifyCmd = null;
+    const core = [];
+    for (let i = 0; i < rest.length; i += 1) {
+      if (rest[i] === "--enter-implementation") { if (enterImpl) return false; enterImpl = true; continue; }
+      if (rest[i] === "--verify-command") {
+        if (verifyCmd !== null || i + 1 >= rest.length || classifyVerifyCommand(rest[i + 1]) !== "configured") return false;
+        verifyCmd = rest[++i]; continue;
+      }
+      core.push(rest[i]);
     }
-    if (args.length === 5) {
-      const [by, reqFlag, reqPath] = args[1] === "--by"
-        ? [args[2], args[3], args[4]]
-        : args[3] === "--by" ? [args[4], args[1], args[2]] : [];
+    if (verifyCmd !== null && !enterImpl) return false;
+    if (core.length === 2) {
+      if (core[0] === "--by") return validBy(core[1]);
+      if (core[0] === "--mini-plan-approval-request") return isScratchFile(core[1], /^scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json$/u);
+      if (enterImpl) return false;
+      if (core[0] === "--design-approval-request") return isScratchFile(core[1], designReqRe);
+      return core[0] === "--bootstrap-acknowledgement-receipt"
+        && /^scratch\/bootstrap-plan-acknowledgement-receipt-[a-f0-9]{64}\.json$/u.test(core[1] ?? "");
+    }
+    if (!enterImpl && core.length === 4) {
+      const [by, reqFlag, reqPath] = core[0] === "--by"
+        ? [core[1], core[2], core[3]]
+        : core[2] === "--by" ? [core[3], core[0], core[1]] : [];
       if (!validBy(by) || by.startsWith("--")) return false;
       if (reqFlag === "--design-approval-request") return isScratchFile(reqPath, designReqRe);
       if (reqFlag === "--design-workflow-approval-request") return isScratchFile(reqPath, workflowReqRe);
     }
     return false;
+  }
+  if (args[0] === "prepare-mini-plan") {
+    const inputRe = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.json$/u;
+    return matchFlagSpec(args.slice(1), {
+      requiredValue: {
+        "--by": (v) => validBy(v) && !v.startsWith("--"),
+        "--input": (v) => inputRe.test(v ?? "") && isPhysicalScratchTarget(v, { rootDir: root }) && (() => { try { return lstatSync(resolve(root, v)).isFile(); } catch { return false; } })(),
+      },
+    });
   }
   if (args[0] === "approve-push") {
     // ADR-0076's committed global chat choice already permits attribution by

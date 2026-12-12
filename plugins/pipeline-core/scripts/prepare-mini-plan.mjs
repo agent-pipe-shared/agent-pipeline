@@ -10,6 +10,10 @@ import { run as runPipelineState } from "./pipeline-state.mjs";
 const USAGE = "Usage: node prepare-mini-plan.mjs --by <name> --input <scratch/file.json> [--root <dir>]";
 
 export function main(argv = process.argv.slice(2)) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(USAGE);
+    return 0;
+  }
   const allowed = argv.includes("--root") ? new Set(["by", "input", "root"]) : new Set(["by", "input"]);
   const parsed = parseExactFlags(argv, allowed);
   if (!parsed.ok || isBlank(parsed.value?.by) || isBlank(parsed.value?.input)) {

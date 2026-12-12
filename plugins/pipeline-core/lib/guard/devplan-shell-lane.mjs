@@ -306,7 +306,7 @@ function isReadOnlyDesignScriptRun(invocation, root, options = {}) {
 // C75 E2 (GW-11, greenfield 070_15): a Pipeline script run in a spelling that is not one of the closed shapes this gate admits (a doubled-backslash Windows path, `inspect --root <dir>`, flags `approve-plan` does not take) was
 // framed as "a shell write to a dev-plan-gated path". It is a spelling problem: say so, print the nearest admitted form, and offer no signature (the repair is a respelling). Null for every other command.
 const NOT_ADMITTED_SPELLING = "this spelling is not one of the admitted shapes; it is refused as a spelling, not recognised as a write, and no signature is involved";
-const APPROVE_PLAN_FLAGS = new Set(["--by", "--design-approval-request", "--design-workflow-approval-request", "--bootstrap-acknowledgement-receipt", "--mini-plan-approval-request"]);
+const APPROVE_PLAN_FLAGS = new Set(["--by", "--design-approval-request", "--design-workflow-approval-request", "--bootstrap-acknowledgement-receipt", "--mini-plan-approval-request", "--enter-implementation", "--verify-command"]);
 function scriptSpellingHint(words, invocation, root) {
   if (!Array.isArray(words)) return null;
   // The tokenizer keeps both backslashes of a double-quoted Windows path (the printed `"X:\\dir\\x.mjs"` of a JSON-quoting renderer), so the path no longer names the script or root it means.
@@ -326,7 +326,7 @@ function scriptSpellingHint(words, invocation, root) {
     return `\`approve-plan\` ${unknown.length > 0 ? `takes no ${unknown.join(", ")} (the PO proof is read by the writer from the request, never given as a flag)` : "was given arguments it does not accept in this combination"}: ${NOT_ADMITTED_SPELLING}. `
       + "The admitted forms: `approve-plan --by <name>`; `approve-plan [--by <name>] --design-approval-request scratch/design-approval-request-<64 hex>.json` (the request file the plan inspection names, an existing file; `--by <name>` may appear before or after the request flag); "
       + "`approve-plan --by <name> --design-workflow-approval-request scratch/design-workflow-approval-request-<64 hex>.json` (`--by <name>` may appear before or after the request flag); "
-      + "`approve-plan --bootstrap-acknowledgement-receipt scratch/bootstrap-plan-acknowledgement-receipt-<64 hex>.json`; `approve-plan --mini-plan-approval-request scratch/mini-plan-approval-request-<64 hex>.json`.";
+      + "`approve-plan --bootstrap-acknowledgement-receipt scratch/bootstrap-plan-acknowledgement-receipt-<64 hex>.json`; `approve-plan --mini-plan-approval-request scratch/mini-plan-approval-request-<64 hex>.json [--enter-implementation [--verify-command <cmd>]]`.";
   }
   return null;
 }

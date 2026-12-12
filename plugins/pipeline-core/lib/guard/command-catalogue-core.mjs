@@ -497,11 +497,39 @@ export function sanctionedCodexNativeDispatchPrepareArgs(args, root) {
 // because matchFlagSpec refuses repeats). The fitness script ignores unknown flags itself, so this catalogue is the strict side.
 const ADOPTION_MAX_SCOPES = 8;
 
-const ADOPTION_TEXT = /^[A-Za-z0-9][A-Za-z0-9 ._:,+@/()-]{0,400}$/u;
+const ADOPTION_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} ._:,+@/()-]{0,400}$/u;
 
 const ADOPTION_OUT = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/u;
 
 const ADOPTION_SIGNED_FILE = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.json$/u;
+
+function canonicalFoldPath(value) {
+  const slashed = String(value).replace(/\\/gu, "/").replace(/\/+$/u, "");
+  return /^[A-Za-z]:(?:\/|$)/u.test(slashed) ? slashed.toLowerCase() : slashed;
+}
+
+function sameAdoptionRoot(value, root) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1024 || /[\x00-\x1f]/u.test(value)) return false;
+  if (value === root || value === ".") return true;
+  const normRoot = canonicalFoldPath(root);
+  const normVal = canonicalFoldPath(value);
+  if (normVal === normRoot) return true;
+  try {
+    const rp = realpathSync.native ?? realpathSync;
+    return canonicalFoldPath(rp(resolve(root, value))) === canonicalFoldPath(rp(root));
+  } catch { return canonicalFoldPath(resolve(root, value)) === normRoot; }
+}
+
+function normalizeAdoptionScratchPath(root, value, { requireJson = false } = {}) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1024 || /[\x00-\x1f]/u.test(value)) return null;
+  const slashed = value.replace(/\\/gu, "/");
+  if (slashed.split("/").some((part) => part === "." || part === "..")) return null;
+  let rel = slashed;
+  const normRoot = canonicalFoldPath(root);
+  const normVal = canonicalFoldPath(slashed);
+  if (normVal.startsWith(`${normRoot}/`)) rel = slashed.slice(normRoot.length + 1);
+  return (requireJson ? ADOPTION_SIGNED_FILE : ADOPTION_OUT).test(rel) ? rel : null;
+}
 
 function adoptionScope(value) {
   if (typeof value !== "string" || value.startsWith("/") || !/^[A-Za-z0-9._][A-Za-z0-9._/-]{0,200}$/u.test(value)) return false;
@@ -515,12 +543,16 @@ function adoptionPhysicalOut(root, value) {
   const parts = value.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
   let current = root;
+  const rp = realpathSync.native ?? realpathSync;
   try {
+    let realRoot;
+    try { realRoot = canonicalFoldPath(rp(root)); } catch (error) { return error?.code === "ENOENT"; }
     for (let index = 0; index < parts.length; index += 1) {
       current = join(current, parts[index]);
       let info;
       try { info = lstatSync(current); } catch (error) { if (error.code === "ENOENT") return true; throw error; }
-      if (info.isSymbolicLink() || realpathSync(current) !== current
+      const realCur = canonicalFoldPath(rp(current));
+      if (info.isSymbolicLink() || realCur !== canonicalFoldPath(`${realRoot}/${parts.slice(0, index + 1).join("/")}`)
         || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile())) return false;
     }
     return true;
@@ -532,7 +564,7 @@ function adoptionPhysicalOut(root, value) {
 export const FITNESS_EVALUATION_MODES = Object.freeze(["planning", "dispatch", "candidate", "pre-close", "push", "ci"]);
 
 export function sanctionedArchitectureAdoptionToolArgs(script, args, root) {
-  const rootFlag = { "--root": (value) => value === root };
+  const rootFlag = { "--root": (value) => sameAdoptionRoot(value, root) };
   if (script === ARCHITECTURE_MEASURE_SCRIPT) return matchFlagSpec(args, { requiredValue: rootFlag, optional: { "--apply": true } });
   if (script === ARCHITECTURE_FITNESS_SCRIPT) {
     // 17 (Toolbox + PO 2026-11-01, "a user repo must be able to analyse"): the read-only evaluation with an explicit mode
@@ -566,7 +598,7 @@ export function sanctionedArchitectureAdoptionToolArgs(script, args, root) {
   // a scratch/ request and proof, no --chat-approval (an attribution record, not a proof), no --by (EL-36), no
   // --scope/--rationale/--decision-ref (they are read from the signed request).
   if (args[0] === "apply") {
-    const signedFile = (value) => ADOPTION_SIGNED_FILE.test(value) && adoptionPhysicalOut(root, value);
+    const signedFile = (value) => { const rel = normalizeAdoptionScratchPath(root, value, { requireJson: true }); return rel !== null && adoptionPhysicalOut(root, rel); };
     return matchFlagSpec(rest, {
       requiredValue: {
         ...rootFlag,
@@ -593,10 +625,21 @@ export function sanctionedArchitectureAdoptionToolArgs(script, args, root) {
     requiredValue: { ...rootFlag, "--decision": (value) => value === "approved-scoped" || value === "partial" },
     optionalValue: {
       "--expires": text, "--review-date": text, "--decision-ref": text, "--decided-at": text, "--rationale": text,
-      "--out": (value) => ADOPTION_OUT.test(value) && adoptionPhysicalOut(root, value),
+      "--out": (value) => { const rel = normalizeAdoptionScratchPath(root, value); return rel !== null && adoptionPhysicalOut(root, rel); },
     },
     optional: { "--json": true },
   });
+}
+
+// ADR-0130 D3: closed argv for standalone prepare-mini-plan.mjs (--by, physical scratch/*.json --input, optional --root).
+export function sanctionedPrepareMiniPlanArgs(args, root) {
+  const validBy = (v) => typeof v === "string" && v.trim() !== "" && !v.startsWith("--") && Buffer.byteLength(v, "utf8") <= 500;
+  const scratchInput = (v) => {
+    const rel = normalizeAdoptionScratchPath(root, v, { requireJson: true });
+    if (rel === null || !adoptionPhysicalOut(root, rel)) return false;
+    try { return lstatSync(resolve(root, rel)).isFile(); } catch { return false; }
+  };
+  return matchFlagSpec(args, { requiredValue: { "--by": validBy, "--input": scratchInput }, optionalValue: { "--root": (v) => sameAdoptionRoot(v, root) } });
 }
 
 // D166-PH (PO 2026-10-27): exactly the read-only `plan` argv of phoenix-authority-revision.mjs; `apply` stays refused.
