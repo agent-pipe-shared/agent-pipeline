@@ -171,6 +171,66 @@ export function earliestCommitByAncestry(commits, gitRead) {
   return earliest;
 }
 
+function parseCommitPathsWithParents(output) {
+  const entries = [];
+  for (const chunk of String(output).split("\0")) {
+    if (chunk.trim() === "") continue;
+    const [header, ...rest] = chunk.split("\n");
+    const [rawCommit, rawParents = ""] = header.split("\x01");
+    const commit = rawCommit.trim();
+    if (!OID.test(commit)) continue;
+    const parents = rawParents.trim().split(/\s+/u).filter((p) => OID.test(p));
+    const paths = rest.map((line) => line.trim()).filter((line) => line !== "");
+    entries.push({ commit, parents, paths });
+  }
+  return entries;
+}
+
+function priorPrMergeBranchParent(git, mergeCommit, lowerBound) {
+  if (!OID.test(lowerBound ?? "") || !OID.test(mergeCommit ?? "")) return null;
+  const parentsLine = okStdout(git(["rev-list", "--parents", "-n", "1", mergeCommit]))?.trim() ?? "";
+  const [oid, firstParent, ...otherParents] = parentsLine.split(/\s+/u).filter(Boolean);
+  if (oid !== mergeCommit || !OID.test(firstParent ?? "") || otherParents.length === 0) return null;
+  if (git(["merge-base", "--is-ancestor", lowerBound, firstParent])?.status === 0) return null;
+  for (const pk of otherParents) {
+    if (OID.test(pk) && git(["merge-base", "--is-ancestor", lowerBound, pk])?.status === 0) return pk;
+  }
+  return null;
+}
+
+/**
+ * Inspects a merge commit that brought a prior closed feature (`lowerBound`) onto `main` via a non-first parent (`M^k`, k>=2).
+ * Returns `null` when `mergeCommit` is not such a PR merge (e.g. `lowerBound` is already an ancestor of `M^1`).
+ * Otherwise returns `{ mergedParent, uncovered }` covering post-close commits in `lowerBound..M^k` and any merge-resolution/evil-merge edits in `M` (`diff-tree --cc`).
+ */
+export function inspectPriorPrMergeUncovered({ rootDir, featureId, lowerBound, mergeCommit, coveredCommits = new Set(), runGit = null } = {}) {
+  if (!FEATURE.test(featureId ?? "") || !OID.test(lowerBound ?? "") || !OID.test(mergeCommit ?? "")) return null;
+  const git = gitRunner(rootDir, runGit);
+  const pk = priorPrMergeBranchParent(git, mergeCommit, lowerBound);
+  if (pk === null) return null;
+  const covered = coveredCommits instanceof Set ? coveredCommits : new Set(Array.isArray(coveredCommits) ? coveredCommits : []);
+  const uncovered = [];
+  if (lowerBound !== pk) {
+    for (const entry of findPreBaseUncoveredProductCommits({ rootDir, featureId, lowerBound, genesisBase: pk, coveredCommits: covered, runGit: git })) {
+      uncovered.push(entry);
+    }
+  }
+  if (!covered.has(mergeCommit)) {
+    const mergeDiff = okStdout(git(["-c", "core.quotepath=off", "diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "--no-renames", mergeCommit]));
+    if (mergeDiff !== null) {
+      const mergeProductPaths = mergeDiff.split(/\r?\n/u).map((l) => l.trim()).filter((p) => p !== "" && isCriticRangeProductPath(p, featureId));
+      if (mergeProductPaths.length > 0) uncovered.push({ commit: mergeCommit, paths: mergeProductPaths });
+    }
+  }
+  return { mergedParent: pk, uncovered };
+}
+
+/** True when `mergeCommit` is a prior closed feature PR merge with zero uncovered post-close or merge-resolution product changes. */
+export function isCleanPriorPrMergeCommit({ rootDir, featureId, priorCommit, mergeCommit, coveredCommits = new Set(), runGit = null } = {}) {
+  const res = inspectPriorPrMergeUncovered({ rootDir, featureId, lowerBound: priorCommit, mergeCommit, coveredCommits, runGit });
+  return res !== null && res.uncovered.length === 0;
+}
+
 /** Pre-base commits (oldest first) touching authored product paths outside `coveredCommits`. */
 export function findPreBaseUncoveredProductCommits({ rootDir, featureId, lowerBound, genesisBase, coveredCommits = new Set(), runGit = null } = {}) {
   if (!FEATURE.test(featureId ?? "") || !OID.test(genesisBase ?? "")) return [];
@@ -178,14 +238,30 @@ export function findPreBaseUncoveredProductCommits({ rootDir, featureId, lowerBo
   if (lowerBound === genesisBase) return [];
   const git = gitRunner(rootDir, runGit);
   const rangeSpec = lowerBound == null ? genesisBase : `${lowerBound}..${genesisBase}`;
-  const listing = okStdout(git(["-c", "core.quotepath=off", "log", "--first-parent", "--reverse", "-m", "--no-renames", "--name-only", "--format=%x00%H", rangeSpec]));
+  const listing = okStdout(git(["-c", "core.quotepath=off", "log", "--first-parent", "--reverse", "-m", "--no-renames", "--name-only", "--format=%x00%H%x01%P", rangeSpec]));
   if (listing === null) return [];
   const covered = coveredCommits instanceof Set ? coveredCommits : new Set(Array.isArray(coveredCommits) ? coveredCommits : []);
   const found = [];
-  for (const { commit, paths } of parseCommitPaths(listing)) {
+  const seenUncovered = new Set();
+  for (const { commit, parents, paths } of parseCommitPathsWithParents(listing)) {
     if (covered.has(commit)) continue;
+    if (parents.length >= 2 && lowerBound != null) {
+      const prMerge = inspectPriorPrMergeUncovered({ rootDir, featureId, lowerBound, mergeCommit: commit, coveredCommits: covered, runGit: git });
+      if (prMerge !== null) {
+        for (const entry of prMerge.uncovered) {
+          if (!seenUncovered.has(entry.commit)) {
+            seenUncovered.add(entry.commit);
+            found.push(entry);
+          }
+        }
+        continue;
+      }
+    }
     const productPaths = paths.filter((p) => isCriticRangeProductPath(p, featureId));
-    if (productPaths.length > 0) found.push({ commit, paths: productPaths });
+    if (productPaths.length > 0 && !seenUncovered.has(commit)) {
+      seenUncovered.add(commit);
+      found.push({ commit, paths: productPaths });
+    }
   }
   return found;
 }

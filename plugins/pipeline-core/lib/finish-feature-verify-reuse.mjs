@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
-import { earliestCommitByAncestry, featureRangeBase, findPreBaseUncoveredProductCommits } from "./close-commit-split.mjs";
+import { earliestCommitByAncestry, featureRangeBase, findPreBaseUncoveredProductCommits, isCleanPriorPrMergeCommit } from "./close-commit-split.mjs";
 import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
 import { listUncoveredCriticRecords, walkDispatchRecords } from "./review-admission-read.mjs";
 import { criticDisposition } from "./critic-skip-decision.mjs";
@@ -161,7 +161,11 @@ export function criticCourseRangeGap({ root, featureId, candidateHead, deps = {}
   } catch { /* unreadable dispatch records leave coveredCommits empty */ }
   const range = featureRangeBase({ rootDir: root, featureId, head: candidateHead, runGit: gitRead });
   const featureBase = range.status === "found" ? (range.base ?? range.first) : null;
-  const lowerBound = featureBase === null ? null : ((typeof resolvePriorClosedLowerBoundFn === "function" ? resolvePriorClosedLowerBoundFn({ root, featureId, featureBase, gitRead, deps }) : null) ?? featureBase);
+  const rawLowerBound = featureBase === null ? null : ((typeof resolvePriorClosedLowerBoundFn === "function" ? resolvePriorClosedLowerBoundFn({ root, featureId, featureBase, gitRead, deps }) : null) ?? featureBase);
+  const lowerBound = (rawLowerBound !== null && featureBase !== null && rawLowerBound !== featureBase
+    && isCleanPriorPrMergeCommit({ rootDir: root, featureId, priorCommit: rawLowerBound, mergeCommit: featureBase, coveredCommits, runGit: gitRead }))
+    ? featureBase
+    : rawLowerBound;
   let uncoveredCommits = [];
   if (range.status === "found" && lowerBound !== null && gitRead(["merge-base", "--is-ancestor", lowerBound, genesisBase])?.status === 0) {
     uncoveredCommits = findPreBaseUncoveredProductCommits({ rootDir: root, featureId, lowerBound, genesisBase, coveredCommits, runGit: gitRead });

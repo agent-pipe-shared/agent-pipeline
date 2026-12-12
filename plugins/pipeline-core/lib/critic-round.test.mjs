@@ -1084,3 +1084,190 @@ test("C96-1 close-commit-split: non-executable project/ metadata, backlog/README
     assert.equal(ccs.isCriticRangeProductPath(productPath, fid), true, `expected executable project script true: ${productPath}`);
   }
 });
+
+function createPrMergeWorkflowRepo({ sneakyOnPr = false, evilOnMerge = false, sideMergeAfter = false } = {}) {
+  const fx = fixture("antigravity");
+  const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+  const put = (rel, content) => { mkdirSync(join(fx.root, rel, ".."), { recursive: true }); writeFileSync(join(fx.root, rel), content); };
+  const commitAll = (msg) => {
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", msg).status, 0);
+    return git("rev-parse", "HEAD").stdout.trim();
+  };
+
+  put("README.md", "# Init\n");
+  const mainBase = commitAll("init main");
+
+  assert.equal(git("checkout", "-b", "pr-feat-alpha").status, 0);
+  put("specs/feat-alpha/spec.md", "# Alpha Spec\n");
+  put("specs/feat-alpha/lifecycle.json", JSON.stringify({ feature: { id: "feat-alpha", rigor: 1 } }));
+  put("src/alpha.py", "def alpha():\n    return 1\n");
+  const priorForCommit = commitAll("feat(feat-alpha): implement alpha");
+
+  put("audit-bundles/feat-alpha/README.md", "# Alpha Audit Bundle\n");
+  commitAll("chore(feat-alpha): post-close audit bundle");
+
+  let sneakyCommit = null;
+  if (sneakyOnPr) {
+    put("src/sneaky.py", "def sneaky():\n    return 99\n");
+    sneakyCommit = commitAll("feat(feat-alpha): sneaky post-close product edit");
+  }
+
+  assert.equal(git("checkout", "main").status, 0);
+  let mergeCommit;
+  if (evilOnMerge) {
+    assert.equal(git("merge", "--no-ff", "--no-commit", "pr-feat-alpha").status, 0);
+    put("src/evil.py", "def evil():\n    return 666\n");
+    assert.equal(git("add", "--", "src/evil.py").status, 0);
+    assert.equal(git("commit", "-m", "Merge pull request #17 from org/pr-feat-alpha").status, 0);
+    mergeCommit = git("rev-parse", "HEAD").stdout.trim();
+  } else {
+    assert.equal(git("merge", "--no-ff", "pr-feat-alpha", "-m", "Merge pull request #17 from org/pr-feat-alpha").status, 0);
+    mergeCommit = git("rev-parse", "HEAD").stdout.trim();
+  }
+
+  let sideMergeCommit = null;
+  if (sideMergeAfter) {
+    assert.equal(git("checkout", "-b", "side-unreviewed").status, 0);
+    put("src/side.py", "def side():\n    return 42\n");
+    commitAll("feat: unreviewed side-branch change");
+    assert.equal(git("checkout", "main").status, 0);
+    assert.equal(git("merge", "--no-ff", "side-unreviewed", "-m", "Merge side-unreviewed into main").status, 0);
+    sideMergeCommit = git("rev-parse", "HEAD").stdout.trim();
+  }
+
+  put("specs/feat-beta/spec.md", "# Beta Spec\n");
+  put("specs/feat-beta/prd.md", "# Beta PRD\n");
+  put("specs/feat-beta/lifecycle.json", JSON.stringify({ feature: { id: "feat-beta", rigor: 1 } }));
+  const designCommit = commitAll("docs(feat-beta): design and spec");
+
+  put("src/beta.py", "def beta():\n    return 2\n");
+  const betaImpl = commitAll("feat(feat-beta): implement beta");
+
+  return { fx, mainBase, priorForCommit, sneakyCommit, mergeCommit, sideMergeCommit, designCommit, betaImpl };
+}
+
+test("C97-6 clean PR merge: findPreBaseUncoveredProductCommits skips prior PR merge commit, isCleanPriorPrMergeCommit returns true, and criticCourseRangeGap returns null", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const { criticCourseRangeGap } = await import("./finish-feature-verify-reuse.mjs");
+  assert.equal(typeof ccs.inspectPriorPrMergeUncovered, "function");
+  assert.equal(typeof ccs.isCleanPriorPrMergeCommit, "function");
+  const repo = createPrMergeWorkflowRepo();
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: repo.priorForCommit,
+      genesisBase: repo.designCommit,
+    });
+    assert.deepEqual(uncovered, []);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: repo.priorForCommit,
+      mergeCommit: repo.mergeCommit,
+    }), true);
+    const gap = criticCourseRangeGap({
+      root: repo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: repo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: repo.designCommit, commit: repo.betaImpl } }, diff: { base: repo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => repo.priorForCommit,
+    });
+    assert.equal(gap, null);
+  } finally { cleanup(repo.fx); }
+});
+
+test("C97-6 post-close PR branch commit: findPreBaseUncoveredProductCommits catches sneaky product commit on priorForCommit..mergeCommit^2 and isCleanPriorPrMergeCommit returns false", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const { criticCourseRangeGap } = await import("./finish-feature-verify-reuse.mjs");
+  const repo = createPrMergeWorkflowRepo({ sneakyOnPr: true });
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: repo.priorForCommit,
+      genesisBase: repo.designCommit,
+    });
+    assert.deepEqual(uncovered, [{ commit: repo.sneakyCommit, paths: ["src/sneaky.py"] }]);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: repo.priorForCommit,
+      mergeCommit: repo.mergeCommit,
+    }), false);
+    const gap = criticCourseRangeGap({
+      root: repo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: repo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: repo.designCommit, commit: repo.betaImpl } }, diff: { base: repo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => repo.priorForCommit,
+    });
+    assert.notEqual(gap, null);
+    assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: repo.sneakyCommit, paths: ["src/sneaky.py"] }]);
+  } finally { cleanup(repo.fx); }
+});
+
+test("C97-6 evil merge: findPreBaseUncoveredProductCommits catches product edit inside mergeCommit itself via diff-tree --cc and isCleanPriorPrMergeCommit returns false", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const { criticCourseRangeGap } = await import("./finish-feature-verify-reuse.mjs");
+  const repo = createPrMergeWorkflowRepo({ evilOnMerge: true });
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: repo.priorForCommit,
+      genesisBase: repo.designCommit,
+    });
+    assert.deepEqual(uncovered, [{ commit: repo.mergeCommit, paths: ["src/evil.py"] }]);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: repo.priorForCommit,
+      mergeCommit: repo.mergeCommit,
+    }), false);
+    const gap = criticCourseRangeGap({
+      root: repo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: repo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: repo.designCommit, commit: repo.betaImpl } }, diff: { base: repo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => repo.priorForCommit,
+    });
+    assert.notEqual(gap, null);
+    assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: repo.mergeCommit, paths: ["src/evil.py"] }]);
+  } finally { cleanup(repo.fx); }
+});
+
+test("C97-6 unrelated side-branch merge M2: when lowerBound is already an ancestor of M2^1, findPreBaseUncoveredProductCommits still catches M2 and its merged product file", async () => {
+  const ccs = await import("./close-commit-split.mjs");
+  const { criticCourseRangeGap } = await import("./finish-feature-verify-reuse.mjs");
+  const repo = createPrMergeWorkflowRepo({ sideMergeAfter: true });
+  try {
+    const uncovered = ccs.findPreBaseUncoveredProductCommits({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      lowerBound: repo.priorForCommit,
+      genesisBase: repo.designCommit,
+    });
+    assert.deepEqual(uncovered, [{ commit: repo.sideMergeCommit, paths: ["src/side.py"] }]);
+    assert.equal(ccs.isCleanPriorPrMergeCommit({
+      rootDir: repo.fx.root,
+      featureId: "feat-beta",
+      priorCommit: repo.priorForCommit,
+      mergeCommit: repo.sideMergeCommit,
+    }), false);
+    const gap = criticCourseRangeGap({
+      root: repo.fx.root,
+      featureId: "feat-beta",
+      candidateHead: repo.betaImpl,
+      deps: { resolveCriticCourseFn: () => ({ history: [{ courseBinding: { genesisCandidate: { base: repo.designCommit, commit: repo.betaImpl } }, diff: { base: repo.designCommit } }] }) },
+      rerunCmd: "node finish-feature.mjs --one-shot",
+      resolvePriorClosedLowerBoundFn: () => repo.priorForCommit,
+    });
+    assert.notEqual(gap, null);
+    assert.deepEqual(gap.detail.uncoveredCommits, [{ commit: repo.sideMergeCommit, paths: ["src/side.py"] }]);
+  } finally { cleanup(repo.fx); }
+});
