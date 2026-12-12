@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "8c69a57318744ac14b455d084771c5f6b20a8f06",
-    "tree": "51712c83a144e08a10ffa082b2964aaed57183b0"
+    "commit": "c5a3bb5b9057051b98bbea5ca0db21bda245302f",
+    "tree": "539f7059bd79da0c0b0c43253efc1e19cc860b20"
   },
   "criticReview": {
     "status": "required-before-publication",
