@@ -561,7 +561,8 @@
           "CCA116",
           "CCA117",
           "CCA118",
-          "CCA119"
+          "CCA119",
+          "CCA120"
         ],
         "maxBytes": 65536
       }
@@ -727,7 +728,8 @@
           "CDPF153",
           "CDPF154",
           "CDPF155",
-          "CDPF156"
+          "CDPF156",
+          "CDPF157"
         ],
         "maxBytes": 65536
       }
