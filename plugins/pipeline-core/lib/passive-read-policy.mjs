@@ -31,11 +31,11 @@ export const PASSIVE_READ_CREDENTIAL_ROOTS = Object.freeze({
   // "dir" (that subtree, the secret-name screen still applies inside it) or "files-with-suffix" (direct children ending in suffix;
   // overridesBasename lets a public-key name through the secret-name rule, never a name whose PHYSICAL target is secret). An entry past
   // its expiry (inclusive end of that UTC day) is ignored, so no exception becomes permanent silently.
+  // PO decision 2026-12-12 (Option 1): NE-2 (.ssh/config) and NE-4 (.aws/config) were revoked for strict credential-root posture
+  // (SEC-11); they now fail closed under .ssh and .aws.
   namedExceptions: Object.freeze([
     Object.freeze({ id: "NE-1", path: ".ssh/known_hosts", kind: "file", reason: "host keys of servers already contacted; ssh(1) lists it as not private (https://man.openbsd.org/ssh.1)", owner: "PO", decision: "D109", expires: "2027-04-22" }),
-    Object.freeze({ id: "NE-2", path: ".ssh/config", kind: "file", reason: "client configuration, no key material; it may name hosts and IdentityFile paths, which the owner accepts (ssh(1))", owner: "PO", decision: "D109", expires: "2027-04-22" }),
     Object.freeze({ id: "NE-3", path: ".ssh", kind: "files-with-suffix", suffix: ".pub", overridesBasename: true, reason: "public keys are documented as not sensitive (ssh(1)); the physical target must be a .pub file too", owner: "PO", decision: "D109", expires: "2027-04-22" }),
-    Object.freeze({ id: "NE-4", path: ".aws/config", kind: "file", reason: "profile, region and role settings, kept by the AWS CLI in a file separate from credentials (https://docs.aws.amazon.com/cli/v1/userguide/cli-configure-files.html)", owner: "PO", decision: "D109", expires: "2027-04-22" }),
     Object.freeze({ id: "NE-5", path: "AppData/Local/Temp", kind: "dir", windowsOnly: true, reason: "scratch space that build and test tools need; temp files can hold secrets, so the secret-name screen still applies and the entry expires", owner: "PO", decision: "D109", expires: "2027-04-22" }),
   ]),
   // PO decision D105 (2026-10-22, extending D96): the host locations D96 made newly readable that hold credentials are

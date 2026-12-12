@@ -399,18 +399,20 @@ test("D109 other users' home directories get the same protections as the current
 test("D109 named exceptions: exact files and the public-key suffix are admitted; their siblings and symlink tricks stay refused; expiry ends them", (t) => {
   if (process.platform === "win32") { t.skip("POSIX host paths"); return; }
   const table = policyModule.PASSIVE_READ_CREDENTIAL_ROOTS.namedExceptions;
-  assert.ok(Array.isArray(table) && Object.isFrozen(table) && table.length >= 5, "the exceptions are a frozen table in the declaration");
+  assert.ok(Array.isArray(table) && Object.isFrozen(table) && table.length === 3, "the exceptions are a frozen table in the declaration");
+  assert.deepEqual(table.map((entry) => entry.id), ["NE-1", "NE-3", "NE-5"], "only NE-1, NE-3, and NE-5 remain; NE-2 and NE-4 are revoked");
   for (const entry of table) {
     for (const field of ["id", "path", "kind", "reason", "owner", "decision", "expires"]) assert.equal(typeof entry[field], "string", `${entry.id} lacks ${field}`);
     assert.match(entry.expires, /^\d{4}-\d{2}-\d{2}$/u);
     assert.ok(Object.isFrozen(entry));
   }
   const { admits } = d109();
-  for (const path of ["/home/alice/.ssh/known_hosts", "~/.ssh/known_hosts", "/home/alice/.ssh/config", "/home/alice/.ssh/id_ed25519.pub",
-    "/home/alice/.aws/config", "/home/bob/.ssh/known_hosts", "/home/bob/.ssh/id_rsa.pub"]) {
+  for (const path of ["/home/alice/.ssh/known_hosts", "~/.ssh/known_hosts", "/home/alice/.ssh/id_ed25519.pub",
+    "/home/bob/.ssh/known_hosts", "/home/bob/.ssh/id_rsa.pub"]) {
     assert.equal(admits(path), true, `${path} is a named exception`);
   }
   for (const path of ["/home/alice/.ssh/id_ed25519", "/home/alice/.ssh/authorized_keys", "/home/alice/.ssh/known_hosts.old", "/home/alice/.ssh/sub/known_hosts",
+    "/home/alice/.ssh/config", "~/.ssh/config", "/home/alice/.aws/config",
     "/home/alice/.aws/credentials", "/home/alice/.aws/config.d/x", "/home/alice/.ssh/.pub", "/home/alice/.ssh/nested/key.pub"]) {
     assert.equal(admits(path), false, `${path} must stay refused`);
   }
@@ -435,10 +437,11 @@ test("D109 WSL view of the Windows drive: AppData is refused as a whole, with Lo
   }
   refused.push("/mnt/c/ProgramData/ssh/sshd_config", "/mnt/c/Windows/System32/config/SAM", "/mnt/c/Windows/NTDS/Ntds.dit", "/mnt/c/$Recycle.Bin/x",
     "/mnt/c/Users/Bob/APPDATA/ROAMING/x.txt", "/mnt/c/users/bob/appdata/local/x.txt", "/mnt/c/Users/Bob/AppData/Local/Temp/.env",
-    "/mnt/c/Users/Bob/AppData/Local/Temp/id_rsa", "/mnt/c/Users/Bob/AppData/Local/Temp2/x.txt", "/mnt/c/Users/Bob/AppData/Local/Tempo/x.txt");
+    "/mnt/c/Users/Bob/AppData/Local/Temp/id_rsa", "/mnt/c/Users/Bob/AppData/Local/Temp2/x.txt", "/mnt/c/Users/Bob/AppData/Local/Tempo/x.txt",
+    "/mnt/c/Users/Bob/.ssh/config", "/mnt/c/Users/Bob/.aws/config");
   for (const path of refused) assert.equal(admits(path), false, `${path} must be refused`);
   for (const path of ["/mnt/c/Users/Bob/AppData/Local/Temp/build.log", "/mnt/d/Users/alice/AppData/Local/Temp/sub/x.txt", "/mnt/c/Users/Bob/Documents/report.md",
-    "/mnt/c/Users/Bob/.ssh/known_hosts", "/mnt/c/Users/Bob/.ssh/config", "/mnt/c/Temp/x.txt", "/mnt/c/src/project/a.md", "/mnt/c/Users/Public/Documents/a.md"]) {
+    "/mnt/c/Users/Bob/.ssh/known_hosts", "/mnt/c/Temp/x.txt", "/mnt/c/src/project/a.md", "/mnt/c/Users/Public/Documents/a.md"]) {
     assert.equal(admits(path), true, `${path} must stay admitted`);
   }
   for (const path of ["/mnt", "/mnt/c", "/mnt/c/Users", "/mnt/c/Users/Bob", "/mnt/c/Users/Bob/AppData", "/mnt/c/Windows"]) {
@@ -469,6 +472,61 @@ test("D109 native Windows spellings are classified by the same rules (string-lev
   assert.equal(refuses("C:\\Users\\Alice\\AppData\\Local\\Temp\\x.txt", { ...options, now: Date.parse("2099-01-01T00:00:00Z") }), true, "expired");
   assert.equal(refuses("C:\\Users", { ...options, recursive: true }), true);
   assert.equal(refuses("C:\\Users", { ...options, directoryListing: true }), false);
+});
+
+test("PO decision 2026-12-12 (C99-E): revoked NE-2 (.ssh/config) and NE-4 (.aws/config) fail closed across POSIX, WSL, and Windows backslash spellings", () => {
+  const refuses = policyModule.isHostCredentialLocation;
+  const options = { homePrefixes: ["C:/Users/Alice"] };
+  for (const path of [
+    "C:\\Users\\Alice\\.ssh\\config",
+    "C:\\Users\\Alice\\.aws\\config",
+    "C:\\Users\\Alice\\.ssh\\id_ed25519",
+    "C:\\Users\\Alice\\.aws\\credentials",
+  ]) {
+    assert.equal(refuses(path, options), true, `${path} must be classified as a host credential location`);
+  }
+  assert.equal(refuses("C:\\Users\\Alice\\.ssh\\known_hosts", options), false, "NE-1 known_hosts stays admitted");
+
+  if (process.platform === "win32") {
+    const winCtx = {
+      rootDir: "C:\\srv\\d109-project",
+      homeDir: "C:\\Users\\Alice",
+      machinePlaneRead: () => ({ status: "absent" }),
+      repoKeyDirectory: () => ({ status: "absent" }),
+      realpath: (path) => path,
+    };
+    for (const path of [
+      "C:\\Users\\Alice\\.ssh\\config",
+      "C:\\Users\\Alice\\.aws\\config",
+      "C:\\Users\\Alice\\.ssh\\id_ed25519",
+      "C:\\Users\\Alice\\.aws\\credentials",
+      "~\\.ssh\\config",
+    ]) {
+      assert.equal(policyModule.isCredentialReadTarget(path, winCtx), true, `${path} must be a credential read target`);
+    }
+    assert.equal(policyModule.isCredentialReadTarget("C:\\Users\\Alice\\.ssh\\known_hosts", winCtx), false, "NE-1 known_hosts stays admitted");
+  } else {
+    const posixCtx = {
+      rootDir: "/srv/d109-project",
+      homeDir: "/home/alice",
+      machinePlaneRead: () => ({ status: "absent" }),
+      repoKeyDirectory: () => ({ status: "absent" }),
+      realpath: (path) => path,
+    };
+    for (const path of [
+      "/home/alice/.ssh/config",
+      "~/.ssh/config",
+      "/home/alice/.aws/config",
+      "/mnt/c/Users/Bob/.ssh/config",
+      "/mnt/c/Users/Bob/.aws/config",
+      "/home/alice/.ssh/id_ed25519",
+      "/home/alice/.aws/credentials",
+    ]) {
+      assert.equal(policyModule.isCredentialReadTarget(path, posixCtx), true, `${path} must be a credential read target`);
+    }
+    assert.equal(policyModule.isCredentialReadTarget("/home/alice/.ssh/known_hosts", posixCtx), false, "NE-1 known_hosts stays admitted");
+    assert.equal(policyModule.isCredentialReadTarget("/mnt/c/Users/Bob/.ssh/known_hosts", posixCtx), false, "NE-1 WSL known_hosts stays admitted");
+  }
 });
 
 // C22B (AC-108, PO decision 2026-11-09): a recursive grep gets its own tree screen (option `allFiles`), because the rg inventory above follows rg's

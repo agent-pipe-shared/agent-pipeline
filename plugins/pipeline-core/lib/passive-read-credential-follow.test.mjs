@@ -45,13 +45,15 @@ add('retain user-visible external public exact markdown', () => assert.equal(adm
 add('retain safe public symlink identity', () => assert.equal(
   admitted(`${root}/safe-link.md`, { [`${root}/safe-link.md`]: `${root}/README.md` }), true));
 add('retain environment example public file', () => assert.equal(admitted(`${root}/.env.example`), true));
-// PO decision D109 (2026-10-22; QG-04 restatement): this alias used to point at ~/.ssh/config, which D109 lists as a named
-// exception (client configuration, no key material; owner PO, expires 2027-04-22). The pin's intent is the SSH IDENTITY, so
-// the alias now targets the private key itself and stays refused; the former target is the positive control.
+// PO decision D109 (2026-10-22; QG-04 restatement) + PO decision 2026-12-12 (C99-E, Option 1):
+// NE-2 (.ssh/config) and NE-4 (.aws/config) were revoked for strict credential-root posture (SEC-11),
+// so both fail closed under .ssh and .aws; NE-1 (.ssh/known_hosts) remains the positive named-exception control.
 add('refuse protected SSH identity alias', () => assert.equal(
   admitted(`${root}/public-ssh.md`, { [`${root}/public-ssh.md`]: `${home}/.ssh/id_ed25519` }), false));
-add('D109 control: an alias to the named-exception ~/.ssh/config is admitted, its sibling private key is not', () => {
-  assert.equal(admitted(`${root}/public-ssh.md`, { [`${root}/public-ssh.md`]: `${home}/.ssh/config` }), true);
+add('D109 control: an alias to the named-exception ~/.ssh/known_hosts is admitted; revoked ~/.ssh/config, ~/.aws/config, and private key aliases are refused', () => {
+  assert.equal(admitted(`${root}/public-ssh.md`, { [`${root}/public-ssh.md`]: `${home}/.ssh/known_hosts` }), true);
+  assert.equal(admitted(`${root}/public-ssh.md`, { [`${root}/public-ssh.md`]: `${home}/.ssh/config` }), false);
+  assert.equal(admitted(`${root}/public-aws.md`, { [`${root}/public-aws.md`]: `${home}/.aws/config` }), false);
   assert.equal(admitted(`${home}/.ssh/id_ed25519`), false);
 });
 add('refuse protected cloud credential root', () => assert.equal(admitted(`${home}/.aws/credentials`), false));
