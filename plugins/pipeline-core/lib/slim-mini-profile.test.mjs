@@ -37,6 +37,7 @@ import { preflightCriticDispatchWithAdmitRequest, parseCriticDispatchPreflightAr
 import { registerFeaturePackage, addCriticDiagnosticEvidence } from "./feature-package-registration.mjs";
 import { produceCriticDiagnostic } from "./critic-diagnostic-producer.mjs";
 import * as onboardingContinuity from "./onboarding-continuity.mjs";
+import * as planApprovalCore from "./pipeline-state-plan-approval-core.mjs";
 import { continuityCompanionContextScope } from "./onboarding-continuity-c34-2.mjs";
 import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
 import { initializeSessionAuthorityRegistry } from "./session-authority-registry.mjs";
@@ -1754,5 +1755,63 @@ test("C101-A (b): submit-plan --profile mini auto-inserts technical-spec-sha256 
     assert.equal(submittedGuard.code, 2, submittedGuard.out);
     assert.match(submittedGuard.out, /PO-GATE-PRD-SPEC-MARKER-MISSING/u, submittedGuard.out);
     assert.equal(readFileSync(join(dir, planPath), "utf8"), withoutMarker, "submitted PRD must never be rewritten");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C101-G: submit-plan --profile mini auto-inserts missing <!-- po-language --> on unapproved draft PRD (preserving CRLF) and never overwrites contradicting/submitted markers", () => {
+  assert.equal(typeof planApprovalCore.sealLanguageMarkerIntoPrd, "function", "sealLanguageMarkerIntoPrd must be exported");
+  const dir = seedGreenfieldMiniGitRepo("c101-g-lang");
+  try {
+    const planPath = "specs/mini-lang/prd_mini-lang.md";
+    const specPath = "specs/mini-lang/spec.md";
+    const specText = "# Mini Spec\n\n## Acceptance Criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | The app exports greet. | tests/app.test.mjs |\n";
+    writeText(join(dir, specPath), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    const crlfBarePrd = `# Mini PRD\r\n\r\n## Problem\r\n\r\nBuild mini app.\r\n\r\n\`\`\`pipeline-architecture-design\r\n${greenfieldMiniDesignBlock(planPath)}\r\n\`\`\`\r\n`;
+    writeText(join(dir, planPath), crlfBarePrd);
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "docs(spec): add mini prd missing both markers"], { cwd: dir });
+    const deps = {
+      dir,
+      now: () => "2026-12-11T15:00:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    assert.equal(captureState(() => runPipelineState(["set-feature", "--id", "mini-lang", "--plan-path", planPath], deps)).code, 0);
+
+    const submitted = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submitted.code, 0, submitted.out);
+    assert.match(submitted.out, /Notice: submit-plan inserted <!-- po-language: en -->/u, submitted.out);
+    assert.match(submitted.out, /Notice: submit-plan sealed the Spec digest/u, submitted.out);
+    const updatedPrd = readFileSync(join(dir, planPath), "utf8");
+    assert.ok(updatedPrd.startsWith("<!-- po-language: en -->\r\n# Mini PRD\r\n"), "must prepend CRLF po-language marker");
+    assert.ok(updatedPrd.includes(`\r\n<!-- technical-spec-sha256: ${specSha} -->\r\n`), "must seal spec marker in same submit-plan call");
+
+    // Negative control 1: submitted (non-draft) PRD missing po-language is NEVER rewritten
+    const strippedSubmitted = updatedPrd.replace("<!-- po-language: en -->\r\n", "");
+    writeText(join(dir, planPath), strippedSubmitted);
+    const nonDraftRefusal = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(nonDraftRefusal.code, 2, nonDraftRefusal.out);
+    assert.match(nonDraftRefusal.out, /PO-GATE-PRD-LANGUAGE-MISMATCH/u, nonDraftRefusal.out);
+    assert.equal(readFileSync(join(dir, planPath), "utf8"), strippedSubmitted, "submitted PRD must never be rewritten");
+
+    // Negative control 2: contradicting po-language marker (de vs expected en) on a draft MUST still fail and never be overwritten
+    const dir2 = seedGreenfieldMiniGitRepo("c101-g-lang-conflict");
+    try {
+      const conflictPlan = "specs/mini-conflict/prd_mini-conflict.md";
+      const conflictSpec = "specs/mini-conflict/spec.md";
+      writeText(join(dir2, conflictSpec), specText);
+      const conflictPrd = `<!-- po-language: de -->\n<!-- technical-spec-sha256: ${specSha} -->\n# Mini PRD\n\n## Problem\n\nBuild mini app.\n\n\`\`\`pipeline-architecture-design\n${greenfieldMiniDesignBlock(conflictPlan)}\n\`\`\`\n`;
+      writeText(join(dir2, conflictPlan), conflictPrd);
+      execFileSync("git", ["add", "."], { cwd: dir2 });
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "docs(spec): add mini prd with contradicting language"], { cwd: dir2 });
+      const deps2 = { ...deps, dir: dir2 };
+      assert.equal(captureState(() => runPipelineState(["set-feature", "--id", "mini-conflict", "--plan-path", conflictPlan], deps2)).code, 0);
+      assert.deepEqual(planApprovalCore.sealLanguageMarkerIntoPrd(dir2, conflictPlan, "en"), { ok: false });
+      const conflictRes = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps2));
+      assert.equal(conflictRes.code, 2, conflictRes.out);
+      assert.match(conflictRes.out, /PO-GATE-PRD-LANGUAGE-MISMATCH/u, conflictRes.out);
+      assert.equal(readFileSync(join(dir2, conflictPlan), "utf8"), conflictPrd, "contradicting language marker must never be overwritten");
+    } finally { rmSync(dir2, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

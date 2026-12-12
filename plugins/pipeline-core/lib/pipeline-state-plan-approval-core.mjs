@@ -12,7 +12,7 @@ import { inspectDesignDecisionBindingsDraft } from "./design-decision-bindings.m
 import { canonical as canonicalDesignApproval, verifyPoApprovalProof } from "./po-approval-proof.mjs";
 import { evaluateRequirementTraceability, requirementMapPath } from "./requirement-traceability.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { TECHNICAL_SPEC_MARKER, validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
+import { PRD_LANGUAGE_MARKER, TECHNICAL_SPEC_MARKER, validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson, validCurrentPlanApproval, validPlanSubmission } from "./plan-spec-state-v2.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
@@ -574,5 +574,26 @@ export function sealSpecDigestIntoPrd(dir, planPath, { allowInsert = false } = {
       return { ok: true, path: planPath, specSha256, inserted: true };
     }
     return { ok: false };
+  } catch { return { ok: false }; }
+}
+
+const SAFE_BCP47_TAG = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u;
+
+/** C101-G: prepends missing `<!-- po-language: <expected> -->` to an unapproved draft PRD ONLY when 0 markers exist. */
+export function sealLanguageMarkerIntoPrd(dir, planPath, expectedLanguage) {
+  try {
+    if (typeof expectedLanguage !== "string" || !SAFE_BCP47_TAG.test(expectedLanguage)) return { ok: false };
+    if (typeof planPath !== "string" || planPath === "" || isAbsolute(planPath)) return { ok: false };
+    const root = realpathSync(dir), prdFile = resolve(root, planPath);
+    const rel = relative(root, prdFile);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return { ok: false };
+    const info = lstatSync(prdFile);
+    if (!info.isFile() || info.isSymbolicLink() || realpathSync(prdFile) !== prdFile) return { ok: false };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(prdFile));
+    const markers = [...text.matchAll(PRD_LANGUAGE_MARKER)];
+    if (markers.length !== 0) return { ok: false };
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    writeFileSync(prdFile, `<!-- po-language: ${expectedLanguage} -->${eol}${text}`);
+    return { ok: true, path: planPath, language: expectedLanguage };
   } catch { return { ok: false }; }
 }

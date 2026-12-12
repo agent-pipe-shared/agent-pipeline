@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
@@ -11,6 +11,7 @@ function test(name, run) {
   if (arguments.length !== 2 || typeof run !== "function") throw new TypeError("Required completion expects the preserved two-argument test registration");
   completionCases.push({ id: "RC20C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
+import * as bepModule from "./browser-evidence-preflight.mjs";
 import { detectSystemBrowser, parseBrowserEvidencePreflightArgs, preflightBrowserEvidence, runBrowserSmokeProbe, startStaticEvidenceServer } from "./browser-evidence-preflight.mjs";
 
 function fixture(launchBody) {
@@ -456,8 +457,127 @@ test("C93-5 P2-2a: under WSL, Snap Chromium is skipped in favor of non-snap Linu
   assert.equal(linuxChrome.executable, "/usr/bin/google-chrome");
 });
 
+test("C101-G: parseBrowserEvidencePreflightArgs validates --system-browser-smoke requires --smoke-dir and rejects empty/invalid values", () => {
+  const valid = parseBrowserEvidencePreflightArgs([
+    "--root", "/repo",
+    "--smoke-dir", "dist",
+    "--entry", "index.html",
+    "--system-browser-smoke", "evidence/browser-smoke-report.md",
+  ]);
+  assert.deepEqual(valid, {
+    rootDir: "/repo",
+    requiredEvidence: "browser-e2e",
+    fallbackEvidence: null,
+    emitUnavailable: null,
+    smokeDir: "dist",
+    entry: "index.html",
+    systemBrowserSmoke: "evidence/browser-smoke-report.md",
+  });
+  assert.equal(parseBrowserEvidencePreflightArgs(["--root", "/repo", "--system-browser-smoke", "evidence/smoke.md"]), null);
+  assert.equal(parseBrowserEvidencePreflightArgs(["--smoke-dir", "dist", "--system-browser-smoke", ""]), null);
+  assert.equal(parseBrowserEvidencePreflightArgs(["--smoke-dir", "dist", "--system-browser-smoke", "   "]), null);
+});
+
+test("C101-G: runSystemBrowserSmoke validates reportPath, handles unavailable system browser, and runs shell:false dump-dom smoke with markdown report", async () => {
+  assert.equal(typeof bepModule.runSystemBrowserSmoke, "function", "runSystemBrowserSmoke must be exported");
+  const base = mkdtempSync(join(tmpdir(), "bep-sys-smoke-"));
+  const root = join(base, "repo");
+  const outside = join(base, "outside");
+  mkdirSync(join(root, "dist"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><head><title>Smoke App</title></head><body><h1>OK</h1></body></html>");
+  symlinkSync(outside, join(root, "linked-outside"));
+  try {
+    for (const badReport of ["../outside/report.md", outside + "/report.md", "linked-outside/report.md", ""]) {
+      const bad = await bepModule.runSystemBrowserSmoke({ rootDir: root, smokeDir: "dist", reportPath: badReport });
+      assert.equal(bad.status, "unavailable", badReport);
+      assert.notEqual(bad.exitCode, 0, badReport);
+      assert.equal(bad.testExecuted, false, badReport);
+    }
+
+    const unavail = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke.md" },
+      { detectSystemBrowserFn: () => ({ available: false, kind: null, executable: null, command: null }) },
+    );
+    assert.equal(unavail.status, "unavailable");
+    assert.equal(unavail.code, "BEP-SYSTEM-BROWSER-UNAVAILABLE");
+    assert.equal(unavail.testExecuted, false);
+    assert.equal(unavail.exitCode, 1);
+
+    let capturedCmd = null;
+    let capturedArgs = null;
+    let capturedOpts = null;
+    let servedUrl = null;
+    const passed = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", entry: "index.html", reportPath: "evidence/browser-smoke-report.md" },
+      {
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "/fake/chrome", command: "/fake/chrome --headless --disable-gpu --dump-dom <url>" }),
+        spawnFn: async (cmd, args, opts) => {
+          capturedCmd = cmd;
+          capturedArgs = args;
+          capturedOpts = opts;
+          servedUrl = args.at(-1);
+          const res = await fetch(servedUrl);
+          assert.equal(res.status, 200);
+          return { status: 0, error: null, stdout: await res.text(), stderr: "" };
+        },
+      },
+    );
+    assert.equal(capturedCmd, "/fake/chrome");
+    assert.equal(capturedOpts.shell, false);
+    assert.deepEqual(capturedOpts.stdio, ["ignore", "pipe", "pipe"]);
+    assert.equal(capturedOpts.timeout, 30_000);
+    assert.ok(capturedArgs.includes("--headless") && capturedArgs.includes("--dump-dom"));
+    assert.match(servedUrl, /^http:\/\/127\.0\.0\.1:\d+\/index\.html$/u);
+    await assert.rejects(fetch(servedUrl), "loopback server must stop after smoke");
+    assert.equal(passed.status, "passed");
+    assert.equal(passed.code, "BEP-SYSTEM-SMOKE-PASSED");
+    assert.equal(passed.observedEvidence, "system-browser-smoke");
+    assert.equal(passed.selectedEvidence, "system-browser-smoke");
+    assert.equal(passed.testExecuted, true);
+    assert.equal(passed.browserKind, "chrome");
+    assert.equal(passed.title, "Smoke App");
+    assert.equal(passed.exitCode, 0);
+    const mdPassed = readFileSync(join(root, "evidence/browser-smoke-report.md"), "utf8");
+    assert.match(mdPassed, /Status:\s*PASSED \(system-browser-dump-dom\)/u);
+    assert.match(mdPassed, /Interactive Playwright E2E not executed; static DOM render smoke verified via system browser\./u);
+
+    const failed = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/browser-smoke-fail.md" },
+      {
+        detectSystemBrowserFn: () => ({ available: true, kind: "edge", executable: "/fake/msedge", command: "/fake/msedge --headless --disable-gpu --dump-dom <url>" }),
+        spawnFn: async () => ({ status: 1, error: null, stdout: "", stderr: "browser crashed on startup" }),
+      },
+    );
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.code, "BEP-SYSTEM-SMOKE-FAILED");
+    assert.equal(failed.testExecuted, true);
+    assert.equal(failed.exitCode, 1);
+    const mdFailed = readFileSync(join(root, "evidence/browser-smoke-fail.md"), "utf8");
+    assert.match(mdFailed, /Status:\s*FAILED/u);
+    assert.match(mdFailed, /browser crashed on startup/u);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("C101-G: preflightBrowserEvidence adds wrapperCommand when systemBrowserFallback is available and main() routes --system-browser-smoke", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-wrapper-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><body>ok</body></html>");
+  try {
+    const preflight = preflightBrowserEvidence({ rootDir: root }, {
+      findSystemBrowserFn: () => ({ kind: "chrome", executable: "/usr/bin/google-chrome" }),
+    });
+    assert.equal(typeof preflight.systemBrowserFallback.wrapperCommand, "string");
+    assert.match(preflight.systemBrowserFallback.wrapperCommand, /--smoke-dir/u);
+    assert.match(preflight.systemBrowserFallback.wrapperCommand, /--system-browser-smoke/u);
+
+    const exitCode = await bepModule.main(["--root", root, "--smoke-dir", "dist", "--system-browser-smoke", "../escape.md"]);
+    assert.equal(exitCode, 2, "main() must route --system-browser-smoke to runSystemBrowserSmoke");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 20) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 23) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

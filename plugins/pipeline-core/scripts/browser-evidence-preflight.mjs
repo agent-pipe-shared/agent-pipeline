@@ -261,6 +261,12 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const systemBrowserFallback = deps.probeSystemBrowser === false
     ? Object.freeze({ available: false, kind: null, executable: null, command: null })
     : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn, readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion, isWsl: deps.isWsl });
+  const preflightSystemFallback = systemBrowserFallback.available === true
+    ? Object.freeze({
+      ...systemBrowserFallback,
+      wrapperCommand: "node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry index.html --system-browser-smoke evidence/browser-smoke-report.md",
+    })
+    : systemBrowserFallback;
   const systemFallbackSentence = systemBrowserFallback.available
     ? ` System ${systemBrowserFallback.kind} headless fallback available: ${systemBrowserFallback.command}.`
     : systemBrowserFallback.note
@@ -279,7 +285,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
       selectedEvidence: fallbackEvidence,
       testExecuted: false,
       installAttempted: false,
-      systemBrowserFallback,
+      systemBrowserFallback: preflightSystemFallback,
       detail: `Browser E2E is unavailable (${observed.state}); the caller explicitly selected ${fallbackEvidence} evidence instead.${systemFallbackSentence}`,
       evidenceNote: UNAVAILABLE_NOTE,
       exitCode: 2,
@@ -298,7 +304,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}${systemFallbackSentence}`, { requiredEvidence, fallbackEvidence }),
     ...installFields,
     ...uf,
-    systemBrowserFallback,
+    systemBrowserFallback: preflightSystemFallback,
     fallbackGuidance: fallbackGuidance(resolve(rootDir)),
     exitCode: 1,
   });
@@ -639,6 +645,135 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
   }
 }
 
+function resolveReportPath(physicalRoot, reportPath) {
+  if (typeof reportPath !== "string" || reportPath.trim() === "" || reportPath.includes("\0")) return null;
+  if (reportPath.split(/[/\\]/u).includes("..")) return null;
+  const candidate = resolve(physicalRoot, reportPath);
+  if (candidate === physicalRoot || !isPathWithin(physicalRoot, candidate)) return null;
+  const rel = relative(physicalRoot, candidate);
+  let cursor = physicalRoot;
+  const parts = rel.split(sep);
+  for (let i = 0; i < parts.length; i += 1) {
+    cursor = join(cursor, parts[i]);
+    try {
+      const info = lstatSync(cursor);
+      if (info.isSymbolicLink()) return null;
+      if (i < parts.length - 1 && !info.isDirectory()) return null;
+      if (i === parts.length - 1 && !info.isFile()) return null;
+    } catch (err) {
+      if (err?.code !== "ENOENT") return null;
+      break;
+    }
+  }
+  return { absolute: candidate, rel: rel.split(sep).join("/") };
+}
+
+/**
+ * Shell-free headless system browser DOM smoke wrapper against a loopback static
+ * server over `smokeDir`, writing a bounded markdown report to `reportPath`.
+ */
+export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir, entry = "index.html", reportPath } = {}, deps = {}) {
+  const dirCheck = resolveSmokeDirectory(rootDir, smokeDir);
+  if (!dirCheck.ok) return dirCheck.error;
+  const cleanEntry = normalizeEntryPath(dirCheck.physicalSmoke, entry);
+  if (cleanEntry === null) {
+    return unavailable("BEP-INPUT-INVALID", "entry must be a non-empty relative path inside smoke-dir", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
+  }
+  const reportCheck = resolveReportPath(dirCheck.physicalRoot, reportPath);
+  if (reportCheck === null) {
+    return unavailable("BEP-INPUT-INVALID", "report-path must resolve strictly inside --root without .. or symlink escape", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
+  }
+  const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
+  const sys = (typeof deps.detectSystemBrowserFn === "function" ? deps.detectSystemBrowserFn : detectSystemBrowser)(deps.systemBrowserDeps);
+  if (!sys?.available) {
+    return Object.freeze({
+      schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+      status: "unavailable",
+      code: "BEP-SYSTEM-BROWSER-UNAVAILABLE",
+      requiredEvidence: "browser-e2e",
+      fallbackEvidence: null,
+      observedEvidence: "system-browser-smoke",
+      selectedEvidence: null,
+      testExecuted: false,
+      installAttempted: false,
+      browserKind: null,
+      smokeDir: smokeRel,
+      entry: cleanEntry,
+      reportPath: reportCheck.rel,
+      detail: sys?.note ? `No system browser available for headless DOM smoke. ${sys.note}` : "No system Chromium, Chrome, or Edge binary was found for headless DOM smoke.",
+      exitCode: 1,
+    });
+  }
+  const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
+  const server = await startServerFn({ dir: dirCheck.physicalSmoke });
+  try {
+    const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
+    const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
+    let res;
+    try {
+      res = await Promise.resolve(spawnRunner(
+        sys.executable,
+        ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", "--dump-dom", targetUrl],
+        { cwd: dirCheck.physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
+      ));
+    } catch (error) {
+      res = { status: null, error, stdout: "", stderr: String(error?.message ?? error) };
+    }
+    const stdout = String(res?.stdout ?? "");
+    const stderr = String(res?.stderr ?? "");
+    const passed = res?.status === 0 && !res?.error && /<html\b|<body\b/iu.test(stdout);
+    const domBytes = Buffer.byteLength(stdout, "utf8");
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(stdout);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/gu, " ").trim() : null;
+    const stderrExcerpt = stderr.replace(/\s+/gu, " ").trim().slice(0, 400);
+    mkdirSync(dirname(reportCheck.absolute), { recursive: true });
+    if (!isPathWithin(dirCheck.physicalRoot, realpathSync(dirname(reportCheck.absolute)))) {
+      return unavailable("BEP-INPUT-INVALID", "report-path parent resolves outside --root", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
+    }
+    const lines = [
+      "# System Browser Smoke Report",
+      "",
+      passed ? "Status: PASSED (system-browser-dump-dom)" : "Status: FAILED",
+      "",
+      `- Browser kind: ${sys.kind}`,
+      `- Smoke dir: ${smokeRel}`,
+      `- Entry: ${cleanEntry}`,
+      `- DOM bytes: ${domBytes}`,
+      `- Title: ${title ?? "(none)"}`,
+      ...(!passed ? [`- Exit status: ${res?.status ?? "error"}${res?.error?.code ? ` (${res.error.code})` : ""}`] : []),
+      ...(!passed && stderrExcerpt ? [`- Stderr excerpt: ${stderrExcerpt}`] : []),
+      "",
+      "Interactive Playwright E2E not executed; static DOM render smoke verified via system browser.",
+      "",
+    ];
+    writeFileSync(reportCheck.absolute, lines.join("\n"), "utf8");
+    const detail = passed
+      ? `System ${sys.kind} headless DOM smoke passed (${domBytes} bytes rendered) and wrote report to ${reportCheck.rel}.`
+      : `System ${sys.kind} headless DOM smoke failed (status=${res?.status ?? "error"}, domBytes=${domBytes}); report written to ${reportCheck.rel}.`;
+    return Object.freeze({
+      schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+      status: passed ? "passed" : "failed",
+      code: passed ? "BEP-SYSTEM-SMOKE-PASSED" : "BEP-SYSTEM-SMOKE-FAILED",
+      requiredEvidence: "browser-e2e",
+      fallbackEvidence: null,
+      observedEvidence: "system-browser-smoke",
+      selectedEvidence: "system-browser-smoke",
+      testExecuted: true,
+      installAttempted: false,
+      browserKind: sys.kind,
+      smokeDir: smokeRel,
+      entry: cleanEntry,
+      reportPath: reportCheck.rel,
+      domBytes,
+      title,
+      detail,
+      exitCode: passed ? 0 : 1,
+    });
+  } finally {
+    await server.stop();
+  }
+}
+
 export function parseBrowserEvidencePreflightArgs(argv) {
   const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null, emitUnavailable: null };
   if (argv.length % 2 !== 0) return null;
@@ -654,26 +789,38 @@ export function parseBrowserEvidencePreflightArgs(argv) {
     else if (flag === "--emit-unavailable") values.emitUnavailable = value;
     else if (flag === "--smoke-dir") values.smokeDir = value;
     else if (flag === "--entry") values.entry = value;
+    else if (flag === "--system-browser-smoke") values.systemBrowserSmoke = value;
     else if (flag === "--viewports") {
       const parsedViewports = parseViewports(value);
       if (parsedViewports === null) return null;
       values.viewports = parsedViewports;
     } else return null;
   }
+  if (values.systemBrowserSmoke !== undefined && (typeof values.smokeDir !== "string" || values.systemBrowserSmoke.trim() === "" || values.systemBrowserSmoke.includes("\0"))) {
+    return null;
+  }
   return values;
 }
 
-const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] [--smoke-dir <dir>] [--entry <file>] [--viewports <W1xH1,W2xH2>] (flag/value pairs; reads only, probes a local Playwright Chromium and optional loopback static smoke dir, installs nothing; prints one JSON line, exit 0 ready/passed, 1 unavailable/failed, 2 degraded or invalid input)";
+const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] [--smoke-dir <dir>] [--entry <file>] [--viewports <W1xH1,W2xH2>] [--system-browser-smoke <report-path>] (flag/value pairs; reads only, probes a local Playwright Chromium and optional loopback static smoke dir, installs nothing; prints one JSON line, exit 0 ready/passed, 1 unavailable/failed, 2 degraded or invalid input)";
 export function main(argv = process.argv.slice(2)) {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
   const parsed = parseBrowserEvidencePreflightArgs(argv);
   if (parsed !== null && typeof parsed.smokeDir === "string") {
-    return runBrowserSmokeProbe({
-      rootDir: parsed.rootDir,
-      smokeDir: parsed.smokeDir,
-      entry: parsed.entry,
-      viewports: parsed.viewports,
-    }).then((result) => {
+    const runner = typeof parsed.systemBrowserSmoke === "string"
+      ? runSystemBrowserSmoke({
+        rootDir: parsed.rootDir,
+        smokeDir: parsed.smokeDir,
+        entry: parsed.entry,
+        reportPath: parsed.systemBrowserSmoke,
+      })
+      : runBrowserSmokeProbe({
+        rootDir: parsed.rootDir,
+        smokeDir: parsed.smokeDir,
+        entry: parsed.entry,
+        viewports: parsed.viewports,
+      });
+    return runner.then((result) => {
       if (parsed.emitUnavailable && result.status !== "ready" && result.status !== "passed") {
         const out = resolve(parsed.rootDir, parsed.emitUnavailable);
         mkdirSync(dirname(out), { recursive: true });

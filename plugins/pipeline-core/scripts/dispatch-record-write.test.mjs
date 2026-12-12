@@ -1144,8 +1144,54 @@ check("MAC18-7: attestedInputPath refuses absolute paths and appends a repo-rela
   }
 });
 
-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint), 57 -> 58 (AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND); the corpus is otherwise unchanged.
-assert.equal(cases.length, 58,"the complete dispatch-record writer corpus must be registered before execution begins");
+check("C101-G: runAttestedRequest accepts CRLF-delimited briefing marker and fail-open persists evidence/briefing-<dispatchId>.md without overwriting existing", () => {
+  const crlfBriefing = briefingBody().replace(/\n/gu, "\r\n");
+  const root = cliFixture({ briefing: crlfBriefing });
+  try {
+    const receipt = runCli(root);
+    assert.equal(receipt.target, "evidence/dispatch-record-NVA-ATT-1.json");
+    const persistedBriefing = join(root, "evidence", "briefing-NVA-ATT-1.md");
+    assert.equal(existsSync(persistedBriefing), true, "attested request persists briefing copy to evidence/briefing-<id>.md");
+    assert.deepEqual(readFileSync(persistedBriefing), readFileSync(join(root, "scratch", "briefing.md")));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+
+  const existingRoot = cliFixture();
+  try {
+    const preExisting = join(existingRoot, "evidence", "briefing-NVA-ATT-1.md");
+    writeFileSync(preExisting, "pre-existing-briefing\n");
+    const receipt = runCli(existingRoot);
+    assert.equal(receipt.target, "evidence/dispatch-record-NVA-ATT-1.json");
+    assert.equal(readFileSync(preExisting, "utf8"), "pre-existing-briefing\n", "existing evidence/briefing-<id>.md is never overwritten");
+  } finally { rmSync(existingRoot, { recursive: true, force: true }); }
+});
+
+check("C101-G: runAttestedRequest skips briefing copy when writeFileSync dependency is mocked and never throws on symlink target", () => {
+  const root = cliFixture();
+  try {
+    const mockedWrites = [];
+    const deps = {
+      ...gitReaders(),
+      writeFileSync(filePath, data) { mockedWrites.push(filePath); writeFileSync(filePath, data); },
+      fsyncSync() {},
+    };
+    const receipt = runCli(root, deps);
+    assert.equal(receipt.target, "evidence/dispatch-record-NVA-ATT-1.json");
+    assert.equal(existsSync(join(root, "evidence", "briefing-NVA-ATT-1.md")), false, "mocked writeFileSync skips evidence briefing copy");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+
+  const symRoot = cliFixture();
+  try {
+    const outside = join(symRoot, "outside.md");
+    writeFileSync(outside, "untouched\n");
+    try { symlinkSync(outside, join(symRoot, "evidence", "briefing-NVA-ATT-1.md")); } catch { /* skip symlink on restricted host */ }
+    const receipt = runCli(symRoot);
+    assert.equal(receipt.target, "evidence/dispatch-record-NVA-ATT-1.json");
+    assert.equal(readFileSync(outside, "utf8"), "untouched\n", "symlink target is never overwritten");
+  } finally { rmSync(symRoot, { recursive: true, force: true }); }
+});
+
+// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22), 56 -> 57 (C79 MAC18-7: attestedInputPath hint), 57 -> 58 (AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND), 58 -> 60 (C101-G: CRLF marker + evidence briefing persistence); the corpus is otherwise unchanged.
+assert.equal(cases.length, 60,"the complete dispatch-record writer corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

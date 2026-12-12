@@ -358,4 +358,51 @@ test("C93-W2-4 (GAP-4): under WSL, detectSystemBrowser excludes Snap Chromium pa
   assert.equal(wslReadback.systemBrowserFallback.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
 });
 
+test("C101-G: shaped() strips snapSkipped and note from browserCapability.systemBrowserFallback on WSL so bootstrap line stays under 700 bytes while detectSystemBrowser keeps them", (t) => {
+  const snapAndChrome = {
+    env: { PATH: "/usr/bin:/snap/bin" },
+    existsSyncFn: (candidate) =>
+      candidate === "/snap/bin/chromium"
+      || candidate === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+  };
+  const detected = mod.detectSystemBrowser({
+    platform: "linux",
+    procVersion: "Linux version 5.15.153.1-microsoft-standard-WSL2",
+    ...snapAndChrome,
+  });
+  assert.ok(Array.isArray(detected.snapSkipped) && detected.snapSkipped.includes("/snap/bin/chromium"));
+  assert.equal(typeof detected.note, "string");
+
+  const f = fixture(t);
+  const first = mod.observeBrowserCapability(f.options("host-dependency-missing", {
+    release: "5.15.153.1-microsoft-standard-WSL2",
+    dependencies: { gitCommonDirFn: () => f.common, ...snapAndChrome },
+  }));
+  const second = mod.observeBrowserCapability(f.options("host-dependency-missing", {
+    release: "5.15.153.1-microsoft-standard-WSL2",
+    dependencies: { gitCommonDirFn: () => f.common, ...snapAndChrome },
+  }));
+  assert.equal(second.cached, true);
+  assert.equal(second.systemBrowserFallback.available, true);
+  assert.equal(second.systemBrowserFallback.kind, "chrome");
+  assert.equal(second.systemBrowserFallback.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  assert.equal(Object.hasOwn(second.systemBrowserFallback, "snapSkipped"), false);
+  assert.equal(Object.hasOwn(second.systemBrowserFallback, "note"), false);
+  assert.ok(Buffer.byteLength(JSON.stringify(second)) < 700, `expected < 700 bytes, got ${Buffer.byteLength(JSON.stringify(second))}`);
+
+  const fSnapOnly = fixture(t);
+  const snapOnly = mod.observeBrowserCapability(fSnapOnly.options("host-dependency-missing", {
+    release: "5.15.153.1-microsoft-standard-WSL2",
+    dependencies: {
+      gitCommonDirFn: () => fSnapOnly.common,
+      env: { PATH: "/snap/bin" },
+      existsSyncFn: (candidate) => candidate === "/snap/bin/chromium",
+    },
+  }));
+  assert.equal(snapOnly.systemBrowserFallback.available, false);
+  assert.equal(Object.hasOwn(snapOnly.systemBrowserFallback, "snapSkipped"), false);
+  assert.equal(Object.hasOwn(snapOnly.systemBrowserFallback, "note"), false);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapOnly)) < 700, `expected < 700 bytes, got ${Buffer.byteLength(JSON.stringify(snapOnly))}`);
+});
+
 

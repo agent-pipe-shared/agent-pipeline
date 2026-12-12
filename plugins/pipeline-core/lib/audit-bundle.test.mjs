@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1617,4 +1617,72 @@ test("C93-W2-2B: collectAuditProofs collects state.miniPlanApproval.proof when d
   });
   assert.deepEqual(invalidMini.proofs, []);
   assert.deepEqual(invalidMini.gaps.map((gap) => gap.code.split(":")[0]), ["PROOF-NOT-CARRIABLE"]);
+});
+
+test("C101-G: scanBriefings discovers CRLF briefings, scratch/<dir>/*.md, and evidence/briefing-*.md without BRIEFING-AMBIGUOUS on identical copies", () => {
+  const root = mkdtempSync(join(tmpdir(), "c101-g-briefings-"));
+  try {
+    mkdirSync(join(root, "scratch", "wave-1"), { recursive: true });
+    mkdirSync(join(root, "scratch", ".hidden"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    const makeBriefing = (id, eol = "\n") => [
+      "# Briefing",
+      "",
+      "<!-- pipeline-native-goldfish-host-commit:v3",
+      JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, itemDelivery: { itemId: `${FEATURE_ID}.c101` } }),
+      "-->",
+      "",
+      "Body.",
+    ].join(eol) + eol;
+    const makeRecord = (id, briefingBytes) => ({
+      schema: "pipeline.dispatch-record.v4",
+      taskId: id,
+      runner: "antigravity",
+      agentType: "goldfish-implementor",
+      model: "flash",
+      effort: "medium",
+      rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0",
+      dispatcher: "Elephant",
+      candidateCommit: "a".repeat(40),
+      commits: ["a".repeat(40)],
+      outcome: "completed-orchestrator-attested",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "orchestrator-attested" },
+      resultSha256: sha("done"),
+      log: [{ phase: "orchestrator-attested", toolUseCount: 0, note: "test" }],
+      report: { text: "done", changedFiles: ["src/a.mjs"] },
+      criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: true, security: false } }, appliedRow: "T1" },
+      attestation: { schema: "pipeline.dispatch-orchestrator-attestation.v1", assurance: "orchestrator-attested", briefingSha256: sha(briefingBytes), handbackSha256: sha("done"), modelAssurance: "declared-unobserved" },
+    });
+
+    const crlfBytes = Buffer.from(makeBriefing("D-CRLF", "\r\n"), "utf8");
+    const evOnlyBytes = Buffer.from(makeBriefing("D-EV-ONLY", "\n"), "utf8");
+    const dupBytes = Buffer.from(makeBriefing("D-BOTH", "\r\n"), "utf8");
+    const hiddenBytes = Buffer.from(makeBriefing("D-HIDDEN", "\n"), "utf8");
+
+    writeFileSync(join(root, "scratch", "wave-1", "briefing-D-CRLF.md"), crlfBytes);
+    writeFileSync(join(root, "evidence", "dispatch-record-D-CRLF.json"), `${JSON.stringify(makeRecord("D-CRLF", crlfBytes))}\n`);
+
+    writeFileSync(join(root, "evidence", "briefing-D-EV-ONLY.md"), evOnlyBytes);
+    writeFileSync(join(root, "evidence", "dispatch-record-D-EV-ONLY.json"), `${JSON.stringify(makeRecord("D-EV-ONLY", evOnlyBytes))}\n`);
+
+    writeFileSync(join(root, "scratch", "wave-1", "briefing-D-BOTH.md"), dupBytes);
+    writeFileSync(join(root, "evidence", "briefing-D-BOTH.md"), dupBytes);
+    writeFileSync(join(root, "evidence", "dispatch-record-D-BOTH.json"), `${JSON.stringify(makeRecord("D-BOTH", dupBytes))}\n`);
+
+    writeFileSync(join(root, "scratch", ".hidden", "briefing-D-HIDDEN.md"), hiddenBytes);
+    writeFileSync(join(root, "evidence", "dispatch-record-D-HIDDEN.json"), `${JSON.stringify(makeRecord("D-HIDDEN", hiddenBytes))}\n`);
+
+    const inputs = readCloseDispatchInputs(root);
+    assert.equal(inputs.briefings.get("D-CRLF")?.length, 1);
+    assert.equal(inputs.briefings.get("D-EV-ONLY")?.length, 1);
+    assert.equal(inputs.briefings.get("D-BOTH")?.length, 1, "identical scratch and evidence copies deduplicate to 1 hit");
+    assert.equal(inputs.briefings.get("D-HIDDEN"), undefined, "dotdirs under scratch/ are ignored");
+
+    const projection = projectCloseDispatches({ featureId: FEATURE_ID, ...inputs });
+    const byId = Object.fromEntries(projection.dispatches.map((d) => [d.taskId, d]));
+    assert.deepEqual(byId["D-CRLF"].briefing, { status: "digest-only", code: null, sourceSha256: sha(crlfBytes), textSha256: null, text: null });
+    assert.deepEqual(byId["D-EV-ONLY"].briefing, { status: "digest-only", code: null, sourceSha256: sha(evOnlyBytes), textSha256: null, text: null });
+    assert.deepEqual(byId["D-BOTH"].briefing, { status: "digest-only", code: null, sourceSha256: sha(dupBytes), textSha256: null, text: null });
+    assert.equal(byId["D-HIDDEN"].briefing.code, "BRIEFING-TEXT-UNAVAILABLE");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

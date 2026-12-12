@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
@@ -58,7 +58,7 @@ export function writeCriticDispositionAddendumObject({ repoRoot, addendum }, dep
 }
 
 const ATTESTED_REQUEST_SCHEMA = "pipeline.dispatch-attested-request.v1";
-const BRIEFING_MARKER = /^<!-- pipeline-native-goldfish-host-commit:[^\n]*\n([\s\S]*?)\n-->/mu;
+const BRIEFING_MARKER = /^<!-- pipeline-native-goldfish-host-commit:[^\r\n]*\r?\n([\s\S]*?)\r?\n-->/mu;
 const ATTESTED_PATH_PREFIXES = ["scratch/", "evidence/", "specs/"];
 const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
 const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
@@ -312,6 +312,19 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId, 
       ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel, ...(observedConversationId === null ? {} : { observedConversationId }) } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
   };
   const receipt = writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: `evidence/dispatch-record-${record.taskId}.json`, record }, dependencies);
+  if (typeof dependencies.writeFileSync !== "function" && briefingBytes.length <= 2 * 1024 * 1024) {
+    try {
+      const safeId = /^[A-Za-z0-9._-]+$/u.test(record.taskId) && record.taskId !== "." && record.taskId !== ".." ? record.taskId : null;
+      if (safeId !== null) {
+        const evidenceDir = join(root, "evidence");
+        mkdirSync(evidenceDir, { recursive: true });
+        const dirInfo = lstatSync(evidenceDir);
+        if (dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && realpathSync(evidenceDir) === evidenceDir) {
+          writeFileSync(join(evidenceDir, `briefing-${safeId}.md`), briefingBytes, { flag: "wx" });
+        }
+      }
+    } catch { /* fail-open: briefing persistence never fails attested record publication */ }
+  }
   // D212 (N33 D) early detection, AFTER the write and never instead of it: every attested record is Critic-required, so name the
   // missing coverage and the next command now rather than first at the feature close. Advisory only; it cannot refuse or throw.
   const advisory = criticCoverageAdvisory(listUncoveredCriticRecords({ root, taskIds: [record.taskId], coverageOptions: dependencies.coverageOptions ?? {} }));

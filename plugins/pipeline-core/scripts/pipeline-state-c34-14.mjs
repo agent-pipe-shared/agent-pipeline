@@ -29,7 +29,7 @@ import { exitContinuityCompanionScope, observeOnboardingBootstrapPlanApproval } 
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, parseApprovePlanEnterFlags, readPhysicalScratchJson, reopenDesignManifestHint, sealSpecDigestIntoPrd, validPlanPresentation, validateApprovePlanEnterPolicy } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, parseApprovePlanEnterFlags, readPhysicalScratchJson, reopenDesignManifestHint, sealLanguageMarkerIntoPrd, sealSpecDigestIntoPrd, validPlanPresentation, validateApprovePlanEnterPolicy } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -126,6 +126,14 @@ export function handleStateVerb_5(sCtx) {
       // a bound (non-draft feature/epic), submitted, or approved PRD is never rewritten.
       const canAutoSealDraftPrd = base.planApproved !== true && derivePlanLifecycle(base)?.status === "draft"
         && (isDraftAuthority(base.continuity) || !base.continuity || profileName === "mini" || base.continuity?.queueHead?.packageId === "continuity-adoption");
+      if (authority?.ok === false && authority.code === "PO-GATE-PRD-LANGUAGE-MISMATCH" && canAutoSealDraftPrd && typeof base.activeFeature?.planPath === "string") {
+        const expectedLang = /expected "([A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*)"/u.exec(String(authority.reason ?? authority.message ?? ""))?.[1] ?? null;
+        const sealedLang = expectedLang ? sealLanguageMarkerIntoPrd(dir, base.activeFeature.planPath, expectedLang) : { ok: false };
+        if (sealedLang.ok) {
+          console.error(`Notice: submit-plan inserted <!-- po-language: ${sealedLang.language} --> into ${sealedLang.path}; commit the PRD, then run submit-plan again.`);
+          authority = poGateAuthority({ repoRoot: dir });
+        }
+      }
       if (authority?.ok === false && (authority.code === "PO-GATE-PRD-SPEC-MISMATCH" || authority.code === "PO-GATE-PRD-SPEC-MARKER-MISSING") && canAutoSealDraftPrd && typeof base.activeFeature?.planPath === "string") {
         const sealed = sealSpecDigestIntoPrd(dir, base.activeFeature.planPath, { allowInsert: authority.code === "PO-GATE-PRD-SPEC-MARKER-MISSING" });
         if (sealed.ok) {

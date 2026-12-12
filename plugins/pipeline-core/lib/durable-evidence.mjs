@@ -40,7 +40,7 @@ const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const ENTRY_PATH = /^audit\/[A-Za-z0-9._-]+\.json$/u;
 const APPROVAL_KINDS = new Set(["push", "feature-package-reconcile", "deploy", "plan-approval"]);
-const BRIEFING_BLOCK = /<!-- pipeline-native-goldfish-host-commit:[^\n]*\n([\s\S]*?)\n-->/u;
+const BRIEFING_BLOCK = /<!-- pipeline-native-goldfish-host-commit:[^\r\n]*\r?\n([\s\S]*?)\r?\n-->/u;
 const PRIVATE_KEY_PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----/u;
 const PRIVATE_FIELD = /^(?:report|text|transcript|prompt|privateKey|secret|token|password)$/iu;
 const MAX_FILES = 2000;
@@ -150,18 +150,46 @@ function readDispatchSources(root) {
   return { completed, skipped };
 }
 
-/** Briefings are git-ignored scratch files; only their digest is durable. A briefing is bound to a dispatch by the id in its own marker block. */
+/** Briefings are git-ignored scratch or evidence files; only their digest is durable. A briefing is bound to a dispatch by the id in its own marker block. */
 function scanBriefings(root) {
   const found = new Map();
-  for (const name of listNames(join(root, "scratch"), /\.md$/u)) {
+  const addFile = (relPath, fullPath) => {
     try {
-      const bytes = readBounded(join(root, "scratch", name));
+      const bytes = readBounded(fullPath);
       const block = BRIEFING_BLOCK.exec(bytes.toString("utf8"));
-      const marker = block ? JSON.parse(block[1]) : null; const id = marker?.dispatchId;
+      const marker = block ? JSON.parse(block[1]) : null;
+      const id = marker?.dispatchId;
       // C28: the text and the item the marker binds travel with the digest, for the close's own projection (the mirror above uses digest and path only).
-      if (typeof id === "string") found.set(id, [...(found.get(id) ?? []), { sha256: sha(bytes), path: `scratch/${name}`, text: bytes.toString("utf8"), itemId: typeof marker?.itemDelivery?.itemId === "string" ? marker.itemDelivery.itemId : null }]);
-    } catch { /* an unreadable or foreign scratch file is simply not a briefing */ }
-  }
+      if (typeof id !== "string") return;
+      const digestHex = sha(bytes);
+      const existing = found.get(id) ?? [];
+      if (existing.some((entry) => entry.sha256 === digestHex)) return;
+      found.set(id, [...existing, { sha256: digestHex, path: relPath, text: bytes.toString("utf8"), itemId: typeof marker?.itemDelivery?.itemId === "string" ? marker.itemDelivery.itemId : null }]);
+    } catch { /* an unreadable or foreign file is simply not a briefing */ }
+  };
+  const scratchDir = join(root, "scratch");
+  try {
+    const sInfo = lstatSync(scratchDir);
+    if (sInfo.isDirectory() && !sInfo.isSymbolicLink()) {
+      for (const name of listNames(scratchDir, /\.md$/u)) addFile(`scratch/${name}`, join(scratchDir, name));
+      for (const entry of readdirSync(scratchDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+        if (entry.name.startsWith(".") || entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        const subDir = join(scratchDir, entry.name);
+        try {
+          const dInfo = lstatSync(subDir);
+          if (!dInfo.isDirectory() || dInfo.isSymbolicLink()) continue;
+        } catch { continue; }
+        for (const name of listNames(subDir, /\.md$/u)) addFile(`scratch/${entry.name}/${name}`, join(subDir, name));
+      }
+    }
+  } catch { /* absent scratch/ is fine */ }
+  const evidenceDir = join(root, "evidence");
+  try {
+    const eInfo = lstatSync(evidenceDir);
+    if (eInfo.isDirectory() && !eInfo.isSymbolicLink()) {
+      for (const name of listNames(evidenceDir, /^briefing-.*\.md$/u)) addFile(`evidence/${name}`, join(evidenceDir, name));
+    }
+  } catch { /* absent evidence/ is fine */ }
   return found;
 }
 

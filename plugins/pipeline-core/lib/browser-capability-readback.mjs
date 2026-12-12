@@ -47,7 +47,7 @@ const CACHEABLE_STATES = Object.freeze(["ready", "browser-missing", "host-depend
 const CAUSE = Object.freeze({
   "package-missing": "this project has no Playwright package",
   "browser-missing": "Playwright has no Chromium installed on this host",
-  "host-dependency-missing": "Chromium cannot start because host libraries are missing",
+  "host-dependency-missing": "host libraries missing for Chromium",
   "browser-launch-failed": "Chromium failed to launch on this host",
   "unknown": "the browser capability of this host could not be read",
 });
@@ -247,20 +247,25 @@ const hostKeyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).
 
 /** One plain sentence for a state that is not ready: the cause, and the existing design-time declaration route. */
 function noticeFor(state, install = null, systemBrowserFallback = null) {
-  const route = `Browser evidence unavailable (${CAUSE[state] ?? CAUSE.unknown}); declare a fallback now, not at Verify, via verifyImpact (browser-smoke) and browser-evidence-preflight.mjs (--required-evidence / --fallback-evidence)`;
+  const route = `No browser (${CAUSE[state] ?? CAUSE.unknown}); declare fallback now, not at Verify: verifyImpact (browser-smoke), browser-evidence-preflight.mjs (--required-evidence/--fallback-evidence)`;
   const sysNote = systemBrowserFallback?.available === true
-    ? `; system ${systemBrowserFallback.kind} fallback available`
+    ? `; system ${systemBrowserFallback.kind} fallback`
     : "";
   if (install === null) return `${route}${sysNote}.`;
   return `${route}, or install via ${install.command} (${install.pinned ? "pinned" : "this project pins no Playwright version"}; shown, never run)${sysNote}.`;
 }
 
 function shaped({ state, code, observedAt, hostKey, cached, install = null, systemBrowserFallback = null }) {
+  const compactFallback = state !== "ready" && systemBrowserFallback !== null
+    ? (systemBrowserFallback.available === true
+      ? { available: true, kind: systemBrowserFallback.kind, executable: systemBrowserFallback.executable, command: systemBrowserFallback.command }
+      : { available: false, kind: null, executable: null, command: null })
+    : null;
   return {
     schema: BROWSER_CAPABILITY_READBACK_SCHEMA, state, code, observedAt, hostKey, cached,
-    ...(state === "ready" ? {} : { notice: noticeFor(state, install, systemBrowserFallback) }),
+    ...(state === "ready" ? {} : { notice: noticeFor(state, install, compactFallback) }),
     ...(install === null ? {} : { installCommand: install.command }),
-    ...(state !== "ready" && systemBrowserFallback !== null ? { systemBrowserFallback } : {}),
+    ...(compactFallback !== null ? { systemBrowserFallback: compactFallback } : {}),
   };
 }
 
