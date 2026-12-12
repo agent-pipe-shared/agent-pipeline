@@ -37,6 +37,28 @@ export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 
 export const SAFE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
+const SAFE_AGENT_PATH = /^\/?[A-Za-z0-9._:-]+(?:\/[A-Za-z0-9._:-]+)*$/u;
+
+export function codexAgentPath(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256
+    && SAFE_AGENT_PATH.test(value) && !value.split("/").includes("..") ? value : null;
+}
+
+export function parseCodexSpawnOutput(rawOutput) {
+  let value = rawOutput;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const id = [value.thread_id, value.session_id, value.agent_id]
+    .find((candidate) => typeof candidate === "string" && !candidate.startsWith("/") && SAFE_ID.test(candidate)) ?? null;
+  const rawPath = typeof value.agent_path === "string"
+    ? value.agent_path
+    : (typeof value.agent_id === "string" && value.agent_id.startsWith("/") ? value.agent_id : null);
+  const agentPath = codexAgentPath(rawPath);
+  return id === null && agentPath === null ? null : { id, agentPath };
+}
+
 export function unavailable(runner, reason) {
   return { schema: SCHEMA, status: "unavailable", runner, reason };
 }
@@ -168,39 +190,56 @@ export function readTranscriptBytes(filePath) {
   }
 }
 
+function directSessionIds(meta) {
+  const ids = [];
+  for (const obj of [meta, meta.payload]) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+    if (typeof obj.id === "string" && obj.id.trim() !== "") ids.push(obj.id);
+    for (const key of SESSION_ID_KEYS) {
+      if (typeof obj[key] === "string" && obj[key].trim() !== "") ids.push(obj[key]);
+    }
+  }
+  return ids;
+}
+
 export function candidateMetadata(filePath, projectIdentity) {
   const metadataBytes = readTranscriptMetadataBytes(filePath);
   if (metadataBytes === null) return null;
   const records = parseJsonLines(metadataBytes, MAX_METADATA_LINES);
   const metas = records.map(sessionMetaRecord).filter((value) => value !== null);
   if (metas.length === 0) return null;
-  const projectPaths = metas.flatMap((meta) => stringsAtKnownKeys(meta, PROJECT_PATH_KEYS));
-  // Codex's declared session_meta schema uses payload.id (see runner-own-session-audit).
-  // Only that metadata record's own id is accepted; arbitrary event ids are not selectors.
-  const sessionIds = metas.flatMap((meta) => [
-    ...stringsAtKnownKeys(meta, SESSION_ID_KEYS),
-    ...[meta.id, meta.payload?.id].filter((id) => typeof id === "string" && id.trim() !== ""),
-  ]);
-  if (projectPaths.length === 0 || sessionIds.length === 0) return null;
+  // Only the first session_meta record names this rollout's own id; nested source.subagent ids are never selectors.
+  const firstIds = [...new Set(directSessionIds(metas[0]))];
+  if (firstIds.length !== 1) return null;
+  const sessionId = firstIds[0];
+  // Ignore inherited parent session_meta lines that carry a different id, while still checking any record for this id.
+  const ownMetas = metas.filter((meta, index) => {
+    if (index === 0) return true;
+    const ids = [...new Set(directSessionIds(meta))];
+    return ids.length === 0 || (ids.length === 1 && ids[0] === sessionId);
+  });
+  const projectPaths = ownMetas.flatMap((meta) => stringsAtKnownKeys(meta, PROJECT_PATH_KEYS));
+  if (projectPaths.length === 0) return null;
   const identities = projectPaths.map(metadataIdentity);
   if (identities.some((identity) => identity === null) || !identities.every((identity) => identity === projectIdentity)) return null;
-  const uniqueSessionIds = [...new Set(sessionIds)];
-  if (uniqueSessionIds.length !== 1) return null;
-  try { return { filePath, sessionId: uniqueSessionIds[0], mtimeMs: statSync(filePath).mtimeMs, spawn: spawnProvenance(metas) }; } catch { return null; }
+  try { return { filePath, sessionId, mtimeMs: statSync(filePath).mtimeMs, spawn: spawnProvenance(ownMetas) }; } catch { return null; }
 }
 
 /**
- * The parent a Codex session was SPAWNED from, as its own session_meta records it (`source.subagent.thread_spawn`; the same
- * spelling lib/runner-own-session-audit.mjs assumes -- not verified against a live store). A fork (`forked_from_id`) copies
- * history and is not a child. Null unless exactly one valid parent is declared.
+ * The parent a Codex session was SPAWNED from, as its own session_meta records it (`source.subagent.thread_spawn` or `source.subagent`).
+ * A fork (`forked_from_id`) copies history and is not a child. Null unless exactly one valid parent is declared.
  */
 function spawnProvenance(metas) {
   const found = metas.map((meta) => {
     const body = meta.payload !== null && typeof meta.payload === "object" ? meta.payload : meta;
-    const spawn = body?.source?.subagent?.thread_spawn;
-    if (spawn === null || typeof spawn !== "object" || typeof spawn.parent_thread_id !== "string" || !SAFE_ID.test(spawn.parent_thread_id)) return null;
-    const role = [body.agent_role, spawn.agent_role].find((value) => typeof value === "string" && SAFE_LABEL.test(value));
-    return { parentId: spawn.parent_thread_id, depth: Number.isSafeInteger(spawn.depth) && spawn.depth >= 0 ? spawn.depth : null, role: role ?? null };
+    const subagent = body?.source?.subagent;
+    const spawn = subagent?.thread_spawn && typeof subagent.thread_spawn === "object" ? subagent.thread_spawn : subagent;
+    const parentId = spawn?.parent_thread_id ?? subagent?.parent_thread_id;
+    if (typeof parentId !== "string" || !SAFE_ID.test(parentId)) return null;
+    const role = [body.agent_role, spawn?.agent_role, subagent?.agent_role].find((value) => typeof value === "string" && SAFE_LABEL.test(value));
+    const depth = [spawn?.depth, subagent?.depth].find((value) => Number.isSafeInteger(value) && value >= 0);
+    const agentPath = codexAgentPath(spawn?.agent_path ?? subagent?.agent_path ?? body?.agent_path);
+    return { parentId, depth: depth ?? null, role: role ?? null, agentPath };
   }).filter((entry) => entry !== null);
   return found.length > 0 && found.every((entry) => entry.parentId === found[0].parentId) ? found[0] : null;
 }

@@ -1053,3 +1053,70 @@ test("C99-C (Antigravity): counts USER_INPUT / PLANNER_RESPONSE brain steps for 
   });
 });
 
+test("C101-D2 (codex): child rollouts with inherited parent session_meta or nested thread_id authenticate and match thread_id, session_id, and agent_path spawn outputs", () => {
+  withExportFixture(({ project, foreign, codexHome }) => {
+    const parentId = "aaaaaaaa-1111-4111-8111-111111111111";
+    const child1Id = "bbbbbbbb-2222-4222-8222-222222222222";
+    const child2Id = "cccccccc-3333-4333-8333-333333333333";
+    const child3Id = "dddddddd-4444-4444-8444-444444444444";
+    const badChildId = "eeeeeeee-5555-4555-8555-555555555555";
+    const dir = join(codexHome, "sessions", "2026", "09");
+    mkdirSync(dir, { recursive: true });
+
+    const writeRollout = (name, rows) => writeFileSync(join(dir, name), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    writeRollout(`rollout-2026-09-01T10-00-00-${parentId}.jsonl`, [
+      { timestamp: stamp("10:00:00"), type: "session_meta", payload: { id: parentId, cwd: project } },
+      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c1", arguments: "{}" } },
+      { timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: JSON.stringify({ thread_id: child1Id }) } },
+      { timestamp: stamp("10:00:04"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c2", arguments: "{}" } },
+      { timestamp: stamp("10:00:05"), type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: JSON.stringify({ session_id: child2Id }) } },
+      { timestamp: stamp("10:00:06"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c3", arguments: "{}" } },
+      { timestamp: stamp("10:00:07"), type: "response_item", payload: { type: "function_call_output", call_id: "c3", output: JSON.stringify({ agent_id: "/root/slice3", agent_path: "/root/slice3" }) } },
+      { timestamp: stamp("10:00:08"), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "c4", arguments: "{}" } },
+      { timestamp: stamp("10:00:09"), type: "response_item", payload: { type: "function_call_output", call_id: "c4", output: JSON.stringify({ session_id: "unrelated-exec-output" }) } },
+      tokenCount(stamp("10:00:20"), 100),
+    ]);
+
+    // Child 1: has nested thread_id inside source.subagent AND an inherited parent session_meta with foreign cwd.
+    writeRollout(`rollout-2026-09-01T10-00-03-${child1Id}.jsonl`, [
+      { timestamp: stamp("10:00:03"), type: "session_meta", payload: { id: child1Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "goldfish-deep", thread_id: "nested-thread-ignored" } } } } },
+      { timestamp: stamp("10:00:00"), type: "session_meta", payload: { id: parentId, cwd: foreign } },
+      tokenCount(stamp("10:00:12"), 40),
+    ]);
+
+    // Child 2: matched via session_id output and source.subagent directly without thread_spawn wrapper.
+    writeRollout(`rollout-2026-09-01T10-00-05-${child2Id}.jsonl`, [
+      { timestamp: stamp("10:00:05"), type: "session_meta", payload: { id: child2Id, cwd: project, source: { subagent: { parent_thread_id: parentId, depth: 1, agent_role: "critic" } } } },
+      tokenCount(stamp("10:00:14"), 30),
+    ]);
+
+    // Child 3: matched via hierarchical agent_path when spawn_agent returned /root/slice3.
+    writeRollout(`rollout-2026-09-01T10-00-07-${child3Id}.jsonl`, [
+      { timestamp: stamp("10:00:07"), type: "session_meta", payload: { id: child3Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "goldfish-implementor", agent_path: "/root/slice3" } } } } },
+      tokenCount(stamp("10:00:16"), 20),
+    ]);
+
+    // Negative control: same sessionId carrying conflicting cwd on a second session_meta is rejected.
+    writeRollout(`rollout-2026-09-01T10-00-18-${badChildId}.jsonl`, [
+      { timestamp: stamp("10:00:18"), type: "session_meta", payload: { id: badChildId, cwd: project } },
+      { timestamp: stamp("10:00:19"), type: "session_meta", payload: { id: badChildId, cwd: foreign } },
+    ]);
+
+    const exported = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: parentId, env: { CODEX_HOME: codexHome } });
+    assert.equal(exported.status, "available", JSON.stringify(exported));
+    assert.equal(exported.completeness, "complete", JSON.stringify(exported.incompleteReasons));
+    assert.deepEqual(exported.incompleteReasons, []);
+    assert.equal(exported.unknownChildren, 0);
+    assert.equal(exported.outsideChildren, 0);
+    assert.deepEqual(exported.childSessions.map((c) => c.childId).sort(), [child1Id, child2Id, child3Id].sort());
+    const child3 = exported.childSessions.find((c) => c.childId === child3Id);
+    assert.equal(child3.startTurnIndex, 0);
+    assert.equal(child3.endTurnIndex, 0);
+    assert.equal(child3.usage.status, "available");
+
+    const badExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: badChildId, env: { CODEX_HOME: codexHome } });
+    assert.equal(badExport.status, "unavailable");
+  });
+});
+

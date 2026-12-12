@@ -2440,3 +2440,72 @@ test("C93-W2-5 (GAP-6): Codex uncachedInputTokens subtracts cached_input_tokens 
   ]);
   assert.equal(agySummary.tokenBreakdown.uncachedInputTokens, 1000);
 });
+
+test("C101-D2 (claude --run): end-to-end child subagents with claude-assistant-message-usage populate child tokens/steps without double-counting and clear false incomplete reasons, while unmeasured children stay partial", () => {
+  const writeTree = (fx, includeMissingChildUsage) => {
+    const directory = join(fx.env.CLAUDE_CONFIG_DIR, "projects", fx.project.replace(/[^A-Za-z0-9]/gu, "-"));
+    const row = (sessionId, timestamp, message, extra = {}) => ({ sessionId, cwd: fx.project, timestamp, ...message, ...extra });
+    const assistant = (sessionId, timestamp, id, usage, content = []) => row(sessionId, timestamp, { type: "assistant", message: { id, role: "assistant", model: "claude-sonnet-5-5", ...(usage ? { usage } : {}), content } });
+    const user = (sessionId, timestamp, content) => row(sessionId, timestamp, { type: "user", message: { role: "user", content } });
+    const call = (id, name) => ({ type: "tool_use", id, name, input: { command: SECRET_MARKER } });
+    const result = (id) => [{ type: "tool_result", tool_use_id: id, is_error: false, content: "ok" }];
+    runWrite(join(directory, "sess-main-1.jsonl"), [
+      user("sess-main-1", runStamp("09:00:00"), "start"),
+      assistant("sess-main-1", runStamp("09:00:10"), "m1", { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 200, cache_read_input_tokens: 500 }, [call("tu1", "Read")]),
+      user("sess-main-1", runStamp("09:00:12"), result("tu1")),
+      assistant("sess-main-1", runStamp("09:00:40"), "m2", { input_tokens: 50, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 300 }),
+    ]);
+    const children = join(directory, "sess-main-1", "subagents");
+    runWrite(join(children, "agent-g1.jsonl"), [
+      row("sess-main-1", runStamp("09:00:15"), { type: "user", agentId: "g1", message: { role: "user", content: "implement" } }, { isSidechain: true }),
+      row("sess-main-1", runStamp("09:00:20"), { type: "assistant", agentId: "g1", message: { id: "g1-m1", role: "assistant", model: "claude-sonnet-5-5", usage: { input_tokens: 40, output_tokens: 8, cache_creation_input_tokens: 50, cache_read_input_tokens: 100 }, content: [call("g1-tu1", "Read")] } }, { isSidechain: true }),
+      row("sess-main-1", runStamp("09:00:22"), { type: "user", agentId: "g1", message: { role: "user", content: result("g1-tu1") } }, { isSidechain: true }),
+      row("sess-main-1", runStamp("09:00:25"), { type: "assistant", agentId: "g1", message: { id: "g1-m2", role: "assistant", model: "claude-sonnet-5-5", usage: { input_tokens: 30, output_tokens: 7, cache_creation_input_tokens: 0, cache_read_input_tokens: 120 }, content: [] } }, { isSidechain: true }),
+    ]);
+    writeFileSync(join(children, "agent-g1.meta.json"), JSON.stringify({ agentType: "pipeline-core:goldfish-deep" }));
+    runWrite(join(children, "agent-c1.jsonl"), [
+      row("sess-main-1", runStamp("09:00:28"), { type: "user", agentId: "c1", message: { role: "user", content: "review" } }, { isSidechain: true }),
+      row("sess-main-1", runStamp("09:00:35"), { type: "assistant", agentId: "c1", message: { id: "c1-m1", role: "assistant", model: "claude-sonnet-5-5", ...(includeMissingChildUsage ? {} : { usage: { input_tokens: 60, output_tokens: 12, cache_creation_input_tokens: 10, cache_read_input_tokens: 80 } }), content: [] } }, { isSidechain: true }),
+    ]);
+    writeFileSync(join(children, "agent-c1.meta.json"), JSON.stringify({ agentType: "critic" }));
+  };
+
+  const fullFx = runFixture();
+  try {
+    writeTree(fullFx, false);
+    const result = run(["--run", "--root", fullFx.project, "--runner", "claude", "--json"], { env: { ...fullFx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    const roles = runRoles(data);
+    assert.equal(data.completeness, "complete", JSON.stringify(data.incompleteReasons));
+    assert.deepEqual(data.incompleteReasons, []);
+    assert.deepEqual(roles.main, { role: "main", sessions: 1, records: 4, steps: 2, toolCalls: 1, guardRefusals: 0, scriptStops: 0, tokens: { input: 150, output: 30, cacheWrite: 200, cacheRead: 800 }, activeMs: 40000, grossMs: 40000 });
+    assert.deepEqual(roles.goldfish, { role: "goldfish", sessions: 1, records: 4, steps: 2, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: { input: 70, output: 15, cacheWrite: 50, cacheRead: 220 }, activeMs: null, grossMs: 10000 });
+    assert.deepEqual(roles.critic, { role: "critic", sessions: 1, records: 2, steps: 1, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: { input: 60, output: 12, cacheWrite: 10, cacheRead: 80 }, activeMs: null, grossMs: 7000 });
+    assert.deepEqual(data.total.tokens, { input: 280, output: 57, cacheWrite: 260, cacheRead: 1100 });
+    assert.equal(data.total.steps, 5);
+    assert.equal(data.total.toolCalls, 1);
+    assert.equal(data.total.activeMs, 40000);
+    assert.deepEqual(data.parallelChildUsage, { sessions: 2, records: 6, steps: 3, toolCalls: null, uncachedInputTokens: 130, cacheReadTokens: 300, cacheWriteTokens: 60, outputTokens: 27, activeMs: null, grossMs: 17000 });
+  } finally {
+    rmSync(fullFx.base, { recursive: true, force: true });
+  }
+
+  const partialFx = runFixture();
+  try {
+    writeTree(partialFx, true);
+    const result = run(["--run", "--root", partialFx.project, "--runner", "claude", "--json"], { env: { ...partialFx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    const roles = runRoles(data);
+    assert.equal(data.completeness, "partial");
+    assert.ok(data.incompleteReasons.includes("child-session-details-not-in-audit"), JSON.stringify(data.incompleteReasons));
+    assert.ok(data.incompleteReasons.includes("child-tokens-unobserved"), JSON.stringify(data.incompleteReasons));
+    assert.deepEqual(roles.goldfish.tokens, { input: 70, output: 15, cacheWrite: 50, cacheRead: 220 });
+    assert.equal(roles.goldfish.steps, 2);
+    assert.equal(roles.critic.tokens, null);
+    assert.equal(roles.critic.steps, null);
+  } finally {
+    rmSync(partialFx.base, { recursive: true, force: true });
+  }
+});

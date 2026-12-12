@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.mjs';
+import { codexAgentPath, parseCodexSpawnOutput } from './runner-transcript-recovery-cli-support.mjs';
 import { PHASE_MARKERS, codexCallCommand, hookDenialCode } from './usage-ledger-core.mjs';
 
 // C29 (Codex run 3, C1; PO tile 2026-11-13 "full paginated audit export"): a lineage member is read whole, page by page
@@ -116,17 +117,21 @@ function firstRecord(path, hook, LIM, scan) {
 // Assumed Codex session_meta linkage to the session this one was forked or spawned from. These two
 // spellings are not verified against a live session store; a session without either has no parent.
 function parentOf(meta) {
-  for (const candidate of [meta.forked_from_id, meta.source?.subagent?.thread_spawn?.parent_thread_id]) {
+  for (const candidate of [meta.forked_from_id, meta.source?.subagent?.thread_spawn?.parent_thread_id, meta.source?.subagent?.parent_thread_id]) {
     if (typeof candidate === 'string' && SESSION_ID.test(candidate)) return candidate;
   }
   return null;
+}
+
+function agentPathOf(meta) {
+  return codexAgentPath(meta.source?.subagent?.thread_spawn?.agent_path ?? meta.source?.subagent?.agent_path ?? meta.agent_path);
 }
 
 /** Newest-first, repository-filtered enumeration. Foreign sessions are counted and discarded. */
 function enumerate(storage, root, active, LIM, hook) {
   const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, emptyCandidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
     nonSessionFiles: 0, skippedCandidates: 0, bytesRead: 0 };
-  const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], cache = new Map(), foreignIds = new Set();
+  const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], cache = new Map(), foreignIds = new Set(), foreignAgentPaths = new Set();
   let firstFailure = null, stop = false;
   const inRepository = cwd => {
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) return false;
@@ -167,16 +172,16 @@ function enumerate(storage, root, active, LIM, hook) {
       if (meta.id === active) {
         if (typeof meta.cwd !== 'string' || !isAbsolute(meta.cwd) || physical(meta.cwd, true) !== root) fail('session-repository-conflict');
         if (activeFiles.length) fail('session-identity-ambiguous');
-        activeFiles.push({ path, id: meta.id, parentId: parentOf(meta) });
-      } else if (!inRepository(meta.cwd)) { scan.foreignSessions += 1; if (SESSION_ID.test(meta.id)) foreignIds.add(meta.id); }
+        activeFiles.push({ path, id: meta.id, parentId: parentOf(meta), agentPath: agentPathOf(meta) });
+      } else if (!inRepository(meta.cwd)) { scan.foreignSessions += 1; if (SESSION_ID.test(meta.id)) foreignIds.add(meta.id); const ap = agentPathOf(meta); if (ap !== null) foreignAgentPaths.add(ap); }
       else if (repository.length >= LIM.repositorySessions) reasons.add('repository-session-bound-reached');
-      else repository.push({ path, id: meta.id, parentId: parentOf(meta) });
+      else repository.push({ path, id: meta.id, parentId: parentOf(meta), agentPath: agentPathOf(meta) });
     }
     // Ascending push order pops the greatest (newest) directory name first.
     for (const entry of [...names].reverse()) if (entry.directory) stack.push({ path: join(directory.path, entry.name), depth: directory.depth + 1 });
   }
   scan.repositorySessions = repository.length + activeFiles.length;
-  return { scan, reasons, repository, activeFiles, firstFailure, foreignIds };
+  return { scan, reasons, repository, activeFiles, firstFailure, foreignIds, foreignAgentPaths };
 }
 
 /** The active session, the sessions it descends from, and the sessions descending from it. */
@@ -320,23 +325,9 @@ function phaseWallTimeOf(segments) {
   return phases.size === 0 ? 'unavailable' : { status: 'available', phases: [...phases.values()] };
 }
 
-/** The agent id a Codex spawn result names (`{"agent_id": ...}`, the shape the export reads too), or null. */
-function spawnedAgentId(payload) {
-  if (payload?.type !== 'function_call_output') return null;
-  let value = payload.output;
-  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return null; } }
-  return value && typeof value === 'object' && typeof value.agent_id === 'string' && SESSION_ID.test(value.agent_id) ? value.agent_id : null;
-}
-
-/**
- * Read one lineage member whole, page by page, and fold it into bounded metadata. Every byte of [0, snapshot size) is read and
- * hashed; a record a page boundary splits is carried (up to `recordBytes`). Not unread: bytes appended after the snapshot size
- * (a live session grows; `grewDuringRead`), a last line without its newline (an in-progress record; `trailingPartialBytes`) and
- * a record too long to parse (read and hashed, counted in `unparsedRecordCount`).
- */
 function observe(member, root, LIM, hook, budget) {
   const fold = { rows: 0, unparsed: 0, firstRow: undefined, lastRow: undefined, startMs: null, endMs: null, modelIdentity: 'unavailable',
-    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, assistantResponses: 0, spawned: new Set(), metaConflict: false,
+    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, assistantResponses: 0, spawnedRefs: new Map(), nonSpawnCalls: new Set(), metaConflict: false,
     provenanceHumanCount: 0, provenanceHumanStamps: [], legacyHumanCount: 0, legacyHumanStamps: [], responseStamps: [],
     signatureWaitMs: 0, prevTotalKey: null, responseUsageCount: 0,
     summedResponseUsage: Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])), refusalCounts: {}, toolNameCounts: {}, phaseMarks: [], toolCallStamps: [] };
@@ -366,6 +357,7 @@ function observe(member, root, LIM, hook, budget) {
         if (ms !== null) fold.responseStamps.push(ms);
       } else if (TOOL_CALL_TYPES.has(row.payload?.type)) {
         fold.toolCalls += 1;
+        if (row.payload.type === 'function_call' && row.payload.name !== 'spawn_agent' && typeof row.payload.call_id === 'string') fold.nonSpawnCalls.add(row.payload.call_id);
         // C73 G9a (CX8): a call of a pipeline phase script marks the start of that phase; only the phase name and the time are kept, never the command.
         if (ms !== null) {
           fold.toolCallStamps.push(ms);
@@ -381,8 +373,13 @@ function observe(member, root, LIM, hook, budget) {
         const refusal = refusalCodeOf(outText);
         if (refusal !== null) fold.refusalCounts[refusal] = (fold.refusalCounts[refusal] ?? 0) + 1;
       }
-      const spawned = spawnedAgentId(row.payload);
-      if (spawned !== null) fold.spawned.add(spawned);
+      if (row.payload?.type === 'function_call_output' && !(typeof row.payload.call_id === 'string' && fold.nonSpawnCalls.has(row.payload.call_id))) {
+        const spawned = parseCodexSpawnOutput(row.payload.output);
+        if (spawned !== null) {
+          const key = spawned.id ?? spawned.agentPath;
+          if (!fold.spawnedRefs.has(key)) fold.spawnedRefs.set(key, spawned);
+        }
+      }
     }
     if (row?.type === 'event_msg') {
       if (row.payload?.type === 'user_message') {
@@ -442,7 +439,7 @@ function observe(member, root, LIM, hook, budget) {
   const { humanTurnCount, forensics } = summarizeSegmentForensics(fold);
   return {
     phaseSpans: phaseSpansOf(fold),
-    sortMs: fold.startMs, role: member.role, depth: member.depth, sessionSha256: digest(member.id), spawnedIds: fold.spawned,
+    sortMs: fold.startMs, role: member.role, depth: member.depth, sessionSha256: digest(member.id), spawnedRefs: fold.spawnedRefs,
     ...(member.parentId ? { parentSessionSha256: digest(member.parentId) } : {}),
     startedAt: iso(fold.startMs), endedAt: iso(fold.endMs), elapsedMs: fold.startMs === null || fold.endMs === null ? 'unavailable' : fold.endMs - fold.startMs,
     firstEvent: eventOf(fold.firstRow), lastEvent: eventOf(fold.lastRow),
@@ -508,9 +505,12 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
     // C29 (C1): every child a lineage member spawned (its spawn result names the agent id) must be a member itself. A child that ran
     // in another working directory is named as such; one with no session file found is unknown. Only counts leave this module.
     const memberIds = new Set(members.map(member => member.id));
-    const spawned = new Set(segments.flatMap(segment => [...segment.spawnedIds]));
-    const missing = [...spawned].filter(id => !memberIds.has(id));
-    const outsideChildren = missing.filter(id => found.foreignIds.has(id)).length;
+    const memberAgentPaths = new Set(members.map(member => member.agentPath).filter(Boolean));
+    const spawned = [...new Map(segments.flatMap(segment => [...segment.spawnedRefs.entries()])).values()];
+    const matchesMember = ref => (ref.id !== null && memberIds.has(ref.id)) || (ref.agentPath !== null && memberAgentPaths.has(ref.agentPath));
+    const matchesForeign = ref => (ref.id !== null && found.foreignIds.has(ref.id)) || (ref.agentPath !== null && found.foreignAgentPaths.has(ref.agentPath));
+    const missing = spawned.filter(ref => !matchesMember(ref));
+    const outsideChildren = missing.filter(matchesForeign).length;
     const unknownChildren = missing.length - outsideChildren;
     if (outsideChildren > 0) reasons.add('child-outside-repository');
     if (unknownChildren > 0) reasons.add('child-segment-not-found');
@@ -551,7 +551,7 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
       limits: LIM, scan: found.scan,
       lineage: { ancestors: distinct('parent'), descendants: distinct('child') },
       segmentCount: segments.length,
-      segments: segments.map(({ sortMs, spawnedIds, phaseSpans, ...segment }, ordinal) => ({ ordinal, ...segment, spawnedChildren: spawnedIds.size })),
+      segments: segments.map(({ sortMs, spawnedRefs, phaseSpans, ...segment }, ordinal) => ({ ordinal, ...segment, spawnedChildren: spawnedRefs.size })),
       privacy: { transcriptContent: 'excluded', storagePaths: 'excluded', identifiers: 'sha256' } };
   } catch (error) {
     const known = new Set(['path-alias', 'nofollow-unavailable', 'snapshot-changed',

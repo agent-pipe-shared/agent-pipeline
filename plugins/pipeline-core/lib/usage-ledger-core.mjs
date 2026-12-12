@@ -843,6 +843,8 @@ const addTokens = (left, right) => (left === null ? right : right === null ? lef
 
 function runTokens(runner, usageData) {
   if (!isTimelineObject(usageData) || usageData.status !== "available" || !isTimelineObject(usageData.counters)) return null;
+  if (runner === "claude" && typeof usageData.source === "string" && usageData.source.startsWith("codex-")) return null;
+  if (runner === "codex" && typeof usageData.source === "string" && usageData.source.startsWith("claude-")) return null;
   const counters = usageData.counters;
   const count = (key) => (Number.isSafeInteger(counters[key]) ? counters[key] : null);
   return runner === "claude"
@@ -870,11 +872,15 @@ export function runUnitsOfDigest(runner, digest, childCap) {
     activeMs: counting ? counting.netMs : activeMsOfStamps(stamps), grossMs: spanMs(summary.firstTimestamp, summary.lastTimestamp),
   };
   const kids = Array.isArray(summary.childSessions) ? summary.childSessions : [];
-  const units = [own, ...kids.map((child) => ({
-    id: typeof child.childId === "string" ? child.childId : null, own: false,
-    role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
-    steps: null, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: runner === "codex" ? runTokens(runner, child.usage) : null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
-  }))];
+  const units = [own, ...kids.map((child) => {
+    const childTokens = runner === "codex" || runner === "claude" ? runTokens(runner, child.usage) : null;
+    return {
+      id: typeof child.childId === "string" ? child.childId : null, own: false,
+      role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
+      steps: runner === "claude" && childTokens !== null && Number.isSafeInteger(child.usage?.observations) ? child.usage.observations : null,
+      toolCalls: null, guardRefusals: null, scriptStops: null, tokens: childTokens, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
+    };
+  })];
   const reasons = [...(summary.completeness === "partial" ? summary.incompleteReasons ?? [] : [])];
   if (kids.length > 0) reasons.push("child-session-details-not-in-audit");
   if (typeof summary.childSessions === "string") reasons.push(summary.childSessions);
@@ -894,9 +900,9 @@ export function buildRunSummary(runner, list, entries, options = {}) {
   for (const entry of entries) {
     if (entry.unavailable !== undefined) { reasons.add(`session-unavailable:${entry.unavailable}`); continue; }
     const kids = entry.units.filter((unit) => unit.own === false);
-    const codexKidsCovered = runner === "codex" && kids.length > 0 && kids.every((unit) => (unit.id && ownIds.has(unit.id)) || unit.tokens !== null);
+    const kidsCovered = (runner === "codex" || runner === "claude") && kids.length > 0 && kids.every((unit) => (unit.id && ownIds.has(unit.id)) || unit.tokens !== null);
     units.push(...entry.units.filter((unit) => !(unit.own === false && unit.id && ownIds.has(unit.id))));
-    for (const reason of entry.reasons) if (!(codexKidsCovered && reason === "child-session-details-not-in-audit")) reasons.add(reason);
+    for (const reason of entry.reasons) if (!(kidsCovered && reason === "child-session-details-not-in-audit")) reasons.add(reason);
     for (const [code, count] of Object.entries(entry.refusalsByCode)) refusalsByCode[code] = (refusalsByCode[code] ?? 0) + count;
   }
   const rollup = (list) => ({

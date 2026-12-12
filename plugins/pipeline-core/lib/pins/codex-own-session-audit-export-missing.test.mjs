@@ -586,3 +586,40 @@ test("C73 G9a phase attribution: phase scripts the lineage ran split its wall ti
     } finally { cleanup(plain); }
   } finally { cleanup(fx); }
 });
+
+test("C101-D2: own-session audit matches thread_id, session_id, and agent_path spawn outputs, ignores non-spawn_agent outputs, and preserves fail-closed missing child detection", { skip: HOST_LIMIT }, () => {
+  const fx = fixture();
+  try {
+    const spawn = (ts, callId, output) => [
+      at(ts, { type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: callId, arguments: "{}" } }),
+      at(ts, { type: "response_item", payload: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) } }),
+    ];
+    const KID_THREAD = "audit-kid-thread", KID_SESSION = "audit-kid-session", KID_PATH = "audit-kid-path", KID_BOTH = "audit-kid-both";
+    put(fx, "2026/10", SESSION, fx.project, {
+      ts: "2026-10-19T10:00:00.000Z",
+      rows: [
+        ...spawn("2026-10-19T10:01:00.000Z", "c1", { thread_id: KID_THREAD }),
+        ...spawn("2026-10-19T10:02:00.000Z", "c2", { session_id: KID_SESSION }),
+        ...spawn("2026-10-19T10:03:00.000Z", "c3", { agent_id: "/root/slice3" }),
+        ...spawn("2026-10-19T10:04:00.000Z", "c4", { thread_id: KID_BOTH, agent_path: "/root/slice4" }),
+        ...spawn("2026-10-19T10:05:00.000Z", "c5", { thread_id: "audit-kid-missing-thread" }),
+        at("2026-10-19T10:06:00.000Z", { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "exec1", arguments: "{}" } }),
+        at("2026-10-19T10:06:01.000Z", { type: "response_item", payload: { type: "function_call_output", call_id: "exec1", output: JSON.stringify({ session_id: "unrelated-exec-session" }) } }),
+      ],
+    });
+    put(fx, "2026/10", KID_THREAD, fx.project, { ts: "2026-10-19T10:01:05.000Z", payload: viaSource(SESSION) });
+    put(fx, "2026/10", KID_SESSION, fx.project, { ts: "2026-10-19T10:02:05.000Z", payload: { source: { subagent: { parent_thread_id: SESSION, depth: 1 } } } });
+    put(fx, "2026/10", KID_PATH, fx.project, { ts: "2026-10-19T10:03:05.000Z", payload: { source: { subagent: { thread_spawn: { parent_thread_id: SESSION, depth: 1, agent_path: "/root/slice3" } } } } });
+    put(fx, "2026/10", KID_BOTH, fx.project, { ts: "2026-10-19T10:04:05.000Z", payload: viaSource(SESSION) });
+    withEnv(ENV(fx), () => {
+      const out = audit(fx);
+      assert.equal(out.status, "available", JSON.stringify(out));
+      assert.equal(out.segmentCount, 5);
+      assert.deepEqual(out.lineage, { ancestors: 0, descendants: 4 });
+      assert.equal(out.segments.find((segment) => segment.role === "current").spawnedChildren, 5);
+      assert.equal(out.unknownChildren, 1);
+      assert.equal(out.completeness, "partial");
+      assert.deepEqual(out.incompleteReasons, ["child-segment-not-found"]);
+    });
+  } finally { cleanup(fx); }
+});

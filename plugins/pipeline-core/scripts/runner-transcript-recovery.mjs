@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
 import { countingFacts } from "../lib/usage-counting-rule.mjs";
 import { antigravityBrainRoots, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
-import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, antigravityStepToolCallCount, antigravityTurnMode, candidateMetadata, claimedSessionConflict, codexUsage, isAntigravityTurnEnd, isAntigravityTurnStart, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, antigravityStepToolCallCount, antigravityTurnMode, candidateMetadata, claimedSessionConflict, codexUsage, isAntigravityTurnEnd, isAntigravityTurnStart, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseCodexSpawnOutput, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -514,12 +514,6 @@ function claudeChildSessions({ projectDirectory, sessionId, records, turnView, p
   return childResult(children, flags);
 }
 
-/** The text of a function-call payload as parsed JSON when it is JSON, else the raw string. */
-function payloadValue(raw) {
-  if (typeof raw !== "string") return raw;
-  try { return JSON.parse(raw); } catch { return raw; }
-}
-
 /**
  * C29 (Codex run 3, C1): every `.jsonl` path of the Codex store by name only (no file is opened), so a session or a spawned child
  * beyond the newest-first candidate bound can still be found: Codex names a session file `rollout-<time>-<session id>.jsonl`
@@ -529,22 +523,27 @@ const namedFor = (index, id) => (index === null || typeof id !== "string" || !SA
 
 /** Codex child sessions: project-authenticated candidates whose own session_meta names `sessionId` as the spawning parent. */
 function codexChildSessions({ found, sessionId, records, turnView, projectIdentity }) {
-  // C29 (C1): a child the parent spawned (its spawn result names the agent id) that the bounded candidate list does not hold is
-  // looked up by name; one that still has no authenticated session file is counted as unknown, never left out silently.
   const spawnedIds = new Set();
+  const spawnedRefs = new Map();
   const spawnCalls = new Map();
+  const nonSpawnCalls = new Set();
   const spawnOutputs = new Map();
   records.forEach((row, index) => {
     const payload = row?.type === "response_item" && isObject(row.payload) ? row.payload : null;
     if (payload === null) return;
-    if (payload.type === "function_call" && payload.name === "spawn_agent" && typeof payload.call_id === "string") spawnCalls.set(payload.call_id, index);
-    if (payload.type === "function_call_output") {
-      const value = payloadValue(payload.output);
-      const agentId = isObject(value) && typeof value.agent_id === "string" ? value.agent_id : null;
-      if (agentId !== null) { spawnedIds.add(agentId); if (!spawnOutputs.has(agentId)) spawnOutputs.set(agentId, { index, callId: payload.call_id }); }
+    if (payload.type === "function_call" && typeof payload.call_id === "string") {
+      if (payload.name === "spawn_agent") spawnCalls.set(payload.call_id, index);
+      else nonSpawnCalls.add(payload.call_id);
+    }
+    if (payload.type === "function_call_output" && !(typeof payload.call_id === "string" && nonSpawnCalls.has(payload.call_id))) {
+      const ref = parseCodexSpawnOutput(payload.output);
+      if (ref === null) return;
+      if (ref.id !== null) spawnedIds.add(ref.id);
+      const key = ref.id ?? ref.agentPath;
+      if (!spawnedRefs.has(key)) spawnedRefs.set(key, ref);
+      if (!spawnOutputs.has(key)) spawnOutputs.set(key, { index, callId: payload.call_id });
     }
   });
-  // Per path, not per id: a child whose newer segment is listed may still have an older one beyond the bound.
   const listed = new Set((found?.candidates ?? []).map((candidate) => candidate.filePath));
   const located = [...spawnedIds].flatMap((id) => namedFor(found?.nameIndex ?? null, id)).filter((filePath) => !listed.has(filePath))
     .map((filePath) => candidateMetadata(filePath, projectIdentity)).filter((candidate) => candidate !== null);
@@ -552,21 +551,23 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
   const spawned = candidates.filter((candidate) => candidate.spawn?.parentId === sessionId && candidate.sessionId !== sessionId);
   const byChild = new Map();
   for (const candidate of spawned) byChild.set(candidate.sessionId, [...(byChild.get(candidate.sessionId) ?? []), candidate]);
-  // Same split as audit-current (C1a): a missing child whose session file exists by name but does not authenticate for this
-  // project worked elsewhere (outsideChildren); one with no file at all or an unlinked spawn_agent call is unknown.
-  const missing = [...spawnedIds].filter((id) => !spawned.some((candidate) => candidate.sessionId === id));
-  const outsideChildren = missing.filter((id) => namedFor(found?.nameIndex ?? null, id).length > 0).length;
+  const matchesRef = (candidate, ref) => (ref.id !== null && candidate.sessionId === ref.id)
+    || (ref.agentPath !== null && candidate.spawn?.agentPath === ref.agentPath);
+  const missing = [...spawnedRefs.values()].filter((ref) => !spawned.some((candidate) => matchesRef(candidate, ref)));
+  const outsideChildren = missing.filter((ref) => ref.id !== null && namedFor(found?.nameIndex ?? null, ref.id).length > 0).length;
   const observedMissing = Math.max(0, spawnCalls.size - byChild.size - outsideChildren);
   const unknownChildren = Math.max(missing.length - outsideChildren, observedMissing);
-  const spanOf = (childId) => {
-    const output = spawnOutputs.get(childId);
+  const spanOf = (childId, childAgentPath) => {
+    const output = spawnOutputs.get(childId) ?? (childAgentPath ? spawnOutputs.get(childAgentPath) : undefined);
     if (output === undefined) return { start: null, end: null };
     const startRecord = spawnCalls.get(output.callId) ?? output.index;
     let lastRecord = output.index;
     records.forEach((row, index) => {
       const payload = row?.type === "response_item" && isObject(row.payload) ? row.payload : null;
-      if (payload !== null && ["function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"].includes(payload.type)
-        && index > lastRecord && JSON.stringify(payload).includes(childId)) lastRecord = index;
+      if (payload !== null && ["function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"].includes(payload.type) && index > lastRecord) {
+        const text = JSON.stringify(payload);
+        if (text.includes(childId) || (childAgentPath !== null && text.includes(childAgentPath))) lastRecord = index;
+      }
     });
     return { start: turnView.turnAt[startRecord], end: turnView.turnAt[lastRecord] };
   };
@@ -588,7 +589,8 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
       }
       const summary = childTranscriptSummary(CODEX_RUNNER, chunks);
       if (summary.transcript.unparsedLineCount > 0) flags.skippedRecords = true;
-      children.push(childEntry(childId, read[0].spawn.role, read[0].spawn.depth, spanOf(childId), summary));
+      const childAgentPath = read.find((segment) => segment.spawn?.agentPath)?.spawn?.agentPath ?? null;
+      children.push(childEntry(childId, read[0].spawn.role, read[0].spawn.depth, spanOf(childId, childAgentPath), summary));
     } catch { flags.rejected += 1; }
   }
   return childResult(children, flags);
