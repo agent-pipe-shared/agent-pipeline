@@ -3,7 +3,7 @@
 // Usage:   node scripts/post-sitting-checks.mjs [--root <dir>] [--only <name>...] [--json <file>]
 //          Run from the repository root. --root addresses another checkout (a clone); --only restricts the run to the named checks (see the list below);
 //          --json writes the table as JSON, and the file must lie inside <root>/scratch/ (any other path is refused, exit 2).
-// Checks:  suite-registration, case-completion, capability-inventory, observation-governance, reader-inputs, backlog-state, architecture-boundary,
+// Checks:  suite-registration, case-completion, capability-inventory, observation-governance, reader-inputs, backlog-state, architecture-boundary, kernel-closure,
 //          doc-contracts-test, consumer-safe-paths-test, doc-contracts. Light checks only; the heavy suites belong to scripts/sitting-count-pass.mjs.
 // Verdict: a check is GREEN at exit 0 (the two test rows also need zero failing cases and a parsable count); the counts each check observes are printed,
 //          never compared with a stored number. backlog-state tolerates its known-accepted DRIFT lines (it exits 0 with them).
@@ -55,6 +55,7 @@ export const CHECKS = [
     const desc = Object.entries(kinds).map(([k, v]) => `${v} ${k}`).join(", ") || "no findings";
     return { ok: (status === 0 || status === 1) && over === 0 && other === 0, line: `exit ${status}: ${desc}` };
   } },
+  { name: "kernel-closure", args: ["plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs"], judge: exitOnly() },
   { name: "doc-contracts-test", args: ["--test", "harness/scripts/check-doc-contracts.test.mjs"], judge: testJudge },
   { name: "consumer-safe-paths-test", args: ["--test", "harness/scripts/check-consumer-safe-paths.test.mjs"], judge: testJudge },
   { name: "doc-contracts", args: ["harness/scripts/check-doc-contracts.mjs"], judge: exitOnly() },
