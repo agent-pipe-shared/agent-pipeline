@@ -6166,6 +6166,69 @@ test("C99-A: oneShotClose writes close-quality-snapshot.json before finishFeatur
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C100-2 (AC-264): oneShotClose filters Critic packet discovery to active feature across mini choice, mini low-risk skip, single active packet, and multi-active stop", () => {
+  const writePacket = (root, id, payload) => {
+    const dir = join(root, ".git/agent-pipeline/critic-packets", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "packet.json"), `${JSON.stringify(payload)}\n`);
+  };
+  const priorA = "1".repeat(32);
+  const priorB = "2".repeat(32);
+  const activeA = "3".repeat(32);
+  const activeB = "4".repeat(32);
+
+  // (a) Active mini feature with critical-zone touch + 2 historical closed-feature packets -> miniCriticChoice stop
+  const miniChoice = makeRealMiniWaiverRepo("c100-2-choice", { profile: "mini", mode: "signature", criticalFile: "src/auth/session.mjs" });
+  try {
+    writePacket(miniChoice.root, priorA, { request: { taskId: "prior-a-task" }, references: [{ kind: "spec", path: "specs/prior-a/spec.md" }] });
+    writePacket(miniChoice.root, priorB, { request: { taskId: "prior-b-task" }, references: [{ kind: "spec", path: "specs/prior-b/spec.md" }] });
+    const stopped = oneShotClose({ rootDir: miniChoice.root, by: "PO", architectureImpact: "no-architecture-impact" }, { runCommand: miniChoice.runner });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+    assert.equal(stopped.stage, "critic-packet");
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+    assert.doesNotMatch(stopped.stop.reason, /Several Critic packets exist/u);
+    assert.equal(stopped.miniCriticChoice?.schema, "pipeline.mini-critic-choice.v1");
+    assert.deepEqual(stopped.miniCriticChoice?.triggers, ["security"]);
+  } finally { rmSync(miniChoice.root, { recursive: true, force: true }); }
+
+  // (b) Active low-risk mini feature + 1 historical closed-feature packet -> enters miniLowRiskSkip cleanly
+  const miniLow = makeRealMiniWaiverRepo("c100-2-low", { profile: "mini", mode: "chat", criticalFile: null });
+  try {
+    writePacket(miniLow.root, priorA, { request: { taskId: "prior-a-task" }, references: [{ kind: "spec", path: "specs/prior-a/spec.md" }] });
+    const res = oneShotClose({ rootDir: miniLow.root, by: "PO", architectureImpact: "no-architecture-impact", humanAcceptance: "yes", autoCommit: true }, { runCommand: miniLow.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.criticStatus, "skipped-mini-low-risk");
+  } finally { rmSync(miniLow.root, { recursive: true, force: true }); }
+
+  // (c) Active feature + 2 historical closed-feature packets + 1 active-feature packet -> auto-selects the 1 active packet
+  const singleActive = oneShotFixture({ packetOnDisk: false, handover: true });
+  try {
+    writePacket(singleActive.root, priorA, { request: { taskId: "prior-a-task" }, references: [{ kind: "spec", path: "specs/prior-a/spec.md" }] });
+    writePacket(singleActive.root, priorB, { request: { taskId: "mini-direct-prior-b" }, references: [] });
+    writePacket(singleActive.root, activeA, { request: { taskId: "active-task" }, references: [{ kind: "spec", path: "specs/feature-abc/spec.md" }] });
+    const res = oneShotClose({ ...singleActive.input, criticPacketId: null }, { runCommand: singleActive.runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res));
+    assert.deepEqual(singleActive.independenceChecks, [activeA]);
+  } finally { rmSync(singleActive.root, { recursive: true, force: true }); }
+
+  // (d) Active feature + 2 historical closed-feature packets + 2 active-feature packets -> stops listing ONLY the 2 active packets
+  const multiActive = oneShotFixture({ packetOnDisk: false });
+  try {
+    writePacket(multiActive.root, priorA, { request: { taskId: "prior-a-task" }, references: [{ kind: "spec", path: "specs/prior-a/spec.md" }] });
+    writePacket(multiActive.root, priorB, { coordinatorOnly: { courseContext: { featureId: "prior-b" } }, references: [{ kind: "spec", path: "specs/feature-abc/spec.md" }] });
+    writePacket(multiActive.root, activeA, { request: { taskId: "active-a" }, references: [{ kind: "spec", path: "specs/feature-abc/spec.md" }] });
+    writePacket(multiActive.root, activeB, { coordinatorOnly: { courseContext: { featureId: "feature-abc" } }, request: { taskId: "active-b" }, references: [] });
+    const stopped = oneShotClose({ ...multiActive.input, criticPacketId: null }, { runCommand: multiActive.runner });
+    assert.equal(stopped.status, "stopped", JSON.stringify(stopped));
+    assert.equal(stopped.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+    assert.match(stopped.stop.reason, /Several Critic packets exist/u);
+    assert.match(stopped.stop.reason, new RegExp(activeA, "u"));
+    assert.match(stopped.stop.reason, new RegExp(activeB, "u"));
+    assert.doesNotMatch(stopped.stop.reason, new RegExp(priorA, "u"));
+    assert.doesNotMatch(stopped.stop.reason, new RegExp(priorB, "u"));
+  } finally { rmSync(multiActive.root, { recursive: true, force: true }); }
+});
+
 
 
 

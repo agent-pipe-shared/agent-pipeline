@@ -3210,3 +3210,84 @@ test("C97-5 (AC-264): driveOnboardingInit stops with external-operator when V3 m
     }
   }
 });
+
+test("C100-2 (AC-264): driveOnboardingInit stops with MIGRATION-GATE-FILE-COMMIT-REQUIRED on Windows backslash migration path and on non-migration tracked pipeline.user.yaml mutation, while leaving untracked greenfield ready", () => {
+  const gitExec = (root, args) => {
+    const res = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+  };
+  const winMigration = "C:\\Users\\test\\plugins\\pipeline-core\\scripts\\runner-profile-migration-v3.mjs";
+
+  // (a) Windows backslash path with uncommitted pipeline.user.yaml
+  const winRoot = gitFreshRoot();
+  try {
+    writeFileSync(join(winRoot, "pipeline.user.yaml"), "version: 2\n");
+    gitExec(winRoot, ["add", "--", "pipeline.user.yaml"]);
+    gitExec(winRoot, ["-c", "user.name=PO", "-c", "user.email=po@example.invalid", "commit", "-m", "chore: initial config"]);
+    let call = 0;
+    const run = (_executable, argv) => {
+      call += 1;
+      if (call === 1) return respond({ schema: "pipeline.project-onboarding.v4", status: "migration-required", nextAction: { kind: "command", executable: "node", argv: [winMigration, "plan", "--root", winRoot] } });
+      if (call === 2) return respond({ schema: "pipeline.runner-profile-migration-plan.v3", status: "ready", changes: [{ path: "pipeline.user.yaml", changed: true }], activation: { required: true }, nextAction: { kind: "command", executable: "node", argv: [winMigration, "apply", "--root", winRoot, "--activate"] } });
+      if (call === 3) {
+        writeFileSync(join(winRoot, "pipeline.user.yaml"), "version: 3\n");
+        return respond({ schema: "pipeline.runner-profile-migration-plan.v3", status: "applied", nextAction: null });
+      }
+      if (call === 4) {
+        assert.equal(argv.includes("inspect"), true);
+        return respond({ schema: "pipeline.project-onboarding.v4", status: "ready", nextAction: null });
+      }
+      throw new Error(`win32: unexpected call ${call}`);
+    };
+    const result = driveOnboardingInit({ rootDir: winRoot, runner: "antigravity", run });
+    assert.equal(result.outcome, "external-operator", JSON.stringify(result));
+    assert.equal(result.externalOperator?.code, "MIGRATION-GATE-FILE-COMMIT-REQUIRED");
+    assert.deepEqual(result.externalOperator?.uncommittedGateFiles, ["pipeline.user.yaml"]);
+  } finally {
+    dispose(winRoot);
+  }
+
+  // (b) Tracked pipeline.user.yaml mutated by non-migration mutating step -> MIGRATION-GATE-FILE-COMMIT-REQUIRED; untracked greenfield -> ready
+  for (const [label, trackedBeforeMutation, expectedOutcome] of [
+    ["tracked pipeline.user.yaml modified by runtime-init", true, "external-operator"],
+    ["untracked greenfield pipeline.user.yaml", false, "ready"],
+  ]) {
+    const root = gitFreshRoot();
+    try {
+      if (trackedBeforeMutation) {
+        writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  human_approval: chat\n");
+        gitExec(root, ["add", "--", "pipeline.user.yaml"]);
+        gitExec(root, ["-c", "user.name=PO", "-c", "user.email=po@example.invalid", "commit", "-m", "chore: initial config"]);
+      }
+      let call = 0;
+      const run = (_executable, argv) => {
+        call += 1;
+        if (call === 1) {
+          return respond({
+            schema: "pipeline.project-onboarding.v4",
+            status: "runtime-initialization-required",
+            nextAction: { kind: "command", executable: "node", argv: ["/plugin/project-onboarding-v3.mjs", "runtime-init", "--root", root], mutation: true },
+          });
+        }
+        if (call === 2) {
+          writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  human_approval: signature\n");
+          return respond({ schema: "pipeline.project-onboarding.v4", status: "applied", nextAction: null });
+        }
+        if (call === 3) {
+          assert.equal(argv.includes("inspect"), true, `${label}: must re-anchor`);
+          return respond({ schema: "pipeline.project-onboarding.v4", status: "ready", nextAction: null });
+        }
+        throw new Error(`${label}: unexpected call ${call}`);
+      };
+      const result = driveOnboardingInit({ rootDir: root, runner: "codex", run });
+      assert.equal(result.outcome, expectedOutcome, `${label}: ${JSON.stringify(result)}`);
+      if (expectedOutcome === "external-operator") {
+        assert.equal(result.externalOperator?.code, "MIGRATION-GATE-FILE-COMMIT-REQUIRED");
+      } else {
+        assert.equal(result.externalOperator, undefined);
+      }
+    } finally {
+      dispose(root);
+    }
+  }
+});

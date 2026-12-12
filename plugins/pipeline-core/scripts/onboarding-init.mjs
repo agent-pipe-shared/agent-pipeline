@@ -479,6 +479,33 @@ export function driveOnboardingInit(options = {}) {
   return withIdentity;
 }
 
+function uncommittedMigrationGateStop({ root, runner, stepCap, steps, final, trackedOnly = false }) {
+  const dirtyGate = spawnSyncClosed("git", ["-C", root, "status", "--porcelain", "--", "pipeline.user.yaml"], { encoding: "utf8", timeout: 10_000 });
+  const lines = dirtyGate.status === 0 && typeof dirtyGate.stdout === "string"
+    ? dirtyGate.stdout.split(/\r?\n/u).filter((line) => line.trim() !== "")
+    : [];
+  const relevant = trackedOnly ? lines.filter((line) => !line.startsWith("??")) : lines;
+  if (relevant.length === 0) return null;
+  return {
+    schema: SCHEMA,
+    runner,
+    root,
+    outcome: "external-operator",
+    stepCap,
+    stepsExecuted: steps.length,
+    steps,
+    externalOperator: renderExternalOperatorAction({
+      kind: "external-operator",
+      code: "MIGRATION-GATE-FILE-COMMIT-REQUIRED",
+      uncommittedGateFiles: ["pipeline.user.yaml"],
+      executable: "git",
+      argv: ["-C", root, "commit", "-m", "chore(pipeline): commit runner-profile v3 migration", "--", "pipeline.user.yaml"],
+      guidance: "Runner-profile v3 migration updated pipeline.user.yaml. Because pipeline.user.yaml is gate-strength protected (GS-1 / GUARD-GATE-STRENGTH-SHELL) and uncommitted changes cause fail-closed degradation of gates.human_approval (chat -> signature) and Class-9 modelSha256 drift, the PO must commit pipeline.user.yaml in an external terminal before continuing (run `git add -- pipeline.user.yaml` first if untracked, then the commit command).",
+    }),
+    final,
+  };
+}
+
 function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STEP_CAP, run = spawnSync, env = null, runBudgetMs = DEFAULT_RUN_BUDGET_MS, now = () => performance.now(), onStep = () => {}, probeRoute = probeExecutionRoute } = {}) {
   const root = resolve(rootDir);
   const steps = [];
@@ -620,7 +647,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
     } else {
       executedSinceAnchor = true;
       completedMigrationActivation ||= typeof argv[0] === "string"
-        && argv[0].endsWith("/runner-profile-migration-v3.mjs")
+        && /(?:^|[\\/])runner-profile-migration-v3\.mjs$/u.test(argv[0])
         && argv[1] === "apply"
         && argv.includes("--activate");
     }
@@ -659,27 +686,8 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
           };
         }
       }
-      const dirtyGate = spawnSyncClosed("git", ["-C", root, "status", "--porcelain", "--", "pipeline.user.yaml"], { encoding: "utf8", timeout: 10_000 });
-      if (dirtyGate.status === 0 && typeof dirtyGate.stdout === "string" && dirtyGate.stdout.trim() !== "") {
-        return {
-          schema: SCHEMA,
-          runner,
-          root,
-          outcome: "external-operator",
-          stepCap,
-          stepsExecuted: steps.length,
-          steps,
-          externalOperator: renderExternalOperatorAction({
-            kind: "external-operator",
-            code: "MIGRATION-GATE-FILE-COMMIT-REQUIRED",
-            uncommittedGateFiles: ["pipeline.user.yaml"],
-            executable: "git",
-            argv: ["-C", root, "commit", "-m", "chore(pipeline): commit runner-profile v3 migration", "--", "pipeline.user.yaml"],
-            guidance: "Runner-profile v3 migration updated pipeline.user.yaml. Because pipeline.user.yaml is gate-strength protected (GS-1 / GUARD-GATE-STRENGTH-SHELL) and uncommitted changes cause fail-closed degradation of gates.human_approval (chat -> signature) and Class-9 modelSha256 drift, the PO must commit pipeline.user.yaml in an external terminal before continuing (run `git add -- pipeline.user.yaml` first if untracked, then the commit command).",
-          }),
-          final: output,
-        };
-      }
+      const migrationGateStop = uncommittedMigrationGateStop({ root, runner, stepCap, steps, final: output, trackedOnly: false });
+      if (migrationGateStop !== null) return migrationGateStop;
       return { schema: SCHEMA, runner, root, outcome: "ready", stepCap, stepsExecuted: steps.length, steps, final: output };
     }
 
@@ -814,6 +822,10 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
       // re-enters through inspect below. The driver deliberately accepts its
       // generic test protocol here too: the boundary is whether this was the
       // anchor, not the schema string chosen by a test responder.
+      if (mutationsExecuted > 0) {
+        const migrationGateStop = uncommittedMigrationGateStop({ root, runner, stepCap, steps, final: output, trackedOnly: true });
+        if (migrationGateStop !== null) return migrationGateStop;
+      }
       return { schema: SCHEMA, runner, root, outcome: "ready", stepCap, stepsExecuted: steps.length, steps, final: output };
     }
 

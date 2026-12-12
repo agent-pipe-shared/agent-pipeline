@@ -223,3 +223,35 @@ export function refreshPushEvidenceAtClosedLocal({ runner, root, closedFeatureId
     return { status: "unavailable", reason: String(error?.message ?? error).slice(0, 300) };
   }
 }
+
+/** C100-2: filter on-disk Critic packet IDs to the active feature while keeping unreadable/synthetic packets conservatively. */
+export function filterCriticPacketsForActiveFeature({ commonDir, packetIds, featureId, state, readFile = readFileSync } = {}) {
+  if (!Array.isArray(packetIds) || packetIds.length === 0 || typeof commonDir !== "string" || commonDir === "") {
+    return Array.isArray(packetIds) ? packetIds : [];
+  }
+  const activeSpecPaths = new Set(
+    [state?.planSubmission?.specPath, state?.planApproval?.poGateAuthority?.specPath, state?.continuity?.authority?.spec?.path]
+      .filter((p) => typeof p === "string" && p !== ""),
+  );
+  const hasFeature = typeof featureId === "string" && featureId !== "";
+  return packetIds.filter((packetId) => {
+    let packet;
+    try {
+      packet = JSON.parse(readFile(join(commonDir, "agent-pipeline", "critic-packets", packetId, "packet.json"), "utf8"));
+    } catch {
+      return true;
+    }
+    if (!packet || typeof packet !== "object" || Array.isArray(packet)) return true;
+    const courseFeatureId = typeof packet.coordinatorOnly?.courseContext?.featureId === "string" && packet.coordinatorOnly.courseContext.featureId !== ""
+      ? packet.coordinatorOnly.courseContext.featureId : null;
+    if (courseFeatureId !== null) return courseFeatureId === featureId;
+    const specPaths = Array.isArray(packet.references)
+      ? packet.references.filter((r) => r?.kind === "spec" && typeof r?.path === "string" && r.path !== "").map((r) => r.path) : [];
+    if (specPaths.length > 0) {
+      return specPaths.some((p) => activeSpecPaths.has(p) || (hasFeature && p.startsWith(`specs/${featureId}/`)));
+    }
+    const taskId = typeof packet.request?.taskId === "string" ? packet.request.taskId : null;
+    if (taskId !== null && taskId.startsWith("mini-direct-")) return taskId === `mini-direct-${featureId}`;
+    return true;
+  });
+}
