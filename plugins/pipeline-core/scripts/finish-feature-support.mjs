@@ -23,7 +23,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
-import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, fallbackPublicationPushTarget, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
@@ -259,7 +259,8 @@ export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMod
     const git = (args) => { const out = runGit(args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
     const ref = git(["symbolic-ref", "-q", "HEAD"]);
     if (ref === null || !ref.startsWith("refs/heads/")) return null;
-    const branch = ref.slice("refs/heads/".length); const remote = git(["config", "--get", `branch.${branch}.remote`]); const destination = git(["config", "--get", `branch.${branch}.merge`]);
+    const branch = ref.slice("refs/heads/".length); let remote = git(["config", "--get", `branch.${branch}.remote`]); let destination = git(["config", "--get", `branch.${branch}.merge`]);
+    if (remote === null || destination === null) { const fb = fallbackPublicationPushTarget(root, runGit); if (fb !== null) { remote = remote ?? fb.remote; destination = destination ?? fb.destination; } }
     if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !(git(["remote"]) ?? "").split(/\r?\n/u).includes(remote)) return null;
     const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
     const [threatModel, plan, spec, readme] = [PUSH_THREAT_MODEL_DEFAULT_PATH, planPath, specPath, "README.md"].map(blob);
@@ -437,7 +438,8 @@ export function registerAndAdvanceOneShotPackage({ runner, root, manifest, verif
   const { state: packageState, moved: packageMoved } = packageAt();
   const packageMoves = packageState === "completed" ? (packageMoved ? ["verifying", "completed"] : [])
     : packageState === "verifying" ? (packageMoved ? ["implementing", "verifying", "completed"] : ["completed"])
-      : ["verifying", "completed"];
+      : packageState === "approved" ? ["implementing", "verifying", "completed"]
+        : ["verifying", "completed"];
   for (const nextState of packageMoves) {
     stages.push(`feature-package-${nextState}`);
     try {

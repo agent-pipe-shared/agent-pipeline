@@ -550,3 +550,114 @@ test("C99-A: renderAuditBundleQualitySection discovers non-default browser repor
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C101-B (3): criticStatus skipped-mini-low-risk / waived-by-po-mini marks critic-report-file not-applicable when no report exists and omits it from openGaps", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { renderAuditBundleQualitySection, writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+
+  for (const status of ["skipped-mini-low-risk", "waived-by-po-mini"]) {
+    const row = closeQualityReadback({ root: "<root>", featureId: FEATURE, criticStatus: status, readers: full({ listDir: (p) => (p === "docs/adr" ? ["0001-x.md"] : []) }) })
+      .find((r) => r.id === "critic-report-file");
+    assert.deepEqual(row, { id: "critic-report-file", status: "not-applicable", evidence: status, remedy: null });
+  }
+
+  // Passing report on disk still takes precedence over criticStatus.
+  const withReport = closeQualityReadback({ root: "<root>", featureId: FEATURE, criticStatus: "skipped-mini-low-risk", readers: full() })
+    .find((r) => r.id === "critic-report-file");
+  assert.equal(withReport.status, "present");
+  assert.equal(withReport.evidence, `${CRITIC_DIR}/pk-1/report.md`);
+
+  // Unknown/null criticStatus with no report stays missing.
+  const withoutStatus = closeQualityReadback({ root: "<root>", featureId: FEATURE, criticStatus: null, readers: full({ listDir: (p) => (p === "docs/adr" ? ["0001-x.md"] : []) }) })
+    .find((r) => r.id === "critic-report-file");
+  assert.equal(withoutStatus.status, "missing");
+
+  const root = mkdtempSync(join(tmpdir(), "c101b-mini-snap-"));
+  try {
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence/security-latest.v2.json"), "{}");
+    writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{}");
+    writeFileSync(join(root, "docs"), "");
+  } catch { /* ignore */ }
+  try {
+    rmSync(join(root, "docs"), { force: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+    mkdirSync(join(root, "specs/feat-mini"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-mini/spec.md"), "# Spec\n");
+    writeTrackedCloseEvidenceSnapshot({ root, featureId: "feat-mini", state: { rigorHistory: [] }, handoverPath: "docs/state.md", criticStatus: "skipped-mini-low-risk" });
+    const snap = JSON.parse(readFileSync(join(root, "specs/feat-mini/evidence/close-quality-snapshot.json"), "utf8"));
+    const criticSnapRow = snap.rows.find((r) => r.id === "critic-report-file");
+    assert.deepEqual(criticSnapRow, { id: "critic-report-file", status: "not-applicable", evidence: "skipped-mini-low-risk", remedy: null });
+    const section = renderAuditBundleQualitySection({ root, featureId: "feat-mini", manifest: null });
+    assert.doesNotMatch(section, /\|\s*quality-row\s*\|\s*critic-report-file\s*\|/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C101-B (4): executed browser smoke JSON/MD supersedes earlier UNAVAILABLE browser-verifier-report.md in close-messages, snapshot, and bundle section", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const closeMsgs = await import("./finish-feature-close-messages.mjs");
+  const { renderAuditBundleQualitySection, writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+
+  const makeRepo = (files) => {
+    const root = mkdtempSync(join(tmpdir(), "c101b-smoke-"));
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git(["init", "-q"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.invalid"]);
+    for (const [rel, content] of Object.entries({ "README.md": "ok\n", ...files })) {
+      mkdirSync(join(root, rel, ".."), { recursive: true });
+      writeFileSync(join(root, rel), content);
+    }
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "feat: ui"]);
+    return { root, runner: (cmd, args) => spawnSync(cmd, args, { cwd: root, encoding: "utf8" }) };
+  };
+
+  // Passing JSON smoke clears BROWSER-VERIFIER-UNOBSERVED even when browser-verifier-report.md is UNAVAILABLE.
+  const passRepo = makeRepo({
+    "specs/ui-feat/spec.md": "# Spec\n",
+    "src/App.tsx": "export const App = () => null;\n",
+    "specs/ui-feat/evidence/browser-verifier-report.md": "# Browser Verification\nStatus: UNAVAILABLE\n",
+    "evidence/reshare-browser-smoke.json": JSON.stringify({ status: "passed", checks: 3 }),
+  });
+  try {
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: passRepo.root, featureId: "ui-feat", runner: passRepo.runner }), false);
+    writeTrackedCloseEvidenceSnapshot({ root: passRepo.root, featureId: "ui-feat", state: {}, handoverPath: "docs/state.md" });
+    assert.equal(existsSync(join(passRepo.root, "specs/ui-feat/evidence/reshare-browser-smoke.json")), true, "executed smoke is copied into tracked evidence");
+    const section = renderAuditBundleQualitySection({ root: passRepo.root, featureId: "ui-feat", manifest: null });
+    assert.ok(section.includes("specs/ui-feat/evidence/reshare-browser-smoke.json"), `expected executed smoke in bundle section, got:\n${section}`);
+  } finally { rmSync(passRepo.root, { recursive: true, force: true }); }
+
+  // Negative controls: failed, unavailable, or not-executed JSON smoke must NOT clear the gap.
+  for (const badStatus of ["failed", "unavailable", "not-executed", "FAILED"]) {
+    const badRepo = makeRepo({
+      "specs/ui-feat/spec.md": "# Spec\n",
+      "src/App.tsx": "export const App = () => null;\n",
+      "evidence/browser-verifier-report.md": "# Browser Verification\nStatus: UNAVAILABLE\n",
+      "evidence/reshare-browser-smoke.json": JSON.stringify({ status: badStatus }),
+    });
+    try {
+      assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root: badRepo.root, featureId: "ui-feat", runner: badRepo.runner }), true, `status ${badStatus} must stay unobserved`);
+    } finally { rmSync(badRepo.root, { recursive: true, force: true }); }
+  }
+
+  // An already-executed tracked browser-verifier-report.md is NOT clobbered.
+  const keepRepo = makeRepo({
+    "specs/ui-feat/spec.md": "# Spec\n",
+    "specs/ui-feat/evidence/browser-verifier-report.md": "# Executed\nStatus: PASS\n",
+    "evidence/reshare-browser-smoke.json": JSON.stringify({ status: "passed" }),
+  });
+  try {
+    writeTrackedCloseEvidenceSnapshot({ root: keepRepo.root, featureId: "ui-feat", state: {}, handoverPath: "docs/state.md" });
+    assert.equal(readFileSync(join(keepRepo.root, "specs/ui-feat/evidence/browser-verifier-report.md"), "utf8"), "# Executed\nStatus: PASS\n");
+    assert.equal(existsSync(join(keepRepo.root, "specs/ui-feat/evidence/reshare-browser-smoke.json")), false);
+  } finally { rmSync(keepRepo.root, { recursive: true, force: true }); }
+});

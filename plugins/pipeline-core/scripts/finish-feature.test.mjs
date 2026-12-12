@@ -6226,7 +6226,172 @@ test("C100-2 (AC-264): oneShotClose filters Critic packet discovery to active fe
     assert.match(stopped.stop.reason, new RegExp(activeB, "u"));
     assert.doesNotMatch(stopped.stop.reason, new RegExp(priorA, "u"));
     assert.doesNotMatch(stopped.stop.reason, new RegExp(priorB, "u"));
-  } finally { rmSync(multiActive.root, { recursive: true, force: true }); }
+  } finally { multiActive.cleanup ? multiActive.cleanup() : rmSync(multiActive.root, { recursive: true, force: true }); }
+});
+
+test("C101-B (1): registerAndAdvanceOneShotPackage advances approved manifest through implementing -> verifying -> completed", async () => {
+  const { registerAndAdvanceOneShotPackage } = await import("./finish-feature-support.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c101b-approved-pkg-"));
+  try {
+    mkdirSync(join(root, "specs/feat-a"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-a/lifecycle.json"), "{}\n");
+    const movesFor = (pkgState, moved = false) => {
+      const stages = [];
+      const plans = [];
+      const runner = (exe, argv) => {
+        const script = String(argv[0] ?? "").split("/").at(-1);
+        if (script === "register-feature-package.mjs") return { status: 0, stdout: JSON.stringify({ status: "registered" }), stderr: "" };
+        if (script === "pipeline-state.mjs" && argv[1] === "feature-package-plan") {
+          const next = argv[argv.indexOf("--next-state") + 1];
+          plans.push(next);
+          return { status: 0, stdout: JSON.stringify({ planSha256: "a".repeat(64) }), stderr: "" };
+        }
+        if (script === "pipeline-state.mjs" && argv[1] === "feature-package-apply") {
+          return { status: 0, stdout: JSON.stringify({ status: "applied" }), stderr: "" };
+        }
+        throw new Error(`unexpected call: ${exe} ${argv.join(" ")}`);
+      };
+      const out = registerAndAdvanceOneShotPackage({
+        runner,
+        root,
+        manifest: "specs/feat-a/lifecycle.json",
+        verifyPath: "specs/feat-a/evidence/verify-candidate.json",
+        miniLowRiskSkip: false,
+        packageAt: () => ({ state: pkgState, moved }),
+        stages,
+        again: null,
+        stopResult: (stage, code, reason, repair) => ({ status: "stopped", stage, stop: { code, reason, repair } }),
+        repairFor: (err) => err.message,
+      });
+      assert.equal(out.stop, null);
+      return plans;
+    };
+    assert.deepEqual(movesFor("approved"), ["implementing", "verifying", "completed"]);
+    assert.deepEqual(movesFor("implementing"), ["verifying", "completed"]);
+    assert.deepEqual(movesFor("verifying", false), ["completed"]);
+    assert.deepEqual(movesFor("verifying", true), ["implementing", "verifying", "completed"]);
+    assert.deepEqual(movesFor("completed", false), []);
+    assert.deepEqual(movesFor("completed", true), ["verifying", "completed"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C101-B (2)+(3): oneShotClose auto-archives unbound zero-authority prior-session orphans before cleanup-complete and records mini criticStatus in close-quality-snapshot.json", async () => {
+  const { archiveUnboundZeroAuthorityOrphans } = await import("../lib/finish-feature-close-messages.mjs");
+  const { startSessionDescriptor } = await import("../lib/worktree-lifecycle.mjs");
+  const fx = makeRealMiniWaiverRepo("c101b-orphan-snap", { profile: "mini", mode: "chat", criticalFile: null });
+  try {
+    // Seed an unbound zero-authority prior-session orphan descriptor (unavailable owner, no cleanup manifest).
+    const prior = startSessionDescriptor(fx.root, { sessionId: "claude-prior-orphan", ownerRuntime: null });
+    assert.equal(existsSync(prior.path), true);
+
+    const res = oneShotClose({
+      rootDir: fx.root,
+      by: "PO",
+      architectureImpact: "no-architecture-impact",
+      humanAcceptance: "yes",
+      autoCommit: true,
+    }, { runCommand: fx.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.ok(res.stages.includes("archive-unbound-orphans"), `expected archive-unbound-orphans in ${JSON.stringify(res.stages)}`);
+    assert.equal(existsSync(prior.path), false, "unbound zero-authority orphan must be archived before cleanup-complete");
+
+    const snap = JSON.parse(readFileSync(join(fx.root, `specs/${fx.featureId}/evidence/close-quality-snapshot.json`), "utf8"));
+    const criticRow = snap.rows.find((r) => r.id === "critic-report-file");
+    assert.deepEqual(criticRow, { id: "critic-report-file", status: "not-applicable", evidence: "skipped-mini-low-risk", remedy: null });
+
+    // Negative control: descriptor with an active cleanup manifest is NOT archived (fail-open preserves normal CLOSE-CLEANUP stop).
+    const manifestOrphan = startSessionDescriptor(fx.root, { sessionId: "claude-manifest-orphan", ownerRuntime: null });
+    const manifestDir = join(fx.root, ".git/agent-pipeline/session-cleanup/active");
+    mkdirSync(manifestDir, { recursive: true });
+    writeFileSync(join(manifestDir, "claude-manifest-orphan.json"), "{}\n");
+    const archived = archiveUnboundZeroAuthorityOrphans({ root: fx.root, actor: "PO", commonDir: join(fx.root, ".git"), env: {} });
+    assert.equal(archived.archived, 0);
+    assert.equal(existsSync(manifestOrphan.path), true, "manifest-bearing descriptor must remain for fail-closed cleanup");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C101-B (3b): oneShotClose with --waive-mini-critic records waived-by-po-mini in close-quality-snapshot.json", () => {
+  const fx = makeRealMiniWaiverRepo("c101b-waive-snap", { profile: "mini", mode: "chat", criticalFile: "src/auth/session.mjs" });
+  try {
+    const res = oneShotClose({
+      rootDir: fx.root,
+      by: "PO",
+      architectureImpact: "no-architecture-impact",
+      waiveMiniCritic: true,
+      humanAcceptance: "yes",
+      autoCommit: true,
+    }, { runCommand: fx.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    const snap = JSON.parse(readFileSync(join(fx.root, `specs/${fx.featureId}/evidence/close-quality-snapshot.json`), "utf8"));
+    assert.deepEqual(snap.rows.find((r) => r.id === "critic-report-file"), {
+      id: "critic-report-file",
+      status: "not-applicable",
+      evidence: "waived-by-po-mini",
+      remedy: null,
+    });
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C101-B (5): closedHandoverLines and mergedAcceptanceFacts use confirmed publication-readback when remote-tracking ref or branch tracking config is absent", async () => {
+  const { closedHandoverLines } = await import("../lib/close-acceptance-record.mjs");
+  const { mergedAcceptanceFacts } = await import("./finish-feature-support.mjs");
+  const { recordPublicationReadback } = await import("./publication-readback.mjs");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c101b-prb-")));
+  const root = join(base, "work"), bare = join(base, "remote.git");
+  try {
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    execFileSync("git", ["init", "-q", "-b", "main", root]);
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    const runGit = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    mkdirSync(join(root, "specs/feature-abc"), { recursive: true });
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "README.md"), "# App\n");
+    writeFileSync(join(root, "project/push-threat-model.md"), "# Threat\n");
+    writeFileSync(join(root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(root, "specs/feature-abc/spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user acts, THE SYSTEM SHALL respond. | tests/a.test.mjs |\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const candidateCommit = git("rev-parse", "HEAD");
+    writeFileSync(join(root, "specs/feature-abc/lifecycle.json"), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feature-abc", rigor: 1 }, candidate: { commit: candidateCommit } })}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "close commit");
+    const closeCommit = git("rev-parse", "HEAD");
+    const headTree = git("rev-parse", "HEAD^{tree}");
+    git("remote", "add", "publish", bare);
+    // Push directly without setting branch.main.remote / branch.main.merge and without creating refs/remotes/publish/main.
+    git("push", "-q", "publish", "HEAD:refs/heads/main");
+
+    // Before publication-readback: no branch upstream and no remote-tracking ref -> null / default push line.
+    assert.equal(mergedAcceptanceFacts({ root, candidate: { commit: closeCommit, tree: headTree }, planPath: "specs/feature-abc/prd.md", repositoryMode: "remote-tracked", runGit }), null);
+    assert.match(closedHandoverLines(root, "feature-abc", null).at(-1), /not done by the close/u);
+
+    // Record confirmed publication-readback -> both mergedAcceptanceFacts and closedHandoverLines resolve it.
+    const recorded = recordPublicationReadback({ root, remote: "publish", destination: "refs/heads/main" });
+    assert.equal(recorded.exitCode, 0);
+    assert.equal(recorded.result.status, "confirmed");
+
+    const facts = mergedAcceptanceFacts({ root, candidate: { commit: closeCommit, tree: headTree }, planPath: "specs/feature-abc/prd.md", repositoryMode: "remote-tracked", runGit });
+    assert.equal(facts?.remote, "publish");
+    assert.equal(facts?.destination, "refs/heads/main");
+    // Negative control: local-only repositoryMode stays null.
+    assert.equal(mergedAcceptanceFacts({ root, candidate: { commit: closeCommit, tree: headTree }, planPath: "specs/feature-abc/prd.md", repositoryMode: "local-only", runGit }), null);
+
+    const pushLine = closedHandoverLines(root, "feature-abc", null).at(-1);
+    assert.doesNotMatch(pushLine, /not done by the close/u);
+    assert.match(pushLine, /publish.*refs\/heads\/main/u);
+    assert.match(pushLine, new RegExp(closeCommit, "u"));
+    assert.match(pushLine, /publication-readback/u);
+
+    // Negative control: advancing local HEAD + recording local-ahead must NOT mark push confirmed in closedHandoverLines.
+    writeFileSync(join(root, "README.md"), "# Ahead\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "ahead");
+    const ahead = recordPublicationReadback({ root, remote: "publish", destination: "refs/heads/main" });
+    assert.equal(ahead.result.status, "local-ahead");
+    assert.match(closedHandoverLines(root, "feature-abc", null).at(-1), /not done by the close/u);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
 

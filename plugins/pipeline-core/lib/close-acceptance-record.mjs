@@ -608,31 +608,68 @@ function technicalCloseLine(entry) {
   return `**Technical close:** recorded in Pipeline State at \`${recorded}\`${by === null ? "" : ` by \`${by}\``}, close lifecycle \`${lifecycle}\`${phase === null ? "" : `, recorded phase \`${phase}\``}. ${tail}`;
 }
 
+function latestPublicationReadbackRecord(root) {
+  try {
+    const common = resolveCriticalApprovalCommonDir(root);
+    if (common === null) return null;
+    const file = resolve(common, "agent-pipeline", "publication-readback", "records.jsonl");
+    let raw; try { raw = readFileSync(file, "utf8"); } catch { return null; }
+    let lastDigest = null;
+    let latest = null;
+    for (const line of raw.split("\n").filter((entry) => entry !== "")) {
+      const record = JSON.parse(line);
+      if (record?.schema !== "pipeline.publication-readback.v1" || record.previousSha256 !== lastDigest) return null;
+      latest = record;
+      lastDigest = sha256Hex(line);
+    }
+    return latest;
+  } catch { return null; }
+}
+
 function confirmedFeaturePush(root, commits) {
   try {
     if (!(commits instanceof Set) || commits.size === 0) return null;
     const common = resolveCriticalApprovalCommonDir(root);
-    if (common === null) return null;
-    const approvals = readPrivateApprovals(common, "push");
-    for (let index = approvals.length - 1; index >= 0; index -= 1) {
-      const approval = approvals[index]?.approval;
-      if (!approval) continue;
-      const matches = (typeof approval.forCommit === "string" && commits.has(approval.forCommit))
-        || (typeof approval.deliveryTip === "string" && commits.has(approval.deliveryTip));
-      if (!matches) continue;
-      if (!/^[A-Za-z0-9._-]{1,64}$/u.test(approval.remote ?? "") || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(approval.destination ?? "")) continue;
-      const commit = isMergedFollowUpRecord(approval) && typeof approval.deliveryTip === "string" && /^[a-f0-9]{40,64}$/u.test(approval.deliveryTip)
-        ? approval.deliveryTip
-        : approval.forCommit;
-      if (typeof commit !== "string" || !/^[a-f0-9]{40,64}$/u.test(commit)) continue;
-      const remoteRef = `refs/remotes/${approval.remote}/${approval.destination.slice("refs/heads/".length)}`;
-      const hasRef = spawnSync("git", ["-C", root, "rev-parse", "--verify", "--quiet", remoteRef], { encoding: "utf8", timeout: 5000 });
-      if (hasRef.status !== 0) continue;
-      const contained = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, remoteRef], { encoding: "utf8", timeout: 5000 });
-      if (contained.status === 0) return { remote: approval.remote, destination: approval.destination, commit, remoteRef };
+    if (common !== null) {
+      const approvals = readPrivateApprovals(common, "push");
+      for (let index = approvals.length - 1; index >= 0; index -= 1) {
+        const approval = approvals[index]?.approval;
+        if (!approval) continue;
+        const matches = (typeof approval.forCommit === "string" && commits.has(approval.forCommit))
+          || (typeof approval.deliveryTip === "string" && commits.has(approval.deliveryTip));
+        if (!matches) continue;
+        if (!/^[A-Za-z0-9._-]{1,64}$/u.test(approval.remote ?? "") || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(approval.destination ?? "")) continue;
+        const commit = isMergedFollowUpRecord(approval) && typeof approval.deliveryTip === "string" && /^[a-f0-9]{40,64}$/u.test(approval.deliveryTip)
+          ? approval.deliveryTip
+          : approval.forCommit;
+        if (typeof commit !== "string" || !/^[a-f0-9]{40,64}$/u.test(commit)) continue;
+        const remoteRef = `refs/remotes/${approval.remote}/${approval.destination.slice("refs/heads/".length)}`;
+        const hasRef = spawnSync("git", ["-C", root, "rev-parse", "--verify", "--quiet", remoteRef], { encoding: "utf8", timeout: 5000 });
+        if (hasRef.status !== 0) continue;
+        const contained = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, remoteRef], { encoding: "utf8", timeout: 5000 });
+        if (contained.status === 0) return { remote: approval.remote, destination: approval.destination, commit, remoteRef };
+      }
+    }
+    const rec = latestPublicationReadbackRecord(root);
+    if (rec?.status === "confirmed" && REMOTE_NAME.test(rec.remote ?? "") && DESTINATION_REF.test(rec.destination ?? "") && OID.test(rec.head ?? "")) {
+      for (const commit of commits) {
+        if (spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, rec.head], { encoding: "utf8", timeout: 5000 })?.status === 0) {
+          return { remote: rec.remote, destination: rec.destination, commit: rec.head, remoteRef: "publication-readback" };
+        }
+      }
     }
   } catch { /* best-effort read-only push check */ }
   return null;
+}
+
+export function fallbackPublicationPushTarget(root, runGit) {
+  try {
+    const rec = latestPublicationReadbackRecord(root);
+    if (!rec || !REMOTE_NAME.test(rec.remote ?? "") || !DESTINATION_REF.test(rec.destination ?? "")) return null;
+    const out = typeof runGit === "function" ? runGit(["remote"]) : spawnSync("git", ["-C", root, "remote"], { encoding: "utf8", timeout: 5000 });
+    const remotes = out?.status === 0 ? String(out.stdout ?? "").split(/\r?\n/u).map((s) => s.trim()).filter(Boolean) : [];
+    return remotes.includes(rec.remote) ? { remote: rec.remote, destination: rec.destination } : null;
+  } catch { return null; }
 }
 
 /** The generated closed-state lines of the handover (technical close, product acceptance and push as three different facts), or null when the feature has no readable package. `entry` is the feature's closedFeatures entry. */
@@ -642,9 +679,10 @@ export function closedHandoverLines(root, featureId, entry = null) {
   const record = readAcceptanceRecord(root, featureId);
   const featureCommits = new Set([candidate, record?.candidate, entry?.forCommit].filter((v) => typeof v === "string" && /^[a-f0-9]{40,64}$/u.test(v)));
   const pushed = confirmedFeaturePush(root, featureCommits);
+  const confirmation = pushed === null ? null : (pushed.remoteRef === "publication-readback" ? "confirmed in `publication-readback`" : `confirmed in local remote-tracking ref \`${pushed.remoteRef}\``);
   const pushLine = pushed === null
     ? "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."
-    : `**Push:** recorded for \`${pushed.remote}\` \`${pushed.destination}\` at commit \`${pushed.commit}\` (confirmed in local remote-tracking ref \`${pushed.remoteRef}\`). What a remote holds is read with \`<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>\`.`;
+    : `**Push:** recorded for \`${pushed.remote}\` \`${pushed.destination}\` at commit \`${pushed.commit}\` (${confirmation}). What a remote holds is read with \`<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>\`.`;
   return [`Feature \`${featureId}\` is closed locally; its verified candidate is ${candidate === null ? "not readable from its package" : `\`${candidate}\``}, and the close commit that carries this text is the one the close then freezes as the candidate.`,
     technicalCloseLine(entry),
     record === null ? "**Product acceptance:** not recorded in this feature's acceptance record; the human has not answered the acceptance question through the close."

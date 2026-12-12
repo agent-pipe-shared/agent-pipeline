@@ -22,8 +22,8 @@
 // handoverUpdatedMs()->number|null, headCommitMs()->number|null, readBytes(rel)->Buffer, promisedAdrPaths()->string[]|null. A reader that throws or is not supplied yields "unknown".
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, formatSecurityCoverageLine, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
@@ -157,7 +157,7 @@ function fitnessRow(readers, featureId) {
   try { return row(id, "present", describeVerdictLabel(fitnessObservationVerdictLabel(recordedEntries[recordedEntries.length - 1].body))); } catch { return row(id, "present"); }
 }
 
-function criticRow(readers, featureId) {
+function criticRow(readers, featureId, criticStatus = null) {
   const id = "critic-report-file";
   const remedy = "node <plugin-root>/scripts/session-critic-finalizer.mjs export --root <root> --request <request.json>";
   const dir = `specs/${featureId}/evidence/critic`;
@@ -173,7 +173,12 @@ function criticRow(readers, featureId) {
     if (!found.ok) return unknown(id, remedy);
     if (found.value === true) reports.push({ path, receipt: `${dir}/${packet}/receipt.json` });
   }
-  if (reports.length === 0) return row(id, "missing", null, remedy);
+  if (reports.length === 0) {
+    if (criticStatus === "skipped-mini-low-risk" || criticStatus === "waived-by-po-mini") {
+      return row(id, "not-applicable", criticStatus);
+    }
+    return row(id, "missing", null, remedy);
+  }
   const verdicts = reports.map((report) => {
     const bytes = call(readers.readBytes, report.receipt);
     if (!bytes.ok) return null;
@@ -320,12 +325,12 @@ function handoverRow(readers, handoverPath) {
   return head.value - updated.value <= HANDOVER_FRESHNESS_BOUND_MS ? row(id, "present", handoverPath) : row(id, "missing", handoverPath);
 }
 
-export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, prdPath = `specs/${featureId}/prd.md`, readers = {} } = {}) {
+export function closeQualityReadback({ featureId, handoverPath = "docs/state.md", specPath = `specs/${featureId}/spec.md`, prdPath = `specs/${featureId}/prd.md`, readers = {}, criticStatus = null } = {}) {
   return [
     securityRow(readers),
     adrRow(readers),
     fitnessRow(readers, featureId),
-    criticRow(readers, featureId),
+    criticRow(readers, featureId, criticStatus),
     handoverRow(readers, handoverPath),
     journeyRow(readers, specPath, prdPath),
     riskTraceRow(readers, specPath),
@@ -370,22 +375,58 @@ export function buildAuditIndex({ featureId, prdPath = null, specPath = null, ro
   };
 }
 
-const BROWSER_REPORT_RE = /browser[-_ ]?(?:verif|check|report)/iu;
-function findBrowserReport(dir) {
+export const BROWSER_REPORT_RE = /browser[-_ ]?(?:verif|check|report|smoke)/iu;
+const BROWSER_REPORT_MAX_BYTES = 64 * 1024;
+const BROWSER_REPORT_UNEXECUTED = /^\s*(?:status|browser check|result)\s*:\s*(?:unavailable|not\s+executed)\b|\bNOT\s+EXECUTED\b/imu;
+const BROWSER_JSON_UNEXECUTED_STATUS = /^(?:unavailable|not[-_ ]?executed|failed)$/iu;
+export function isExecutedBrowserReport(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const buffer = Buffer.allocUnsafe(BROWSER_REPORT_MAX_BYTES);
+    const bytesRead = readSync(fd, buffer, 0, BROWSER_REPORT_MAX_BYTES, 0);
+    if (bytesRead <= 0) return false;
+    const text = buffer.toString("utf8", 0, bytesRead);
+    if (text.trim() === "" || BROWSER_REPORT_UNEXECUTED.test(text)) return false;
+    if (filePath.toLowerCase().endsWith(".json")) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.status === "string" && BROWSER_JSON_UNEXECUTED_STATUS.test(parsed.status.trim())) {
+          return false;
+        }
+      } catch { /* ignore truncated or non-JSON */ }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+  }
+}
+function collectBrowserReports(dir, out = []) {
   try {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-    for (const preferred of ["browser-verifier-report.md", "browser-verification.md"]) {
-      if (entries.some((e) => e.isFile() && e.name === preferred)) return join(dir, preferred);
+    const preferred = ["browser-verifier-report.md", "browser-verification.md"];
+    for (const name of preferred) {
+      if (entries.some((e) => e.isFile() && e.name === name)) out.push(join(dir, name));
     }
     for (const entry of entries) {
-      if (entry.isFile() && BROWSER_REPORT_RE.test(entry.name)) return join(dir, entry.name);
-      if (entry.isDirectory()) { const nested = findBrowserReport(join(dir, entry.name)); if (nested !== null) return nested; }
+      if (entry.isFile() && !preferred.includes(entry.name) && BROWSER_REPORT_RE.test(entry.name)) out.push(join(dir, entry.name));
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) collectBrowserReports(join(dir, entry.name), out);
     }
   } catch { /* directory missing or unreadable */ }
-  return null;
+  return out;
+}
+function selectBrowserReport(dir) {
+  const candidates = collectBrowserReports(dir);
+  if (candidates.length === 0) return null;
+  const executed = candidates.find((candidate) => isExecutedBrowserReport(candidate));
+  return executed === undefined ? { path: candidates[0], executed: false } : { path: executed, executed: true };
 }
 
-export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null } = {}) {
+export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null, criticStatus = null } = {}) {
   try {
     let effectiveState = state;
     if (effectiveState === null || effectiveState === undefined) {
@@ -404,17 +445,19 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
       rigorHistory: () => (Array.isArray(effectiveState?.rigorHistory) ? effectiveState.rigorHistory : []),
       architectureImpact: () => architectureImpact ?? null,
     };
-    const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers });
+    const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers, criticStatus });
     const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState, featureId });
     const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
     mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
     writeFileSync(abs(snapshotPath), `${JSON.stringify({ schema: "pipeline.close-quality-snapshot.v1", featureId, generatedAt: new Date().toISOString(), rows, architectureFitnessGaps }, null, 2)}\n`);
     let browserReportPath = null;
-    if (findBrowserReport(abs(resolvedEvidenceDir)) === null) {
-      const rootReport = findBrowserReport(abs("evidence"));
-      if (rootReport !== null) {
-        browserReportPath = `${resolvedEvidenceDir}/browser-verifier-report.md`;
-        writeFileSync(abs(browserReportPath), readFileSync(rootReport));
+    const trackedChoice = selectBrowserReport(abs(resolvedEvidenceDir));
+    if (!trackedChoice?.executed) {
+      const rootChoice = selectBrowserReport(abs("evidence"));
+      if (rootChoice !== null && (trackedChoice === null || rootChoice.executed)) {
+        const targetName = rootChoice.path.toLowerCase().endsWith(".json") ? basename(rootChoice.path) : "browser-verifier-report.md";
+        browserReportPath = `${resolvedEvidenceDir}/${targetName}`;
+        writeFileSync(abs(browserReportPath), readFileSync(rootChoice.path));
       }
     }
     return { snapshotPath, browserReportPath };
@@ -462,8 +505,9 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
     }
     let browserReport = null;
     if (typeof root === "string" && root !== "") {
-      const found = (safeFeatureId !== null ? findBrowserReport(resolve(root, `specs/${safeFeatureId}/evidence`)) : null)
-        ?? findBrowserReport(resolve(root, "evidence"));
+      const trackedChoice = safeFeatureId !== null ? selectBrowserReport(resolve(root, `specs/${safeFeatureId}/evidence`)) : null;
+      const rootChoice = selectBrowserReport(resolve(root, "evidence"));
+      const found = trackedChoice?.executed ? trackedChoice.path : rootChoice?.executed ? rootChoice.path : (trackedChoice?.path ?? rootChoice?.path ?? null);
       if (found !== null) {
         const rel = relative(resolve(root), found).split(sep).join("/");
         const bytes = readRegularFileBytes(root, rel);

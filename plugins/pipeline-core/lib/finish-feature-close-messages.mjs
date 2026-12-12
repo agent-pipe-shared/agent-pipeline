@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the dirty-tree route text of the one-shot close, the close commit facts and the evidence follow-up commit,
 // the closed-local status facts (C66 CM) and the stop-free evidence writers (released rounds, dispatch projection, gate changes). Everything the closure of the close used to supply is an explicit parameter.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
@@ -10,7 +10,9 @@ import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-ca
 import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
 import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
-import { acceptanceQualityGaps, readmeSkeletonOpen } from "./close-quality-readback.mjs";
+import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
+import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
+import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-session-descriptor.mjs";
 
 // C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
 // Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
@@ -165,32 +167,11 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
 // PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside architecture/backlog/docs/specs/evidence/scratch/tests and no browser-verifier report exists.
 const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte)$/iu;
 const WEB_UI_EXCLUDED = /^(?:architecture|backlog|docs|specs|evidence|scratch|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
-const BROWSER_VERIFIER_REPORT = /browser[-_ ]?(?:verif|check|report)/iu;
-const BROWSER_REPORT_MAX_BYTES = 64 * 1024;
-const BROWSER_REPORT_UNEXECUTED = /^\s*(?:status|browser check|result)\s*:\s*(?:unavailable|not\s+executed)\b|\bNOT\s+EXECUTED\b/imu;
-function isExecutedBrowserVerifierReport(filePath) {
-  let fd;
-  try {
-    fd = openSync(filePath, "r");
-    const buffer = Buffer.allocUnsafe(BROWSER_REPORT_MAX_BYTES);
-    const bytesRead = readSync(fd, buffer, 0, BROWSER_REPORT_MAX_BYTES, 0);
-    if (bytesRead <= 0) return false;
-    const text = buffer.toString("utf8", 0, bytesRead);
-    if (text.trim() === "") return false;
-    return !BROWSER_REPORT_UNEXECUTED.test(text);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
 function hasBrowserVerifierReport(dir) {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory() && hasBrowserVerifierReport(join(dir, entry.name))) return true;
-      if (entry.isFile() && BROWSER_VERIFIER_REPORT.test(entry.name) && isExecutedBrowserVerifierReport(join(dir, entry.name))) return true;
+      if (entry.isFile() && BROWSER_REPORT_RE.test(entry.name) && isExecutedBrowserReport(join(dir, entry.name))) return true;
     }
   } catch { /* directory missing or unreadable */ }
   return false;
@@ -263,4 +244,35 @@ export function browserVerifyGapStop({ root, featureId, runner, openChecks, brow
     reason: `This feature changed web/UI product files, no browser-verifier report exists under evidence/ or specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
     repair: `Either (1) run the browser-verifier subagent and write its report to evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
   };
+}
+
+/** Auto-archive strictly unbound zero-authority non-own orphan descriptors before cleanup-complete; fail-open on any error. */
+export function archiveUnboundZeroAuthorityOrphans({ root, actor, commonDir = null, env = process.env } = {}) {
+  try {
+    const own = resolveOwnSessionDescriptor({ runner: invokingRunnerFromEnv(env), env, commonDir });
+    let ownSessionId = own.descriptorSessionId;
+    const plan = planOrphanDescriptorArchive({ rootDir: root, requesterSessionId: ownSessionId });
+    if (ownSessionId === null && own.runner === "antigravity") {
+      const agy = [...(plan.candidates ?? []), ...(plan.refusals ?? [])].filter((d) => typeof d?.sessionId === "string" && d.sessionId.startsWith("antigravity-"));
+      if (agy.length === 1 && agy[0].ownerStatus === "unavailable") ownSessionId = agy[0].sessionId;
+    }
+    let archived = 0;
+    for (const candidate of plan.candidates ?? []) {
+      if (candidate?.bindingState !== "unbound" || candidate.sessionId === ownSessionId) continue;
+      try {
+        const res = applyOrphanDescriptorArchive({
+          rootDir: root,
+          sessionId: candidate.sessionId,
+          expectedDescriptorSha256: candidate.descriptorSha256,
+          by: actor,
+          reason: "auto-archived unbound zero-authority prior-session orphan before close cleanup",
+          requesterSessionId: ownSessionId,
+        });
+        if (res?.status === "archived" || res?.mutated === true) archived += 1;
+      } catch { /* fail-open per candidate */ }
+    }
+    return { archived };
+  } catch {
+    return { archived: 0 };
+  }
 }
