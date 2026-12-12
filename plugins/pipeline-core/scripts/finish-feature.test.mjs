@@ -6394,8 +6394,57 @@ test("C101-B (5): closedHandoverLines and mergedAcceptanceFacts use confirmed pu
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+test("C101-F (AC-264): low-risk and waived mini one-shot closes commit audit-bundles/<feature>/<commit>/README.md without manifest.json and keep followUp no-bundle", () => {
+  const miniLow = makeRealMiniWaiverRepo("c101f-low", { profile: "mini", mode: "chat", criticalFile: null });
+  try {
+    const candidateCommit = miniLow.git("rev-parse", "HEAD").trim();
+    const res = oneShotClose({
+      rootDir: miniLow.root,
+      by: "PO",
+      architectureImpact: "no-architecture-impact",
+      humanAcceptance: "yes",
+      autoCommit: true,
+    }, { runCommand: miniLow.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.criticStatus, "skipped-mini-low-risk");
+    assert.deepEqual(res.followUp, { status: "no-bundle" });
 
+    const bundleDir = join(miniLow.root, `audit-bundles/${miniLow.featureId}/${candidateCommit}`);
+    const readmeRel = `audit-bundles/${miniLow.featureId}/${candidateCommit}/README.md`;
+    assert.equal(existsSync(join(bundleDir, "README.md")), true, "lightweight README.md must be written");
+    assert.equal(existsSync(join(bundleDir, "manifest.json")), false, "manifest.json must NOT be written");
+    assert.equal(existsSync(join(bundleDir, "run-audit-manifest.json")), false, "run-audit-manifest.json must NOT be written");
 
+    const tracked = miniLow.git("ls-files", "--", readmeRel).trim();
+    assert.equal(tracked, readmeRel, "README.md must be committed in the close commit");
+    const dirty = miniLow.git("status", "--porcelain", "--", readmeRel).trim();
+    assert.equal(dirty, "", "README.md must have no uncommitted diff");
 
+    const md = readFileSync(join(bundleDir, "README.md"), "utf8");
+    assert.ok(md.includes("skipped-mini-low-risk"), "README must mention skipped-mini-low-risk");
+    assert.ok(md.includes("close-quality-snapshot.json"), "README must mention close-quality-snapshot.json");
+  } finally { rmSync(miniLow.root, { recursive: true, force: true }); }
 
+  const miniWaived = makeRealMiniWaiverRepo("c101f-waived", { profile: "mini", mode: "chat" });
+  try {
+    const candidateCommit = miniWaived.git("rev-parse", "HEAD").trim();
+    const res = oneShotClose({
+      rootDir: miniWaived.root,
+      by: "PO",
+      architectureImpact: "no-architecture-impact",
+      waiveMiniCritic: true,
+      humanAcceptance: "yes",
+      autoCommit: true,
+    }, { runCommand: miniWaived.runner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.criticStatus, "waived-by-po-mini");
+    assert.deepEqual(res.followUp, { status: "no-bundle" });
 
+    const bundleDir = join(miniWaived.root, `audit-bundles/${miniWaived.featureId}/${candidateCommit}`);
+    assert.equal(existsSync(join(bundleDir, "README.md")), true);
+    assert.equal(existsSync(join(bundleDir, "manifest.json")), false);
+    const md = readFileSync(join(bundleDir, "README.md"), "utf8");
+    assert.ok(md.includes("waived-by-po-mini"));
+    assert.ok(md.includes("close-quality-snapshot.json"));
+  } finally { rmSync(miniWaived.root, { recursive: true, force: true }); }
+});

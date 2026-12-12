@@ -661,3 +661,82 @@ test("C101-B (4): executed browser smoke JSON/MD supersedes earlier UNAVAILABLE 
     assert.equal(existsSync(join(keepRepo.root, "specs/ui-feat/evidence/reshare-browser-smoke.json")), false);
   } finally { rmSync(keepRepo.root, { recursive: true, force: true }); }
 });
+
+test("C101-F (AC-264): writeMiniAuditBundleReadme emits lightweight README for mini low-risk/waived closes, refuses invalid status, and never overwrites manifest.json", async () => {
+  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { writeMiniAuditBundleReadme } = await import("./close-quality-readback.mjs");
+
+  assert.equal(typeof writeMiniAuditBundleReadme, "function");
+
+  const commit = "a".repeat(40);
+  const featureId = "mini-demo";
+  const root = mkdtempSync(join(tmpdir(), "c101f-mini-readme-"));
+  try {
+    mkdirSync(join(root, `specs/${featureId}/evidence`), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, `specs/${featureId}/prd_${featureId}.md`), "# PRD\n");
+    writeFileSync(join(root, `specs/${featureId}/spec.md`), "# Spec\n");
+    writeFileSync(join(root, `specs/${featureId}/result.md`), "# Result\n");
+    writeFileSync(join(root, `specs/${featureId}/evidence/close-quality-snapshot.json`), "{}\n");
+    writeFileSync(join(root, `specs/${featureId}/evidence/mini-plan-approval-002.json`), "{}\n");
+    writeFileSync(join(root, `specs/${featureId}/evidence/mini-plan-approval-001.json`), "{}\n");
+    writeFileSync(join(root, "evidence/security-latest.v2.verdict.json"), "{}\n");
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+
+    // (a) skipped-mini-low-risk and waived-by-po-mini
+    for (const status of ["skipped-mini-low-risk", "waived-by-po-mini"]) {
+      const subCommit = status === "skipped-mini-low-risk" ? commit : "b".repeat(40);
+      const res = writeMiniAuditBundleReadme({
+        root,
+        featureId,
+        candidateCommit: subCommit,
+        criticStatus: status,
+        handoverPath: "docs/state.md",
+        architectureImpact: "no-architecture-impact",
+      });
+      const expectedRel = `audit-bundles/${featureId}/${subCommit}/README.md`;
+      assert.deepEqual(res, { path: expectedRel });
+      const bundleDir = join(root, `audit-bundles/${featureId}/${subCommit}`);
+      assert.equal(existsSync(join(bundleDir, "manifest.json")), false);
+      assert.equal(existsSync(join(bundleDir, "run-audit-manifest.json")), false);
+
+      const md = readFileSync(join(root, expectedRel), "utf8");
+      assert.match(md, new RegExp(`^# Mini Close Summary: ${featureId}`, "mu"));
+      assert.ok(md.includes(subCommit));
+      assert.ok(md.includes(status));
+      assert.ok(md.includes("no-architecture-impact"));
+      assert.ok(md.includes("## Tracked Evidence & References"));
+      assert.ok(md.includes("## Scope Note"));
+      assert.ok(md.includes(`specs/${featureId}/prd_${featureId}.md`));
+      assert.ok(md.includes(`specs/${featureId}/spec.md`));
+      assert.ok(md.includes(`specs/${featureId}/result.md`));
+      assert.ok(md.includes(`specs/${featureId}/evidence/close-quality-snapshot.json`));
+      assert.ok(md.includes("evidence/security-latest.v2.verdict.json"));
+      assert.ok(md.includes("docs/state.md"));
+      const idx1 = md.indexOf(`specs/${featureId}/evidence/mini-plan-approval-001.json`);
+      const idx2 = md.indexOf(`specs/${featureId}/evidence/mini-plan-approval-002.json`);
+      assert.ok(idx1 !== -1 && idx2 !== -1 && idx1 < idx2, "mini-plan-approval files must be listed sorted deterministically");
+      assert.doesNotMatch(md, /\/(?:home|Users|tmp|var)\//u);
+    }
+
+    // (b) negative control: refuses/returns null when criticStatus is null or unknown, or invalid featureId/commit
+    assert.equal(writeMiniAuditBundleReadme({ root, featureId, candidateCommit: commit, criticStatus: null }), null);
+    assert.equal(writeMiniAuditBundleReadme({ root, featureId, candidateCommit: commit, criticStatus: "reviewed" }), null);
+    assert.equal(writeMiniAuditBundleReadme({ root, featureId: "../bad", candidateCommit: commit, criticStatus: "skipped-mini-low-risk" }), null);
+    assert.equal(writeMiniAuditBundleReadme({ root, featureId, candidateCommit: "not-hex", criticStatus: "skipped-mini-low-risk" }), null);
+
+    // (c) negative control: never overwrites when manifest.json already exists
+    const sealedCommit = "c".repeat(40);
+    const sealedDir = join(root, `audit-bundles/${featureId}/${sealedCommit}`);
+    mkdirSync(sealedDir, { recursive: true });
+    writeFileSync(join(sealedDir, "manifest.json"), "{\"schema\":\"pipeline.audit-bundle.v1\"}\n");
+    writeFileSync(join(sealedDir, "README.md"), "# Cryptographic Bundle\n");
+    assert.equal(writeMiniAuditBundleReadme({ root, featureId, candidateCommit: sealedCommit, criticStatus: "skipped-mini-low-risk" }), null);
+    assert.equal(readFileSync(join(sealedDir, "README.md"), "utf8"), "# Cryptographic Bundle\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -590,3 +590,92 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
     return parts.join("");
   } catch { return ""; }
 }
+
+const MINI_README_FEATURE_ID = /^[a-z][a-z0-9-]{2,63}$/u;
+const MINI_README_COMMIT = /^[0-9a-f]{40,64}$/u;
+const MINI_README_STATUSES = new Set(["skipped-mini-low-risk", "waived-by-po-mini"]);
+
+function safeMiniRepoRelPath(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/\\/gu, "/").trim().replace(/\/+$/u, "");
+  if (normalized === "" || normalized.startsWith("/") || /^[A-Za-z]:/u.test(normalized)) return null;
+  if (normalized.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
+  return normalized;
+}
+
+export function writeMiniAuditBundleReadme({
+  root,
+  featureId,
+  candidateCommit,
+  criticStatus,
+  handoverPath = "docs/state.md",
+  specPath = null,
+  prdPath = null,
+  architectureImpact = null,
+  evidenceDir = null,
+} = {}) {
+  try {
+    if (typeof root !== "string" || root === "") return null;
+    if (typeof featureId !== "string" || !MINI_README_FEATURE_ID.test(featureId)) return null;
+    if (typeof candidateCommit !== "string" || !MINI_README_COMMIT.test(candidateCommit)) return null;
+    if (!MINI_README_STATUSES.has(criticStatus)) return null;
+
+    const relDir = `audit-bundles/${featureId}/${candidateCommit}`;
+    const relReadmePath = `${relDir}/README.md`;
+    const absDir = resolve(root, relDir);
+    if (existsSync(resolve(absDir, "manifest.json"))) return null;
+
+    const resolvedEvidenceDir = safeMiniRepoRelPath(evidenceDir) ?? `specs/${featureId}/evidence`;
+    const resolvedHandover = safeMiniRepoRelPath(handoverPath) ?? "docs/state.md";
+    const firstExisting = (candidates) => candidates.map(safeMiniRepoRelPath).find((p) => p !== null && existsSync(resolve(root, p))) ?? null;
+
+    const refRows = [
+      ["PRD", firstExisting([prdPath, `specs/${featureId}/prd_${featureId}.md`, `specs/${featureId}/prd.md`])],
+      ["Spec", firstExisting([specPath, `specs/${featureId}/spec.md`])],
+      ["Acceptance", firstExisting([`specs/${featureId}/acceptance.md`])],
+      ["Result", firstExisting([`specs/${featureId}/result.md`])],
+      ["Close quality snapshot", firstExisting([`${resolvedEvidenceDir}/close-quality-snapshot.json`])],
+      ["Candidate Verify", firstExisting(["evidence/verify-candidate.json"])],
+      ["Security verdict", firstExisting(["evidence/security-latest.v2.verdict.json"])],
+      ["Handover", firstExisting([resolvedHandover])],
+    ];
+
+    let miniPlanApprovals = [];
+    try {
+      miniPlanApprovals = readdirSync(resolve(root, resolvedEvidenceDir), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && /^mini-plan-approval-.*\.json$/u.test(entry.name))
+        .map((entry) => `${resolvedEvidenceDir}/${entry.name}`)
+        .sort((a, b) => a.localeCompare(b));
+    } catch { miniPlanApprovals = []; }
+
+    const safeImpact = typeof architectureImpact === "string" && architectureImpact.trim() !== ""
+      ? sanitizeQualityCell(architectureImpact, "not-recorded")
+      : "not-recorded";
+
+    const lines = [
+      `# Mini Close Summary: ${featureId}`,
+      "",
+      `- Feature ID: \`${featureId}\``,
+      "- Profile: `mini`",
+      `- Candidate commit: \`${candidateCommit}\``,
+      `- Critic disposition: \`${criticStatus}\``,
+      `- Architecture impact: \`${safeImpact}\``,
+      "",
+      "## Tracked Evidence & References",
+      "",
+      ...refRows.map(([label, found]) => (found !== null ? `- ${label}: \`${found}\`` : `- ${label}: not present`)),
+      ...(miniPlanApprovals.length > 0
+        ? miniPlanApprovals.map((p) => `- Mini plan approval: \`${p}\``)
+        : ["- Mini plan approvals: none"]),
+      "",
+      "## Scope Note",
+      "",
+      "This is a lightweight `mini`-profile close summary. No cryptographic `manifest.json` or `run-audit-manifest.json` bundle was generated because the Critic was skipped or waived under `mini` rules; full Critic-reviewed closes produce a verifiable `manifest.json` bundle.",
+      "",
+    ];
+
+    mkdirSync(absDir, { recursive: true });
+    writeFileSync(resolve(absDir, "README.md"), lines.join("\n"));
+    return { path: relReadmePath };
+  } catch { return null; }
+}
