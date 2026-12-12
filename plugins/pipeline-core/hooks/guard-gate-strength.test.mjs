@@ -1145,6 +1145,20 @@ try {
     }
   });
 
+  check("C97-HA-ADOPTION-PREPARE architecture-adoption.mjs prepare with --scope pipeline.user.yaml and --scope project/pipeline.json is admitted while --out gate-strength targets and apply stay refused", () => {
+    const root = diagRoot();
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const script = resolve(dirname(fileURLToPath(import.meta.url)), "../scripts/architecture-adoption.mjs");
+    const ok = `node ${script} prepare --root ${root} --decision approved-scoped --scope architecture/map --scope pipeline.user.yaml --scope project/pipeline.json --rationale "Class 9 Erneuerung" --out scratch/adoption-request.json`;
+    assert.doesNotMatch(shell(root, ok).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    const dotRoot = `node ${script} prepare --root . --decision approved-scoped --scope pipeline.user.yaml --out scratch/req.json`;
+    assert.doesNotMatch(shell(root, dotRoot).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    gateRefused(root, `node ${script} prepare --root ${root} --decision approved-scoped --scope pipeline.user.yaml --out scratch/pipeline.user.yaml`);
+    gateRefused(root, `node ${script} prepare --root ${root} --decision approved-scoped --scope pipeline.user.yaml --out pipeline.user.yaml`);
+    gateRefused(root, `node ${script} prepare --root ${root}/pipeline.user.yaml/.. --decision approved-scoped --scope pipeline.user.yaml --out scratch/req.json`);
+    gateRefused(root, `node ${script} apply --root ${root} --decision approved-scoped --request scratch/r.json --proof scratch/p.json --scope pipeline.user.yaml`);
+  });
+
   check("C70-P-DIAG-REFUSE-COMMAND a trailing command that is not byte-identical to the calibrated verify command stays refused, and so does an uncalibrated or placeholder project", () => {
     const root = diagRoot();
     for (const trailing of [` -- ${DIAG_VERIFY} --quick`, " -- node harness/scripts/other.mjs", " -- touch project/guard-config.json", " -- node  harness/scripts/verify.mjs", " --", ""]) {
