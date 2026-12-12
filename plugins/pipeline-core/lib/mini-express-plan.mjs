@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSyn
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDocumentOwnedPath, modulesWithoutAdmissibleCheck, parseArchitectureDesign } from "./architecture-design.mjs";
-import { diagnoseAdditiveExtensionFailure, miniInheritanceScopeCovers } from "./architecture-design-followup.mjs";
+import { diagnoseAdditiveExtensionFailure, isDesignReceiptSupersededByAdoption, miniInheritanceScopeCovers } from "./architecture-design-followup.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
@@ -296,38 +296,40 @@ export function deriveMiniArchitectureDesign({ rootDir, featureId, planPath, pat
   const receiptPath = join(root, "architecture/design-materialization.json");
   const adoptionPath = join(root, "architecture/adoption-state.json");
 
-  // Case B: closed predecessor receipt exists
+  // Case B: closed predecessor receipt exists (unless superseded by a newer PO-signed adoption-state.json)
   if (existsSync(receiptPath)) {
     let receipt;
     try { receipt = JSON.parse(readFileSync(receiptPath, "utf8")); } catch {
       return { ok: false, code: "ARCHITECTURE-DESIGN-RECEIPT-STALE", message: "architecture/design-materialization.json is unreadable" };
     }
     const effectiveState = state ?? (() => { const s = readState(root); return s.status === "ok" ? s.state : null; })();
-    let earlier;
-    try {
-      const predPrd = readFileSync(join(root, receipt.planPath), "utf8");
-      earlier = parseArchitectureDesign(predPrd);
-    } catch {
-      return { ok: false, code: "ARCHITECTURE-DESIGN-RECEIPT-STALE", message: "predecessor PRD design could not be parsed" };
+    if (!isDesignReceiptSupersededByAdoption(root, effectiveState, receipt)) {
+      let earlier;
+      try {
+        const predPrd = readFileSync(join(root, receipt.planPath), "utf8");
+        earlier = parseArchitectureDesign(predPrd);
+      } catch {
+        return { ok: false, code: "ARCHITECTURE-DESIGN-RECEIPT-STALE", message: "predecessor PRD design could not be parsed" };
+      }
+      const isClosedPredecessor = receipt.featureId !== featureId
+        && Array.isArray(effectiveState?.closedFeatures)
+        && effectiveState.closedFeatures.some((f) => f?.id === receipt.featureId);
+      const allOwnedAndCovered = [...paths, ...fileTests].every((p) =>
+        coversScope(earlier.disposition.scope, p) && (p.startsWith("specs/") || resolveModuleForPath(p, earlier.modules) !== null));
+      const inhCov = miniInheritanceScopeCovers(earlier, receipt.planPath, planPath, planPath, coversScope);
+      if (mode !== "extend" && !hasExplicitExt && isClosedPredecessor && allOwnedAndCovered && inhCov.ok) {
+        return { ok: true, action: "inherited", design: null };
+      }
+      if (mode === "inherit") {
+        return { ok: false, code: "MINI-PLAN-INHERITANCE-MISMATCH", message: "mode 'inherit' requested, but paths or scope exceed closed predecessor" };
+      }
+      const built = buildMergedDesign({
+        rootDir: root, planPath, baseModules: earlier.modules, baseScope: earlier.disposition.scope,
+        baseSurface: earlier.implementationSurface, baseFitness: earlier.fitnessModel, paths, fileTests, architecture,
+      });
+      if (!built.ok) return built;
+      return { ok: true, action: "extended-predecessor", design: built.design };
     }
-    const isClosedPredecessor = receipt.featureId !== featureId
-      && Array.isArray(effectiveState?.closedFeatures)
-      && effectiveState.closedFeatures.some((f) => f?.id === receipt.featureId);
-    const allOwnedAndCovered = [...paths, ...fileTests].every((p) =>
-      coversScope(earlier.disposition.scope, p) && (p.startsWith("specs/") || resolveModuleForPath(p, earlier.modules) !== null));
-    const inhCov = miniInheritanceScopeCovers(earlier, receipt.planPath, planPath, planPath, coversScope);
-    if (mode !== "extend" && !hasExplicitExt && isClosedPredecessor && allOwnedAndCovered && inhCov.ok) {
-      return { ok: true, action: "inherited", design: null };
-    }
-    if (mode === "inherit") {
-      return { ok: false, code: "MINI-PLAN-INHERITANCE-MISMATCH", message: "mode 'inherit' requested, but paths or scope exceed closed predecessor" };
-    }
-    const built = buildMergedDesign({
-      rootDir: root, planPath, baseModules: earlier.modules, baseScope: earlier.disposition.scope,
-      baseSurface: earlier.implementationSurface, baseFitness: earlier.fitnessModel, paths, fileTests, architecture,
-    });
-    if (!built.ok) return built;
-    return { ok: true, action: "extended-predecessor", design: built.design };
   }
 
   // Case C: adopted repository (adoption-state.json present, no design-materialization.json)

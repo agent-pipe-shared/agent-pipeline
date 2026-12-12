@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Follow-up architecture validation, mini additive growth/inheritance, and adopted-repo additive materialization (ADR-0130 D1/D2/D5a). */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { verifyAdoptionAuthority } from "./architecture-adoption-authority.mjs";
 import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { extractPlanningSurfacePaths as defaultExtractPlanningSurfacePaths } from "./architecture-entry-readiness.mjs";
 
@@ -270,6 +273,100 @@ export function inspectAdoptedAdditiveDesign({
 }
 
 /**
+ * ADR-0130 Decision 5c: returns true iff a closed/discarded predecessor `design-materialization.json` receipt
+ * is cryptographically superseded by a newer PO-signed `architecture/adoption-state.json` (`approved-scoped` or `partial`)
+ * whose bound candidate commit is an ancestor of HEAD and already contained the exact predecessor receipt.
+ */
+export function isDesignReceiptSupersededByAdoption(root, state, receipt, { now = new Date() } = {}) {
+  try {
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)
+      || receipt.schema !== "pipeline.architecture-design-materialization.v1"
+      || typeof receipt.featureId !== "string" || receipt.featureId.trim().length === 0
+      || typeof receipt.designSha256 !== "string" || typeof receipt.planSha256 !== "string"
+      || !Array.isArray(receipt.targets)) {
+      return false;
+    }
+    if (!state || typeof state !== "object" || Array.isArray(state)) return false;
+    if (receipt.featureId === state.activeFeature?.id) return false;
+    const hasFeature = (list) => Array.isArray(list) && list.some((entry) => entry?.id === receipt.featureId);
+    if (!hasFeature(state.closedFeatures) && !hasFeature(state.discardedFeatures)) return false;
+
+    const resolvedRoot = resolve(root);
+    if (lstatSync(resolvedRoot).isSymbolicLink()) return false;
+    const realRoot = realpathSync(resolvedRoot);
+    const archDir = join(resolvedRoot, "architecture");
+    const archStat = lstatSync(archDir);
+    if (!archStat.isDirectory() || archStat.isSymbolicLink() || realpathSync(archDir) !== join(realRoot, "architecture")) return false;
+    const adoptionPath = join(archDir, "adoption-state.json");
+    const fileStat = lstatSync(adoptionPath);
+    if (!fileStat.isFile() || fileStat.isSymbolicLink() || realpathSync(adoptionPath) !== join(realRoot, "architecture", "adoption-state.json")) {
+      return false;
+    }
+
+    const parsed = JSON.parse(readFileSync(adoptionPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema !== "pipeline.adoption-state.v1") return false;
+    if (parsed.state !== "approved-scoped" && parsed.state !== "partial") return false;
+
+    if (parsed.expiresAt || parsed.reviewDate) {
+      const nowDate = now instanceof Date ? now : new Date(now);
+      const expDate = new Date([parsed.expiresAt, parsed.reviewDate].filter(Boolean).sort()[0]);
+      if (!Number.isFinite(nowDate.getTime()) || !Number.isFinite(expDate.getTime()) || nowDate.getTime() >= expDate.getTime()) {
+        return false;
+      }
+    }
+
+    const authority = parsed.authority;
+    const subject = authority?.request?.subject;
+    if (!authority || typeof authority !== "object" || !subject || typeof subject !== "object") return false;
+    const parsedScope = Array.isArray(parsed.scope) ? parsed.scope : [parsed.scope];
+    if (subject.decision !== parsed.state
+      || JSON.stringify(subject.scope) !== JSON.stringify(parsedScope)
+      || subject.rationale !== parsed.rationale
+      || subject.decidedAt !== parsed.decidedAt
+      || subject.expiresAt !== (parsed.expiresAt ?? null)
+      || subject.reviewDate !== (parsed.reviewDate ?? null)
+      || subject.decisionRef !== (parsed.decisionRef ?? null)) {
+      return false;
+    }
+
+    const checked = verifyAdoptionAuthority({
+      rootDir: resolvedRoot,
+      request: authority.request,
+      proof: authority.proof,
+      chatApproval: authority.humanApproval,
+    });
+    if (!checked?.ok || checked.mode !== authority.mode) return false;
+
+    const adoptCommit = subject.candidate?.commit;
+    if (typeof adoptCommit !== "string" || !/^[a-f0-9]{40,64}$/u.test(adoptCommit)) return false;
+    const ancestor = spawnSync("git", ["-C", resolvedRoot, "merge-base", "--is-ancestor", adoptCommit, "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 4_000,
+    });
+    if (ancestor.error || ancestor.status !== 0) return false;
+    const shown = spawnSync("git", ["-C", resolvedRoot, "show", `${adoptCommit}:architecture/design-materialization.json`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 4_000,
+    });
+    if (shown.error || shown.status !== 0) return false;
+    const atCommit = JSON.parse(shown.stdout);
+    if (!atCommit || typeof atCommit !== "object" || Array.isArray(atCommit)
+      || atCommit.schema !== "pipeline.architecture-design-materialization.v1"
+      || atCommit.featureId !== receipt.featureId
+      || atCommit.designSha256 !== receipt.designSha256
+      || atCommit.planSha256 !== receipt.planSha256
+      || JSON.stringify(atCommit.targets) !== JSON.stringify(receipt.targets)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * ADR-0130 Decision 1 & 5a: pre-signature draft validation for follow-up features (`design-materialization.json` present)
  * and adopted repositories (`adoption-state.json` present with explicit design block). Returns `null` when fresh-scaffold
  * checking should run instead.
@@ -289,17 +386,19 @@ export function inspectFollowupArchitectureDesignDraft({ root, planPath, prd, pr
 
   if (!hasReceipt && !(hasAdoption && hasBlock)) return null;
 
+  const validateAdoptedBlock = () => {
+    const design = parseArchitectureDesign(prd);
+    requireScopeCoverage(design, planPath, null);
+    requireModuleChecks(design, root);
+    inspectAdoptedAdditiveDesign({
+      root, input: design, profile, architectureDesignTargets,
+      physical, bytes, hash, json, splitConceptNotes, architectureOverview, renderArchitectureOverview,
+    });
+    return { ok: true, required: true, design, prdPath: planPath };
+  };
+
   try {
-    if (!hasReceipt && hasAdoption && hasBlock) {
-      const design = parseArchitectureDesign(prd);
-      requireScopeCoverage(design, planPath, null);
-      requireModuleChecks(design, root);
-      inspectAdoptedAdditiveDesign({
-        root, input: design, profile, architectureDesignTargets,
-        physical, bytes, hash, json, splitConceptNotes, architectureOverview, renderArchitectureOverview,
-      });
-      return { ok: true, required: true, design, prdPath: planPath };
-    }
+    if (!hasReceipt && hasAdoption && hasBlock) return validateAdoptedBlock();
 
     const selection = selectedArchitectureState(root);
     const state = JSON.parse(bytes(root, selection.state));
@@ -310,6 +409,9 @@ export function inspectFollowupArchitectureDesignDraft({ root, planPath, prd, pr
     }
     if (!predecessor || typeof predecessor !== "object" || predecessor.schema !== "pipeline.architecture-design-materialization.v1") {
       fail("ARCHITECTURE-DESIGN-RECEIPT-STALE", receiptRel, "schema pipeline.architecture-design-materialization.v1", String(predecessor?.schema ?? "invalid"));
+    }
+    if (hasAdoption && isDesignReceiptSupersededByAdoption(root, state, predecessor)) {
+      return hasBlock ? validateAdoptedBlock() : { ok: true, required: false };
     }
 
     if (hasBlock) {

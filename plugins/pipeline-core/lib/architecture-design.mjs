@@ -22,7 +22,7 @@ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
 import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
 import { pipelineOwnedCommitRoute } from "./writer-commit-capability.mjs";
 import { COMMIT_PIPELINE_OWNED_SCRIPT } from "./pipeline-owned-files.mjs";
-import { additiveExtensionOf, diagnoseAdditiveExtensionFailure, inspectAdoptedAdditiveDesign, inspectFollowupArchitectureDesignDraft, miniInheritanceScopeCovers } from "./architecture-design-followup.mjs";
+import { additiveExtensionOf, diagnoseAdditiveExtensionFailure, inspectAdoptedAdditiveDesign, inspectFollowupArchitectureDesignDraft, isDesignReceiptSupersededByAdoption, miniInheritanceScopeCovers } from "./architecture-design-followup.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
@@ -540,23 +540,34 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
     // implementation entry agree. A repository with a materialization receipt
     // is always validated below, never exempted here.
     const receiptPath = "architecture/design-materialization.json";
-    if (!existsSync(physical(root, receiptPath))) {
-      if (existsSync(physical(root, "architecture/adoption-state.json")) && /^```pipeline-architecture-design\r?\n/mu.test(prd)) {
-        const input = parseArchitectureDesign(prd);
-        requireScopeCoverage(input, authority.planPath, taskScope);
-        const adopted = inspectAdoptedAdditiveDesign({ root, input, profile: state.planSubmission?.profile, architectureDesignTargets, physical, bytes, hash, json, splitConceptNotes, architectureOverview, renderArchitectureOverview });
-        const receipt = { schema: "pipeline.architecture-design-materialization.v1", featureId: state.activeFeature.id, planPath: authority.planPath, ...observation, designSha256: hash(json(input)),
-          ...(adopted.adoptedBaselinePreserved ? { adoptedBaselinePreserved: true } : {}), targets: adopted.receiptTargets.map(t => ({ path: t.path, sha256: hash(t.bytes) })) };
-        return { ok: true, status: "materialization-required", input, targets: adopted.targets, receipt, scope: input.disposition.scope, disposition: "approved-scoped", authority: "approved-design-package" };
-      }
+    const receiptExists = existsSync(physical(root, receiptPath));
+    const hasAdoption = existsSync(physical(root, "architecture/adoption-state.json"));
+    const hasDesignBlock = /^```pipeline-architecture-design\r?\n/mu.test(prd);
+    let storedReceiptRaw = null;
+    let parsedReceipt = null;
+    if (receiptExists) {
+      storedReceiptRaw = bytes(root, receiptPath);
+      try { parsedReceipt = JSON.parse(storedReceiptRaw); } catch { parsedReceipt = null; }
+    }
+    const adoptedResult = (receiptPreimageSha256) => {
+      const input = parseArchitectureDesign(prd);
+      requireScopeCoverage(input, authority.planPath, taskScope);
+      const adopted = inspectAdoptedAdditiveDesign({ root, input, profile: state.planSubmission?.profile, architectureDesignTargets, physical, bytes, hash, json, splitConceptNotes, architectureOverview, renderArchitectureOverview });
+      const receipt = { schema: "pipeline.architecture-design-materialization.v1", featureId: state.activeFeature.id, planPath: authority.planPath, ...observation, designSha256: hash(json(input)),
+        ...(adopted.adoptedBaselinePreserved ? { adoptedBaselinePreserved: true } : {}), targets: adopted.receiptTargets.map(t => ({ path: t.path, sha256: hash(t.bytes) })) };
+      return { ok: true, status: "materialization-required", input, targets: adopted.targets, receipt, ...(receiptPreimageSha256 ? { receiptPreimageSha256 } : {}), scope: input.disposition.scope, disposition: "approved-scoped", authority: "approved-design-package" };
+    };
+    const notRequiredOrProspective = () => (prospective?.required && prospective.targets.length
+      ? { ok: true, status: "materialization-required", required: true, scope: null, materializationKind: "prospective-adr-only", targets: prospective.targets }
+      : { ok: true, status: "not-required", required: false, scope: null });
+    if (!receiptExists) {
+      if (hasAdoption && hasDesignBlock) return adoptedResult(null);
       const greenfieldScaffold = initialGreenfieldMapTargets("fresh");
       if (greenfieldScaffold.every(target => !existsSync(join(root, target.path)))
-        || !greenfieldScaffold.every(target => bytes(root, target.path) === target.bytes)) {
-        return prospective?.required && prospective.targets.length
-          ? { ok: true, status: "materialization-required", required: true, scope: null, materializationKind: "prospective-adr-only", targets: prospective.targets }
-          : { ok: true, status: "not-required", required: false, scope: null };
-      }
-    } else if (state.planSubmission?.profile === "mini" && !/^```pipeline-architecture-design\r?\n/mu.test(prd)) {
+        || !greenfieldScaffold.every(target => bytes(root, target.path) === target.bytes)) return notRequiredOrProspective();
+    } else if (hasAdoption && isDesignReceiptSupersededByAdoption(root, state, parsedReceipt)) {
+      return hasDesignBlock ? adoptedResult(hash(storedReceiptRaw)) : notRequiredOrProspective();
+    } else if (state.planSubmission?.profile === "mini" && !hasDesignBlock) {
       let predecessor = null;
       try { predecessor = JSON.parse(bytes(root, receiptPath)); } catch { /* fall through */ }
       if (predecessor !== null && typeof predecessor === "object"
@@ -586,17 +597,15 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
     // Architecture materialization establishes design authority. Physical
     // contracts and tests are authored by their implementation owners later.
     // A materialized design is never proof that those files exist or pass.
-    let existingReceipt = null;
-    if (existsSync(physical(root, receiptPath))) { try { existingReceipt = JSON.parse(bytes(root, receiptPath)); } catch { existingReceipt = null; } }
-    const preserveAdoptedBaseline = existingReceipt?.adoptedBaselinePreserved === true;
+    const preserveAdoptedBaseline = parsedReceipt?.adoptedBaselinePreserved === true;
     const rawTargets = architectureDesignTargets(input);
     const targets = preserveAdoptedBaseline ? rawTargets.filter(t => t.path !== "architecture/baseline.json") : rawTargets;
     const receipt = { schema: "pipeline.architecture-design-materialization.v1", featureId: state.activeFeature.id,
       planPath: authority.planPath, ...observation, designSha256: hash(json(input)),
       ...(preserveAdoptedBaseline ? { adoptedBaselinePreserved: true } : {}),
       targets: targets.map(target => ({ path: target.path, sha256: hash(target.bytes) })) };
-    if (existsSync(physical(root, receiptPath))) {
-      const stored = bytes(root, receiptPath);
+    if (receiptExists) {
+      const stored = storedReceiptRaw;
       let inheritedFrom = null;
       if (stored !== json(receipt)) {
         const refreshed = refreshReceiptAfterReapproval(root, stored, receipt, targets, input.modules);

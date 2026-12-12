@@ -7,7 +7,13 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSyn
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { inspectArchitectureDesignDraft, parseArchitectureDesign, architectureDesignTargets, architectureDraftRepairGuidance, materializeArchitectureDesign, publishArchitectureDesignTargets } from "./architecture-design.mjs";
+import { inspectArchitectureDesign, inspectArchitectureDesignDraft, parseArchitectureDesign, architectureDesignTargets, architectureDraftRepairGuidance, materializeArchitectureDesign, publishArchitectureDesignTargets } from "./architecture-design.mjs";
+import { prepareAdoptionAuthority } from "./architecture-adoption-authority.mjs";
+import { applyAdoptionDecision, checkPlanningAdoptionDisposition } from "./architecture-adoption-state.mjs";
+import { inspectArchitectureEntryReadiness } from "./architecture-entry-readiness.mjs";
+import { deriveMiniArchitectureDesign } from "./mini-express-plan.mjs";
+import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+import { validatePoGateAuthorityForRepository } from "./po-gate-authority.mjs";
 import { makeAggregateFixture as actualAuthorityFixture } from "./architecture-prospective-materialization.fixture.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
@@ -1574,4 +1580,365 @@ test("C97-1: direct followup helper module exports required diagnostics", async 
   assert.equal(typeof followup.inspectFollowupArchitectureDesignDraft, "function");
   assert.equal(followup.diagnoseAdditiveExtensionFailure([makeFollowupModule("engine")], [makeFollowupModule("engine", { ownedPaths: ["src/engine.mjs", "src/extra.mjs"] })], { allowOwnedPathsGrowth: true }), null);
   assert.equal(followup.diagnoseAdditiveExtensionFailure([makeFollowupModule("engine")], [makeFollowupModule("engine", { ownedPaths: ["src/engine.mjs", "src/extra.mjs"] })], { allowOwnedPathsGrowth: false })?.field, "modules[engine].ownedPaths");
+});
+
+function seedSupersededAdoptionRepo({ approvalMode = "signature" } = {}) {
+  const { dir, commit, signer } = seedGitSubmitRepo("c97-3-supersede", { profile: "feature" });
+  const userYaml = `schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: ${approvalMode}\n`;
+  followupPut(dir, "pipeline.user.yaml", userYaml);
+  const common = join(dir, ".git");
+  const profileReceipt = createPoGateProfileReceipt({
+    repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: dir }),
+    primaryRoot: dir,
+    sourceBytes: Buffer.from(userYaml),
+    runtimeBytes: readFileSync(join(dir, ".claude/pipeline.yaml")),
+    updatedAt: "2026-12-11T00:00:00.000Z",
+  });
+  const receiptPath = poGateProfileReceiptPath(common);
+  writeFileSync(receiptPath, serializePoGateProfileReceipt(profileReceipt), { mode: 0o600 });
+
+  const modApp = makeFollowupModule("app", { ownedPaths: ["src/app.mjs", "tests/app.test.mjs"], publicContracts: ["src/app.mjs"], verificationEntryPoints: ["tests/app.test.mjs"] });
+  const f1Design = makeFollowupDesign([modApp]);
+  const f1Spec = "# Feat 1 Spec\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | App works | tests/app.test.mjs |\n";
+  const f1Prd = prdWithBlock(`${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${followupSha(f1Spec)} -->\n# Feat 1`, "Greenfield feat 1.", f1Design);
+  followupPut(dir, "specs/feat-1/spec.md", f1Spec);
+  followupPut(dir, "specs/feat-1/prd_feat-1.md", f1Prd);
+  followupPut(dir, "src/app.mjs", "export const app = 1;\n");
+  followupPut(dir, "tests/app.test.mjs", 'import test from "node:test"; test("app", () => {});\n');
+  followupPut(dir, "AGENTS.md", "# Project\n\nSee [Architecture Map](architecture/map/index.md).\n");
+  const parsedF1 = parseArchitectureDesign(f1Prd);
+  const f1Targets = architectureDesignTargets(parsedF1);
+  for (const t of f1Targets) followupPut(dir, t.path, t.bytes);
+  const f1Receipt = {
+    schema: "pipeline.architecture-design-materialization.v1",
+    featureId: "feat-1",
+    planPath: "specs/feat-1/prd_feat-1.md",
+    planSha256: followupSha(f1Prd),
+    specSha256: followupSha(f1Spec),
+    designSha256: followupSha(`${JSON.stringify(parsedF1, null, 2)}\n`),
+    targets: f1Targets.map((t) => ({ path: t.path, sha256: followupSha(t.bytes) })),
+  };
+  followupPut(dir, "architecture/design-materialization.json", `${JSON.stringify(f1Receipt, null, 2)}\n`);
+  commit("feat(arch): feature 1 greenfield receipt");
+
+  const signProof = (request) => ({
+    schema: "pipeline.po-approval-proof.v1",
+    intentSha256: request.intent.sha256,
+    keyReference: signer.keyReference,
+    publicKey: signer.pubPem,
+    signatureBase64: sign(null, Buffer.from(request.intent.sha256), signer.pair.privateKey).toString("base64"),
+  });
+
+  const setApprovedFeatureState = ({ featureId, planPath, specPath, prdText, specText, closedFeatures, discardedFeatures = [], profile = "feature" }) => {
+    const activeFeature = { id: featureId, planPath, phase: "design" };
+    followupPut(dir, "project/pipeline-state.json", `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature,
+      closedFeatures,
+      discardedFeatures,
+    }, null, 2)}\n`);
+    const auth = validatePoGateAuthorityForRepository({
+      repoRoot: dir,
+      expectedPlanSha256: followupSha(prdText),
+      expectedSpecSha256: followupSha(specText),
+    });
+    assert.equal(auth.ok, true, JSON.stringify(auth));
+    const profileSha256 = followupSha(readFileSync(join(dir, "project/pipeline.json"), "utf8"));
+    const planSha256 = followupSha(prdText);
+    const specSha256 = followupSha(specText);
+    const planSubmission = {
+      schema: "pipeline.plan-submission.v1",
+      featureId,
+      planPath,
+      planSha256,
+      specPath,
+      specSha256,
+      profile,
+      profileSha256,
+      submittedBy: "Author",
+      submittedAt: "2026-12-11T12:00:00.000Z",
+    };
+    const state = {
+      schema: "pipeline.state.v0",
+      activeFeature,
+      closedFeatures,
+      discardedFeatures,
+      planSubmission,
+      planApproved: true,
+      planApproval: {
+        schema: "pipeline.plan-approval.v4",
+        approvedBy: "PO",
+        approvedAt: "2026-12-11T12:00:00.000Z",
+        submissionSha256: sha256CanonicalJson(planSubmission),
+        profileSha256,
+        poGateAuthority: auth.value,
+        priorInvalidationSha256: null,
+      },
+      continuity: {
+        featureId,
+        authority: {
+          prd: { path: planPath, sha256: planSha256 },
+          spec: { path: specPath, sha256: specSha256 },
+        },
+      },
+    };
+    followupPut(dir, "project/pipeline-state.json", `${JSON.stringify(state, null, 2)}\n`);
+    return state;
+  };
+
+  return { dir, commit, signer, modApp, f1Receipt, signProof, setApprovedFeatureState };
+}
+
+test("C97-3 (1 & 2): newer PO-signed adoption-state.json supersedes closed greenfield receipt, clears deadlock, and allows additive Feature 3 upgrade", async () => {
+  const { isDesignReceiptSupersededByAdoption } = await import("./architecture-design-followup.mjs");
+  const { dir, commit, modApp, f1Receipt, signProof, setApprovedFeatureState } = seedSupersededAdoptionRepo();
+  try {
+    // Feature 2 adds module `core` to architecture/map + fitness-model and commits before PO signs adoption-state.json.
+    const modCore = makeFollowupModule("core", { ownedPaths: ["src/core.mjs", "tests/core.test.mjs"], publicContracts: ["src/core.mjs"], verificationEntryPoints: ["tests/core.test.mjs"] });
+    const f2MapDesign = makeFollowupDesign([modApp, modCore]);
+    const f2Targets = architectureDesignTargets(parseArchitectureDesign(prdWithBlock("# Map", "Adopted map.", f2MapDesign)));
+    for (const t of f2Targets) followupPut(dir, t.path, t.bytes);
+    followupPut(dir, "src/core.mjs", "export const core = 2;\n");
+    followupPut(dir, "tests/core.test.mjs", 'import test from "node:test"; test("core", () => {});\n');
+    const baselineBytes = readFileSync(join(dir, "architecture/baseline.json"), "utf8");
+    commit("feat(arch): feature 2 expands map to 2 modules");
+
+    const scope = ["src/", "tests/", "architecture/", "specs/", "pipeline.user.yaml", "project/pipeline.json"];
+    const adoptionOpts = {
+      rootDir: dir,
+      decision: "approved-scoped",
+      scope,
+      rationale: "Feature 2 adopts expanded 2-module map",
+      decidedAt: "2026-12-11T12:00:00.000Z",
+      decisionRef: "C97-3-ADOPT",
+    };
+    const request = prepareAdoptionAuthority(adoptionOpts);
+    applyAdoptionDecision({ ...adoptionOpts, by: "PO", approvalRequest: request, proof: signProof(request) });
+    commit("chore(arch): record PO-signed adoption-state.json");
+
+    // Feature 2 PRD has NO pipeline-architecture-design block.
+    const f2Spec = "# Feat 2 Spec\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | Core works | tests/core.test.mjs |\n";
+    const f2Prd = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${followupSha(f2Spec)} -->\n# Feat 2\n\nUpdates \`src/core.mjs\` and \`tests/core.test.mjs\`.\n`;
+    followupPut(dir, "specs/feat-2/spec.md", f2Spec);
+    followupPut(dir, "specs/feat-2/prd_feat-2.md", f2Prd);
+    const closedList = [{ id: "feat-1", planPath: "specs/feat-1/prd_feat-1.md", closedAt: "2026-12-11T01:00:00.000Z", forCommit: null }];
+    const f2State = setApprovedFeatureState({
+      featureId: "feat-2",
+      planPath: "specs/feat-2/prd_feat-2.md",
+      specPath: "specs/feat-2/spec.md",
+      prdText: f2Prd,
+      specText: f2Spec,
+      closedFeatures: closedList,
+    });
+
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, f2State, f1Receipt), true);
+    assert.deepEqual(
+      inspectArchitectureDesignDraft({ rootDir: dir, planPath: "specs/feat-2/prd_feat-2.md", expectedPlanSha256: followupSha(f2Prd), profile: "feature" }),
+      { ok: true, required: false },
+    );
+    assert.deepEqual(
+      inspectArchitectureDesign(dir, null, {}),
+      { ok: true, status: "not-required", required: false, scope: null },
+    );
+    const disp = checkPlanningAdoptionDisposition(dir);
+    assert.equal(disp.ok, true, JSON.stringify(disp));
+    assert.equal(disp.disposition, "approved-scoped");
+    const readiness = inspectArchitectureEntryReadiness({
+      rootDir: dir,
+      deps: { inspectCheckpointDebt: () => ({ ok: true, debt: [], resolvedDebt: [] }) },
+    });
+    assert.equal(readiness.status, "ready", JSON.stringify(readiness));
+
+    // Mini derivation falls through Case B to Case C (adopted modules).
+    const miniInherited = deriveMiniArchitectureDesign({
+      rootDir: dir,
+      featureId: "feat-2",
+      planPath: "specs/feat-2/prd_feat-2.md",
+      paths: ["src/core.mjs"],
+      tests: ["tests/core.test.mjs"],
+      state: f2State,
+    });
+    assert.deepEqual(miniInherited, { ok: true, action: "adopted-inherited", design: null });
+
+    // Feature 3: additive pipeline-architecture-design block adding module `ui`.
+    const modUi = makeFollowupModule("ui", { ownedPaths: ["src/ui.mjs", "tests/ui.test.mjs"], publicContracts: ["src/ui.mjs"], allowedDependencies: ["core"], verificationEntryPoints: ["tests/ui.test.mjs"] });
+    const miniExtended = deriveMiniArchitectureDesign({
+      rootDir: dir,
+      featureId: "feat-3",
+      planPath: "specs/feat-3/prd_feat-3.md",
+      paths: ["src/ui.mjs"],
+      tests: ["tests/ui.test.mjs"],
+      architecture: { mode: "extend", addModules: [modUi] },
+      state: f2State,
+    });
+    assert.equal(miniExtended.ok, true, JSON.stringify(miniExtended));
+    assert.equal(miniExtended.action, "extended-adopted");
+    assert.equal(miniExtended.design.modules.map((m) => m.id).join(","), "app,core,ui");
+
+    const f3Design = makeFollowupDesign([modApp, modCore, modUi]);
+    const f3Spec = "# Feat 3 Spec\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | UI works | tests/ui.test.mjs |\n";
+    const f3Prd = prdWithBlock(`${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${followupSha(f3Spec)} -->\n# Feat 3`, "Add UI module.", f3Design);
+    followupPut(dir, "specs/feat-3/spec.md", f3Spec);
+    followupPut(dir, "specs/feat-3/prd_feat-3.md", f3Prd);
+    followupPut(dir, "src/ui.mjs", "export const ui = 3;\n");
+    followupPut(dir, "tests/ui.test.mjs", 'import test from "node:test"; test("ui", () => {});\n');
+    const f3Closed = [...closedList, { id: "feat-2", planPath: "specs/feat-2/prd_feat-2.md", closedAt: "2026-12-11T13:00:00.000Z", forCommit: null }];
+    setApprovedFeatureState({
+      featureId: "feat-3",
+      planPath: "specs/feat-3/prd_feat-3.md",
+      specPath: "specs/feat-3/spec.md",
+      prdText: f3Prd,
+      specText: f3Spec,
+      closedFeatures: f3Closed,
+    });
+
+    const f3Draft = inspectArchitectureDesignDraft({ rootDir: dir, planPath: "specs/feat-3/prd_feat-3.md", expectedPlanSha256: followupSha(f3Prd), profile: "feature" });
+    assert.equal(f3Draft.ok, true, JSON.stringify(f3Draft));
+    assert.equal(f3Draft.required, true);
+    const f3Inspected = inspectArchitectureDesign(dir, null, {});
+    assert.equal(f3Inspected.ok, true, f3Inspected.code);
+    assert.equal(f3Inspected.status, "materialization-required");
+    assert.equal(f3Inspected.receiptPreimageSha256, followupSha(JSON.stringify(f1Receipt, null, 2) + "\n"));
+    const materialized = materializeArchitectureDesign(dir, { lock: makeFollowupLock(dir) });
+    assert.equal(materialized.status, "materialized", materialized.code);
+    assert.equal(readFileSync(join(dir, "architecture/baseline.json"), "utf8"), baselineBytes, "baseline.json preserved byte-for-byte");
+
+    const f3Receipt = JSON.parse(readFileSync(join(dir, "architecture/design-materialization.json"), "utf8"));
+    assert.equal(f3Receipt.featureId, "feat-3");
+    assert.equal(f3Receipt.adoptedBaselinePreserved, true);
+    commit("feat(arch): materialize feature 3 receipt");
+
+    // Once Feature 3 closes, isDesignReceiptSupersededByAdoption flips back to false so Feature 3's receipt is authoritative.
+    const postF3State = {
+      activeFeature: null,
+      closedFeatures: [...f3Closed, { id: "feat-3", planPath: "specs/feat-3/prd_feat-3.md", closedAt: "2026-12-11T14:00:00.000Z", forCommit: null }],
+      discardedFeatures: [],
+    };
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, postF3State, f3Receipt), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C97-3 (negative controls): Year-1 adoption before Year-2 receipt, tampered adoption, active-feature receipt, expired/deferred adoption, and corrupt receipt stay fail-closed", async () => {
+  const { isDesignReceiptSupersededByAdoption } = await import("./architecture-design-followup.mjs");
+  const { dir, commit, modApp, f1Receipt, signProof, setApprovedFeatureState } = seedSupersededAdoptionRepo();
+  try {
+    const scope = ["src/", "tests/", "architecture/", "specs/", "pipeline.user.yaml", "project/pipeline.json"];
+    const baseOpts = {
+      rootDir: dir,
+      decision: "approved-scoped",
+      scope,
+      rationale: "Adoption",
+      decidedAt: "2026-12-11T12:00:00.000Z",
+      expiresAt: "2026-12-31",
+      decisionRef: "C97-3-NEG",
+    };
+    const req = prepareAdoptionAuthority(baseOpts);
+    applyAdoptionDecision({ ...baseOpts, by: "PO", approvalRequest: req, proof: signProof(req) });
+    commit("chore(arch): record adoption");
+
+    const closedList = [{ id: "feat-1", planPath: "specs/feat-1/prd_feat-1.md", closedAt: "2026-12-11T01:00:00.000Z", forCommit: null }];
+    const activeSame = { activeFeature: { id: "feat-1" }, closedFeatures: closedList, discardedFeatures: [] };
+    // (iii) Active-feature receipt and unknown-feature receipt MUST NOT supersede; discarded predecessor DOES qualify.
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, activeSame, f1Receipt), false);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, { activeFeature: { id: "feat-2" }, closedFeatures: [], discardedFeatures: [] }, f1Receipt), false);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, { activeFeature: { id: "feat-2" }, closedFeatures: [], discardedFeatures: closedList }, f1Receipt, { now: new Date("2026-12-20T00:00:00.000Z") }), true);
+    // Corrupt {} receipt and altered receipt digest vs adoptCommit MUST NOT supersede.
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, { activeFeature: { id: "feat-2" }, closedFeatures: closedList }, {}), false);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, { activeFeature: { id: "feat-2" }, closedFeatures: closedList }, { ...f1Receipt, designSha256: "0".repeat(64) }, { now: new Date("2026-12-20T00:00:00.000Z") }), false);
+    // (iv) Expired adoption MUST NOT supersede.
+    const validState = { activeFeature: { id: "feat-2" }, closedFeatures: closedList, discardedFeatures: [] };
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, validState, f1Receipt, { now: new Date("2026-12-20T00:00:00.000Z") }), true);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, validState, f1Receipt, { now: new Date("2027-01-01T00:00:00.000Z") }), false);
+
+    // (ii) Tampered adoption-state.json MUST NOT supersede (and draft/inspect fail closed).
+    const adoptionFile = join(dir, "architecture/adoption-state.json");
+    const savedAdoption = readFileSync(adoptionFile, "utf8");
+    const tampered = JSON.parse(savedAdoption);
+    tampered.rationale = "Forged rationale";
+    writeFileSync(adoptionFile, `${JSON.stringify(tampered, null, 2)}\n`);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, validState, f1Receipt, { now: new Date("2026-12-20T00:00:00.000Z") }), false);
+    const f2Spec = "# Feat 2 Spec\n";
+    const f2Prd = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${followupSha(f2Spec)} -->\n# Feat 2\n\nNo design block.\n`;
+    followupPut(dir, "specs/feat-2/spec.md", f2Spec);
+    followupPut(dir, "specs/feat-2/prd_feat-2.md", f2Prd);
+    setApprovedFeatureState({
+      featureId: "feat-2",
+      planPath: "specs/feat-2/prd_feat-2.md",
+      specPath: "specs/feat-2/spec.md",
+      prdText: f2Prd,
+      specText: f2Spec,
+      closedFeatures: closedList,
+    });
+    assert.equal(inspectArchitectureDesignDraft({ rootDir: dir, planPath: "specs/feat-2/prd_feat-2.md", expectedPlanSha256: followupSha(f2Prd), profile: "feature" }).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
+    assert.equal(inspectArchitectureDesign(dir, null, {}).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
+
+    // Tampered signature MUST NOT supersede.
+    const badSig = JSON.parse(savedAdoption);
+    badSig.authority.proof.signatureBase64 = Buffer.from("forged").toString("base64");
+    writeFileSync(adoptionFile, `${JSON.stringify(badSig, null, 2)}\n`);
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, validState, f1Receipt, { now: new Date("2026-12-20T00:00:00.000Z") }), false);
+    writeFileSync(adoptionFile, savedAdoption);
+
+    // (iv) Deferred adoption MUST NOT supersede.
+    const defOpts = { ...baseOpts, decision: "deferred", rationale: "Deferred only", expiresAt: "2027-06-01" };
+    const defReq = prepareAdoptionAuthority(defOpts);
+    applyAdoptionDecision({ ...defOpts, by: "PO", approvalRequest: defReq, proof: signProof(defReq) });
+    commit("chore(arch): record deferred adoption");
+    assert.equal(isDesignReceiptSupersededByAdoption(dir, validState, f1Receipt, { now: new Date("2026-12-20T00:00:00.000Z") }), false);
+
+    // (i) Year-1 brownfield adoption committed BEFORE a newer Year-2 design-materialization.json MUST NOT supersede.
+    const y1 = seedGitSubmitRepo("c97-3-year1", { profile: "feature", withAdoption: true });
+    try {
+      const y1User = "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: signature\n";
+      followupPut(y1.dir, "pipeline.user.yaml", y1User);
+      const y1Map = makeFollowupDesign([modApp]);
+      for (const t of architectureDesignTargets(parseArchitectureDesign(prdWithBlock("# Y1", "Year 1", y1Map)))) {
+        followupPut(y1.dir, t.path, t.bytes);
+      }
+      y1.commit("feat(arch): year-1 map without design receipt");
+      const y1Opts = {
+        rootDir: y1.dir,
+        decision: "approved-scoped",
+        scope,
+        rationale: "Year-1 adoption",
+        decidedAt: "2026-01-01T00:00:00.000Z",
+        decisionRef: "Y1-ADOPT",
+      };
+      const y1Req = prepareAdoptionAuthority(y1Opts);
+      const y1Proof = {
+        schema: "pipeline.po-approval-proof.v1",
+        intentSha256: y1Req.intent.sha256,
+        keyReference: y1.signer.keyReference,
+        publicKey: y1.signer.pubPem,
+        signatureBase64: sign(null, Buffer.from(y1Req.intent.sha256), y1.signer.pair.privateKey).toString("base64"),
+      };
+      applyAdoptionDecision({ ...y1Opts, by: "PO", approvalRequest: y1Req, proof: y1Proof });
+      y1.commit("chore(arch): year-1 PO adoption before any design receipt");
+
+      const y2Spec = "# Y2 Spec\n";
+      const y2Prd = prdWithBlock(`${PO_GATE_PRD_LANGUAGE_MARKER("en")}\n${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n<!-- technical-spec-sha256: ${followupSha(y2Spec)} -->\n# Y2`, "Year 2 feature.", y1Map);
+      followupPut(y1.dir, "specs/year-2/spec.md", y2Spec);
+      followupPut(y1.dir, "specs/year-2/prd_year-2.md", y2Prd);
+      const y2Parsed = parseArchitectureDesign(y2Prd);
+      const y2Targets = architectureDesignTargets(y2Parsed);
+      const y2Receipt = {
+        schema: "pipeline.architecture-design-materialization.v1",
+        featureId: "year-2",
+        planPath: "specs/year-2/prd_year-2.md",
+        planSha256: followupSha(y2Prd),
+        specSha256: followupSha(y2Spec),
+        designSha256: followupSha(`${JSON.stringify(y2Parsed, null, 2)}\n`),
+        targets: y2Targets.map((t) => ({ path: t.path, sha256: followupSha(t.bytes) })),
+      };
+      followupPut(y1.dir, "architecture/design-materialization.json", `${JSON.stringify(y2Receipt, null, 2)}\n`);
+      y1.commit("feat(arch): year-2 design receipt");
+
+      const y3State = {
+        activeFeature: { id: "year-3" },
+        closedFeatures: [{ id: "year-2", planPath: "specs/year-2/prd_year-2.md", closedAt: "2026-12-01T00:00:00.000Z", forCommit: null }],
+        discardedFeatures: [],
+      };
+      assert.equal(isDesignReceiptSupersededByAdoption(y1.dir, y3State, y2Receipt), false);
+    } finally { rmSync(y1.dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
