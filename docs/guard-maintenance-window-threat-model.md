@@ -1041,6 +1041,8 @@ carry-forward eligibility, or push-remote scan binding.
 
 Candidate 86 closes two leaf kernel-closure modules (GMWKC01): `plugins/pipeline-core/lib/critic-verdict-diagnose.mjs` (imported by `hooks/guard-dispatch-budget.mjs` and `lib/critic-source-return.mjs` for Critic verdict extraction/validation) and `plugins/pipeline-core/lib/design-review-briefing-verify.mjs` (imported by `lib/dispatch-policy.mjs` and `lib/design-review-briefing.mjs` for generator-stamped readiness-reviewer briefing verification).
 
+Candidate 99 closes two further leaf kernel-closure modules introduced in Candidate 97 (GMWKC01/GMWKC03): `plugins/pipeline-core/lib/architecture-design-followup.mjs` (imported by `lib/architecture-design.mjs` and `lib/mini-express-plan.mjs` for follow-up additive architecture design verification) and `plugins/pipeline-core/lib/mini-express-plan.mjs` (imported by `scripts/pipeline-state-c34-16.mjs` for ADR-0130 mini express plan submission and approval). Both import only Node built-ins and existing kernel modules, so no maintenance window can alter mini express plan submission or follow-up architecture design materialization.
+
 ## Threats and controls
 
 | Threat | Control |
