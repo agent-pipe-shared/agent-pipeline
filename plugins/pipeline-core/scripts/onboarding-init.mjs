@@ -659,6 +659,27 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
           };
         }
       }
+      const dirtyGate = spawnSyncClosed("git", ["-C", root, "status", "--porcelain", "--", "pipeline.user.yaml"], { encoding: "utf8", timeout: 10_000 });
+      if (dirtyGate.status === 0 && typeof dirtyGate.stdout === "string" && dirtyGate.stdout.trim() !== "") {
+        return {
+          schema: SCHEMA,
+          runner,
+          root,
+          outcome: "external-operator",
+          stepCap,
+          stepsExecuted: steps.length,
+          steps,
+          externalOperator: renderExternalOperatorAction({
+            kind: "external-operator",
+            code: "MIGRATION-GATE-FILE-COMMIT-REQUIRED",
+            uncommittedGateFiles: ["pipeline.user.yaml"],
+            executable: "git",
+            argv: ["-C", root, "commit", "-m", "chore(pipeline): commit runner-profile v3 migration", "--", "pipeline.user.yaml"],
+            guidance: "Runner-profile v3 migration updated pipeline.user.yaml. Because pipeline.user.yaml is gate-strength protected (GS-1 / GUARD-GATE-STRENGTH-SHELL) and uncommitted changes cause fail-closed degradation of gates.human_approval (chat -> signature) and Class-9 modelSha256 drift, the PO must commit pipeline.user.yaml in an external terminal before continuing (run `git add -- pipeline.user.yaml` first if untracked, then the commit command).",
+          }),
+          final: output,
+        };
+      }
       return { schema: SCHEMA, runner, root, outcome: "ready", stepCap, stepsExecuted: steps.length, steps, final: output };
     }
 

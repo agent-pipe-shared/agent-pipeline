@@ -5202,3 +5202,68 @@ console.log("C93-1 follow-up design-gate planning fitness and mini preview compl
   }
 }
 console.log("C93-W2-2B mini-proof persistence, reopen hint, and poCommand complete.");
+
+// C97-5 (AC-264): close-feature, discard-feature, and submitPlan clear stale planPresentation,
+// planApprovalBriefing, and planApprovalAttribution (plus selectedProfile/poGateAcknowledgement on discard).
+{
+  const { submitPlan } = await import("../lib/plan-spec-state-v2-transitions.mjs");
+  for (const verb of ["close-feature", "discard-feature"]) {
+    const fx = awaitingApprovalFixture();
+    try {
+      const st = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+      delete st.continuity;
+      st.planPresentation = { schema: "pipeline.plan-presentation.v1", presentedBy: "coordinator" };
+      st.planApprovalBriefing = { schema: "pipeline.plan-approval-briefing.v1", featureId: st.activeFeature.id };
+      st.planApprovalAttribution = { mode: "chat-attributed-unattested", kind: "plan", by: "PO" };
+      st.selectedProfile = "feature";
+      st.poGateAcknowledgement = { acknowledgedBy: "PO", acknowledgedAt: "2026-12-10T10:00:00.000Z" };
+      writeFileSync(statePath(fx.root), `${JSON.stringify(st, null, 2)}\n`);
+      const args = verb === "close-feature"
+        ? ["close-feature", "--by", "PO", "--architecture-impact", "no-architecture-impact"]
+        : ["discard-feature", "--by", "PO", "--reason", "abandoned"];
+      const res = capturedStdout(() => run(args, verb === "close-feature" ? { ...fx.deps, allowLegacyClose: true } : fx.deps));
+      assert.equal(res.result, 0, `${verb} failed: ${res.lines.join("\n")}`);
+      const after = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+      for (const field of ["planPresentation", "planApprovalBriefing", "planApprovalAttribution", "selectedProfile", "poGateAcknowledgement"]) {
+        assert.equal(after[field], undefined, `${verb} must clear ${field}`);
+      }
+    } finally { rmSync(fx.root, { recursive: true, force: true }); }
+  }
+
+  // submitPlan and submit-plan CLI defensively clear stale fields even when planApproval is absent (post-close legacy state).
+  const featureId = "c97-5-submit";
+  const fx = planAuthorityFixture({ featureId, planPath: `specs/${featureId}/prd_${featureId}.md`, specPath: `specs/${featureId}/spec.md` });
+  try {
+    const st = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+    assert.equal(st.planApproval, undefined);
+    const withStale = {
+      ...st,
+      planPresentation: { schema: "pipeline.plan-presentation.v1", presentedBy: "old-coordinator" },
+      planApprovalBriefing: { schema: "pipeline.plan-approval-briefing.v1", featureId: "old-feature", stale: true },
+      planApprovalAttribution: { mode: "chat-attributed-unattested", kind: "plan", by: "OldPO" },
+    };
+    const direct = submitPlan({
+      state: withStale,
+      expectedStateSha256: sha256CanonicalJson(withStale),
+      poGateAuthority: fx.deps.poGateAuthority().value,
+      profile: "feature",
+      profileSha256: "a".repeat(64),
+      by: "coordinator",
+      at: "2026-12-12T00:00:00.000Z",
+    });
+    assert.equal(direct.ok, true, JSON.stringify(direct));
+    assert.equal(direct.state.planPresentation, undefined, "submitPlan must clear stale planPresentation without retainedApproval");
+    assert.equal(direct.state.planApprovalBriefing, undefined, "submitPlan must clear stale planApprovalBriefing without retainedApproval");
+    assert.equal(direct.state.planApprovalAttribution, undefined, "submitPlan must clear stale planApprovalAttribution without retainedApproval");
+
+    writeFileSync(statePath(fx.root), `${JSON.stringify(withStale, null, 2)}\n`);
+    const cli = capturedStdout(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], fx.deps));
+    assert.equal(cli.result, 0, cli.lines.join("\n"));
+    const afterCli = JSON.parse(readFileSync(statePath(fx.root), "utf8"));
+    assert.equal(afterCli.planPresentation, undefined, "submit-plan CLI must clear stale planPresentation");
+    assert.equal(afterCli.planApprovalAttribution, undefined, "submit-plan CLI must clear stale planApprovalAttribution");
+    assert.equal(afterCli.planApprovalBriefing?.stale, undefined, "submit-plan CLI must not retain stale planApprovalBriefing");
+    assert.equal(afterCli.planApprovalBriefing?.scope?.featureId, featureId);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+}
+console.log("C97-5 stale plan field cleanup complete.");

@@ -270,6 +270,7 @@ export function handleStateVerb_22(sCtx) {
       delete next.continuity;
       delete next.selectedProfile;
       delete next.poGateAcknowledgement;
+      for (const k of ["planPresentation", "planApprovalBriefing", "planApprovalAttribution"]) delete next[k];
       // AC07: preserve the full feature floor through interruptions. The close
       // still requires the exact existing coordinator/audit/continuity bindings.
       let closedRigor;
@@ -403,6 +404,7 @@ export function handleStateVerb_23(sCtx) {
       delete discardNext.planCancellation;
       delete discardNext.planMixedStateRecovery;
       delete discardNext.continuity;
+      for (const k of ["planPresentation", "planApprovalBriefing", "planApprovalAttribution", "selectedProfile", "poGateAcknowledgement"]) delete discardNext[k];
       const discardPostimage = clearGateEstimateForMutation(discardNext);
       const discardPostimageSha256 = sha256Bytes(Buffer.from(`${JSON.stringify(discardPostimage, null, 2)}\n`));
       const planRelease = deps.planOrphanSessionCleanupBindingReleaseFn

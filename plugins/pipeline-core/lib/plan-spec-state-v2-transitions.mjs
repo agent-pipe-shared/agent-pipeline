@@ -107,9 +107,10 @@ export function submitPlan({
   };
   if (retainedApproval !== undefined) {
     delete next.planApproval;
-    delete next.planPresentation;
-    delete next.planApprovalBriefing;
   }
+  delete next.planPresentation;
+  delete next.planApprovalBriefing;
+  delete next.planApprovalAttribution;
   delete next.miniPlanApproval;
   if (!validateContinuityState(next.continuity, state.activeFeature.id).ok) {
     return fail("PLAN-SUBMIT-CONTINUITY-POSTIMAGE");
