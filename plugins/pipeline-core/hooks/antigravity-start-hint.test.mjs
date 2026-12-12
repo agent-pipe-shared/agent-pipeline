@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
@@ -320,6 +320,40 @@ test("antigravity-start-hint: initialized but ungoverned Git root remains option
     assert.equal(existsSync(join(root, ".git", "agent-pipeline", "run", `session-${session}`)), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("C99-D2: freshly-armed start hint includes exact read_file path to SKILL.md; already-armed and ungoverned do not", () => {
+  const root = initializedRoot();
+  const ungoverned = initializedRoot();
+  const { home, env } = fixtureEnv();
+  try {
+    markGoverned(root);
+    const expectedSkillPath = join(resolve(dirname(HOOK), ".."), "skills", "pipeline-start", "SKILL.md");
+    const runHook = (workspace, conversationId) => spawnSync(process.execPath, [HOOK], {
+      input: JSON.stringify({ invocationNum: 1, workspacePaths: [workspace], conversationId }),
+      encoding: "utf8",
+      env,
+    });
+    const first = runHook(root, "agy-c99-skill-path");
+    assert.equal(first.status, 0, first.stderr);
+    const firstMsg = JSON.parse(first.stdout).injectSteps[0].ephemeralMessage;
+    assert.ok(firstMsg.includes(`Bootstrap skill read target: read_file ${expectedSkillPath}`), `expected exact SKILL.md read_file path, got: ${firstMsg}`);
+
+    const second = runHook(root, "agy-c99-skill-path");
+    assert.equal(second.status, 0, second.stderr);
+    const secondMsg = JSON.parse(second.stdout).injectSteps[0].ephemeralMessage;
+    assert.doesNotMatch(secondMsg, /Bootstrap skill read target/u);
+    assert.doesNotMatch(secondMsg, /skills\/pipeline-start\/SKILL\.md/u);
+
+    const opt = runHook(ungoverned, "agy-c99-ungoverned");
+    assert.equal(opt.status, 0, opt.stderr);
+    const optMsg = JSON.parse(opt.stdout).injectSteps[0].ephemeralMessage;
+    assert.doesNotMatch(optMsg, /Bootstrap skill read target/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(ungoverned, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
   }
 });

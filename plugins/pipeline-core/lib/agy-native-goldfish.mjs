@@ -613,27 +613,31 @@ function extractStepText(value) {
 }
 
 // C68 D13 (A5, Antigravity): a browser-verifier child writes only the `Report path:` of its Prompt. The descriptor carries no Prompt, so it is read from the child's brain transcript
-// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first user input row). If none can be read, every write is refused.
+// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first user input or SYSTEM_MESSAGE row carrying `Report path:`). If none can be read, every write is refused.
 export function readNativeChildBriefing(input) {
   const context = brainContext(input);
   if (context === null) return null;
-  // Only the first MiB is read (the briefing is the first user row; the report write comes when the transcript is largest).
+  // Only the first MiB is read (the briefing is near the start of the transcript; the report write comes when the transcript is largest).
   const rows = readTranscriptPrefixRows(join(context.brainRoot, context.conversationId, ".system_generated", "logs", "transcript.jsonl"));
   if (rows === null) return null;
+  let firstUserText = null;
   for (const line of rows) {
     if (line.trim() === "") continue;
     let row;
-    try { row = JSON.parse(line); } catch { return null; }
+    try { row = JSON.parse(line); } catch { return firstUserText; }
     const isUserRow = row?.type === "USER_INPUT" || row?.type === "user"
       || row?.message?.role === "user" || row?.payload?.type === "USER_INPUT" || row?.payload?.role === "user";
-    if (!isUserRow) continue;
-    for (const candidate of [row.content, row.text, row.userInput, row.parts, row.message, row.payload]) {
+    const isSystemRow = row?.type === "SYSTEM_MESSAGE" || row?.type === "system" || row?.source === "SYSTEM"
+      || row?.message?.role === "system" || row?.payload?.type === "SYSTEM_MESSAGE" || row?.payload?.role === "system";
+    if (!isUserRow && !isSystemRow) continue;
+    for (const candidate of [row.content, row.text, row.userInput, row.systemMessage, row.parts, row.message, row.payload]) {
       const text = extractStepText(candidate);
-      if (typeof text === "string" && text !== "") return text;
+      if (typeof text !== "string" || text === "") continue;
+      if (isUserRow && firstUserText === null) firstUserText = text;
+      if (briefedReportPathFromPrompt(text) !== null) return text;
     }
-    return null;
   }
-  return null;
+  return firstUserText;
 }
 
 /**

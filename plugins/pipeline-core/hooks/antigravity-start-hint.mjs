@@ -210,10 +210,11 @@ async function main() {
   } catch {
     agyStartHint = null;
   }
+  const skillPath = join(PLUGIN_ROOT, 'skills', 'pipeline-start', 'SKILL.md');
   process.stdout.write(JSON.stringify({
     injectSteps: [
       {
-        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.`, agyStartHint)
+        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.\nBootstrap skill read target: read_file ${skillPath}`, agyStartHint)
       }
     ]
   }) + '\n');

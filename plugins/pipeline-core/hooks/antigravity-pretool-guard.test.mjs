@@ -25,7 +25,11 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-import { inspectScratchShellScript, normalizeAntigravityToolInput } from "./antigravity-pretool-guard.mjs";
+import { inspectScratchShellScript, issueAntigravityCriticReturn, normalizeAntigravityToolInput } from "./antigravity-pretool-guard.mjs";
+import { registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";
+import { CRITIC_SOURCE_RETURN_FILE } from "../lib/critic-source-return.mjs";
+import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
+import { admitSessionCriticReview } from "../scripts/session-critic-finalizer.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 // AC-175C: reached through a namespace so only the handoff cases fail on code without the helpers.
 import * as exportLib from "../lib/current-session-artifact-export.mjs";
@@ -2647,6 +2651,213 @@ check("C89-3: NESTED_GUARD_BUDGETS assigns guard-gate-strength.mjs a >=30000ms b
   assert.ok(gateStrength.capMs >= push.capMs, `expected guard-gate-strength.mjs capMs (${gateStrength.capMs}) >= guard-push.mjs (${push.capMs})`);
   assert.ok(gateStrength.capMs > fallback.capMs, `expected guard-gate-strength.mjs capMs (${gateStrength.capMs}) > default (${fallback.capMs})`);
   assert.equal(gateStrength.reserveMs, push.reserveMs);
+});
+
+// C99-D2 (1): Antigravity critic-high-risk (and pipeline-core:critic-high-risk) child send_message issues the Source return record identically to critic.
+check("C99-D2: issueAntigravityCriticReturn recognizes critic-high-risk and pipeline-core:critic-high-risk identically to critic", () => {
+  const verdict = {
+    findings: [],
+    deliberately_not_flagged: ["scope"],
+    trajectory_verdict: "consistent",
+    trajectory_evidence: "candidate evidence inspected",
+    briefing_violations: [],
+    pass: true,
+  };
+  const message = `## Critic review\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`\n`;
+  const runCase = ({ typeName, role, packetHex }) => {
+    const root = mkdtempSync(join(tmpdir(), "agy-c99-critic-"));
+    const brain = mkdtempSync(join(tmpdir(), "agy-c99-brain-"));
+    const parentId = "c99-parent-1", childId = "c99-child-1", taskId = "c99-d2-critic-fixture";
+    const git = (args) => {
+      const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return String(r.stdout ?? "").trim();
+    };
+    const commit = (msg) => {
+      git(["add", "."]);
+      git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", msg]);
+      return git(["rev-parse", "HEAD"]);
+    };
+    try {
+      git(["init", "-q", "-b", "main"]);
+      mkdirSync(join(root, ".claude"), { recursive: true });
+      mkdirSync(join(root, "specs"), { recursive: true });
+      mkdirSync(join(root, "evidence"), { recursive: true });
+      writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+      writeFileSync(join(root, "specs", "spec.md"), "# Spec\nAC-1 AC-2\n");
+      writeFileSync(join(root, "specs", "review-unit.json"), JSON.stringify({
+        schema: "pipeline.critic-review-unit.v1",
+        kind: "related-fixes",
+        purpose: "Verify Antigravity critic-high-risk return binding",
+        specPath: "specs/spec.md",
+        logicalWorkIds: ["AC-1", "AC-2"],
+        criterionIds: ["AC-1", "AC-2"],
+        deliveryBoundary: { mainRef: "refs/heads/main" },
+        singletonRationale: null,
+      }));
+      const base = commit("base");
+      writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nCandidate.\n");
+      const historical = commit("candidate source");
+      writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), JSON.stringify({
+        schema: "pipeline.dispatch-record.v3",
+        taskId,
+        agentType: "default",
+        model: "gemini-4-neon-high",
+        effort: "high",
+        rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0",
+        dispatcher: "elephant",
+        outcome: "completed",
+        commits: [historical],
+        candidateCommit: historical,
+        resultSha256: "a".repeat(64),
+        log: [{ phase: "verify", toolUseCount: 1 }],
+        report: { text: "done", changedFiles: ["specs/spec.md"] },
+        criticRequired: {
+          schema: "pipeline.critic-required-decision.v1",
+          trigger: {
+            schema: "pipeline.critic-trigger-input.v1",
+            rigorLevel: 2,
+            riskClass: "high",
+            riskFlag: true,
+            diff: { mechanical: false, architecture: false, guardrails: true, security: false },
+          },
+          appliedRow: "T1",
+        },
+      }));
+      commit("dispatch record");
+      writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nDescendant.\n");
+      const candidate = commit("descendant");
+      writeFileSync(join(root, "evidence", "verify.json"), JSON.stringify(produceCriticDiagnostic({
+        root,
+        candidate,
+        specPath: "specs/spec.md",
+        guardrailPaths: [".claude/pipeline.yaml"],
+        command: [process.execPath, "-e", "console.log('ok'); process.exit(0)"],
+        logPath: "evidence/targeted.log",
+      })));
+      const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
+      mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
+      const registered = registerGenericCriticBatch({
+        repoRoot: root,
+        controlRoot,
+        declaration: {
+          taskId,
+          baseCommit: base,
+          candidateCommit: candidate,
+          logicalWorkIds: ["AC-1", "AC-2"],
+          specPath: "specs/spec.md",
+          guardrailPaths: [".claude/pipeline.yaml"],
+          signedQualityImportAnchor: null,
+          reviewUnitPath: "specs/review-unit.json",
+        },
+      });
+      const packetId = packetHex.repeat(32);
+      admitSessionCriticReview({
+        preflightInput: {
+          root,
+          base,
+          candidate,
+          specPath: "specs/spec.md",
+          guardrailPaths: [".claude/pipeline.yaml"],
+          evidencePaths: ["evidence/verify.json"],
+          priorCriticEvidencePath: null,
+        },
+        taskId,
+        projectId: "pipeline",
+        sessionId: `session-${packetHex}`,
+        packetId,
+        route: {
+          routeId: "session-critic",
+          runner: "antigravity",
+          adapter: "session-functional-equivalent",
+          provider: "google",
+          modelTier: "higher-capability",
+          effortTier: "xhigh",
+        },
+        verdict,
+        genericBatchRef: { ...registered.batchRef, memberSha256: registered.memberSha256 },
+      });
+      mkdirSync(join(brain, parentId, ".system_generated", "subagents"), { recursive: true });
+      mkdirSync(join(brain, childId), { recursive: true });
+      writeFileSync(join(brain, parentId, ".system_generated", "subagents", `${childId}.json`), JSON.stringify({
+        conversationId: childId,
+        subagentDescriptor: { typeName, role },
+        state: "SUBAGENT_STATE_ALIVE",
+        spawnStepIndex: 3,
+        workspaceUris: [],
+      }));
+      const makeInput = (recipient) => ({
+        conversationId: childId,
+        artifactDirectoryPath: join(brain, childId),
+        stepIdx: 5,
+        toolCall: { name: "send_message", args: { Message: message, Recipient: recipient } },
+        workspacePaths: [root, root],
+      });
+      const wrongRecipient = makeInput("wrong-parent-id");
+      const wrongAttributed = evaluateNativeChildCall(wrongRecipient).attributed;
+      const mismatch = issueAntigravityCriticReturn(wrongRecipient, wrongAttributed);
+      assert.equal(mismatch.status, "recipient-mismatch", `${typeName}: recipient mismatch refused`);
+      assert.equal(mismatch.refuse, true);
+      assert.equal(mismatch.observedParent, parentId);
+      const rightRecipient = makeInput(parentId);
+      const rightAttributed = evaluateNativeChildCall(rightRecipient).attributed;
+      const issued = issueAntigravityCriticReturn(rightRecipient, rightAttributed);
+      assert.equal(issued.status, "issued", `${typeName}: issues source return (${JSON.stringify(issued)})`);
+      assert.equal(issued.packetId, packetId);
+      const record = JSON.parse(readFileSync(join(controlRoot, packetId, CRITIC_SOURCE_RETURN_FILE), "utf8"));
+      assert.equal(record.issuer, "source");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(brain, { recursive: true, force: true });
+    }
+  };
+  runCase({ typeName: "critic-high-risk", role: "Critic High Risk", packetHex: "7" });
+  runCase({ typeName: "pipeline-core:critic-high-risk", role: "Critic High Risk", packetHex: "8" });
+});
+
+// C99-D2 (3): browser-verifier reads briefed Report path from Antigravity SYSTEM_MESSAGE rows and skips earlier hook SYSTEM_MESSAGEs without Report path.
+check("C99-D2: browser-verifier reads briefed Report path from SYSTEM_MESSAGE rows after earlier hook SYSTEM_MESSAGE", () => {
+  const reportRel = "specs/feat-x/evidence/browser-verifier-report.md";
+  const bvPrompt = `[Message] timestamp=2026-12-12T00:00:00Z sender=parent content=Browser check.\n- Report path: ${reportRel}\n`;
+  const shapes = [
+    ["SYSTEM_MESSAGE.content after hook SYSTEM_MESSAGE", [
+      { step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "PreInvocation hook: Agent Pipeline is active for this repository." },
+      { step_index: 1, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: bvPrompt },
+    ]],
+    ["SYSTEM_MESSAGE.systemMessage", [
+      { step_index: 0, type: "SYSTEM_MESSAGE", systemMessage: bvPrompt },
+    ]],
+    ["SYSTEM.payload.content", [
+      { step_index: 0, source: "SYSTEM", payload: { content: bvPrompt } },
+    ]],
+    ["SYSTEM_MESSAGE.text", [
+      { step_index: 0, type: "SYSTEM_MESSAGE", text: bvPrompt },
+    ]],
+  ];
+  for (const [label, rows] of shapes) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-c99-bv-")));
+    const brain = mkdtempSync(join(tmpdir(), "agy-c99-bv-brain-"));
+    const parent = "c99-bv-parent", child = "c99-bv-child";
+    try {
+      mkdirSync(join(brain, parent, ".system_generated", "subagents"), { recursive: true });
+      writeFileSync(join(brain, parent, ".system_generated", "subagents", `${child}.json`), JSON.stringify({
+        conversationId: child, subagentDescriptor: { typeName: "browser-verifier", role: "Browser Verifier" }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 1,
+      }));
+      mkdirSync(join(brain, child, ".system_generated", "logs"), { recursive: true });
+      writeFileSync(join(brain, child, ".system_generated", "logs", "transcript.jsonl"), `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
+      const input = { conversationId: child, artifactDirectoryPath: join(brain, child), toolCall: { name: "write_file", args: { Cwd: root } } };
+      assert.equal(readNativeChildBriefing(input), bvPrompt, `${label}: reads SYSTEM_MESSAGE briefing`);
+      const bound = evaluateNativeChildCall(input);
+      assert.equal(bound.ok, true);
+      assert.equal(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: reportRel, root }), null, `${label}: briefed report Write admitted`);
+      assert.equal(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Edit", filePath: join(root, reportRel), root }), null, `${label}: briefed report Edit admitted`);
+      assert.match(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: "evidence/other.md", root }) ?? "", D13_CODE, `${label}: other evidence path refused`);
+      assert.match(nativeBrowserVerifierWriteRefusal(input, bound.attributed, { toolName: "Write", filePath: "src/app.js", root }) ?? "", D13_CODE, `${label}: non-report path refused`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(brain, { recursive: true, force: true });
+    }
+  }
 });
 
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

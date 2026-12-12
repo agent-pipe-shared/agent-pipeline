@@ -164,7 +164,8 @@ export function nativeReadTargetRefusal(target, projectRoot, workspaceRoots = []
   return allowed ? null : NATIVE_READ_TARGET_DENIAL;
 }
 
-const isCriticName = (value) => typeof value === "string" && bareNativeType(value).trim().toLowerCase() === "critic";
+const CRITIC_NAMES = new Set(["critic", "critic-high-risk"]);
+const isCriticName = (value) => typeof value === "string" && CRITIC_NAMES.has(bareNativeType(value).trim().toLowerCase());
 
 /**
  * G20-41 (AC-108): the Critic CHILD's final `send_message` to its parent issues the Source return record. The child is recognised only through facts the

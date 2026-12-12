@@ -645,4 +645,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   // Candidate 86 (GMWKC01 kernel-closure repair): dependency-minimal leaf modules imported by guard-dispatch-budget, dispatch-policy, critic-source-return, and design-review-briefing.
   "plugins/pipeline-core/lib/critic-verdict-diagnose.mjs", // guard-dispatch-budget.mjs, critic-source-return.mjs
   "plugins/pipeline-core/lib/design-review-briefing-verify.mjs", // dispatch-policy.mjs, design-review-briefing.mjs
+  // C97/C99 GMWKC01 kernel-closure repair: leaf modules imported by kernel-listed architecture-design.mjs and pipeline-state-c34-16.mjs.
+  "plugins/pipeline-core/lib/architecture-design-followup.mjs",
+  "plugins/pipeline-core/lib/mini-express-plan.mjs",
 ]);
