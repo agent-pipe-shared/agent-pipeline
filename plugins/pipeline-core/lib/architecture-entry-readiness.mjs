@@ -145,17 +145,96 @@ function declaredImplementationSurface(source) {
   } catch { return null; }
 }
 
+const EXCLUDED_PLAN_SECTION_RE = /^(#{1,6})\s*(?:out\s+of\s+scope|non[- ]?goals?|nicht[- ]?ziele|excluded\s+paths?)\b/iu;
+const SURFACE_PLAN_SECTION_RE = /^(#{1,6})\s*(?:implementation\s+surface|owned\s+paths?|target\s+files?|changed\s+files?)\b/iu;
+const HEADING_LEVEL_RE = /^(#{1,6})\s+/u;
+
+function stripNonDesignFences(source) {
+  const out = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+  let keepFence = false;
+  for (const line of String(source ?? "").split(/\r?\n/u)) {
+    if (fenceChar === null) {
+      const open = /^\s*(```+|~~~+)\s*([^\s`~]*)/u.exec(line);
+      if (open) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        keepFence = open[2] === "pipeline-architecture-design";
+        if (keepFence) out.push(line);
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    const close = new RegExp(`^\\s*${escapeRegex(fenceChar)}{${fenceLen},}\\s*$`, "u");
+    if (keepFence) out.push(line);
+    if (close.test(line)) { fenceChar = null; fenceLen = 0; keepFence = false; }
+  }
+  return out.join("\n");
+}
+
+function stripExcludedPlanningSections(source) {
+  const out = [];
+  let inDesignFence = false;
+  let skipLevel = null;
+  for (const line of source.split("\n")) {
+    if (/^\s*```pipeline-architecture-design\s*$/u.test(line)) { inDesignFence = true; if (skipLevel === null) out.push(line); continue; }
+    if (inDesignFence) {
+      if (/^\s*```\s*$/u.test(line)) inDesignFence = false;
+      if (skipLevel === null) out.push(line);
+      continue;
+    }
+    const heading = HEADING_LEVEL_RE.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      if (skipLevel !== null && level <= skipLevel) skipLevel = null;
+      if (skipLevel === null && EXCLUDED_PLAN_SECTION_RE.test(line)) { skipLevel = level; continue; }
+    }
+    if (skipLevel === null) out.push(line);
+  }
+  return out.join("\n");
+}
+
+function extractExplicitSurfaceSection(source) {
+  const collected = [];
+  let inDesignFence = false;
+  let collectLevel = null;
+  for (const line of source.split("\n")) {
+    if (/^\s*```pipeline-architecture-design\s*$/u.test(line)) { inDesignFence = true; continue; }
+    if (inDesignFence) { if (/^\s*```\s*$/u.test(line)) inDesignFence = false; continue; }
+    const heading = HEADING_LEVEL_RE.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      if (collectLevel !== null && level <= collectLevel) collectLevel = null;
+      if (SURFACE_PLAN_SECTION_RE.test(line)) { collectLevel = level; continue; }
+    }
+    if (collectLevel !== null) collected.push(line);
+  }
+  return collected.join("\n");
+}
+
+function collectPlanTokens(text, tokenRegex) {
+  const paths = new Set();
+  for (const match of text.matchAll(tokenRegex)) {
+    const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
+    if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) paths.add(candidate);
+  }
+  return [...paths].sort();
+}
+
 export function extractPlanningSurfacePaths(rootDir, source, read = readFileSync, extraScopes = []) {
   const declared = declaredImplementationSurface(source);
   if (declared !== null) return declared;
   const root = resolve(rootDir);
   const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read, extraScopes));
-  const paths = new Set();
-  for (const match of String(source ?? "").matchAll(tokenRegex)) {
-    const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
-    if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) paths.add(candidate);
+  const cleaned = stripExcludedPlanningSections(stripNonDesignFences(source));
+  const explicitSection = extractExplicitSurfaceSection(cleaned);
+  if (explicitSection !== "") {
+    const explicitPaths = collectPlanTokens(explicitSection, tokenRegex);
+    if (explicitPaths.length > 0) return explicitPaths;
   }
-  return [...paths].sort();
+  return collectPlanTokens(cleaned, tokenRegex);
 }
 
 export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync, extraScopes = []) {

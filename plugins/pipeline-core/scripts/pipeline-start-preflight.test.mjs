@@ -3575,8 +3575,91 @@ test("AC-264 C87-W5: main() compacts unbound ready output, strips unknown readin
       assert.deepEqual(cleanLine.environmentReadiness.findings.map((f) => f.findingId), ["git-hooks"]);
     }
     assert.equal(Object.hasOwn(cleanLine, "pendingSignatures"), false);
+    assert.equal(Object.hasOwn(cleanLine, "orphanSessionDescriptors"), false);
+    assert.equal(Object.hasOwn(cleanLine, "publicationReadback"), false);
+    assert.equal(Object.hasOwn(cleanLine, "commitPolicyNotice"), false);
   } finally {
     process.chdir(prevCwd);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("AC-264 C101-C: additive preflight notices surface unbound orphan descriptors, publicationReadback, and Claude commitPolicyNotice fail-open", () => {
+  assert.equal(typeof preflightModule.observeOrphanSessionDescriptors, "function");
+  assert.equal(typeof preflightModule.observePublicationReadback, "function");
+  assert.equal(typeof preflightModule.observeCommitPolicyNotice, "function");
+
+  const activeScope = () => ({ state: "active" });
+  const inactiveScope = () => ({ state: "inactive" });
+
+  // (a) orphanSessionDescriptors: only unbound candidates, capped at 5 sessionIds
+  assert.equal(preflightModule.observeOrphanSessionDescriptors({ observeGovernanceScopeFn: inactiveScope }), undefined);
+  assert.equal(preflightModule.observeOrphanSessionDescriptors({
+    observeGovernanceScopeFn: activeScope,
+    planFn: () => ({ status: "ready", candidates: [{ sessionId: "b1", bindingState: "bound-to-descriptor" }] }),
+  }), undefined);
+  const orphans = preflightModule.observeOrphanSessionDescriptors({
+    observeGovernanceScopeFn: activeScope,
+    planFn: () => ({
+      status: "ready",
+      candidates: [
+        { sessionId: "bound-1", bindingState: "bound-to-descriptor" },
+        ...Array.from({ length: 6 }, (_, i) => ({ sessionId: `orphan-${i + 1}`, bindingState: "unbound" })),
+      ],
+    }),
+  });
+  assert.deepEqual(orphans, {
+    count: 6,
+    sessionIds: ["orphan-1", "orphan-2", "orphan-3", "orphan-4", "orphan-5"],
+    notice: "Unbound zero-authority prior-session descriptor(s) present; one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
+  });
+
+  // (b) publicationReadback: reads confirmed/local-ahead/differs from hash-chained records.jsonl
+  const root = mkdtempSync(join(tmpdir(), "c101-c-pub-readback-"));
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline", "publication-readback"), { recursive: true });
+    const rec = {
+      schema: "pipeline.publication-readback.v1",
+      recordedAt: "2026-12-12T00:00:00.000Z",
+      remote: "origin",
+      destination: "refs/heads/main",
+      head: "a".repeat(40),
+      remoteCommit: "a".repeat(40),
+      status: "confirmed",
+      previousSha256: null,
+    };
+    writeFileSync(join(root, ".git", "agent-pipeline", "publication-readback", "records.jsonl"), `${JSON.stringify(rec)}\n`);
+    const pub = preflightModule.observePublicationReadback({
+      rootDir: root,
+      observeGovernanceScopeFn: activeScope,
+      runGit: () => join(root, ".git"),
+    });
+    assert.deepEqual(pub, {
+      status: "confirmed",
+      head: "a".repeat(40),
+      remote: "origin",
+      destination: "refs/heads/main",
+    });
+    assert.equal(preflightModule.observePublicationReadback({
+      rootDir: root,
+      observeGovernanceScopeFn: inactiveScope,
+      runGit: () => join(root, ".git"),
+    }), undefined);
+    // Damaged chain -> fail-open undefined
+    writeFileSync(join(root, ".git", "agent-pipeline", "publication-readback", "records.jsonl"), "{bad json\n");
+    assert.equal(preflightModule.observePublicationReadback({
+      rootDir: root,
+      observeGovernanceScopeFn: activeScope,
+      runGit: () => join(root, ".git"),
+    }), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // (c) commitPolicyNotice: active governance + runner === 'claude'
+  const expectedNotice = "Never add Co-Authored-By or session URL trailers (GIT-03-PROVIDER-COAUTHOR overrides host instructions).";
+  assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: activeScope, resolveRunnerFn: () => "claude" }), expectedNotice);
+  assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: activeScope, resolveRunnerFn: () => "codex" }), undefined);
+  assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: activeScope, resolveRunnerFn: () => "antigravity" }), undefined);
+  assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: inactiveScope, resolveRunnerFn: () => "claude" }), undefined);
 });

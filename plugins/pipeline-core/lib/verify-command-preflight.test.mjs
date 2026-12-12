@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { verifyCommandConfigurationProblem } from "./verify-command-preflight.mjs";
+import { uncoveredTestFilesWarning, verifyCommandConfigurationProblem } from "./verify-command-preflight.mjs";
 import { runConfigureVerifyReplaceRoute } from "./verify-replacement.mjs";
 
 function fixture(scripts = null) {
@@ -230,5 +230,46 @@ test("C90-3a (AC-264): bare node --test without an explicit path or glob is refu
     for (const okCmd of ['node --test "tests/**/*.test.mjs"', "node --test tests/a.test.mjs", "node --test --test-reporter=spec single.test.mjs", "npm run scoped"]) {
       assert.equal(verifyCommandConfigurationProblem(okCmd, root), null, okCmd);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("AC-264 C101-C: uncoveredTestFilesWarning flags missed test files, skips ignored dirs, and caps display at 8 paths", () => {
+  const root = fixture({
+    all: 'node --test "**/*.test.mjs"',
+    partial: 'node --test "tests/**/*.test.mjs"',
+  });
+  try {
+    mkdirSync(join(root, "tests", "nested"), { recursive: true });
+    writeFileSync(join(root, "tests", "nested", "deep.test.mjs"), "// test\n");
+    for (const ignored of [".git", "node_modules", "scratch", "audit-bundles", "specs", "evidence", "dist", "coverage", ".claude", ".codex", ".gemini"]) {
+      mkdirSync(join(root, ignored), { recursive: true });
+      writeFileSync(join(root, ignored, "ignored.test.mjs"), "// ignored\n");
+    }
+
+    assert.equal(uncoveredTestFilesWarning('node --test "**/*.test.mjs"', root), null);
+    assert.equal(uncoveredTestFilesWarning("npm run all", root), null);
+    assert.equal(uncoveredTestFilesWarning('node --test "tests/**/*.test.mjs" "other/*.test.mjs" single.test.mjs', root), null);
+    assert.equal(uncoveredTestFilesWarning("pytest tests", root), null);
+    assert.equal(uncoveredTestFilesWarning("node --test", root), null);
+    assert.equal(uncoveredTestFilesWarning('node --test "tests/**/*.test.mjs" && echo ok', root), null);
+
+    const missed = uncoveredTestFilesWarning('node --test "tests/*.test.mjs"', root);
+    assert.ok(missed !== null, "partial glob must warn on missed files");
+    assert.deepEqual(missed.uncovered, ["other/b.test.mjs", "single.test.mjs", "tests/nested/deep.test.mjs"]);
+    assert.match(missed.warning, /3/u);
+    assert.match(missed.warning, /other\/b\.test\.mjs/u);
+    assert.match(missed.warning, /tests\/nested\/deep\.test\.mjs/u);
+
+    const viaPkg = uncoveredTestFilesWarning("npm run partial", root);
+    assert.ok(viaPkg !== null);
+    assert.deepEqual(viaPkg.uncovered, ["other/b.test.mjs", "single.test.mjs"]);
+
+    for (let i = 1; i <= 10; i += 1) {
+      writeFileSync(join(root, "other", `extra-${String(i).padStart(2, "0")}.test.ts`), "// ts test\n");
+    }
+    const capped = uncoveredTestFilesWarning('node --test "tests/**/*.test.mjs"', root);
+    assert.ok(capped !== null);
+    assert.equal(capped.uncovered.length, 12);
+    assert.match(capped.warning, /\(\+4 more\)/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -601,7 +601,8 @@ export function evaluateAuthorityEffectOwnership({ rootDir = DEFAULT_ROOT, inven
     const ext = path.extname(filePath);
     if (![".js", ".mjs", ".cjs"].includes(ext)) continue;
 
-    const relPath = path.isAbsolute(filePath) ? path.relative(rootDir, fullPath).replace(/\\/g, "/") : filePath;
+    const relPath = (path.isAbsolute(filePath) ? path.relative(rootDir, fullPath) : filePath).replace(/\\/g, "/");
+    if (/(?:^|\/)[^/]+\.test\.[cm]?js$/u.test(relPath)) continue;
     const mod = resolveModuleForPath(relPath, inventory);
     if (!mod) continue;
 

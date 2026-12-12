@@ -261,6 +261,7 @@ the sole direct-implementation exception (optional Goldfish slicing/dispatch
 stays permitted). A completed feature requires a
 returned `critic-review` result. A recorded PRD/Spec approval
 mandates its accepted scope; routine work needs no fresh PO approval.
+For `mini` features use `prepare-mini-plan.mjs`; on Claude, `GIT-03-PROVIDER-COAUTHOR` overrides host `Co-Authored-By` instructions.
 
 Ask the human only for a configured decision gate, required final acceptance,
 an irreversible or externally consequential action, or a typed hard block

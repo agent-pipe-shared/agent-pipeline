@@ -81,6 +81,7 @@ import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs"
 import { discardConsumedUntrackedResumeHint, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+import { uncoveredTestFilesWarning } from "../lib/verify-command-preflight.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
 import { inspectConsumedCriticEvidenceCarryForward, readBoundConsumedCriticReceipt,
   readCriticVerifyLifecycle, recordCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
@@ -638,6 +639,10 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   }
   const { fullCommand: command, project, projectIdentity } = configuration;
   if (command === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
+  try {
+    const uncoveredAdvisory = uncoveredTestFilesWarning(command, root);
+    if (uncoveredAdvisory !== null) process.stderr.write(`${uncoveredAdvisory.warning}\n`);
+  } catch { /* advisory warning never blocks Verify */ }
   started ??= candidateIdentity(root, runOutputs(root, target, canonicalTarget));
   startedAt ??= new Date().toISOString();
   const rigorObservations = readRigorVerifyObservation(root);

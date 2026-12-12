@@ -965,3 +965,62 @@ test("C99-C: ARCHITECTURE-FITNESS-REPAIR guidance directs new-module additions t
   assert.match(canon, /docs\/contracts\/\*\.md/u);
   assert.match(canon, /prepare-dispatch\.mjs wave/u);
 });
+
+test("AC-264 C101-C: extractPlanningSurfacePaths strips non-design fenced blocks and out-of-scope sections and prefers explicit surface headings", () => {
+  const root = surfaceRoot();
+  try {
+    const withNoise = [
+      "# Feature PRD",
+      "Context mentions docs/overview.md in prose.",
+      "```bash",
+      "node scripts/example-only.mjs",
+      "cat src/fenced-example.js",
+      "```",
+      "## Out of Scope",
+      "- Do not touch src/out-of-scope.js",
+      "### Nested Exclusion",
+      "- Also ignore lib/nested-excluded.mjs",
+      "## Non-Goals",
+      "- Skip scripts/non-goal.mjs",
+      "## Nicht-Ziele",
+      "- Ignoriere src/nicht-ziel.js",
+      "## Excluded Paths",
+      "- Never touch src/excluded.js",
+      "## Scope",
+      "- Real work modifies src/real-target.js",
+    ].join("\n");
+    assert.deepEqual(extractPlanningSurfacePaths(root, withNoise), ["docs/overview.md", "src/real-target.js"]);
+
+    const withExplicitHeading = [
+      "# Feature PRD",
+      "Background prose cites docs/ignored-prose.md and scripts/other.mjs.",
+      "## Implementation Surface",
+      "- `src/chosen.js`",
+      "- `lib/helper.mjs`",
+      "## Out of Scope",
+      "- `src/ignored-after.js`",
+      "## Acceptance",
+      "See tests/ignored-later.test.mjs.",
+    ].join("\n");
+    assert.deepEqual(extractPlanningSurfacePaths(root, withExplicitHeading), ["lib/helper.mjs", "src/chosen.js"]);
+
+    const withOwnedPaths = [
+      "# Feature",
+      "Intro cites src/prose.js.",
+      "### Target Files",
+      "- `src/target-only.js`",
+      "## Notes",
+      "More prose src/notes.js.",
+    ].join("\n");
+    assert.deepEqual(extractPlanningSurfacePaths(root, withOwnedPaths), ["src/target-only.js"]);
+
+    const withEmptySurfaceHeading = [
+      "# Feature",
+      "## Implementation Surface",
+      "TBD",
+      "## Details",
+      "Modifies src/fallback.js.",
+    ].join("\n");
+    assert.deepEqual(extractPlanningSurfacePaths(root, withEmptySurfaceHeading), ["src/fallback.js"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

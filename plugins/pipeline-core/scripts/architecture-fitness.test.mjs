@@ -1424,3 +1424,41 @@ describe("C93-1 P1-3 Class 5 comment-safe authority effect ownership", () => {
     }
   });
 });
+
+describe("AC-264 C101-C Class 5 skips test files", () => {
+  it("skips *.test.mjs, *.test.cjs, and *.test.js files in evaluateAuthorityEffectOwnership while still flagging runtime files", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class5-tests-"));
+    try {
+      const inv = [{ id: "app", ownedPaths: ["src/**", "tests/**"], authorityEffects: [] }];
+      fs.mkdirSync(path.join(rootDir, "src"), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, "tests"), { recursive: true });
+
+      const testMjs = path.join(rootDir, "tests/runner.test.mjs");
+      const testJs = path.join(rootDir, "src/unit.test.js");
+      const testCjs = path.join(rootDir, "src/legacy.test.cjs");
+      fs.writeFileSync(testMjs, "import { execSync } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nexecSync('echo'); writeFileSync('x', 'y');\n", "utf8");
+      fs.writeFileSync(testJs, "const { spawn } = require('node:child_process'); spawn('node', ['-v']);\n", "utf8");
+      fs.writeFileSync(testCjs, "const fs = require('node:fs'); fs.mkdirSync('d');\n", "utf8");
+
+      const passResult = evaluateAuthorityEffectOwnership({
+        rootDir,
+        inventory: inv,
+        files: [testMjs, testJs, testCjs],
+      });
+      assert.equal(passResult.outcome, OUTCOME_PASS, JSON.stringify(passResult.violations));
+
+      const runtimeFile = path.join(rootDir, "src/worker.mjs");
+      fs.writeFileSync(runtimeFile, "import { execSync } from 'node:child_process'; execSync('ls');\n", "utf8");
+      const failResult = evaluateAuthorityEffectOwnership({
+        rootDir,
+        inventory: inv,
+        files: [testMjs, runtimeFile],
+      });
+      assert.equal(failResult.outcome, OUTCOME_FINDING);
+      assert.equal(failResult.violations.length, 1);
+      assert.equal(failResult.violations[0].target, runtimeFile);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});

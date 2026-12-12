@@ -23,6 +23,7 @@ import { writeHostSkillCatalog } from "../lib/host-skill-catalog.mjs";
 import { inspectSessionAuthorityLock } from "../lib/session-authority-registry.mjs";
 import { agyRefreshSentence, observeAgyStartHint } from "../lib/agy-start-hint.mjs";
 import {
+  planOrphanDescriptorArchive,
   resolveRunnerHostPid,
   retireOrphanWorktreeDirectories,
   retireRegisteredWorktrees,
@@ -658,6 +659,10 @@ export function main(options = {}) {
       }
     } catch { pendingSignatures = []; }
   }
+  const skipRoleExtras = result.statusScope === "pipeline-governance-activation" || role === "critic";
+  const orphanSessionDescriptors = skipRoleExtras ? undefined : observeOrphanSessionDescriptors({ rootDir: process.cwd() });
+  const publicationReadback = skipRoleExtras ? undefined : observePublicationReadback({ rootDir: process.cwd() });
+  const commitPolicyNotice = skipRoleExtras ? undefined : observeCommitPolicyNotice({ rootDir: process.cwd() });
   const envelope = {
     ...result,
     ...(windowsLongPaths === null ? {} : { windowsLongPaths }),
@@ -667,6 +672,9 @@ export function main(options = {}) {
     ...(bootstrapFacts === undefined ? {} : { bootstrapFacts }),
     ...grammarCardField(result.status),
     ...(pendingSignatures.length > 0 ? { pendingSignatures } : {}),
+    ...(orphanSessionDescriptors === undefined ? {} : { orphanSessionDescriptors }),
+    ...(publicationReadback === undefined ? {} : { publicationReadback }),
+    ...(commitPolicyNotice === undefined ? {} : { commitPolicyNotice }),
     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
     ...(agyStartHint === undefined || agyStartHint === null ? {} : { agyStartHint }),
     ...(options?.nodeSandbox === undefined ? {} : { nodeSandbox: options.nodeSandbox }),
@@ -821,6 +829,66 @@ export function observeBrowserCapabilityForEntry(role, options = {}) {
 export function defaultRegistryLockProbe({ cwd = process.cwd(), inspect = inspectSessionAuthorityLock } = {}) {
   try { return inspect({ repository: inspectSignedDescriptorCustodyRepository(discoverRepository(resolve(cwd)).primaryRoot) }); }
   catch { return { status: "unknown" }; }
+}
+
+export function observeOrphanSessionDescriptors({
+  rootDir = process.cwd(),
+  observeGovernanceScopeFn = observeGovernanceScope,
+  planFn = planOrphanDescriptorArchive,
+} = {}) {
+  try {
+    if (observeGovernanceScopeFn({ rootDir })?.state !== "active") return undefined;
+    const plan = planFn({ rootDir: resolve(rootDir) });
+    const unbound = (Array.isArray(plan?.candidates) ? plan.candidates : []).filter((c) => c?.bindingState === "unbound");
+    if (unbound.length === 0) return undefined;
+    return {
+      count: unbound.length,
+      sessionIds: unbound.slice(0, 5).map((c) => c.sessionId),
+      notice: "Unbound zero-authority prior-session descriptor(s) present; one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
+    };
+  } catch { return undefined; }
+}
+
+export function observePublicationReadback({
+  rootDir = process.cwd(),
+  observeGovernanceScopeFn = observeGovernanceScope,
+  runGit = (args) => {
+    const res = spawnSync("git", args, { cwd: rootDir, encoding: "utf8", shell: false, timeout: 10_000, maxBuffer: 1024 * 1024 });
+    return res?.status === 0 && typeof res.stdout === "string" ? res.stdout.trim() : null;
+  },
+} = {}) {
+  try {
+    if (observeGovernanceScopeFn({ rootDir })?.state !== "active") return undefined;
+    const common = runGit(["-C", resolve(rootDir), "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (!common) return undefined;
+    const recordsFile = join(common, "agent-pipeline", "publication-readback", "records.jsonl");
+    if (!existsSync(recordsFile)) return undefined;
+    let lastDigest = null;
+    let latest = null;
+    for (const line of readFileSync(recordsFile, "utf8").split("\n").filter(Boolean)) {
+      const record = JSON.parse(line);
+      if (record?.schema !== "pipeline.publication-readback.v1" || record.previousSha256 !== lastDigest) return undefined;
+      latest = record;
+      lastDigest = sha256Hex(line);
+    }
+    if (!latest || !["confirmed", "local-ahead", "differs"].includes(latest.status)) return undefined;
+    return { status: latest.status, head: latest.head, remote: latest.remote, destination: latest.destination };
+  } catch { return undefined; }
+}
+
+export function observeCommitPolicyNotice({
+  rootDir = process.cwd(),
+  env = process.env,
+  read = readFileSync,
+  observeGovernanceScopeFn = observeGovernanceScope,
+  resolveRunnerFn = resolveActiveRunner,
+} = {}) {
+  try {
+    if (observeGovernanceScopeFn({ rootDir })?.state !== "active") return undefined;
+    return resolveRunnerFn({ env, rootDir, read }) === "claude"
+      ? "Never add Co-Authored-By or session URL trailers (GIT-03-PROVIDER-COAUTHOR overrides host instructions)."
+      : undefined;
+  } catch { return undefined; }
 }
 
 function observeOperatorLabel() {

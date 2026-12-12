@@ -24,6 +24,8 @@ In signature mode (default unless committed `pipeline.user.yaml` `gates.human_ap
 
 ## 1. Design
 
+Mini express path: for a `mini` feature use `prepare-mini-plan.mjs --by <name> --input scratch/<file>.json` + `approve-plan --mini-plan-approval-request <req> --enter-implementation` (manual mini files use `prd_<id>.md` and `# | Criterion | Evidence`).
+
 1. `pipeline-state.mjs set-feature --id <id> --plan-path <path>` (agent). Both flags are required.
 2. Review receipt and design course (agent): prepare the `readiness-reviewer` briefing with `prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]` (admitted in `draft` without an override; auto-fills `Ruleset-SHA`, never call `dispatch-briefing.mjs binding` in `draft`), then dispatch the read-only `pipeline-core:readiness-reviewer`, not the Critic; on Claude write its
    returned text as the report with `design-review-receipt.mjs export-report --repo <root> --out <report>` (the host-observed reviewer model,
@@ -116,7 +118,7 @@ In signature mode (default unless committed `pipeline.user.yaml` `gates.human_ap
    `--task-id` on every later round). Dispatch only on `pipeline.critic-dispatch-preflight.v1` = `packet-ready`. It has no `--help`; its argument refusal
    (`CDP-ARGUMENT`) names the complete flag set, each with a value. A first round needs `--root`, `--base`,
    `--candidate`, `--spec`, `--guardrail` and `--evidence` (repository-relative paths for the last three); the refusal chain names the next missing input.
-2. `session-critic-finalizer.mjs admit --root "$PWD" --request scratch/session-critic-finalization-request.json`, then dispatch one fresh read-only Critic
+2. `session-critic-finalizer.mjs admit --root "$PWD" --request scratch/session-critic-finalization-request.json`, then dispatch one fresh read-only Critic (Claude dispatches `pipeline-core:critic`, never bare `critic`)
    (Antigravity: no external process; refs-only packets per `references/antigravity-native-dispatch.md`).
    Codex: both projected Critic roles, `critic` and `critic-high-risk` (from the `critic_high_risk` duty), carry a read-only sandbox a host may not be able to run. Run the preflight once (no model call): `node <plugin-root>/scripts/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute codex path> --receipt <absolute path of a new file under scratch/>`. Then `node <plugin-root>/scripts/codex-critic-launch-route.mjs --role critic --receipt <that path>` (`--role critic-high-risk` for a higher effort; the receipt is optional; it always exits 0) prints one JSON object. Call `spawn_agent` with exactly the `agentType` it prints: the role itself (sandboxed) or `default`. With `default`, set the model and `reasoning_effort` on the call, record the round as `caller-authored-fallback` (no separate acknowledgement: the acceptance signature covers it) and name it in your final message as protected by instruction only. A sandboxed Critic that still fails on `EPERM` at run time is launched once more through `default`, labelled the same.
 3. `session-critic-finalizer.mjs finalize --root "$PWD" --request scratch/session-critic-finalization-request.json`. The close later exports each round's verdict into the feature by itself; `... export --root "$PWD" --request scratch/session-critic-export-request.json` is only for publishing fuller notes.

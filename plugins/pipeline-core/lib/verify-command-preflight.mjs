@@ -12,8 +12,8 @@
  * It decides only what it can decide: a pipeline, a redirect, a variable, an unknown tool or an unreadable package.json passes.
  * It runs no command and writes nothing; it reads the path types under `dir` and `dir/package.json`.
  */
-import { lstatSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 
 const VERIFY_SELF_REFERENCE_RE = /verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u;
 const NODE_TEST_SINGLE_ARG_RE = /^node(?:\.exe)?\s+--test\s+(?:["']?)([^"'\s*]+)(?:["']?)\s*$/u;
@@ -123,4 +123,99 @@ export function verifyCommandConfigurationProblem(command, dir) {
     }
   }
   return null;
+}
+
+const UNCOVERED_SKIP_DIRS = new Set([
+  ".git", "node_modules", "scratch", "audit-bundles", "specs",
+  "evidence", "dist", "coverage", ".claude", ".codex", ".gemini",
+]);
+const TRACKED_TEST_FILE_RE = /\.test\.(?:mjs|cjs|js|ts)$/u;
+const MAX_DISPLAY_UNCOVERED = 8;
+
+function collectTestFiles(rootDir) {
+  const results = [];
+  const walk = (current) => {
+    let entries;
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!UNCOVERED_SKIP_DIRS.has(entry.name)) walk(resolve(current, entry.name));
+        continue;
+      }
+      if (entry.isFile() && TRACKED_TEST_FILE_RE.test(entry.name)) {
+        const rel = relative(rootDir, resolve(current, entry.name)).replace(/\\/gu, "/");
+        if (rel !== "" && !rel.startsWith("../")) results.push(rel);
+      }
+    }
+  };
+  walk(rootDir);
+  return results.sort();
+}
+
+function compileGlobMatcher(rawToken) {
+  const norm = rawToken.replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+  if (norm === "") return () => false;
+  if (!GLOB_RE.test(norm)) return (file) => file === norm || file.startsWith(`${norm}/`);
+  let body = "";
+  for (let i = 0; i < norm.length;) {
+    if (norm.startsWith("**/", i)) { body += "(?:[^/]+/)*"; i += 3; continue; }
+    if (norm.startsWith("**", i)) { body += ".*"; i += 2; continue; }
+    const ch = norm[i];
+    if (ch === "*") { body += "[^/]*"; i += 1; continue; }
+    if (ch === "?") { body += "[^/]"; i += 1; continue; }
+    if (ch === "{") {
+      const end = norm.indexOf("}", i + 1);
+      if (end > i + 1 && !norm.slice(i + 1, end).includes("{")) {
+        const alts = norm.slice(i + 1, end).split(",").map((alt) => alt.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+        body += `(?:${alts.join("|")})`;
+        i = end + 1;
+        continue;
+      }
+    }
+    body += ch.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    i += 1;
+  }
+  const re = new RegExp(`^${body}$`, "u");
+  return (file) => re.test(file);
+}
+
+function nodeTestOperands(tokens) {
+  if (tokens === null || tokens.length < 2 || !/^node(?:\.exe)?$/u.test(tokens[0]) || tokens[1] !== "--test") return null;
+  const operands = [];
+  let onlyPaths = false;
+  for (let index = 2; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!onlyPaths && token === "--") { onlyPaths = true; continue; }
+    if (!onlyPaths && token.startsWith("-")) { if (!token.includes("=") && !BOOLEAN_FLAGS.has(token)) index += 1; continue; }
+    if (token !== "") operands.push(token);
+  }
+  return operands.length > 0 ? operands : null;
+}
+
+/**
+ * Advisory check: warns when a `node --test <args>` verify command (or package.json script delegating to it)
+ * leaves tracked `*.test.{mjs,cjs,js,ts}` files uncovered under `dir`. Returns `null` when covered or unanalyzable.
+ */
+export function uncoveredTestFilesWarning(command, dir) {
+  if (typeof command !== "string" || typeof dir !== "string" || dir === "") return null;
+  const tokens = words(command);
+  let operands = nodeTestOperands(tokens);
+  if (operands === null) {
+    const pkg = packageScriptOf(tokens, dir);
+    if (pkg !== null) operands = nodeTestOperands(words(pkg.script));
+  }
+  if (operands === null) return null;
+  const rootDir = resolve(dir);
+  const testFiles = collectTestFiles(rootDir);
+  if (testFiles.length === 0) return null;
+  const matchers = operands.map(compileGlobMatcher);
+  const uncovered = testFiles.filter((file) => !matchers.some((match) => match(file)));
+  if (uncovered.length === 0) return null;
+  const shown = uncovered.slice(0, MAX_DISPLAY_UNCOVERED);
+  const extra = uncovered.length > shown.length ? ` (+${uncovered.length - shown.length} more)` : "";
+  return {
+    uncovered,
+    warning: `Warning: verify command (${command}) misses ${uncovered.length} tracked test file(s): ${shown.join(", ")}${extra}`,
+  };
 }
