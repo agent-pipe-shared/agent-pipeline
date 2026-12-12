@@ -108,8 +108,8 @@ test("AG1: an && chain is refused on an Antigravity Windows host with a separate
   assert.match(text, /separate calls/u);
   assert.doesNotMatch(rejectedGrammarElement("GUARD-PARSE-UNSUPPORTED", chain, null, root, { platform: "linux", runner: "antigravity" }) ?? "", /separate calls/u);
   // C99-10 (V13): on Windows Antigravity, an in-root && chain must NOT be misclassified as GUARD-READ-SCOPE-OUTSIDE-ROOT.
-  assert.equal(isOutsideRootReadOnlyAndChain("git status && git branch", root, { platform: "win32", runner: "antigravity" }), false);
-  assert.equal(isOutsideRootReadOnlyAndChain("cat /etc/passwd && git status", root, { platform: "linux", runner: "antigravity" }), true);
+  assert.equal(isOutsideRootReadOnlyAndChain(chain, root, { platform: "win32", runner: "antigravity" }), false);
+  assert.equal(isOutsideRootReadOnlyAndChain(`git -C '${tmpdir().replace(/\\/gu, "/")}' status && git status`, root, { platform: "linux", runner: "antigravity" }), true);
 });
 
 test("denial-route renders a Windows host's non-Bash tool for PowerShell, never the POSIX form", () => {
