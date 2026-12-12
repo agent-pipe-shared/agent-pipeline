@@ -509,3 +509,54 @@ test("C30F-G1B: an admitted non-advancing entry keeps the exact identity equalit
     assert.throws(() => continuityAssertStateWriteIdentity(entry, prepared, advanced(prepared)), { code: "SDC-AUTHORITY-CAS" }, entry);
   }
 });
+
+test("C101-A: state.set-phase-no-calibration admits planning-entry queueHead -> implementation with unchanged revision and refuses invalid transitions with SDC-AUTHORITY-CAS", () => {
+  for (const packageId of ["initial-planning", "kickoff-promotion", "continuity-adoption"]) {
+    const baseHead = { packageId, actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null };
+    const prepared = {
+      ...cleanupIdentity(),
+      continuity: { ...cleanupIdentity().continuity, queueHead: baseHead },
+    };
+    const entered = {
+      ...prepared,
+      continuity: {
+        ...prepared.continuity,
+        queueHead: { ...baseHead, packageId: "implementation", actionId: "execute-slices", nextAction: "review" },
+      },
+    };
+    assert.doesNotThrow(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, entered), `${packageId}: planning-entry -> implementation`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, { ...entered, revision: entered.revision + 1 }), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: revision advance`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, { ...entered, activeFeatureId: "other" }), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: activeFeatureId change`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, {
+      ...entered,
+      continuity: { ...entered.continuity, queueHead: { ...entered.continuity.queueHead, nextAction: "dispatch" } },
+    }), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: nextAction != review`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, {
+      ...entered,
+      continuity: { ...entered.continuity, queueHead: { ...entered.continuity.queueHead, actionId: "other" } },
+    }), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: actionId != execute-slices`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, {
+      ...entered,
+      continuity: { ...entered.continuity, queueHead: { ...entered.continuity.queueHead, dispatch: { taskId: "T1" } } },
+    }), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: dispatch mutated`);
+    assert.throws(() => continuityAssertStateWriteIdentity("state.reopen-design", prepared, entered), { code: "SDC-AUTHORITY-CAS" }, `${packageId}: other non-advancing entry`);
+  }
+  for (const [label, mutator] of [
+    ["non-planning package", (q) => ({ ...q, packageId: "legacy" })],
+    ["non-null dispatch", (q) => ({ ...q, packageId: "initial-planning", dispatch: { taskId: "T1" } })],
+  ]) {
+    const baseHead = mutator({ packageId: "initial-planning", actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null });
+    const prepared = {
+      ...cleanupIdentity(),
+      continuity: { ...cleanupIdentity().continuity, queueHead: baseHead },
+    };
+    const entered = {
+      ...prepared,
+      continuity: {
+        ...prepared.continuity,
+        queueHead: { ...baseHead, packageId: "implementation", actionId: "execute-slices", nextAction: "review" },
+      },
+    };
+    assert.throws(() => continuityAssertStateWriteIdentity("state.set-phase-no-calibration", prepared, entered), { code: "SDC-AUTHORITY-CAS" }, label);
+  }
+});

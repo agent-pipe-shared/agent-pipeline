@@ -240,11 +240,28 @@ function continuityAdvancedIdentity(identity) {
     resume:{mode:'immediate',sourceRevision:revision,reasonCode:'active-turn'}}};
 }
 
+// Source: PLANNING_ENTRY_PACKAGES in lib/continuity-state-support.mjs:713 (kept inline for kernel closure).
+const PLANNING_ENTRY_PACKAGES = new Set(['initial-planning', 'kickoff-promotion', 'continuity-adoption']);
+
+// The cleanup identity a State write of state.set-phase-no-calibration may leave behind when enterPlanImplementation
+// advances queueHead from a planning-entry package to implementation without changing revision or any other field.
+function continuityImplementationEntryIdentity(identity) {
+  const {continuity} = identity ?? {};
+  if (!continuity || typeof continuity!=='object') return null;
+  const head = continuity.queueHead;
+  if (!head || typeof head!=='object' || head.dispatch!==null || !PLANNING_ENTRY_PACKAGES.has(head.packageId)) return null;
+  return {...identity,continuity:{...continuity,queueHead:{...head,packageId:'implementation',actionId:'execute-slices',nextAction:'review'}}};
+}
+
 // The one decision of the verification about the cleanup identity: equal to the prepared one (a zero-write replay leaves it
-// unchanged), except that an advancing entry may also leave the advanced identity. Exported so the refusal of every other
-// change is exercised without a writer.
+// unchanged), except that an advancing entry may also leave the advanced identity and state.set-phase-no-calibration may
+// advance a planning-entry queueHead to implementation. Exported so the refusal of every other change is exercised without a writer.
 export function continuityAssertStateWriteIdentity(entry,prepared,current) {
   if (continuityAuthorityEqual(current,prepared)) return;
+  if (entry==='state.set-phase-no-calibration') {
+    const entered=continuityImplementationEntryIdentity(prepared);
+    if (entered!==null && continuityAuthorityEqual(current,entered)) return;
+  }
   const advanced=continuityAdvancingStateEntries.has(entry) ? continuityAdvancedIdentity(prepared) : null;
   if (advanced===null || !continuityAuthorityEqual(current,advanced))
     fail('SDC-AUTHORITY-CAS','continuity cleanup authority or producer identity changed');

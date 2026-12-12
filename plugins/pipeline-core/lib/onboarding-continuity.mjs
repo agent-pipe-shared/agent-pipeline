@@ -39,6 +39,11 @@ export { applyOnboardingSessionCleanupPrivatization, confirmOnboardingSessionCle
 export { applyOrphanSessionCleanupBindingRelease, finishOrphanSessionCleanupBindingRelease, planOrphanSessionCleanupBindingRelease, releaseOrphanSessionCleanupBinding } from "./onboarding-continuity-session-cleanup-orphan.mjs";
 export { previewOnboardingSessionCleanupRelease, recordClosedOnboardingSessionCleanupRelease, releaseOnboardingSessionCleanupInternal } from "./onboarding-continuity-session-cleanup-release.mjs";
 
+/** Exits the active companion AsyncLocalStorage scope so post-approval nested enter-implementation runs cleanly. */
+export function exitContinuityCompanionScope(callback) {
+  return continuityCompanionContextScope.exit(callback);
+}
+
 // Source: SAFE_ID in lib/feature-package-registration.mjs (kept equal by a test).
 const PROMOTION_FOLDER_SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 

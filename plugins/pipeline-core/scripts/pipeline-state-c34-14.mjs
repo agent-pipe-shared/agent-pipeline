@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-14" (layer 13), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
 import { runbookLine } from "../lib/runbook-link.mjs";
 import { dirname, join, posix as posixPath } from "node:path";
-import { TECHNICAL_SPEC_MARKER } from "../lib/po-gate-authority-read.mjs";
 import { inspectApprovedDesignDecisionBindings, inspectDesignDecisionBindingsDraft, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignModelPolicyReference } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair } from "../lib/implementation-entry-gate.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
@@ -27,11 +25,11 @@ import { prepareGateEstimateMutation } from "../lib/gate-estimate.mjs";
 import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { chatAttributionRecord } from "../lib/chat-gate-ceremony.mjs";
-import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-continuity.mjs";
+import { exitContinuityCompanionScope, observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-continuity.mjs";
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, parseApprovePlanEnterFlags, readPhysicalScratchJson, reopenDesignManifestHint, validPlanPresentation, validateApprovePlanEnterPolicy } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, buildMiniPlanApprovalRecord, miniSubmitPlanAdrBindingRefusal, observeDesignApprovalRequest, observeMiniPlanApproval, parseApprovePlanEnterFlags, readPhysicalScratchJson, reopenDesignManifestHint, sealSpecDigestIntoPrd, validPlanPresentation, validateApprovePlanEnterPolicy } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps, shouldSubmitPlanRefuseArchitecture } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -101,20 +99,7 @@ export function ignoredLockfileWarning(dir) {
   } catch { return null; }
 }
 
-/** C72 W2-P C5: rewrites the one technical-spec-sha256 marker of the PRD to the digest of the neighbouring spec.md; no other byte changes. */
-export function sealSpecDigestIntoPrd(dir, planPath) {
-  try {
-    const root = realpathSync(dir), prdFile = join(root, planPath), specFile = join(dirname(prdFile), "spec.md");
-    for (const file of [prdFile, specFile]) if (!lstatSync(file).isFile() || realpathSync(file) !== file) return { ok: false };
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(prdFile));
-    const markers = [...text.matchAll(TECHNICAL_SPEC_MARKER)];
-    const specSha256 = createHash("sha256").update(readFileSync(specFile)).digest("hex");
-    if (markers.length !== 1 || markers[0][1] === specSha256) return { ok: false };
-    const [marker] = markers;
-    writeFileSync(prdFile, `${text.slice(0, marker.index)}<!-- technical-spec-sha256: ${specSha256} -->${text.slice(marker.index + marker[0].length)}`);
-    return { ok: true, path: planPath, specSha256 };
-  } catch { return { ok: false }; }
-}
+export { sealSpecDigestIntoPrd };
 
 export function handleStateVerb_5(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
@@ -137,10 +122,12 @@ export function handleStateVerb_5(sCtx) {
         return 2;
       }
       let authority = poGateAuthority({ repoRoot: dir });
-      // C72 W2-P C5: a stale Spec digest marker of a DRAFT package (the one state whose documented repair is a hand edit of that marker) is sealed into the PRD here, once; the PRD is then
-      // an uncommitted change that the commit step below names. A bound PRD (kickoff promotion, approved plan) is never rewritten: its repair is reopen-design or the sanctioned rebind (SPEC_REPAIR).
-      if (authority?.ok === false && authority.code === "PO-GATE-PRD-SPEC-MISMATCH" && base.planApproved !== true && isDraftAuthority(base.continuity) && typeof base.activeFeature?.planPath === "string") {
-        const sealed = sealSpecDigestIntoPrd(dir, base.activeFeature.planPath);
+      // C72 W2-P C5 / C101-A: a stale or missing Spec digest marker of an unapproved draft package is sealed into the PRD here, once;
+      // a bound (non-draft feature/epic), submitted, or approved PRD is never rewritten.
+      const canAutoSealDraftPrd = base.planApproved !== true && derivePlanLifecycle(base)?.status === "draft"
+        && (isDraftAuthority(base.continuity) || !base.continuity || profileName === "mini" || base.continuity?.queueHead?.packageId === "continuity-adoption");
+      if (authority?.ok === false && (authority.code === "PO-GATE-PRD-SPEC-MISMATCH" || authority.code === "PO-GATE-PRD-SPEC-MARKER-MISSING") && canAutoSealDraftPrd && typeof base.activeFeature?.planPath === "string") {
+        const sealed = sealSpecDigestIntoPrd(dir, base.activeFeature.planPath, { allowInsert: authority.code === "PO-GATE-PRD-SPEC-MARKER-MISSING" });
         if (sealed.ok) {
           console.error(`Notice: submit-plan sealed the Spec digest ${sealed.specSha256.slice(0, 12)}... into ${sealed.path} (the technical-spec-sha256 line); commit the PRD, then run submit-plan again.`);
           authority = poGateAuthority({ repoRoot: dir });
@@ -982,7 +969,7 @@ export function handleStateVerb_12(sCtx) {
       console.log(validPlanApprovalBriefing(approvedBriefing)
         ? `Briefing: ${summarizePlanApprovalBriefing(approvedBriefing)}`
         : "Briefing: not available (submission predates the human-legible approval briefing).");
-      return enterParsed.enterImplementation ? psFacadeOps.run(["enter-implementation", ...(enterParsed.verifyCommand !== null ? ["--verify-command", enterParsed.verifyCommand] : [])], deps) : 0;
+      return enterParsed.enterImplementation ? exitContinuityCompanionScope(() => psFacadeOps.run(["enter-implementation", ...(enterParsed.verifyCommand !== null ? ["--verify-command", enterParsed.verifyCommand] : [])], deps)) : 0;
     }
 }
 

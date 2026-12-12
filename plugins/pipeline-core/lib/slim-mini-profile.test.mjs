@@ -36,6 +36,12 @@ import { deriveCriticExportView } from "./critic-export-policy.mjs";
 import { preflightCriticDispatchWithAdmitRequest, parseCriticDispatchPreflightArgs } from "../scripts/critic-dispatch-preflight.mjs";
 import { registerFeaturePackage, addCriticDiagnosticEvidence } from "./feature-package-registration.mjs";
 import { produceCriticDiagnostic } from "./critic-diagnostic-producer.mjs";
+import * as onboardingContinuity from "./onboarding-continuity.mjs";
+import { continuityCompanionContextScope } from "./onboarding-continuity-c34-2.mjs";
+import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
+import { initializeSessionAuthorityRegistry } from "./session-authority-registry.mjs";
+import { nativeContractFixtureParent } from "./test-item-approved-course-fixture.mjs";
+import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 const CLONE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../.."), CLOSE_COORDINATOR = resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/close-coordinator.mjs");
 const hash = (b) => createHash("sha256").update(b).digest("hex"), writeJson = (p, o) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify(o, null, 2)}\n`); }, writeText = (p, t) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, t); }, gitCommit = (cwd, msg) => { execFileSync("git", ["add", "."], { cwd }); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", msg], { cwd }); };
 
@@ -1594,4 +1600,159 @@ test("C100-1: multi-feature approved mini with covered prior Goldfish dispatch r
       baseCommit: base,
     }), { code: "LDE-SOURCE-RECORD-MISSING" });
   } finally { rmSync(miniRepo.dir, { recursive: true, force: true }); }
+});
+
+test("C101-A (a): session-authority catalogue with initial-planning queueHead succeeds on set-phase implementation and approve-plan --enter-implementation (including materialize-architecture)", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const parent = nativeContractFixtureParent();
+  const dir = mkdtempSync(join(parent, "c101-a-cat-"));
+  const signer = createTestSigner("po-key");
+  const fixtureHome = mkdtempSync(join(tmpdir(), "c101-a-deferral-"));
+  const origHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  for (const tool of ["gitleaks", "osv-scanner", "semgrep"]) recordToolDeferral(tool, "later", { homedirFn: () => fixtureHome });
+  try {
+    assert.equal(typeof onboardingContinuity.exitContinuityCompanionScope, "function", "exitContinuityCompanionScope must be exported from onboarding-continuity.mjs");
+    assert.equal(continuityCompanionContextScope.run({ synthetic: true }, () => onboardingContinuity.exitContinuityCompanionScope(() => continuityCompanionContextScope.getStore())), undefined);
+
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: dir });
+    writeText(join(dir, ".gitignore"), "scratch/\nproject/pipeline-state.json\n.claude/pipeline-state.json\n");
+    const scope = createGovernanceScopeController();
+    const plan = scope.planDecision({ rootDir: dir, decision: "enroll", by: "test" });
+    scope.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+    const userYaml = "schema: pipeline.user.v1\nlanguage:\n  human_facing: en\n  agent_facing: en\ngates:\n  human_approval: signature\n";
+    const runtimeYaml = "schema: pipeline.manifest.v0\nlanguage:\n  human_facing: en\n";
+    writeText(join(dir, "pipeline.user.yaml"), userYaml);
+    writeText(join(dir, ".claude/pipeline.yaml"), runtimeYaml);
+    writeText(join(dir, NEUTRAL_MANIFEST), runtimeYaml);
+    const cal = { schema: "pipeline.project.v1", project: "fixture", handover: "docs/state.md", verify: "node --test tests/app.test.mjs" };
+    writeJson(join(dir, NEUTRAL_CALIBRATION), cal);
+    writeJson(join(dir, LEGACY_CALIBRATION), cal);
+    writeJson(join(dir, "project/critical-human-proof.json"), { schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [{ keyReference: signer.keyReference, publicKeySha256: signer.pubSha }] });
+    for (const target of initialGreenfieldMapTargets("fresh")) writeText(join(dir, target.path), target.bytes);
+    const agentEntry = initialGreenfieldAgentEntryTarget("fresh");
+    writeText(join(dir, agentEntry.path), agentEntry.bytes);
+    for (const target of initialGreenfieldDecisionRecordTargets("fresh")) writeText(join(dir, target.path), target.bytes);
+    writeText(join(dir, "docs/state.md"), "# State\n\n## Current state\n\n**Last updated:** 2026-12-11\n**Lifecycle phase:** no active feature\n\n## Next action\n\nNone.\n");
+    const commit = (msg) => {
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", `${msg}\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true`], { cwd: dir });
+    };
+    commit("chore(test): seed catalogue repo");
+    const common = join(dir, ".git");
+    const receipt = createPoGateProfileReceipt({
+      repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: common, primaryRoot: dir }),
+      primaryRoot: dir,
+      sourceBytes: Buffer.from(userYaml),
+      runtimeBytes: Buffer.from(runtimeYaml),
+      updatedAt: "2026-12-11T00:00:00.000Z",
+    });
+    const receiptPath = poGateProfileReceiptPath(common);
+    mkdirSync(dirname(receiptPath), { recursive: true, mode: 0o700 });
+    writeFileSync(receiptPath, serializePoGateProfileReceipt(receipt), { mode: 0o600 });
+    chmodSync(receiptPath, 0o600);
+
+    const gfInputRel = "scratch/c101-gf-input.json";
+    writeJson(join(dir, gfInputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "cat-mini",
+      title: "Catalogue mini feature",
+      problem: "Verify initial-planning queueHead under session-authority catalogue.",
+      paths: ["src/widget.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN renderWidget runs, THE SYSTEM SHALL return ok.", evidence: "tests/app.test.mjs" }],
+    });
+    const now = () => "2026-12-11T15:00:00.000Z";
+    process.env.HOME = fixtureHome;
+    process.env.USERPROFILE = fixtureHome;
+    const prep = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: gfInputRel, deps: { dir, now }, runSubcommand: runPipelineState });
+    assert.equal(prep.ok, true, JSON.stringify(prep));
+
+    const reqObj = JSON.parse(readFileSync(join(dir, prep.payload.requestPath), "utf8"));
+    writeJson(join(dir, prep.payload.proofPath), {
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: reqObj.intentSha256,
+      keyReference: signer.keyReference,
+      publicKey: signer.pubPem,
+      signatureBase64: sign(null, Buffer.from(reqObj.intentSha256, "utf8"), signer.pair.privateKey).toString("base64"),
+    });
+    commit("docs(spec): commit mini spec and prd");
+
+    // Set continuity.queueHead.packageId = "initial-planning" and initialize real session-authority/catalogue.json
+    const st = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    st.continuity.queueHead = { packageId: "initial-planning", actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null };
+    writeJson(join(dir, "project/pipeline-state.json"), st);
+    const repository = inspectSignedDescriptorCustodyRepository(dir);
+    assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");
+
+    const entered = captureState(() => runPipelineState([
+      "approve-plan", "--mini-plan-approval-request", prep.payload.requestPath, "--enter-implementation",
+    ], { dir, now }));
+    assert.equal(entered.code, 0, entered.out);
+    assert.doesNotMatch(entered.out, /SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE/u, entered.out);
+    const afterEnter = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(afterEnter.activeFeature.phase, "implementation");
+    assert.equal(afterEnter.continuity.queueHead.packageId, "implementation");
+    assert.equal(afterEnter.continuity.queueHead.actionId, "execute-slices");
+    assert.equal(afterEnter.continuity.queueHead.nextAction, "review");
+    assert.equal(existsSync(join(dir, "architecture/design-materialization.json")), true);
+
+    // Direct set-phase replay when already in implementation (no --verify-command) is idempotent
+    const replayed = captureState(() => runPipelineState(["set-phase", "--phase", "implementation"], { dir, now }));
+    assert.equal(replayed.code, 0, replayed.out);
+    assert.doesNotMatch(replayed.out, /SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE/u, replayed.out);
+
+    // Direct set-phase --phase implementation from design with initial-planning queueHead under catalogue
+    afterEnter.activeFeature.phase = "design";
+    afterEnter.continuity.queueHead = { packageId: "initial-planning", actionId: "review-plan", nextAction: "review", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null };
+    writeJson(join(dir, "project/pipeline-state.json"), afterEnter);
+    const directSet = captureState(() => runPipelineState(["set-phase", "--phase", "implementation"], { dir, now }));
+    assert.equal(directSet.code, 0, directSet.out);
+    assert.doesNotMatch(directSet.out, /SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE/u, directSet.out);
+    const afterDirect = JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8"));
+    assert.equal(afterDirect.activeFeature.phase, "implementation");
+    assert.equal(afterDirect.continuity.queueHead.packageId, "implementation");
+  } finally {
+    for (const [k, v] of Object.entries(origHome)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(fixtureHome, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C101-A (b): submit-plan --profile mini auto-inserts technical-spec-sha256 on unapproved draft PRD (preserving CRLF) and never touches submitted/approved plans", () => {
+  const dir = seedGreenfieldMiniGitRepo("c101-a-marker");
+  try {
+    const planPath = "specs/mini-marker/prd_mini-marker.md";
+    const specPath = "specs/mini-marker/spec.md";
+    const specText = "# Mini Spec\n\n## Acceptance Criteria\n\n| # | Criterion | Evidence |\n| --- | --- | --- |\n| AC-1 | The app exports greet. | tests/app.test.mjs |\n";
+    writeText(join(dir, specPath), specText);
+    const specSha = hash(Buffer.from(specText, "utf8"));
+    const crlfPrd = `${PO_GATE_PRD_LANGUAGE_MARKER("en")}\r\n# Mini PRD\r\n\r\n## Problem\r\n\r\nBuild mini app.\r\n\r\n\`\`\`pipeline-architecture-design\r\n${greenfieldMiniDesignBlock(planPath)}\r\n\`\`\`\r\n`;
+    writeText(join(dir, planPath), crlfPrd);
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "docs(spec): add mini prd missing spec marker"], { cwd: dir });
+    const deps = {
+      dir,
+      now: () => "2026-12-11T15:00:00.000Z",
+      toolchainPreflight: () => ({ results: [{ tool: "gitleaks", status: "ready" }, { tool: "osv-scanner", status: "ready" }, { tool: "semgrep", status: "ready" }] }),
+      readToolDeferral: () => null,
+    };
+    assert.equal(captureState(() => runPipelineState(["set-feature", "--id", "mini-marker", "--plan-path", planPath], deps)).code, 0);
+
+    const submitted = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submitted.code, 0, submitted.out);
+    assert.match(submitted.out, /Notice: submit-plan sealed the Spec digest/u, submitted.out);
+    const updatedPrd = readFileSync(join(dir, planPath), "utf8");
+    assert.ok(updatedPrd.includes(`\r\n<!-- technical-spec-sha256: ${specSha} -->\r\n`), "must insert CRLF marker line");
+    assert.equal(JSON.parse(readFileSync(join(dir, "project/pipeline-state.json"), "utf8")).planSubmission?.specSha256, specSha);
+
+    // Negative control: submitted (awaiting-approval) plan whose PRD marker is removed is NEVER rewritten by submit-plan
+    const withoutMarker = updatedPrd.replace(`\r\n<!-- technical-spec-sha256: ${specSha} -->\r\n`, "\r\n");
+    writeText(join(dir, planPath), withoutMarker);
+    const submittedGuard = captureState(() => runPipelineState(["submit-plan", "--by", "Coordinator", "--profile", "mini"], deps));
+    assert.equal(submittedGuard.code, 2, submittedGuard.out);
+    assert.match(submittedGuard.out, /PO-GATE-PRD-SPEC-MARKER-MISSING/u, submittedGuard.out);
+    assert.equal(readFileSync(join(dir, planPath), "utf8"), withoutMarker, "submitted PRD must never be rewritten");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

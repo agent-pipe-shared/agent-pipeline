@@ -424,6 +424,11 @@ export function handleStateVerb_2(sCtx) {
         return psFacadeOps.runStateSource(["configure-verify","--verify-command",flags["verify-command"]],
           {...deps,sourceBoundary:sCtx.getSourceBoundary()});
       }
+      if (lifecycle.status === "implementing" && flags["verify-command"] === undefined) {
+        if (entrySelectionRefusal !== null) { console.error(`Error: ${entrySelectionRefusal}`); return 2; }
+        console.log('Phase already "implementation"; zero-write replay accepted.');
+        return 0;
+      }
       // NVA-CF-VERIFYDEADLOCK: a requested command uses the guarded calibration
       // transition under the State writer's validated, lock-held companion step.
       // Without a command, an already configured or baseline-only contract can

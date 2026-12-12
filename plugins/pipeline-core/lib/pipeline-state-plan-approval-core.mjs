@@ -12,7 +12,7 @@ import { inspectDesignDecisionBindingsDraft } from "./design-decision-bindings.m
 import { canonical as canonicalDesignApproval, verifyPoApprovalProof } from "./po-approval-proof.mjs";
 import { evaluateRequirementTraceability, requirementMapPath } from "./requirement-traceability.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
+import { TECHNICAL_SPEC_MARKER, validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
 import { derivePlanLifecycle, sha256CanonicalJson, validCurrentPlanApproval, validPlanSubmission } from "./plan-spec-state-v2.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
@@ -552,4 +552,27 @@ export function validateApprovePlanEnterPolicy(enterParsed, profile) {
     return "APPROVE-PLAN-VERIFY-REQUIRES-ENTER: --verify-command requires --enter-implementation.";
   }
   return null;
+}
+
+/** C72 W2-P C5 / C101-A: rewrites (or inserts when allowInsert=true) the one technical-spec-sha256 marker of a draft PRD to match spec.md. */
+export function sealSpecDigestIntoPrd(dir, planPath, { allowInsert = false } = {}) {
+  try {
+    const root = realpathSync(dir), prdFile = join(root, planPath), specFile = join(dirname(prdFile), "spec.md");
+    for (const file of [prdFile, specFile]) if (!lstatSync(file).isFile() || realpathSync(file) !== file) return { ok: false };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(prdFile));
+    const markers = [...text.matchAll(TECHNICAL_SPEC_MARKER)];
+    const specSha256 = sha256Bytes(readFileSync(specFile));
+    if (markers.length === 1) {
+      if (markers[0][1] === specSha256) return { ok: false };
+      const [marker] = markers;
+      writeFileSync(prdFile, `${text.slice(0, marker.index)}<!-- technical-spec-sha256: ${specSha256} -->${text.slice(marker.index + marker[0].length)}`);
+      return { ok: true, path: planPath, specSha256 };
+    }
+    if (allowInsert === true && markers.length === 0) {
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      writeFileSync(prdFile, `${text}${eol}<!-- technical-spec-sha256: ${specSha256} -->${eol}`);
+      return { ok: true, path: planPath, specSha256, inserted: true };
+    }
+    return { ok: false };
+  } catch { return { ok: false }; }
 }
