@@ -339,6 +339,7 @@
           "docs/adr/0128-candidate-77-elevated-windows-owner-ceremony-and-efficiency-decisions.md",
           "docs/adr/0129-mini-profile-po-critic-waiver-and-app-hooks-classification.md",
           "docs/adr/0130-mini-express-plan-and-architecture-evolution.md",
+          "docs/adr/0131-pr-flow-signed-pr-merge-executor.md",
           "docs/adr/README.md"
         ]
       },
