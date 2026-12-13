@@ -117,6 +117,7 @@ test("refuses malformed input", () => {
 
 const ev = (name, value = "{}\n") => ({ [`specs/${F}/evidence/${name}`]: value });
 const one = (put) => (c) => c.commit({ put });
+const SYNTHETIC_PEM_HEADER = ['-----BEGIN', 'OPENSSH PRIVATE KEY-----'].join(' ');
 const refusals = [
   ["a commit that is not a descendant of the accepted commit", "ACCEPTED-NOT-ANCESTOR", (c) => ({ head: c.commit(closeSpec(c)), args: { acceptedCommit: git(c.root, ["commit-tree", c.tree, "-p", c.A, "-m", "side"]) } })],
   ["a merge commit in the range", "NOT-LINEAR", (c) => {
@@ -131,7 +132,7 @@ const refusals = [
   ["a renamed evidence file (delete plus add under --no-renames)", "CHANGE-KIND", (c) => c.commit({ del: [`specs/${F}/evidence/seed.json`], put: ev("renamed.json") }), [`specs/${F}/evidence/seed.json`]],
   ["an executable evidence file", "FILE-MODE", one(ev("run.sh", { content: "x\n", mode: "100755" })), [`specs/${F}/evidence/run.sh`]],
   ["a symbolic link in the evidence", "FILE-MODE", one(ev("link", { content: "../../../src/app.mjs", mode: "120000" })), [`specs/${F}/evidence/link`]],
-  ["a private-key block", "PRIVATE-KEY", one(ev("key.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n")), [`specs/${F}/evidence/key.txt`]],
+  ["a private-key block", "PRIVATE-KEY", one(ev("key.txt", `${SYNTHETIC_PEM_HEADER}\nx\n`)), [`specs/${F}/evidence/key.txt`]],
   ["the spec", "PATH-NOT-CLOSE-OWN", one({ [`specs/${F}/spec.md`]: "changed\n" }), [`specs/${F}/spec.md`]],
   ["the PRD", "PATH-NOT-CLOSE-OWN", one({ [`specs/${F}/prd.md`]: "changed\n" }), [`specs/${F}/prd.md`]],
   ["the plan", "PATH-NOT-CLOSE-OWN", one({ [`specs/${F}/plan.md`]: "changed\n" }), [`specs/${F}/plan.md`]],
@@ -271,5 +272,5 @@ test("C102-W1: admits append-only telemetry/costs.md and refuses non-append modi
   assert.equal(ask(one({ "telemetry/costs.md": header + row1 + row2 }), undefined, { "telemetry/costs.md": header + row1 }).ok, true);
   refuses("PATH-NOT-CLOSE-OWN", ask(one({ "telemetry/costs.md": header + "| s1 | 9.99 |\n" }), undefined, { "telemetry/costs.md": header + row1 }), ["telemetry/costs.md"]);
   refuses("PATH-NOT-CLOSE-OWN", ask(one({ "telemetry/costs.md": header }), undefined, { "telemetry/costs.md": header + row1 }), ["telemetry/costs.md"]);
-  refuses("PRIVATE-KEY", ask(one({ "telemetry/costs.md": `${header}-----BEGIN OPENSSH PRIVATE KEY-----\n` })), ["telemetry/costs.md"]);
+  refuses("PRIVATE-KEY", ask(one({ "telemetry/costs.md": `${header}${SYNTHETIC_PEM_HEADER}\n` })), ["telemetry/costs.md"]);
 });
