@@ -12,6 +12,7 @@ import { diagnoseAdditiveExtensionFailure, isDesignReceiptSupersededByAdoption, 
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
+import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { featureIdProblem } from "./feature-id.mjs";
 import { readState } from "./pipeline-state-core.mjs";
@@ -19,6 +20,7 @@ import { buildMiniPlanApprovalRequest } from "./pipeline-state-plan-approval-cor
 import { inspectPlanDeliveryHandoff } from "./plan-handoff-readiness.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PO_GATE_PRD_LANGUAGE_MARKER } from "./po-gate-authority-read.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "./push-threat-model-gate.mjs";
+import { awaitSignatureFields } from "./signed-proof-wait.mjs";
 import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "./stage0-commit-footprint.mjs";
 import { spawnSyncClosed } from "./sync-process.mjs";
 import { writerCommitSteps } from "./writer-commit-capability.mjs";
@@ -621,15 +623,32 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
   const poApproveScript = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
 
   const isSig = modeInfo?.mode === "signature" && (modeInfo?.scope === "global" || existsSync(join(root, "project", "critical-human-proof.json")));
-  let requestPath = null, proofPath = null, signCommand = null, approveCommand, nextStep;
+  let requestPath = null, proofPath = null, signCommand = null, poCommand = null, awaitSignature = null, approveCommand, nextStep;
   if (isSig && submission) {
     const built = buildMiniPlanApprovalRequest({ dir: root, submission });
     if (!built.ok) return { ok: false, code: built.code, message: "failed to build mini-plan approval request" };
     requestPath = built.requestPath;
     proofPath = built.proofPath;
+    const signArgv = [poApproveScript, "sign-intent", "--repo-root", root, "--request", resolve(root, requestPath)];
+    const renderedSign = renderPoTerminalCommand({
+      label: "PO approves mini plan",
+      executable: "node",
+      argv: signArgv,
+      ...(deps.env === undefined ? {} : { env: deps.env }),
+      ...(deps.hostPlatform === undefined ? {} : { hostPlatform: deps.hostPlatform }),
+    });
     signCommand = `node ${poApproveScript} sign-intent --repo-root ${root} --request ${resolve(root, requestPath)}`;
+    poCommand = renderedSign.text;
+    awaitSignature = awaitSignatureFields({
+      root,
+      proofPath,
+      signCommand: renderedSign,
+      actionKind: "plan",
+      ...(deps.env === undefined ? {} : { env: deps.env }),
+      ...(deps.hostPlatform === undefined ? {} : { platform: deps.hostPlatform }),
+    });
     approveCommand = `node ${pipelineStateScript} approve-plan --mini-plan-approval-request ${requestPath} --enter-implementation`;
-    nextStep = "Hand signCommand to the PO to produce proofPath, then run approveCommand.";
+    nextStep = "Hand awaitSignature.poNow (or poCommand) verbatim to the PO to produce proofPath, then run approveCommand.";
   } else {
     approveCommand = `node ${pipelineStateScript} approve-plan --by ${JSON.stringify(by)} --enter-implementation`;
     nextStep = "Obtain PO chat confirmation for the presented PRD/Spec, then run approveCommand with the PO's name.";
@@ -647,6 +666,8 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
       requestPath,
       proofPath,
       signCommand,
+      poCommand,
+      awaitSignature,
       approveCommand,
       nextStep,
     },

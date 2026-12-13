@@ -284,14 +284,15 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const systemBrowserFallback = deps.probeSystemBrowser === false
     ? Object.freeze({ available: false, kind: null, executable: null, command: null })
     : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn, readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion, isWsl: deps.isWsl });
+  const wrapperCommand = "node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry index.html --system-browser-smoke specs/<feature>/evidence/browser-smoke-report.md";
   const preflightSystemFallback = systemBrowserFallback.available === true
     ? Object.freeze({
       ...systemBrowserFallback,
-      wrapperCommand: "node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry index.html --system-browser-smoke evidence/browser-smoke-report.md",
+      wrapperCommand,
     })
     : systemBrowserFallback;
   const systemFallbackSentence = systemBrowserFallback.available
-    ? ` System ${systemBrowserFallback.kind} headless fallback available: ${systemBrowserFallback.command}.`
+    ? ` System ${systemBrowserFallback.kind} headless fallback available; run shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` in PowerShell 5; direct fallback command: ${systemBrowserFallback.command}).`
     : systemBrowserFallback.note
       ? ` ${systemBrowserFallback.note}.`
       : "";

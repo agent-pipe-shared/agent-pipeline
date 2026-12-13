@@ -3609,9 +3609,11 @@ test("AC-264 C101-C: additive preflight notices surface unbound orphan descripto
     }),
   });
   assert.deepEqual(orphans, {
+    severity: "informational",
+    actionRequired: false,
     count: 6,
     sessionIds: ["orphan-1", "orphan-2", "orphan-3", "orphan-4", "orphan-5"],
-    notice: "Unbound zero-authority prior-session descriptor(s) present; one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
+    notice: "Harmless unbound zero-authority prior-session descriptor(s) present (no action required); one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
   });
 
   // (b) publicationReadback: reads confirmed/local-ahead/differs from hash-chained records.jsonl
@@ -3662,4 +3664,11 @@ test("AC-264 C101-C: additive preflight notices surface unbound orphan descripto
   assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: activeScope, resolveRunnerFn: () => "codex" }), undefined);
   assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: activeScope, resolveRunnerFn: () => "antigravity" }), undefined);
   assert.equal(preflightModule.observeCommitPolicyNotice({ observeGovernanceScopeFn: inactiveScope, resolveRunnerFn: () => "claude" }), undefined);
+});
+
+test("C102-W4 (4): pipeline-start SKILL.md documents Dispatch: stage-0 (elephant) for Elephant commits including direct mini commits", () => {
+  const skill = readFileSync(new URL("../skills/pipeline-start/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /Dispatch: <TASK_ID> \(goldfish\)/u);
+  assert.match(skill, /Dispatch: stage-0 \(elephant\)/u);
+  assert.match(skill, /Dispatch: stage-0 \(elephant\)[^\n]*mini/u);
 });

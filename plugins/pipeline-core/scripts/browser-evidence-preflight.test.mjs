@@ -685,6 +685,25 @@ test("C102-W2: --smoke-dir falls back to headless system browser in one call whe
     assert.equal(res.exitCode, 0);
     assert.match(capturedProfileArg ?? "", /^--user-data-dir=scratch\/browser-profile-\d+$/u);
     assert.equal(existsSync(join(root, capturedProfileArg.slice("--user-data-dir=".length))), false);
+
+    const preflightWithSys = preflightBrowserEvidence({ rootDir: root }, {
+      findSystemBrowserFn: () => ({ kind: "chrome", executable: "/usr/bin/google-chrome" }),
+    });
+    assert.match(
+      preflightWithSys.systemBrowserFallback.wrapperCommand,
+      /--system-browser-smoke specs\/<feature>\/evidence\/browser-smoke-report\.md/u,
+    );
+    assert.ok(
+      preflightWithSys.detail.includes(preflightWithSys.systemBrowserFallback.wrapperCommand),
+      `detail must include wrapperCommand: ${preflightWithSys.detail}`,
+    );
+    assert.ok(
+      preflightWithSys.detail.indexOf(preflightWithSys.systemBrowserFallback.wrapperCommand)
+        < preflightWithSys.detail.indexOf(preflightWithSys.systemBrowserFallback.command),
+      `wrapperCommand must lead systemFallbackSentence before raw binary command: ${preflightWithSys.detail}`,
+    );
+    assert.match(preflightWithSys.detail, /& <browser>.*PowerShell 5|PowerShell 5.*& <browser>/u);
+    assert.match(preflightWithSys.systemBrowserFallback.command, /\/usr\/bin\/google-chrome --headless/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

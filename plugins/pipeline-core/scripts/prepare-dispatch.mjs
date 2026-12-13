@@ -571,7 +571,7 @@ export function prepareCriticDispatch(input, deps = {}) {
     try { const id = JSON.parse(read(resolve(root, rel), "utf8"))?.activeFeature?.id; if (typeof id === "string" && id !== "") { featureId = id; break; } } catch {}
   }
   if (featureId !== null && browserVerifierUnobservedForFeature({ root, featureId, runner: (exe, args) => run(exe, args) })) {
-    warnings.push({ code: "PREP-BROWSER-VERIFIER-UNOBSERVED", message: "This feature touches web/UI files and no browser-verifier report was observed yet; run pipeline-core:browser-verifier before close." });
+    warnings.push({ code: "PREP-BROWSER-VERIFIER-UNOBSERVED", message: `This feature touches web/UI files and no browser-verifier report was observed yet; run pipeline-core:browser-verifier before close (or if Playwright is unavailable, run node ${herePosix}/browser-evidence-preflight.mjs --root . --smoke-dir <dir> --entry <file> --system-browser-smoke specs/${featureId}/evidence/browser-smoke-report.md).` });
   }
   if (COMMIT.test(headCommit) && headCommit !== reviewedCandidate) warnings.push({ code: "PREP-CANDIDATE-HEAD-DRIFT", message: `Candidate commit ${reviewedCandidate.slice(0, 12)} differs from HEAD (${headCommit.slice(0, 12)}); verify candidate/tree drift before dispatching Critic.` });
   return outcome(verb, "ready", {

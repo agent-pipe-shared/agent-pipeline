@@ -4912,4 +4912,13 @@ test("C81B-W2 (c+d): rebinding a directory-scoped queue row to exact files emits
   assert.equal(receipt.target, "evidence/dispatch-record-ALF-T1.json");
 });
 
+test("C102-W4 (1): admittedShellShapesBlock warns against PowerShell 5 & and cmdlet pipes and directs browser smoke to browser-evidence-preflight.mjs", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const { text } = runDispatchBriefing(argv, depsOf(fx));
+  assert.match(text, /PowerShell 5[^.\n]*&/u);
+  assert.match(text, /cmdlet pipes/u);
+  assert.ok(text.includes("node <plugin-root>/scripts/browser-evidence-preflight.mjs --root . --smoke-dir <dir> --entry <file> --system-browser-smoke specs/<feature>/evidence/browser-smoke-report.md"));
+});
+
 

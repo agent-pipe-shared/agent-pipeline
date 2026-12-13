@@ -1084,6 +1084,12 @@ test("C97-2 (a & b & c): express mini greenfield 1-command prepare -> sign -> ap
     assert.equal(prepGf.payload.architectureAction, "generated-greenfield");
     assert.equal(prepGf.payload.approvalMode, "signature");
     assert.match(prepGf.payload.approveCommand, /--enter-implementation/u);
+    assert.match(prepGf.payload.signCommand ?? "", /sign-intent/u);
+    assert.equal(typeof prepGf.payload.poCommand, "string");
+    assert.ok(prepGf.payload.poCommand.split(/\r?\n/u).every((line) => line.length <= 72), prepGf.payload.poCommand);
+    assert.equal(prepGf.payload.awaitSignature?.actionKind, "plan");
+    assert.equal(typeof prepGf.payload.awaitSignature?.poNow, "string");
+    assert.equal(prepGf.payload.awaitSignature?.proofPath, prepGf.payload.proofPath);
 
     const requestRel = prepGf.payload.requestPath;
     const reqObj = JSON.parse(readFileSync(join(dir, requestRel), "utf8"));
@@ -1835,6 +1841,9 @@ test("C102-W2: enter-implementation auto-registers feature package, registerFeat
     });
     const prep = express.runPrepareMiniPlan({ dir, by: "PO Alice", inputPath: inputRel, deps, runSubcommand: runPipelineState });
     assert.equal(prep.ok, true, JSON.stringify(prep));
+    assert.equal(prep.payload.signCommand, null);
+    assert.equal(prep.payload.poCommand, null);
+    assert.equal(prep.payload.awaitSignature, null);
     assert.match(prep.payload.approveCommand, /approve-plan --by "PO Alice" --enter-implementation/u);
     commit("docs(spec): commit auto-reg-mini spec and prd");
 

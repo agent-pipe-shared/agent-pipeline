@@ -2014,6 +2014,7 @@ test("C81-12: prepareCriticDispatch emits advisory warnings for skeleton README.
   ]);
   assert.match(warned.warnings[0].message, /VEP-CVL-CARRY-CONTENT-CHANGED/u);
   assert.match(warned.warnings[1].message, /pipeline-core:browser-verifier/u);
+  assert.match(warned.warnings[1].message, /--system-browser-smoke specs\/feat-ui\/evidence\/browser-smoke-report\.md/u);
 
   // Also test state fallback when preflight does not carry featureId.
   const stateFallback = prepareCriticDispatch(

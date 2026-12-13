@@ -105,8 +105,9 @@ Temporary files go only in the repository's `scratch/`, never host temp or
    only as bounded `rg … | rg …`, `rg … | head -n 1..500` or
    `rg … | tail -n 1..500`. The full
    grammar and the commit-trailer rule (`AI-Assisted: true`, plus
-   `Dispatch: <TASK_ID> (goldfish)` for a dispatched Goldfish, nothing else —
-   GIT-03) are in `templates/prompts/agent-obligations.md` §1/§6; this binds
+   `Dispatch: <TASK_ID> (goldfish)` for a dispatched Goldfish, or
+   `Dispatch: stage-0 (elephant)` for Elephant commits including direct `mini` commits,
+   nothing else — GIT-03) are in `templates/prompts/agent-obligations.md` §1/§6; this binds
    every role alike. An action with
    `executionBoundary: "host-authorized-wsl"`, and a command for the human
    to copy (relayed VERBATIM from the tool result that rendered it, never

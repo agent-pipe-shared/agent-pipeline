@@ -842,9 +842,11 @@ export function observeOrphanSessionDescriptors({
     const unbound = (Array.isArray(plan?.candidates) ? plan.candidates : []).filter((c) => c?.bindingState === "unbound");
     if (unbound.length === 0) return undefined;
     return {
+      severity: "informational",
+      actionRequired: false,
       count: unbound.length,
       sessionIds: unbound.slice(0, 5).map((c) => c.sessionId),
-      notice: "Unbound zero-authority prior-session descriptor(s) present; one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
+      notice: "Harmless unbound zero-authority prior-session descriptor(s) present (no action required); one-shot close auto-archives them, or clear with session-cleanup.mjs plan-archive-orphan.",
     };
   } catch { return undefined; }
 }
