@@ -918,11 +918,16 @@ test("G20-30 pushPrepareReport: the signing step names the scratch proof and the
   const wait = result.report.awaitSignature;
   assert.equal(wait.proofPath, "scratch/critical-push-proof-0123456789ab.json");
   assert.equal(wait.reportBackRequired, false);
+  assert.equal(wait.signatureWaitMode, "auto");
   assert.ok(wait.waitAction.argv[0].endsWith("proof-wait.mjs"));
   assert.deepEqual(wait.waitAction.argv.slice(1, 5), ["--root", FIXTURE_DIR, "--proof", wait.proofPath]);
-  assert.match(result.lines.awaitProof, /wait for the PO's chat reply/u);
-  assert.match(result.lines.awaitProof, /never launch proof-wait\.mjs/u);
-  assert.doesNotMatch(result.lines.signAndWait, /background shell call/u);
+  assert.match(result.lines.awaitProof, /proof-wait\.mjs/u);
+  assert.match(result.lines.awaitProof, /run_in_background: true/u);
+  assert.match(result.lines.awaitProof, /WaitMsBeforeAsync: 500/u);
+  assert.match(result.lines.awaitProof, /exec_command/u);
+  assert.match(result.lines.signAndWait, /proof-wait\.mjs/u);
+  assert.equal(result.lines.awaitProof.split(/\r?\n/u).every((l) => l.length <= 72), true);
+  assert.equal(result.lines.signAndWait.split(/\r?\n/u).every((l) => l.length <= 72), true);
   // C75 O2 (R-4; AC-264 closest accepted criterion, Spec unchanged): the card says how long the signing command stays valid, from the expiry the command itself carries.
   assert.match(result.report.awaitSignature.poNow, /The command can be signed until .* after that it is void/u);
 });
@@ -1165,12 +1170,11 @@ test("C72 W2-CL C28: the printed push preparation ends with the signing command 
   const result = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps());
   let stderr = "";
   printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
-  const pairAt = stderr.indexOf("Signing command (hand verbatim to the PO, then stop your turn):");
+  const pairAt = stderr.indexOf("Signing command & Waiter v2 (hand poNow verbatim to the PO):");
   assert.ok(pairAt > stderr.indexOf("Step: agent push"), "the signing block comes last, after the approve-push and push lines");
   const pair = stderr.slice(pairAt);
   assert.match(pair, /Step: human authorize-critical/u, "the signing command is in the block");
-  assert.match(pair, /After the PO replies in chat[\s\S]*run approve-push\./u);
-  assert.doesNotMatch(pair, /background shell call|proof-wait\.mjs/u);
+  assert.match(pair, /proof-wait\.mjs[\s\S]*approve-push\./u);
   assert.equal(pair.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, pair);
 });
 
@@ -2334,7 +2338,7 @@ test("C72b-C1 C28: the chain also leads a ready report and the signing pair stay
     let stderr = "";
     printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
     assert.ok(stderr.indexOf("repository-mode-promote.mjs") >= 0 && stderr.indexOf("repository-mode-promote.mjs") < stderr.indexOf("Step: human authorize-critical"), "the chain comes before the signing block");
-    assert.ok(stderr.indexOf("Signing command (hand verbatim to the PO, then stop your turn):") > stderr.indexOf("Step: agent push"), "the signing block is still last");
+    assert.ok(stderr.indexOf(result.lines.signAndWait) > stderr.indexOf("Step: agent push"), "the signing block is still last");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -3123,6 +3127,50 @@ test("C95-3: checkIncompleteFeatureClose blocks non-checkpoint push when coordin
       null,
     );
   } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("C102-W5: pushPrepareReport honors gates.signature_wait auto (default) and off (pipeline.user.yaml and PIPELINE_SIGNATURE_WAIT=off) with <= 72 col lines", () => {
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-waiter-"));
+  const prevEnv = process.env.PIPELINE_SIGNATURE_WAIT;
+  try {
+    delete process.env.PIPELINE_SIGNATURE_WAIT;
+    const deps = readyDeps({ dir: repoDir });
+
+    const autoRes = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps);
+    assert.equal(autoRes.report.ready, true);
+    assert.equal(autoRes.report.awaitSignature.signatureWaitMode, "auto");
+    assert.match(autoRes.lines.awaitProof, /proof-wait\.mjs[\s\S]*run_in_background: true[\s\S]*WaitMsBeforeAsync: 500[\s\S]*exec_command[\s\S]*approve-push/u);
+    assert.match(autoRes.lines.signAndWait, /Signing command & Waiter v2[\s\S]*Step: human authorize-critical[\s\S]*proof-wait\.mjs[\s\S]*approve-push/u);
+    let autoStderr = "";
+    printReport(autoRes, { write: () => {}, writeError: (t) => { autoStderr += t; } });
+    assert.equal(autoStderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, autoStderr);
+
+    writeFileSync(join(repoDir, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    const yamlOff = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps);
+    assert.equal(yamlOff.report.ready, true);
+    assert.equal(yamlOff.report.awaitSignature.signatureWaitMode, "off");
+    assert.match(yamlOff.lines.awaitProof, /wait for the PO's chat reply[\s\S]*never launch proof-wait\.mjs/u);
+    assert.match(yamlOff.lines.signAndWait, /Signing command \(hand verbatim to the PO, then stop your turn\):[\s\S]*After the PO replies in chat[\s\S]*run approve-push\./u);
+    assert.doesNotMatch(yamlOff.lines.signAndWait, /proof-wait\.mjs|run_in_background|WaitMsBeforeAsync|exec_command/u);
+    let offStderr = "";
+    printReport(yamlOff, { write: () => {}, writeError: (t) => { offStderr += t; } });
+    assert.equal(offStderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, offStderr);
+
+    process.env.PIPELINE_SIGNATURE_WAIT = "auto";
+    const envAuto = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps);
+    assert.equal(envAuto.report.awaitSignature.signatureWaitMode, "auto");
+    assert.match(envAuto.lines.awaitProof, /proof-wait\.mjs/u);
+
+    rmSync(join(repoDir, "pipeline.user.yaml"), { force: true });
+    process.env.PIPELINE_SIGNATURE_WAIT = "off";
+    const envOff = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps);
+    assert.equal(envOff.report.awaitSignature.signatureWaitMode, "off");
+    assert.match(envOff.lines.awaitProof, /never launch proof-wait\.mjs/u);
+  } finally {
+    if (prevEnv === undefined) delete process.env.PIPELINE_SIGNATURE_WAIT;
+    else process.env.PIPELINE_SIGNATURE_WAIT = prevEnv;
     rmSync(repoDir, { recursive: true, force: true });
   }
 });

@@ -3897,7 +3897,7 @@ test("C75 AB V2: signature mode: the signing stop lists the proposed finding and
     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
     assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-41 in src/fixture-41\\.js\\): the query binds its parameters`, "u"), "the card lists id, rule, file and reason");
     assert.match(asked.stop.reason, /proposed by the agent[\s\S]*signature decides/u);
-    assert.match(asked.stop.repair, /write awaitSignature\.poNow[^.]*into your visible message text[\s\S]*end your turn and wait for the PO's chat reply[\s\S]*never launch any background wait command[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the proof-wait order, consistent with afterSigning");
+    assert.match(asked.stop.repair, /Signature Waiter v2[\s\S]*awaitSignature\.waitAction[\s\S]*with its signing command block\(s\)[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the Waiter v2 proof-wait order, consistent with afterSigning");
     assert.equal(existsSync(join(f.root, DECISIONS_FILE)), false, "nothing is decided before the signature");
     const signed = signAcceptance(f, requestPathOf(asked.stop));
     const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
@@ -5218,7 +5218,7 @@ test("C87-W2 (AC-264): FINISH-ACCEPTANCE-PROOF explicitly names the repository-r
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test("C89-4b (AC-264): unexecuted browser report still stops with ONESHOT-BROWSER-VERIFY-UNACCOUNTED until --open-check, and signature stop repair never instructs launching waitAction", () => {
+test("C89-4b (AC-264): unexecuted browser report still stops with ONESHOT-BROWSER-VERIFY-UNACCOUNTED until --open-check, and signature stop repair honors Waiter v2 auto vs off", () => {
   const uiUnavail = oneShotFixture({ acceptance: false });
   try {
     commitFile(uiUnavail, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
@@ -5240,12 +5240,25 @@ test("C89-4b (AC-264): unexecuted browser report still stops with ONESHOT-BROWSE
   try {
     const asked = oneShotClose(sig.input, { runCommand: sig.runner });
     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
-    assert.doesNotMatch(asked.stop.repair, /only then start awaitSignature\.waitAction|start awaitSignature\.waitAction/u);
-    assert.match(asked.stop.repair, /never launch any background wait command/u);
-    assert.match(asked.stop.repair, /end your turn and wait for the PO's chat reply/u);
-    assert.match(asked.stop.repair, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-    assert.match(asked.awaitSignature.afterSigning, /Never launch any background wait command/u);
+    assert.equal(asked.awaitSignature.signatureWaitMode, "auto");
+    assert.match(asked.stop.repair, /Signature Waiter v2[\s\S]*awaitSignature\.waitAction[\s\S]*with its signing command block\(s\)/u);
+    assert.doesNotMatch(asked.stop.repair, /wait for the PO's chat reply|never launch any background wait command/u);
+    assert.match(asked.awaitSignature.afterSigning, /run_in_background: true[\s\S]*WaitMsBeforeAsync: 500[\s\S]*exec_command/u);
   } finally { rmSync(sig.root, { recursive: true, force: true }); }
+
+  const sigOff = signatureFixture();
+  try {
+    writeFileSync(join(sigOff.root, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    sigOff.git("add", "--", "pipeline.user.yaml"); sigOff.git("commit", "-q", "-m", "chore: signature_wait off");
+    const askedOff = oneShotClose(sigOff.input, { runCommand: sigOff.runner });
+    assert.equal(askedOff.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(askedOff).slice(0, 400));
+    assert.equal(askedOff.awaitSignature.signatureWaitMode, "off");
+    assert.doesNotMatch(askedOff.stop.repair, /only then start awaitSignature\.waitAction|start awaitSignature\.waitAction/u);
+    assert.match(askedOff.stop.repair, /never launch any background wait command/u);
+    assert.match(askedOff.stop.repair, /end your turn and wait for the PO's chat reply/u);
+    assert.match(askedOff.stop.repair, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+    assert.match(askedOff.awaitSignature.afterSigning, /Never launch any background wait command/u);
+  } finally { rmSync(sigOff.root, { recursive: true, force: true }); }
 });
 
 test("C91-2a1 (AC-264): close-quality-snapshot.json reads fresh post-close pipeline-state after close-feature writes fitnessProjection", () => {
@@ -6790,4 +6803,57 @@ test("C102-W4 (3): stageZeroCommitsWithoutTest batches into one git log --name-o
     assert.equal(res.status, "closed-local");
     assert.ok(commonDirCalls <= 1, `expected at most 1 git rev-parse --git-common-dir call, saw ${commonDirCalls}`);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C102-W5: proofWaitOrder and finish-feature acceptance/SBOM signing stops honor gates.signature_wait auto vs off without proof-wait.mjs --proof", async () => {
+  const { PROOF_WAIT_ORDER, proofWaitOrder } = await import("./finish-feature-support.mjs");
+  const prevEnv = process.env.PIPELINE_SIGNATURE_WAIT;
+  const r = c67Repo();
+  try {
+    delete process.env.PIPELINE_SIGNATURE_WAIT;
+    assert.ok(PROOF_WAIT_ORDER.includes("with its signing command block(s)"), PROOF_WAIT_ORDER);
+    assert.doesNotMatch(PROOF_WAIT_ORDER, /proof-wait\.mjs --proof/u);
+    assert.equal(proofWaitOrder(r.root), PROOF_WAIT_ORDER);
+    assert.match(PROOF_WAIT_ORDER, /Claude Code\/Antigravity[\s\S]*awaitSignature\.waitAction[\s\S]*Codex[\s\S]*awaitSignature\.waitAction/u);
+
+    writeFileSync(join(r.root, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    const offYaml = proofWaitOrder(r.root);
+    assert.ok(offYaml.includes("with its signing command block(s)"), offYaml);
+    assert.match(offYaml, /end your turn and wait for the PO's chat reply[\s\S]*never launch any background wait command/u);
+    assert.doesNotMatch(offYaml, /proof-wait\.mjs --proof/u);
+
+    process.env.PIPELINE_SIGNATURE_WAIT = "auto";
+    assert.equal(proofWaitOrder(r.root), PROOF_WAIT_ORDER);
+
+    rmSync(join(r.root, "pipeline.user.yaml"), { force: true });
+    process.env.PIPELINE_SIGNATURE_WAIT = "off";
+    assert.match(proofWaitOrder(r.root), /end your turn and wait for the PO's chat reply/u);
+  } finally {
+    if (prevEnv === undefined) delete process.env.PIPELINE_SIGNATURE_WAIT;
+    else process.env.PIPELINE_SIGNATURE_WAIT = prevEnv;
+    rmSync(r.root, { recursive: true, force: true });
+  }
+
+  // SBOM blocked signing stop uses proofWaitOrder(root) consistently in auto vs off
+  const sbomAuto = signatureFixture();
+  try {
+    delete process.env.PIPELINE_SIGNATURE_WAIT;
+    writeFileSync(join(sbomAuto.root, "package-lock.json"), "{ invalid json\n");
+    sbomAuto.git("add", "--", "package-lock.json"); sbomAuto.git("commit", "-q", "-m", "chore: bad lockfile");
+    const stoppedAuto = oneShotClose(sbomAuto.input, { runCommand: sbomAuto.runner });
+    assert.equal(stoppedAuto.stage, "sbom");
+    assert.equal(stoppedAuto.awaitSignature.signatureWaitMode, "auto");
+    assert.match(stoppedAuto.stop.repair, /Signature Waiter v2[\s\S]*awaitSignature\.waitAction/u);
+    assert.doesNotMatch(stoppedAuto.stop.repair, /wait for the PO's chat reply/u);
+
+    process.env.PIPELINE_SIGNATURE_WAIT = "off";
+    const stoppedEnvOff = oneShotClose(sbomAuto.input, { runCommand: sbomAuto.runner });
+    assert.equal(stoppedEnvOff.stage, "sbom");
+    assert.equal(stoppedEnvOff.awaitSignature.signatureWaitMode, "off");
+    assert.match(stoppedEnvOff.stop.repair, /end your turn and wait for the PO's chat reply[\s\S]*never launch any background wait command/u);
+  } finally {
+    if (prevEnv === undefined) delete process.env.PIPELINE_SIGNATURE_WAIT;
+    else process.env.PIPELINE_SIGNATURE_WAIT = prevEnv;
+    rmSync(sbomAuto.root, { recursive: true, force: true });
+  }
 });

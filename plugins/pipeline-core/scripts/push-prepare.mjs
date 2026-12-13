@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { DEFAULT_SIGNATURE_WINDOW_MS, awaitSignatureFields, isProofSubjectSha256 } from "../lib/signed-proof-wait.mjs";
+import { DEFAULT_SIGNATURE_WINDOW_MS, awaitSignatureFields, isProofSubjectSha256, pushPrepareWaitGuidance } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { attachRunbookLink, runbookLine } from "../lib/runbook-link.mjs";
@@ -905,27 +905,17 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const signaturePurpose = signaturePurposeForRepo(dir, "push");
   report.subjectSha256 = subjectSha256;
   report.signaturePurpose = signaturePurpose;
-  // G20-30: the signature lands in the scratch mirror this report already names; the agent waits for that one file itself
-  // (the PO reports nothing back) and then runs the approve-push line below. G20-76: the mirror name is one fixed fingerprint per
-  // repository, so the wait carries the prepared subject and ends only for a proof whose request carries exactly it.
+  // G20-30 / G20-76: bind awaitSignature to the prepared scratch proof and subject.
   const proofRelative = relative(dir, artifacts.proof).split(sep).join("/");
   const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand, expiresAt }) : null;
   if (awaitFields !== null) report.awaitSignature = awaitFields;
-  const formatGhNoticeLines = (notice) => {
-    if (notice === null) return [];
-    const at = notice.poCommand ? notice.message.indexOf(notice.poCommand) : -1;
-    return at < 0 ? wrapSignaturePurposeLines(notice.message, 72) : [...wrapSignaturePurposeLines(notice.message.slice(0, at), 72), notice.message.slice(at)];
-  };
+  const waitGuide = awaitFields === null ? null : pushPrepareWaitGuidance({ mode: awaitFields.signatureWaitMode, proofPath: awaitFields.proofPath });
+  const formatGhNoticeLines = (n) => (n === null ? [] : (n.poCommand && n.message.indexOf(n.poCommand) >= 0 ? [...wrapSignaturePurposeLines(n.message.slice(0, n.message.indexOf(n.poCommand)), 72), n.message.slice(n.message.indexOf(n.poCommand))] : wrapSignaturePurposeLines(n.message, 72)));
   return {
     ok: true,
     report,
     lines: withProfileNote({
-      // C92-A1 (ADR-0128 Decision 2 / C89-4 unification): match signed-proof-wait.mjs — never launch proof-wait.mjs; end the turn and wait for the PO's chat reply.
-      awaitProof: awaitFields === null ? null : [
-        "Agent, after handing the human signing command above verbatim:",
-        "stop your turn and wait for the PO's chat reply (nothing to",
-        "paste back; never launch proof-wait.mjs), then run approve-push.",
-      ].join("\n"),
+      awaitProof: waitGuide === null ? null : waitGuide.stderrLines.join("\n"),
       authorize: [
         ...formatGhNoticeLines(ghNotice),
         "Human signature: authorizes only this prepared remote push.",
@@ -937,13 +927,16 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       approvePush: approveCommand.text.split("\n"),
       gitPush: gitPushCommand.text,
       ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
-      // C92-A1: hand the signing command once verbatim and end the turn — no background proof-wait call (all lines <= 72 cols).
       signAndWait: awaitFields === null ? null : [
-        "Signing command (hand verbatim to the PO, then stop your turn):",
+        awaitFields.signatureWaitMode === "off"
+          ? "Signing command (hand verbatim to the PO, then stop your turn):"
+          : "Signing command & Waiter v2 (hand poNow verbatim to the PO):",
         ...authorizeCommand.text.split("\n"),
-        "After the PO replies in chat (nothing to paste back), verify",
-        "the proof file named in report.awaitSignature.proofPath and",
-        "run approve-push.",
+        ...(awaitFields.signatureWaitMode === "off" ? [
+          "After the PO replies in chat (nothing to paste back), verify",
+          "the proof file named in report.awaitSignature.proofPath and",
+          "run approve-push.",
+        ] : waitGuide.stderrLines),
       ].join("\n"),
     }),
   };

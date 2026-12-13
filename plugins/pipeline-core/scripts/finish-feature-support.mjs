@@ -14,7 +14,7 @@ import { publicationClosePaths } from "../lib/publication-close-journal-core.mjs
 import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
-import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+import { awaitSignatureFields, readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 import { isPipelineTransientRunFile, browserVerifyGapStop, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 export { autoCommitCloseOutputs, autoCommitCloseOutputsDetailed, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 import { architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
@@ -59,8 +59,10 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
   return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
 };
 
-// C75 AB (V4 part) / C89-4: aligned with signed-proof-wait.mjs afterSigning so the acceptance stop never instructs starting waitAction before ending the turn.
-export const PROOF_WAIT_ORDER = "Order matters: write awaitSignature.poNow, with its signing command block(s), verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
+// C102-W5 (Signature Waiter v2): default `auto` vs `off` chat-reply order; never names `proof-wait.mjs --proof` (C80-W4-4B D3) and keeps `with its signing command block(s)` (C93-W2-3B GAP-9b).
+export const PROOF_WAIT_ORDER = "Order matters (Signature Waiter v2, gates.signature_wait: auto): on Claude Code/Antigravity, start awaitSignature.waitAction in the background first, then write awaitSignature.poNow, with its signing command block(s), verbatim as your final visible message; on Codex, write awaitSignature.poNow, with its signing command block(s), verbatim in commentary first, then run awaitSignature.waitAction in the foreground (guarded by GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN until shown).";
+const PROOF_WAIT_ORDER_OFF = "Order matters: write awaitSignature.poNow, with its signing command block(s), verbatim into your visible message text, then end your turn and wait for the PO's chat reply (never launch any background wait command; starting waitAction before showing the command is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
+export const proofWaitOrder = (root, options) => (readSignatureWaitMode(root, options).mode === "off" ? PROOF_WAIT_ORDER_OFF : PROOF_WAIT_ORDER);
 
 // C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
 export const proposedFindingsStopSentence = (root, language = "en") => {
