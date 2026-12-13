@@ -447,9 +447,6 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
     };
     const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers, criticStatus });
     const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState, featureId });
-    const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
-    mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
-    writeFileSync(abs(snapshotPath), `${JSON.stringify({ schema: "pipeline.close-quality-snapshot.v1", featureId, generatedAt: new Date().toISOString(), rows, architectureFitnessGaps }, null, 2)}\n`);
     let browserReportPath = null;
     const trackedChoice = selectBrowserReport(abs(resolvedEvidenceDir));
     if (!trackedChoice?.executed) {
@@ -460,6 +457,19 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
         writeFileSync(abs(browserReportPath), readFileSync(rootChoice.path));
       }
     }
+    const verifierState = inspectBrowserVerifierState({ root, featureId, evidenceDir: resolvedEvidenceDir });
+    const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
+    mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
+    writeFileSync(abs(snapshotPath), `${JSON.stringify({
+      schema: "pipeline.close-quality-snapshot.v1",
+      featureId,
+      generatedAt: new Date().toISOString(),
+      rows,
+      architectureFitnessGaps,
+      ...(verifierState.sandboxVerifierStatus !== null ? { sandboxVerifierStatus: verifierState.sandboxVerifierStatus } : {}),
+      ...(verifierState.sandboxVerifierReason !== null ? { sandboxVerifierReason: verifierState.sandboxVerifierReason } : {}),
+      ...(verifierState.supplementaryHostNote !== null ? { supplementaryHostNote: verifierState.supplementaryHostNote } : {}),
+    }, null, 2)}\n`);
     return { snapshotPath, browserReportPath };
   } catch { return null; }
 }
@@ -489,6 +499,98 @@ function readRegularFileBytes(root, rel) {
   } catch { return null; }
 }
 
+const SUPPLEMENTARY_HOST_LABEL = "supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)";
+const BROWSER_REPORT_UNAVAILABLE = /^\s*(?:status|browser check|result)\s*:\s*unavailable\b/imu;
+
+function extractBrowserUnavailableReason(text, isJson = false) {
+  if (isJson) {
+    try {
+      const parsed = JSON.parse(text);
+      const raw = parsed?.reason ?? parsed?.detail ?? parsed?.message ?? parsed?.error ?? null;
+      if (typeof raw === "string" && raw.trim() !== "") return sanitizeQualityCell(raw, "Status: UNAVAILABLE").slice(0, 200);
+    } catch { /* fall back */ }
+  }
+  const labeled = /^\s*(?:-\s*)?(?:Detail|Reason|Error|Cause|NOT\s+EXECUTED)\s*:\s*(.+)$/imu.exec(text)?.[1];
+  if (typeof labeled === "string" && labeled.trim() !== "") return sanitizeQualityCell(labeled, "Status: UNAVAILABLE").slice(0, 200);
+  const firstLine = String(text).split(/\r?\n/u).map((l) => l.trim()).find((l) => l !== "" && !l.startsWith("#") && !/^(?:-\s*)?(?:status|browser check|result|feature|preflight\s+schema|preflight\s+code|required\s+evidence|selected\s+fallback\s+evidence)\s*:/iu.test(l));
+  return sanitizeQualityCell(firstLine ?? "Status: UNAVAILABLE", "Status: UNAVAILABLE").slice(0, 200);
+}
+
+function readStartedNote(root, featureId) {
+  if (typeof root !== "string" || root === "" || typeof featureId !== "string" || !QUALITY_FEATURE_ID.test(featureId)) return null;
+  const reqBytes = readRegularFileBytes(root, `specs/${featureId}/evidence/acceptance-signature-request.json`);
+  if (reqBytes !== null) {
+    try {
+      const parsed = JSON.parse(reqBytes.toString("utf8"));
+      const note = parsed?.startedNote ?? parsed?.subject?.acceptance?.startedNote ?? null;
+      if (typeof note === "string" && note.trim() !== "") return note.trim();
+    } catch { /* ignore malformed request */ }
+  }
+  for (const rel of [`specs/${featureId}/acceptance.md`, `specs/${featureId}/evidence/human-acceptance.md`]) {
+    const bytes = readRegularFileBytes(root, rel);
+    if (bytes === null) continue;
+    const text = bytes.toString("utf8");
+    const m = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:started\s*note|startedNote)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)$/imu.exec(text)
+      ?? /^\s*(?:[-*]\s*)?how it was really started(?:\s*\([^)]*\))?\s*:\s*(.+)$/imu.exec(text);
+    if (m === null) continue;
+    let raw = m[1].trim();
+    if (/^no note was given\b/iu.test(raw)) continue;
+    if (raw.startsWith("\"") && raw.endsWith("\"")) { try { raw = JSON.parse(raw); } catch { raw = raw.slice(1, -1); } }
+    else if (raw.startsWith("`") && raw.endsWith("`")) raw = raw.slice(1, -1);
+    if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
+  }
+  return null;
+}
+
+function formatSupplementaryHostNote(rawNote) {
+  if (typeof rawNote !== "string" || rawNote.trim() === "") return null;
+  const clean = sanitizeQualityCell(rawNote, "");
+  if (clean === "") return null;
+  const excerpt = clean.length > 200 ? `${clean.slice(0, 197)}...` : clean;
+  return `${SUPPLEMENTARY_HOST_LABEL}: ${excerpt}`;
+}
+
+function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDir = null, snapshot = null } = {}) {
+  const safeFeature = typeof featureId === "string" && QUALITY_FEATURE_ID.test(featureId) && !featureId.includes("..") ? featureId : null;
+  let browserReport = null;
+  let sandboxVerifierStatus = null;
+  let sandboxVerifierReason = null;
+  let supplementaryHostNote = null;
+  if (typeof root === "string" && root !== "") {
+    const trackedDir = evidenceDir ?? (safeFeature !== null ? `specs/${safeFeature}/evidence` : null);
+    const trackedChoice = trackedDir !== null ? selectBrowserReport(resolve(root, trackedDir)) : null;
+    const rootChoice = selectBrowserReport(resolve(root, "evidence"));
+    const selected = trackedChoice?.executed ? trackedChoice : rootChoice?.executed ? rootChoice : (trackedChoice ?? rootChoice ?? null);
+    if (selected !== null) {
+      const rel = relative(resolve(root), selected.path).split(sep).join("/");
+      const bytes = readRegularFileBytes(root, rel);
+      if (bytes !== null) {
+        browserReport = { path: rel, sha256: sha256(bytes), executed: selected.executed };
+        if (!selected.executed) {
+          const text = bytes.toString("utf8");
+          const isJson = rel.toLowerCase().endsWith(".json");
+          let jsonStatus = null;
+          if (isJson) { try { jsonStatus = JSON.parse(text)?.status; } catch { jsonStatus = null; } }
+          const isUnavailable = isJson
+            ? typeof jsonStatus === "string" && jsonStatus.trim().toLowerCase() === "unavailable"
+            : BROWSER_REPORT_UNAVAILABLE.test(text);
+          sandboxVerifierStatus = isUnavailable ? "unavailable" : "not-executed";
+          sandboxVerifierReason = extractBrowserUnavailableReason(text, isJson);
+          if (safeFeature !== null) supplementaryHostNote = formatSupplementaryHostNote(readStartedNote(root, safeFeature));
+        }
+      }
+    }
+  }
+  if (sandboxVerifierStatus === null && typeof snapshot?.sandboxVerifierStatus === "string" && snapshot.sandboxVerifierStatus.trim() !== "") {
+    sandboxVerifierStatus = sanitizeQualityCell(snapshot.sandboxVerifierStatus, "unavailable");
+    sandboxVerifierReason = typeof snapshot.sandboxVerifierReason === "string" ? sanitizeQualityCell(snapshot.sandboxVerifierReason, "unavailable") : null;
+  }
+  if (supplementaryHostNote === null && typeof snapshot?.supplementaryHostNote === "string" && snapshot.supplementaryHostNote.trim() !== "") {
+    supplementaryHostNote = sanitizeQualityCell(snapshot.supplementaryHostNote, null);
+  }
+  return { browserReport, sandboxVerifierStatus, sandboxVerifierReason, supplementaryHostNote };
+}
+
 export function renderAuditBundleQualitySection({ root = null, featureId = null, manifest = null } = {}) {
   try {
     const rawFeature = typeof featureId === "string" && featureId !== "" ? featureId : (typeof manifest?.bundleId === "string" ? manifest.bundleId : null);
@@ -503,17 +605,8 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
         } catch { snapshot = null; }
       }
     }
-    let browserReport = null;
-    if (typeof root === "string" && root !== "") {
-      const trackedChoice = safeFeatureId !== null ? selectBrowserReport(resolve(root, `specs/${safeFeatureId}/evidence`)) : null;
-      const rootChoice = selectBrowserReport(resolve(root, "evidence"));
-      const found = trackedChoice?.executed ? trackedChoice.path : rootChoice?.executed ? rootChoice.path : (trackedChoice?.path ?? rootChoice?.path ?? null);
-      if (found !== null) {
-        const rel = relative(resolve(root), found).split(sep).join("/");
-        const bytes = readRegularFileBytes(root, rel);
-        if (bytes !== null) browserReport = { path: rel, sha256: sha256(bytes) };
-      }
-    }
+    const verifierState = inspectBrowserVerifierState({ root, featureId: safeFeatureId, snapshot });
+    const browserReport = verifierState.browserReport;
     const criticReceipts = [];
     if (safeFeatureId !== null && Array.isArray(manifest?.evidence?.items)) {
       const seenPackets = new Set();
@@ -528,11 +621,13 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
         try {
           const receipt = JSON.parse(bytes.toString("utf8"));
           if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) continue;
+          const freshVal = typeof receipt.session?.freshContext === "boolean" ? receipt.session.freshContext : receipt.freshContext;
+          const histVal = typeof receipt.session?.historyInherited === "boolean" ? receipt.session.historyInherited : receipt.historyInherited;
           criticReceipts.push({
             packetId,
             independence: typeof receipt.independence === "string" ? receipt.independence : "unknown",
-            freshContext: typeof receipt.freshContext === "boolean" ? String(receipt.freshContext) : "unknown",
-            historyInherited: typeof receipt.historyInherited === "boolean" ? String(receipt.historyInherited) : "unknown",
+            freshContext: typeof freshVal === "boolean" ? String(freshVal) : "unknown",
+            historyInherited: typeof histVal === "boolean" ? String(histVal) : "unknown",
           });
         } catch { /* ignore malformed receipt */ }
       }
@@ -540,7 +635,7 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
     const manifestGaps = Array.isArray(manifest?.evidence?.items)
       ? manifest.evidence.items.filter((entry) => entry !== null && typeof entry === "object" && entry.status === "gap" && typeof entry.item === "string")
       : [];
-    if (snapshot === null && browserReport === null && manifestGaps.length === 0 && criticReceipts.length === 0) return "";
+    if (snapshot === null && browserReport === null && manifestGaps.length === 0 && criticReceipts.length === 0 && verifierState.sandboxVerifierStatus === null && verifierState.supplementaryHostNote === null) return "";
     const snapshotRows = Array.isArray(snapshot?.rows)
       ? snapshot.rows.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.id === "string")
       : [];
@@ -557,6 +652,9 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
         const label = `${entry.classId ?? "class"}/${entry.propertyId ?? "prop"}`;
         openGaps.push({ source: "architecture-fitness", item: sanitizeQualityCell(label), status: sanitizeQualityCell(entry.outcome, "open"), detail: sanitizeQualityCell(entry.detail ?? entry.message ?? `class ${label}`, "-") });
       }
+    }
+    if (verifierState.sandboxVerifierStatus !== null) {
+      openGaps.push({ source: "browser-verifier", item: "sandbox-browser-verifier", status: sanitizeQualityCell(verifierState.sandboxVerifierStatus), detail: sanitizeQualityCell(verifierState.sandboxVerifierReason, "unavailable") });
     }
     for (const entry of manifestGaps) {
       openGaps.push({ source: "manifest-evidence", item: sanitizeQualityCell(entry.item), status: "gap", detail: sanitizeQualityCell(entry.code, "gap") });
@@ -576,6 +674,12 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
       parts.push(`| Browser verifier report | \`${browserReport.path}\` | \`${browserReport.sha256}\` |\n`);
     } else {
       parts.push("\nBrowser verifier report: not recorded.\n");
+    }
+    if (verifierState.sandboxVerifierStatus !== null) {
+      parts.push(`\n- Sandbox browser-verifier status: \`${sanitizeQualityCell(verifierState.sandboxVerifierStatus)}\`${verifierState.sandboxVerifierReason ? ` (${sanitizeQualityCell(verifierState.sandboxVerifierReason)})` : ""}\n`);
+    }
+    if (verifierState.supplementaryHostNote !== null) {
+      parts.push(`${verifierState.sandboxVerifierStatus !== null ? "" : "\n"}- Supplementary host note: ${sanitizeQualityCell(verifierState.supplementaryHostNote)}\n`);
     }
     if (criticReceipts.length > 0) {
       parts.push("\n### Critic round independence\n\n| Packet | Independence | Fresh context | History inherited |\n| --- | --- | --- | --- |\n");
@@ -652,6 +756,13 @@ export function writeMiniAuditBundleReadme({
       ? sanitizeQualityCell(architectureImpact, "not-recorded")
       : "not-recorded";
 
+    let miniSnap = null;
+    try {
+      const snapBytes = readRegularFileBytes(root, `${resolvedEvidenceDir}/close-quality-snapshot.json`);
+      if (snapBytes !== null) miniSnap = JSON.parse(snapBytes.toString("utf8"));
+    } catch { miniSnap = null; }
+    const miniVerifier = inspectBrowserVerifierState({ root, featureId, evidenceDir: resolvedEvidenceDir, snapshot: miniSnap });
+
     const lines = [
       `# Mini Close Summary: ${featureId}`,
       "",
@@ -667,6 +778,12 @@ export function writeMiniAuditBundleReadme({
       ...(miniPlanApprovals.length > 0
         ? miniPlanApprovals.map((p) => `- Mini plan approval: \`${p}\``)
         : ["- Mini plan approvals: none"]),
+      ...(miniVerifier.sandboxVerifierStatus !== null
+        ? [`- Sandbox browser-verifier: \`${sanitizeQualityCell(miniVerifier.sandboxVerifierStatus)}\`${miniVerifier.sandboxVerifierReason ? ` (${sanitizeQualityCell(miniVerifier.sandboxVerifierReason)})` : ""}`]
+        : []),
+      ...(miniVerifier.supplementaryHostNote !== null
+        ? [`- Supplementary host note: ${sanitizeQualityCell(miniVerifier.supplementaryHostNote)}`]
+        : []),
       "",
       "## Scope Note",
       "",

@@ -1686,3 +1686,57 @@ test("C101-G: scanBriefings discovers CRLF briefings, scratch/<dir>/*.md, and ev
     assert.equal(byId["D-HIDDEN"].briefing.code, "BRIEFING-TEXT-UNAVAILABLE");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C102-W1 (AC-264): readableIndexSection summarizes pipeline.security-evidence.v2 capabilities and timestamps, and evidenceIndexSection scopes to tracked candidate files", async () => {
+  const mod = await import("./audit-bundle.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ab-c102-w1-"));
+  try {
+    mkdirSync(join(root, "artifacts"), { recursive: true });
+    writeFileSync(join(root, "artifacts/sec-pass.json"), JSON.stringify({
+      schema: "pipeline.security-evidence.v2",
+      input: { commit: CANDIDATE.commit, tree: CANDIDATE.tree },
+      capabilities: [
+        { capabilityId: "sast", status: "PASS", findings: [], coverage: { dataAge: { ageSeconds: 0, snapshotAt: "2026-12-12T10:00:00.000Z" } } },
+        { capabilityId: "sca", status: "SKIPPED", findings: [], coverage: { dataAge: { ageSeconds: null, snapshotAt: null } } },
+      ],
+    }));
+    writeFileSync(join(root, "artifacts/sec-fail.json"), JSON.stringify({
+      schema: "pipeline.security-evidence.v2",
+      input: { commit: CANDIDATE.commit, tree: CANDIDATE.tree },
+      capabilities: [
+        { capabilityId: "sast", status: "pass", findings: [], generatedAt: "2026-12-12T09:00:00.000Z" },
+        { capabilityId: "secrets", status: "fail", findings: [{ rule: "r1" }, { rule: "r2" }], finishedAt: "2026-12-12T11:30:00.000Z" },
+      ],
+    }));
+    writeFileSync(join(root, "artifacts/sec-na.json"), JSON.stringify({
+      schema: "pipeline.security-evidence.v2",
+      capabilities: [
+        { capabilityId: "c1", status: "NOT_APPLICABLE", findings: [], timestamp: "2026-12-12T08:00:00Z" },
+        { capabilityId: "c2", status: "skipped", findings: [] },
+      ],
+    }));
+    const section = mod.readableIndexSection({
+      evidence: {
+        items: [
+          { item: "security-record:pass", status: "carried", bundlePath: "artifacts/sec-pass.json" },
+          { item: "security-record:fail", status: "carried", bundlePath: "artifacts/sec-fail.json" },
+          { item: "security-record:na", status: "carried", bundlePath: "artifacts/sec-na.json" },
+        ],
+      },
+    }, root);
+    assert.match(section, /\| Security record \| Security scan \| pass \(1\/2 pass, 0 finding\(s\)\) \| 2026-12-12T10:00:00\.000Z \|/u);
+    assert.match(section, /\| Security record \| Security scan \| fail \(2 finding\(s\), 1\/2 pass\) \| 2026-12-12T11:30:00\.000Z \|/u);
+    assert.match(section, /\| Security record \| Security scan \| 2 capability\(ies\), 0 finding\(s\) \| 2026-12-12T08:00:00Z \|/u);
+
+    const blob = "c".repeat(40);
+    const index = evidenceIndexFromLsTree(`100644 blob ${blob}\tspecs/x/evidence/critic/r1/report.md\n100644 blob ${blob}\tspecs/x/result.md\n`);
+    const input = fixture();
+    const plan = planWith(input, { candidate: CANDIDATE, evidenceIndex: index });
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-idx", plan });
+    const readme = readFileSync(join(input.root, "bundle-idx", "README.md"), "utf8");
+    assert.match(readme, /## Evidence index\n\n[^\n]*specs\/<feature>\/evidence\/[^\n]*## Index[^\n]*evidence\/verify-record\.json/u);
+    assert.match(readme, /### critic-reviews\n\n- `specs\/x\/evidence\/critic\/r1\/report\.md`/u);
+    assert.match(readme, /### other\n\n- `specs\/x\/result\.md`/u);
+    rmSync(input.root, { recursive: true, force: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

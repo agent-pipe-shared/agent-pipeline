@@ -81,12 +81,17 @@ const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt",
 function extractIndexTime(record) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return INDEX_NOT_RECORDED;
   for (const pool of [record, record.metadata, record.approval, record.submission, record.action]) {
-    if (pool !== null && typeof pool === "object" && !Array.isArray(pool)) {
-      const hit = INDEX_TIME_KEYS.map((key) => pool[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value));
-      if (hit !== undefined) return hit;
-    }
+    if (pool !== null && typeof pool === "object" && !Array.isArray(pool)) { const hit = INDEX_TIME_KEYS.map((key) => pool[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value)); if (hit !== undefined) return hit; }
+  }
+  if (Array.isArray(record.capabilities)) {
+    const times = record.capabilities.flatMap((c) => [c?.coverage?.dataAge?.snapshotAt, c?.generatedAt, c?.finishedAt, c?.timestamp]).filter((v) => typeof v === "string" && INDEX_TIME.test(v));
+    if (times.length > 0) return times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   }
   return INDEX_NOT_RECORDED;
+}
+function securityV2Result(caps) {
+  let pass = 0, fail = 0, findings = 0; for (const c of caps) { const s = typeof c?.status === "string" ? c.status.toUpperCase() : ""; if (s === "PASS") pass += 1; else if (s === "FAIL" || s === "ERROR") fail += 1; if (Array.isArray(c?.findings)) findings += c.findings.length; }
+  return fail > 0 ? `fail (${findings} finding(s), ${pass}/${caps.length} pass)` : pass > 0 ? `pass (${pass}/${caps.length} pass, ${findings} finding(s))` : `${caps.length} capability(ies), ${findings} finding(s)`;
 }
 function indexRecordFacts(base, record) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
@@ -96,6 +101,7 @@ function indexRecordFacts(base, record) {
     : token(record.status) ?? token(record.verdict) ?? token(record.outcome) ?? token(record.overall)
     ?? (typeof record.pass === "boolean" ? (record.pass ? "pass" : "fail") : null)
     ?? token(record.decision) ?? token(record.result) ?? token(record.disposition)
+    ?? (record.schema === "pipeline.security-evidence.v2" && Array.isArray(record.capabilities) ? securityV2Result(record.capabilities) : null)
     ?? (Array.isArray(record.dispatches) ? `${record.dispatches.length} dispatch(es)` : null)
     ?? (Array.isArray(record.changes) ? `${record.changes.length} change(s)` : null)
     ?? (Array.isArray(record.components) ? `${record.components.length} component(s)` : null)
@@ -277,7 +283,7 @@ function evidenceIndexSection(manifest) {
   const { entries, omitted } = manifest.evidenceIndex;
   const groups = INDEX_GROUPS.map((group) => [group, entries.filter((entry) => entry.group === group)]).filter(([, listed]) => listed.length > 0)
     .map(([group, listed]) => `### ${group}\n\n${listed.map((entry) => `- \`${entry.path}\` (Git blob: \`${entry.blob}\`)`).join("\n")}\n`).join("\n");
-  return `\n## Evidence index\n\nThe feature's tracked evidence at this candidate, listed from the candidate's own Git tree. The files stay in the repository; each is bound by its Git blob, so \`git cat-file -p <blob>\` in a clone shows the exact bytes.${omitted > 0 ? ` ${omitted} tracked path(s) could not be listed and were omitted.` : ""}\n\n${groups}`;
+  return `\n## Evidence index\n\nGit-tracked files only under \`specs/<feature>/\` (including \`specs/<feature>/evidence/\`) from the candidate tree; carried Close-Verify, Security, and Critic evidence is listed in the bundle's \`## Index\` above (e.g. \`evidence/verify-record.json\`). Each listed file stays in the repository and is bound by its Git blob, so \`git cat-file -p <blob>\` in a clone shows the exact bytes.${omitted > 0 ? ` ${omitted} tracked path(s) could not be listed and were omitted.` : ""}\n\n${groups}`;
 }
 // P3 (C20D-P3-ONE-SHOT-CLOSE): the signed approval proof envelopes that authorized the feature live in the private approval store, outside the
 // repository. The bundle copies the PUBLIC proof objects (schema, signed digest, key reference, public key, signature; never a private key) into

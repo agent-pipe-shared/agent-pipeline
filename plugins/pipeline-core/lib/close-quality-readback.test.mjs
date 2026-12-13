@@ -740,3 +740,104 @@ test("C101-F (AC-264): writeMiniAuditBundleReadme emits lightweight README for m
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C102-W1 (AC-264): Critic receipt reads nested receipt.session freshContext/historyInherited and distinguishes UNAVAILABLE sandbox browser-verifier from supplementary host startedNote", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { isExecutedBrowserReport, renderAuditBundleQualitySection, writeMiniAuditBundleReadme, writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+
+  const root = mkdtempSync(join(tmpdir(), "c102-w1-cqr-"));
+  try {
+    // 1. Nested receipt.session.{freshContext, historyInherited} readback (Claude M4a)
+    const f1 = "feat-critic-nested";
+    const pkt1 = "a".repeat(32);
+    const pkt2 = "b".repeat(32);
+    mkdirSync(join(root, "specs", f1, "evidence", "critic", pkt1), { recursive: true });
+    mkdirSync(join(root, "specs", f1, "evidence", "critic", pkt2), { recursive: true });
+    writeFileSync(join(root, "specs", f1, "evidence", "critic", pkt1, "receipt.json"), JSON.stringify({
+      schema: "pipeline.session-critic-receipt.v1",
+      independence: "source-issued-origin",
+      session: { sessionId: "s1", freshContext: true, historyInherited: false },
+    }));
+    writeFileSync(join(root, "specs", f1, "evidence", "critic", pkt2, "receipt.json"), JSON.stringify({
+      schema: "pipeline.session-critic-receipt.v1",
+      independence: "caller-authored-fallback",
+      session: { sessionId: "s2", freshContext: false, historyInherited: true },
+    }));
+    const secCritic = renderAuditBundleQualitySection({
+      root,
+      featureId: f1,
+      manifest: {
+        evidence: {
+          items: [
+            { item: `critic-report:${pkt1}`, status: "carried", code: null },
+            { item: `critic-report:${pkt2}`, status: "carried", code: null },
+          ],
+        },
+      },
+    });
+    assert.match(secCritic, new RegExp(`\\|\\s*${pkt1}\\s*\\|\\s*source-issued-origin\\s*\\|\\s*true\\s*\\|\\s*false\\s*\\|`, "u"));
+    assert.match(secCritic, new RegExp(`\\|\\s*${pkt2}\\s*\\|\\s*caller-authored-fallback\\s*\\|\\s*false\\s*\\|\\s*true\\s*\\|`, "u"));
+
+    // 2. Sandbox UNAVAILABLE browser report + acceptance-signature-request.json startedNote (Codex P2)
+    const f2 = "feat-browser-unavail";
+    mkdirSync(join(root, "specs", f2, "evidence"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+    writeFileSync(join(root, "specs", f2, "spec.md"), "# Spec\n");
+    const unavailPath = join(root, "specs", f2, "evidence", "browser-verifier-report.md");
+    writeFileSync(unavailPath, "# Browser Verifier Report\n\nStatus: UNAVAILABLE\n- Detail: Chromium snap launch failed (read-only sandbox)\n");
+    assert.equal(isExecutedBrowserReport(unavailPath), false, "UNAVAILABLE report must never become executed");
+    writeFileSync(join(root, "specs", f2, "evidence", "acceptance-signature-request.json"), JSON.stringify({
+      schema: "pipeline.feature-acceptance-request.v1",
+      startedNote: "Host smoke: opened localhost:3000 in Chromium from /home/alice/dev and verified login form renders.",
+    }));
+
+    writeTrackedCloseEvidenceSnapshot({ root, featureId: f2, state: {}, handoverPath: "docs/state.md" });
+    const snap = JSON.parse(readFileSync(join(root, "specs", f2, "evidence", "close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap.sandboxVerifierStatus, "unavailable");
+    assert.match(snap.sandboxVerifierReason, /Chromium snap launch failed/u);
+    assert.equal(typeof snap.supplementaryHostNote, "string");
+    assert.ok(snap.supplementaryHostNote.includes("supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)"));
+    assert.ok(snap.supplementaryHostNote.includes("Host smoke: opened localhost:3000"));
+    assert.equal(snap.supplementaryHostNote.includes("/home/alice/dev"), false, "private paths must be redacted");
+
+    const secUnavail = renderAuditBundleQualitySection({ root, featureId: f2, manifest: null });
+    assert.match(secUnavail, /unavailable/u);
+    assert.match(secUnavail, /Chromium snap launch failed/u);
+    assert.ok(secUnavail.includes("supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)"));
+    assert.ok(secUnavail.includes("Host smoke: opened localhost:3000"));
+    assert.equal(secUnavail.includes("/home/alice/dev"), false);
+    assert.doesNotMatch(secUnavail, /\|\s*Browser verifier report\s*\|[^\n]*\bPASS\b/u);
+
+    // 3. acceptance.md fallback for startedNote + mini README rendering
+    const f3 = "feat-mini-unavail";
+    mkdirSync(join(root, "specs", f3, "evidence"), { recursive: true });
+    writeFileSync(join(root, "specs", f3, "spec.md"), "# Spec\n");
+    writeFileSync(join(root, "specs", f3, "evidence", "browser-verifier-report.md"), "# Browser Verification\nStatus: UNAVAILABLE\nReason: No display server available\n");
+    writeFileSync(join(root, "specs", f3, "acceptance.md"), "# Acceptance\n\n- Started note: Ran host curl + Playwright smoke on port 4173\n");
+    writeTrackedCloseEvidenceSnapshot({ root, featureId: f3, state: {}, handoverPath: "docs/state.md", criticStatus: "skipped-mini-low-risk" });
+    const snap3 = JSON.parse(readFileSync(join(root, "specs", f3, "evidence", "close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap3.sandboxVerifierStatus, "unavailable");
+    assert.match(snap3.sandboxVerifierReason, /No display server available/u);
+    assert.ok(snap3.supplementaryHostNote.includes("supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)"));
+    assert.ok(snap3.supplementaryHostNote.includes("Ran host curl + Playwright smoke on port 4173"));
+
+    const miniRes = writeMiniAuditBundleReadme({
+      root,
+      featureId: f3,
+      candidateCommit: "d".repeat(40),
+      criticStatus: "skipped-mini-low-risk",
+      handoverPath: "docs/state.md",
+      architectureImpact: "no-architecture-impact",
+    });
+    const miniMd = readFileSync(join(root, miniRes.path), "utf8");
+    assert.match(miniMd, /unavailable/u);
+    assert.match(miniMd, /No display server available/u);
+    assert.ok(miniMd.includes("supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)"));
+    assert.ok(miniMd.includes("Ran host curl + Playwright smoke on port 4173"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
