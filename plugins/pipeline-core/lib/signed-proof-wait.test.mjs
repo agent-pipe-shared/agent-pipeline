@@ -37,13 +37,23 @@ test("C72 W1-E1 (1): the NOT-SHOWN refusal says to put the command in the reply 
   assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null);
 });
 
-test("C72 W1-E1 (2): awaitSignatureFields prints one pair, the signing command and the exact background wait command for that proof", () => {
+test("C72 W1-E1 (2): awaitSignatureFields prints Waiter v2 in default auto mode and chat-reply wording in off mode", () => {
   const root = freshRoot();
   const sign = "node sign-this.mjs sign-intent --request scratch/x-request-1.json";
   const fields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign });
+  assert.equal(fields.signatureWaitMode, "auto");
   assert.ok(fields.signAndWaitPair.includes(sign));
-  assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs|run_in_background/u);
-  assert.match(fields.afterSigning, /wait for the PO's chat reply/u);
+  assert.match(fields.signAndWaitPair, /Step 1[\s\S]*proof-wait\.mjs[\s\S]*Step 2/u);
+  assert.match(fields.poNow, /I am waiting for scratch\/x-proof-1\.json automatically, so you do not need to reply in chat \(nothing to paste back\)\./u);
+  assert.match(fields.afterSigning, /run_in_background: true[\s\S]*WaitMsBeforeAsync: 500[\s\S]*exec_command/u);
+  assert.match(fields.afterSigning, /gates\.signature_wait: off/u);
+
+  const offFields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign, signatureWaitMode: "off" });
+  assert.equal(offFields.signatureWaitMode, "off");
+  assert.ok(offFields.signAndWaitPair.includes(sign));
+  assert.doesNotMatch(offFields.signAndWaitPair, /proof-wait\.mjs|run_in_background/u);
+  assert.match(offFields.poNow, /Run this in your own terminal, then reply in chat once signed \(proof path: scratch\/x-proof-1\.json; nothing to paste back\)\./u);
+  assert.match(offFields.afterSigning, /wait for the PO's chat reply/u);
 });
 
 test("C72 W1-E1 (4): a Windows proof path with backslashes is accepted by normalising separators; a still-invalid path names the reason", () => {
@@ -105,7 +115,7 @@ function runWaitCli(root, observe, extra = []) {
   return { code, out: JSON.parse(text) };
 }
 
-test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 0 and prints the identical wait command to run again", () => {
+test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 0 and honors auto/off signAndWaitPair modes", () => {
   const root = freshRoot();
   const { code, out } = runWaitCli(root, () => ({ state: "absent" }));
   assert.equal(code, 0, "no signature yet is not a failure of the wait");
@@ -113,11 +123,18 @@ test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 
   assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
   assert.equal(out.waitClass, "po-wait");
   // C75 D (R-4, AC-264 closest accepted criterion): polling ends after ONE timeout; the identical wait stays in the block for the PO or a later turn, the repair does not ask for another window.
-  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
+  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("proof-wait.mjs"));
   assert.doesNotMatch(out.repair, /wait silently again|started the same way as the first wait/u, "no restart loop after a timeout");
   assert.match(out.repair, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
   const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(direct.status, "awaiting-signature");
+
+  const offRoot = freshRoot();
+  writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  const offRun = runWaitCli(offRoot, () => ({ state: "absent" }));
+  assert.equal(offRun.code, 0);
+  assert.equal(offRun.out.status, "awaiting-signature");
+  assert.ok(offRun.out.signAndWaitPair.includes("sign-intent") && !offRun.out.signAndWaitPair.includes("proof-wait.mjs"));
 });
 
 test("C72 W3-E2 (1): a real refusal keeps its non-zero exit: a foreign proof (stale), a file that is no proof (invalid), bad arguments and a missing root", () => {
@@ -214,22 +231,38 @@ test("C73 S3-A (3): a call the host has not written within the flush window is r
   assert.equal(claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] }), null);
 });
 
-test("C73 S3-A (4): a timed-out wait carries the signing command and the identical wait as one block, for the agent that must show it again", () => {
+test("C73 S3-A (4): a timed-out wait carries the signing command and the wait block in auto mode, and chat-only block in off mode", () => {
   const root = freshRoot();
   const proof = "scratch/acceptance-proof-0123456789abcdef.json";
   const out = waitForSignedProof({ root, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(out.status, "awaiting-signature");
-  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
+  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("proof-wait.mjs"));
   const push = waitForSignedProof({ root, proof: "scratch/critical-push-proof-0123456789ab.json", timeoutSeconds: 0, subjectSha256: "a".repeat(64), observe: () => ({ state: "absent" }) });
   assert.equal(push.status, "awaiting-signature");
   assert.match(push.signAndWaitPair, /the signing step printed it/u);
+  assert.ok(push.signAndWaitPair.includes("proof-wait.mjs"));
+
+  const offRoot = freshRoot();
+  writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  const offOut = waitForSignedProof({ root: offRoot, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+  assert.equal(offOut.status, "awaiting-signature");
+  assert.ok(offOut.signAndWaitPair.includes("sign-intent") && !offOut.signAndWaitPair.includes("proof-wait.mjs"));
 });
 
-// C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: the text said "background shell call ... the exit wakes you", the agent yielded 1000 ms and ended the turn.
-test("C73 G2 (CX5): the signing instruction names the Codex route: one foreground exec_command whose yield covers the whole window, or write_stdin polls, and the turn never ends while a proof is awaited", () => {
+// C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: in Waiter v2 auto mode it emits poNow first, then runs ONE foreground exec_command whose yield_time_ms >= (seconds + 30) * 1000 or write_stdin polls.
+test("C73 G2 (CX5): the signing instruction names the three-runner Waiter v2 routes in auto mode and the chat-reply route in off mode", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
-  assert.doesNotMatch(fields.afterSigning, /exec_command|yield_time_ms|write_stdin|run_in_background/u);
-  assert.match(fields.afterSigning, /wait for the PO's chat reply[\s\S]*verify the proof file directly/u);
+  assert.equal(fields.signatureWaitMode, "auto");
+  assert.match(fields.afterSigning, /run_in_background: true[\s\S]*FINAL visible message/u);
+  assert.match(fields.afterSigning, /run_command[\s\S]*WaitMsBeforeAsync: 500[\s\S]*FINAL visible message/u);
+  assert.match(fields.afterSigning, /poNow verbatim in assistant commentary FIRST[\s\S]*exec_command[\s\S]*yield_time_ms >= 600000[\s\S]*write_stdin[\s\S]*proof-present[\s\S]*awaiting-signature/u);
+  assert.match(signedProofWait.CODEX_WAIT_ROUTE(570, "auto"), /exec_command[\s\S]*600000[\s\S]*write_stdin/u);
+  assert.match(signedProofWait.CODEX_WAIT_ROUTE(570, "off"), /wait for the PO's chat reply/u);
+
+  const offFields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570, signatureWaitMode: "off" });
+  assert.equal(offFields.signatureWaitMode, "off");
+  assert.doesNotMatch(offFields.afterSigning, /exec_command|yield_time_ms|write_stdin|run_in_background/u);
+  assert.match(offFields.afterSigning, /wait for the PO's chat reply[\s\S]*verify the proof file directly/u);
 });
 
 test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
@@ -329,8 +362,9 @@ test("C76 P1 (1b): the merged acceptance-and-push proof on Claude is admitted by
 test("C76 P1 (2-4) & ADR-0128 Decision 2: retired proof-wait guard, POSIX+PS, 3h window, banners, pending cards", async () => {
   const root = freshRoot(), proof = "scratch/acceptance-push-proof-0123456789ab.json", [{ boundedCopySafeCommand }, spw, caa, pap] = await Promise.all([import("./copy-safe-command.mjs"), import("./signed-proof-wait.mjs"), import("./critical-action-authorization.mjs"), import("./po-approval-proof.mjs")]);
   assert.ok([p1Guard(root, p1Prompt()), p1Guard(root, `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`, { background: false }), p1Guard(root, `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`, { command: p1Wait(root, proof), runner: "codex", flushed: false }), guard(root, waitCommand(root), assistant("Please sign now.")), guard(root, waitCommand(root), assistant(signing(root)), { background: false })].every((r) => r === null));
-  const cc = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", REQUEST], forceCopyCommand: true }).copyCommand, plan = awaitSignatureFields({ root, proofPath: PROOF, signCommand: { copyCommand: cc }, expiresAt: "2026-12-05T18:00:00.000Z", timeZone: "Europe/Berlin" }), acc = awaitSignatureFields({ root, proofPath: "scratch/acceptance-proof-0123456789ab.json", signCommand: "node sign-acc", actionKind: "acceptance" }), ov = awaitSignatureFields({ root, proofPath: `/keys/proof-${"d".repeat(64)}.json`, signCommand: "node sign-hgo", actionKind: "human-guard-override" });
-  assert.ok(plan.actionKind === "plan" && plan.poNow.includes(cc.posix) && plan.poNow.includes(cc.powershell) && plan.commands?.posix && plan.commands?.windows && !/proof-wait\.mjs|run_in_background|start waitAction|exec_command/u.test(plan.poNow + plan.signAndWaitPair + plan.afterSigning) && /wait for the PO(?:'s)? chat reply[\s\S]*verify the proof file directly/iu.test(plan.afterSigning) && acc.actionBanner !== ov.actionBanner && /ACCEPTANCE/u.test(acc.poNow) && /GUARD OVERRIDE/u.test(ov.poNow) && /NOT product acceptance/iu.test(ov.actionBanner));
+  const cc = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", REQUEST], forceCopyCommand: true }).copyCommand, plan = awaitSignatureFields({ root, proofPath: PROOF, signCommand: { copyCommand: cc }, expiresAt: "2026-12-05T18:00:00.000Z", timeZone: "Europe/Berlin" }), planOff = awaitSignatureFields({ root, proofPath: PROOF, signCommand: { copyCommand: cc }, expiresAt: "2026-12-05T18:00:00.000Z", timeZone: "Europe/Berlin", signatureWaitMode: "off" }), acc = awaitSignatureFields({ root, proofPath: "scratch/acceptance-proof-0123456789ab.json", signCommand: "node sign-acc", actionKind: "acceptance" }), ov = awaitSignatureFields({ root, proofPath: `/keys/proof-${"d".repeat(64)}.json`, signCommand: "node sign-hgo", actionKind: "human-guard-override" });
+  assert.ok(plan.signatureWaitMode === "auto" && plan.actionKind === "plan" && plan.poNow.includes(cc.posix) && plan.poNow.includes(cc.powershell) && plan.commands?.posix && plan.commands?.windows && /I am waiting for .* automatically/u.test(plan.poNow) && plan.signAndWaitPair.includes("proof-wait.mjs") && /run_in_background: true/u.test(plan.afterSigning) && /WaitMsBeforeAsync: 500/u.test(plan.afterSigning) && /exec_command/u.test(plan.afterSigning) && acc.actionBanner !== ov.actionBanner && /ACCEPTANCE/u.test(acc.poNow) && /GUARD OVERRIDE/u.test(ov.poNow) && /NOT product acceptance/iu.test(ov.actionBanner));
+  assert.ok(planOff.signatureWaitMode === "off" && planOff.poNow.includes(cc.posix) && planOff.poNow.includes(cc.powershell) && !/proof-wait\.mjs|run_in_background|start waitAction|exec_command/u.test(planOff.poNow + planOff.signAndWaitPair + planOff.afterSigning) && /wait for the PO(?:'s)? chat reply[\s\S]*verify the proof file directly/iu.test(planOff.afterSigning));
   assert.ok([spw.DEFAULT_SIGNATURE_WINDOW_MS, caa.DEFAULT_SIGNATURE_WINDOW_MS, pap.DEFAULT_SIGNATURE_WINDOW_MS].every((v) => v === 3 * 3_600_000) && caa.MERGED_EXPIRY_MS === 12 * 3_600_000 && caa.defaultSignatureExpiresAt(Date.parse("2026-12-05T10:00:00.000Z")) === "2026-12-05T13:00:00.000Z" && /expired[\s\S]*(re-issue|renew|fresh)/iu.test(spw.signatureRenewalHint({ actionKind: "acceptance" })) && /refreeze-plan/u.test(spw.signatureRenewalHint({ actionKind: "human-guard-override" })));
   const sRoot = stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) });
   writeFileSync(join(sRoot, "scratch", "acceptance-push-request-0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", intentSha256: "e".repeat(64), language: "en", action: { kind: "push", expiresAt: "2026-12-05T15:00:00.000Z" }, subject: { remote: "origin", destination: "refs/heads/main", acceptance: { featureId: "f" } } })}\n`);
@@ -515,6 +549,123 @@ test("C102-W1 (Claude H3): awaitSignatureFields keeps sign-intent copy-safe bloc
     assert.match(text, /\/dev\/tty/u, "warns that interactive /dev/tty is required");
     assert.match(text, /! prefix/u, "explicitly warns against Claude Code's ! prefix");
     assert.match(text, /pipeline\.signing-requires-attended-terminal/u, "names the failure code");
+  }
+});
+
+test("C102-W5 (1): readSignatureWaitMode precedence (env > pipeline.user.yaml > default), symlink/size safety, and fail-safe default", async () => {
+  const { symlinkSync } = await import("node:fs");
+  assert.deepEqual(signedProofWait.SIGNATURE_WAIT_MODES, ["auto", "off"]);
+  assert.equal(signedProofWait.DEFAULT_SIGNATURE_WAIT_MODE, "auto");
+  const root = freshRoot();
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "auto", source: "default" });
+
+  writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "off", source: "pipeline.user.yaml" });
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: { PIPELINE_SIGNATURE_WAIT: " AUTO " } }), { mode: "auto", source: "env" });
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: { PIPELINE_SIGNATURE_WAIT: "invalid" } }), { mode: "off", source: "pipeline.user.yaml" });
+
+  writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  signature_wait: auto\n");
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: { PIPELINE_SIGNATURE_WAIT: "off" } }), { mode: "off", source: "env" });
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "auto", source: "pipeline.user.yaml" });
+
+  // Invalid YAML or invalid enum never throws and falls back to default:
+  writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  signature_wait: bogus\n");
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "auto", source: "default" });
+  writeFileSync(join(root, "pipeline.user.yaml"), ":\tbad: [yaml");
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "auto", source: "default" });
+
+  // Oversized (> 256 KiB) pipeline.user.yaml is ignored:
+  writeFileSync(join(root, "pipeline.user.yaml"), `gates:\n  signature_wait: off\n# ${"x".repeat(257 * 1024)}\n`);
+  assert.deepEqual(signedProofWait.readSignatureWaitMode(root, { env: {} }), { mode: "auto", source: "default" });
+
+  // Symlinked pipeline.user.yaml is rejected:
+  const symRoot = freshRoot();
+  const targetFile = join(symRoot, "real.yaml");
+  writeFileSync(targetFile, "gates:\n  signature_wait: off\n");
+  let symlinked = false;
+  try { symlinkSync(targetFile, join(symRoot, "pipeline.user.yaml")); symlinked = true; } catch { /* platform without symlink privilege */ }
+  if (symlinked) {
+    assert.deepEqual(signedProofWait.readSignatureWaitMode(symRoot, { env: {} }), { mode: "auto", source: "default" });
+  }
+});
+
+test("C102-W5 (2): Waiter v2 three-runner wording, win32 PowerShell wording, and pushPrepareWaitGuidance <= 72 cols", () => {
+  const root = freshRoot();
+  writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  const fromYaml = awaitSignatureFields({ root, proofPath: "scratch/design-approval-proof-0123456789ab.json", env: {} });
+  assert.equal(fromYaml.signatureWaitMode, "off");
+  const fromEnv = awaitSignatureFields({ root, proofPath: "scratch/design-approval-proof-0123456789ab.json", env: { PIPELINE_SIGNATURE_WAIT: "auto" } });
+  assert.equal(fromEnv.signatureWaitMode, "auto");
+
+  const winFields = awaitSignatureFields({ root: "C:\\repo", proofPath: "scratch/design-approval-proof-0123456789ab.json", signCommand: "PowerShell:\n$CMD = 'node sign.mjs'\nInvoke-Expression $CMD", platform: "win32", env: {} });
+  assert.equal(winFields.signatureWaitMode, "auto");
+  assert.match(winFields.signAndWaitPair, /copy the PowerShell signing command verbatim/u);
+  assert.match(winFields.afterSigning, /with the PowerShell signing command/u);
+  assert.match(winFields.afterSigning, /one timeout window|1 timeout window/iu);
+  assert.ok(winFields.afterSigning.includes(signedProofWait.PROOF_WAIT_GIVE_UP));
+
+  for (const mode of ["auto", "off"]) {
+    const g = signedProofWait.pushPrepareWaitGuidance({ mode, proofPath: "scratch/critical-push-proof-0123456789ab.json", seconds: 570 });
+    assert.ok(Array.isArray(g.stderrLines) && g.stderrLines.length > 0);
+    for (const line of g.stderrLines) assert.ok(line.length <= 72, `${mode} line exceeds 72 cols (${line.length}): ${line}`);
+    assert.equal(typeof g.hint, "string");
+    assert.ok(g.hint.includes("scratch/critical-push-proof-0123456789ab.json"));
+  }
+  const gAuto = signedProofWait.pushPrepareWaitGuidance({ mode: "auto", proofPath: "scratch/critical-push-proof-0123456789ab.json", seconds: 570 });
+  assert.match(gAuto.stderrLines.join("\n"), /proof-wait\.mjs/u);
+  assert.match(gAuto.hint, /run_in_background: true[\s\S]*WaitMsBeforeAsync: 500[\s\S]*exec_command/u);
+  const gOff = signedProofWait.pushPrepareWaitGuidance({ mode: "off", proofPath: "scratch/critical-push-proof-0123456789ab.json", seconds: 570 });
+  assert.match(gOff.stderrLines.join("\n"), /never launch proof-wait\.mjs/u);
+  assert.match(gOff.hint, /wait for the PO's chat reply/u);
+});
+
+test("C102-W5 (3): proof-wait.mjs emits C74 W1 AG6d first line plus t=0ms full copy-safe poNowSentence on stderr before waitForSignedProof", async () => {
+  const { symlinkSync } = await import("node:fs");
+  const root = freshRoot();
+  const requestPath = join(root, "scratch", "x-request-1.json");
+  const expiresAt = "2027-01-15T12:30:00.000Z";
+  writeFileSync(requestPath, JSON.stringify({ schema: "pipeline.po-approval-request.v1", action: { expiresAt } }));
+
+  const events = [];
+  let stdout = "";
+  const code = proofWaitScript.runProofWait(
+    ["--root", root, "--proof", "scratch/x-proof-1.json", "--timeout", "1"],
+    (line) => { stdout += line; },
+    {
+      now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(),
+      pause: () => {},
+      observe: () => { events.push("observe"); return { state: "absent" }; },
+      notice: (line) => events.push(line),
+    },
+  );
+  assert.equal(code, 0);
+  const sign = commandText(signedProofWait.signCommandForProof(root, "scratch/x-proof-1.json"));
+  assert.ok(events.length >= 3, `expected 2 notices before observe, got ${events.length}`);
+  assert.ok(events[0].trimEnd().endsWith(sign), "first notice preserves exact C74 W1 AG6d invariant");
+  assert.notEqual(events[1], "observe", "second notice is emitted before first observation");
+  assert.equal(events[2], "observe");
+  const expectedPoNow = signedProofWait.poNowSentence(signedProofWait.signCommandForProof(root, "scratch/x-proof-1.json"), "scratch/x-proof-1.json", process.platform, { expiresAt, signatureWaitMode: "auto" });
+  assert.equal(events[1], expectedPoNow, "second notice is full copy-safe poNowSentence with sibling request expiresAt");
+  assert.match(events[1], /I am waiting for scratch\/x-proof-1\.json automatically/u);
+  assert.match(events[1], /2027-01-15 12:30 UTC/u);
+  assert.equal(JSON.parse(stdout).status, "awaiting-signature");
+
+  // Symlinked or >1 MiB sibling request is safely ignored (poNow still emitted without expiresAt):
+  const badRoot = freshRoot();
+  const realReq = join(badRoot, "outside-req.json");
+  writeFileSync(realReq, JSON.stringify({ action: { expiresAt } }));
+  let linked = false;
+  try { symlinkSync(realReq, join(badRoot, "scratch", "y-request-1.json")); linked = true; } catch {}
+  if (linked) {
+    const symEvents = [];
+    proofWaitScript.runProofWait(["--root", badRoot, "--proof", "scratch/y-proof-1.json", "--timeout", "1"], () => {}, {
+      now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(),
+      pause: () => {},
+      observe: () => { symEvents.push("observe"); return { state: "absent" }; },
+      notice: (line) => symEvents.push(line),
+    });
+    assert.equal(symEvents.length >= 3 && symEvents[2] === "observe", true);
+    assert.doesNotMatch(symEvents[1], /2027-01-15/u, "symlinked request expiresAt is ignored");
   }
 });
 

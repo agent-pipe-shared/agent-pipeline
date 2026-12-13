@@ -162,6 +162,7 @@ function v2CompatibilityIntent(intent) {
     delete compatibilityIntent.gates.push_approval;
     delete compatibilityIntent.gates.reconcile_approval;
     delete compatibilityIntent.gates.push_external_ledger;
+    delete compatibilityIntent.gates.signature_wait;
   }
   if (compatibilityIntent.runners !== null && typeof compatibilityIntent.runners === "object") {
     const v2Enabled = (compatibilityIntent.runners.enabled ?? []).filter((r) => ["claude", "codex"].includes(r));

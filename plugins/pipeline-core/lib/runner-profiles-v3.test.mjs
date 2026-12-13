@@ -297,6 +297,24 @@ const cases = [
     assert.equal(checked.ok, false);
     assert.ok(has(checked, "$.gates.reconcile_approval", "contract"));
   }],
+  ["C102-W5: gates.signature_wait accepts auto/off, absence stays valid, other values are rejected with contract error", () => {
+    assert.deepEqual(profiles.SIGNATURE_WAIT_MODES, ["auto", "off"]);
+    assert.equal(Object.isFrozen(profiles.SIGNATURE_WAIT_MODES), true);
+    assert.equal(validatePipelineUserV3(completeIntent()).ok, true); // absent -> still valid
+    for (const valid of ["auto", "off"]) {
+      const value = completeIntent(); value.gates.signature_wait = valid;
+      const checked = validatePipelineUserV3(value);
+      assert.equal(checked.ok, true, `signature_wait: ${valid} unexpectedly rejected`);
+      assert.ok(!has(checked, "$.gates.signature_wait", "additional_property"));
+    }
+    for (const bad of ["sometimes", "manual", true, 1, null]) {
+      const value = completeIntent(); value.gates.signature_wait = bad;
+      const checked = validatePipelineUserV3(value);
+      assert.equal(checked.ok, false, `signature_wait: ${JSON.stringify(bad)} unexpectedly accepted`);
+      assert.ok(has(checked, "$.gates.signature_wait", "contract"));
+      assert.ok(checked.errors.some((entry) => entry.path === "$.gates.signature_wait" && entry.message === "signature_wait must be one of auto, off"));
+    }
+  }],
   // C23 (draft ADR "a project's pipeline.user.yaml owns its routing", decisions 1-4): the routing of a project is validated by
   // shape only; any model id or alias and any listed effort is valid, the closed sets of duties, runners and keys stay closed.
   ["a project with a changed effort and a changed model id validates", () => {

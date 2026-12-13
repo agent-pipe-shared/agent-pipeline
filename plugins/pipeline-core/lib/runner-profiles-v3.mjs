@@ -57,6 +57,11 @@ export const RUNNER_PROFILES_V3_REGISTRY_SHA256 = REGISTRY_SHA256;
  *   so on its face.
  */
 export const PUSH_APPROVAL_MODES = Object.freeze(["signature", "chat"]);
+/**
+ * Whether the agent automatically waits for a human-signed proof file (`auto`,
+ * Signature Waiter v2 default) or relies on a PO chat reply (`off`).
+ */
+export const SIGNATURE_WAIT_MODES = Object.freeze(["auto", "off"]);
 
 export function loadRunnerProfilesV3Registry(path = REGISTRY_PATH) {
   return clone(readJson(path));
@@ -297,7 +302,7 @@ function validateRoot(value, errors) {
     && (value.usage.common_projection !== "pipeline.runner-usage.v1" || value.usage.raw_persistence !== "none")) add(errors, "$.usage", "contract", "usage persistence contract is not registered", "restore the V3 usage contract");
   if (validateClosedObject(value.autonomy, "$.autonomy", ["push_policy", "branch_model", "wip_limit"], errors, "restore exactly the registered autonomy values")
     && (!["gated", "standing-approved"].includes(value.autonomy.push_policy) || !["feature-branch", "direct-main"].includes(value.autonomy.branch_model) || !Number.isInteger(value.autonomy.wip_limit) || value.autonomy.wip_limit < 1)) add(errors, "$.autonomy", "contract", "autonomy contract is invalid", "restore registered autonomy values");
-  if (validateClosedObject(value.gates, "$.gates", ["dev_plan", "push", "security", "claude_md_max_lines"], errors, "restore exactly the registered gate values", ["human_approval", "push_approval", "push_external_ledger", "reconcile_approval"])
+  if (validateClosedObject(value.gates, "$.gates", ["dev_plan", "push", "security", "claude_md_max_lines"], errors, "restore exactly the registered gate values", ["human_approval", "push_approval", "push_external_ledger", "reconcile_approval", "signature_wait"])
     && (!["blocking", "warn", "off"].includes(value.gates.dev_plan) || !["blocking", "warn", "off"].includes(value.gates.push) || !["blocking", "warn", "off"].includes(value.gates.security) || !Number.isInteger(value.gates.claude_md_max_lines) || value.gates.claude_md_max_lines < 1)) add(errors, "$.gates", "contract", "gate contract is invalid", "restore registered gate values");
   // How a human clears the push gate. Optional; absent means the fail-closed default
   // `signature` (ADR-0056). `gates.push` decides WHETHER the gate blocks; this decides
@@ -329,6 +334,10 @@ function validateRoot(value, errors) {
   if (isObject(value.gates) && Object.hasOwn(value.gates, "push_external_ledger")
     && !["required", "off"].includes(value.gates.push_external_ledger)) {
     add(errors, "$.gates.push_external_ledger", "contract", "push_external_ledger must be one of required, off", "use required to enable the additive external push-ledger consumption check, or off to leave it disabled");
+  }
+  if (isObject(value.gates) && Object.hasOwn(value.gates, "signature_wait")
+    && !SIGNATURE_WAIT_MODES.includes(value.gates.signature_wait)) {
+    add(errors, "$.gates.signature_wait", "contract", `signature_wait must be one of ${SIGNATURE_WAIT_MODES.join(", ")}`, "use auto to let the agent wait automatically for the signed proof file, or off to wait for a PO chat reply");
   }
   validateRoles(value, errors);
   validateSession(value, errors);

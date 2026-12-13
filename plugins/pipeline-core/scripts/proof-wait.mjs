@@ -11,10 +11,28 @@
 // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
 // does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet; C75 D (R-4): polling ends after this one timeout, `repair` says in one sentence that the step waits for the signature and the next session or turn checks the proof itself with the inspect readback, and `signAndWaitPair` keeps the identical wait). Exit 2: refused, with a
 // typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
-import { realpathSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof, win32ApostropheNotice } from "../lib/signed-proof-wait.mjs";
+import { commandText, isProofSubjectSha256, normalizeProofReference, poNowSentence, proofReferenceKind, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof, win32ApostropheNotice } from "../lib/signed-proof-wait.mjs";
+
+const REQUEST_MAX_BYTES = 1024 * 1024;
+
+function readSiblingRequestExpiresAt(root, normalizedProof) {
+  try {
+    if (proofReferenceKind(normalizedProof) !== "scratch") return null;
+    const name = basename(normalizedProof);
+    if (!name.includes("proof-")) return null;
+    const scratchDir = join(root, "scratch");
+    const target = join(scratchDir, name.replace("proof-", "request-"));
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > REQUEST_MAX_BYTES) return null;
+    if (dirname(realpathSync(target)) !== realpathSync(scratchDir)) return null;
+    const req = JSON.parse(readFileSync(target, "utf8"));
+    const expiresAt = typeof req?.action?.expiresAt === "string" ? req.action.expiresAt : (typeof req?.expiresAt === "string" ? req.expiresAt : null);
+    return typeof expiresAt === "string" && Number.isFinite(Date.parse(expiresAt)) ? expiresAt : null;
+  } catch { return null; }
+}
 
 function parse(argv) {
   const flags = {};
@@ -49,8 +67,13 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
   // C74 W1 (AG6d): the first output of the wait is the signing command, from the builder the Stop reason uses (hooks/proof-wait-stop-check.mjs), on stderr so stdout stays the one JSON object. A proof sign-intent cannot sign (a critical mirror) prints none.
   const { notice = (line) => process.stderr.write(`${line}\n`), ...waitDeps } = deps;
   try {
-    const sign = signCommandForProof(root, normalizeProofReference(parsed.flags.proof));
-    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}${win32ApostropheNotice([sign]) === null ? "" : ` (${win32ApostropheNotice([sign])})`}`);
+    const normalizedProof = normalizeProofReference(parsed.flags.proof);
+    const sign = signCommandForProof(root, normalizedProof);
+    if (sign !== null) {
+      notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}${win32ApostropheNotice([sign]) === null ? "" : ` (${win32ApostropheNotice([sign])})`}`);
+      const expiresAt = readSiblingRequestExpiresAt(root, normalizedProof);
+      notice(poNowSentence(sign, normalizedProof, process.platform, { expiresAt, signatureWaitMode: "auto" }));
+    }
   } catch { /* an unusable reference is refused by the wait itself, with its own repair */ }
   const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...waitDeps });
   // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.

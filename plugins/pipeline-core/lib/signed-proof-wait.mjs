@@ -23,8 +23,44 @@ import { renderCompactSingleLineCommand } from "./copy-safe-command.mjs";
 import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
 import { readState } from "./pipeline-state-core.mjs";
 import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+import { parseYaml } from "./yaml-lite.mjs";
 
 export { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint };
+
+export const SIGNATURE_WAIT_MODES = Object.freeze(["auto", "off"]);
+export const DEFAULT_SIGNATURE_WAIT_MODE = "auto";
+const SIGNATURE_WAIT_YAML_MAX_BYTES = 256 * 1024;
+
+/**
+ * Resolve `gates.signature_wait` (`auto` | `off`, default `auto`).
+ * Precedence: `env.PIPELINE_SIGNATURE_WAIT` -> physical non-symlink bounded
+ * `<root>/pipeline.user.yaml` -> default (`auto`). Never throws.
+ */
+export function readSignatureWaitMode(root, { env = process.env } = {}) {
+  try {
+    const rawEnv = env?.PIPELINE_SIGNATURE_WAIT;
+    if (typeof rawEnv === "string") {
+      const normalized = rawEnv.trim().toLowerCase();
+      if (SIGNATURE_WAIT_MODES.includes(normalized)) return { mode: normalized, source: "env" };
+    }
+    if (typeof root !== "string" || root.trim() === "") return { mode: DEFAULT_SIGNATURE_WAIT_MODE, source: "default" };
+    const file = join(root, "pipeline.user.yaml");
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > SIGNATURE_WAIT_YAML_MAX_BYTES) {
+      return { mode: DEFAULT_SIGNATURE_WAIT_MODE, source: "default" };
+    }
+    if (dirname(realpathSync(file)) !== realpathSync(root)) {
+      return { mode: DEFAULT_SIGNATURE_WAIT_MODE, source: "default" };
+    }
+    const parsed = parseYaml(readFileSync(file, "utf8"));
+    const rawYaml = parsed?.gates?.signature_wait;
+    if (typeof rawYaml === "string") {
+      const normalized = rawYaml.trim().toLowerCase();
+      if (SIGNATURE_WAIT_MODES.includes(normalized)) return { mode: normalized, source: "pipeline.user.yaml" };
+    }
+  } catch { /* fail-safe default */ }
+  return { mode: DEFAULT_SIGNATURE_WAIT_MODE, source: "default" };
+}
 
 export const SIGNATURE_ACTION_KINDS = Object.freeze(["acceptance", "human-guard-override", "push", "plan", "sbom-override", "signature"]);
 const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs final product acceptance for the feature", "Record final PO acceptance for the feature and authorize the prepared action."], "human-guard-override": ["GUARD OVERRIDE SIGNATURE — Authorizes a guard override ONLY (this is NOT product acceptance)", "Authorize the scoped guard override only (does NOT accept the feature)."], push: ["PUSH SIGNATURE — Authorizes git push to the target remote", "Authorize pushing the verified branch/commit to the target remote."], plan: ["PLAN APPROVAL SIGNATURE — Approves the feature design/plan", "Approve the presented feature design/plan so implementation can begin."], "sbom-override": ["SBOM OVERRIDE SIGNATURE — Authorizes an SBOM override", "Authorize the scoped SBOM gate override."], signature: ["PO SIGNATURE — Authorizes the requested pipeline action", "Sign the pending pipeline request."] });
@@ -113,8 +149,14 @@ export const PROOF_WAIT_MAX_WINDOWS = 1;
 export const PROOF_WAIT_GIVE_UP = "Polling ends after this one timeout: the step waits for the PO's signature, so end the turn with one line saying so; the next session or turn checks the proof itself with the same inspect readback (no new wait, no restart loop, no receipt).";
 /** C29 (C9): the label every wait result carries; the time waited for a human signature is PO wait, never active agent time. */
 export const PROOF_WAIT_CLASS = "po-wait";
-/** C92-A1 (ADR-0128 Decision 2 / C89-4 unification): no runner launches a background or blocking foreground wait; hand poNow verbatim, end the turn, and wait for the PO's chat reply. */
-export const CODEX_WAIT_ROUTE = () => "On Codex (as on every runner), hand poNow verbatim with both POSIX and PowerShell commands in your final visible message, then end your turn and wait for the PO's chat reply; never launch any background or blocking foreground proof-wait command.";
+/** C102-W5 (Signature Waiter v2): per-mode Codex wait instruction (`auto` runs ONE foreground exec_command after emitting poNow; `off` uses chat reply). */
+export const CODEX_WAIT_ROUTE = (seconds = PROOF_WAIT_DEFAULT_SECONDS, mode = DEFAULT_SIGNATURE_WAIT_MODE) => {
+  if (mode === "off") {
+    return "On Codex (as on every runner), hand poNow verbatim with both POSIX and PowerShell commands in your final visible message, then end your turn and wait for the PO's chat reply; never launch any background or blocking foreground proof-wait command.";
+  }
+  const yieldMs = (Number(seconds) + 30) * 1000;
+  return `On Codex (exec_command has no background mode), emit poNow verbatim in assistant commentary FIRST so the PO sees the signing command before the wait blocks, then run waitAction as ONE foreground exec_command with yield_time_ms >= ${yieldMs} (or poll its session with write_stdin until the output holds status proof-present or awaiting-signature); the turn never ends while a proof is awaited.`;
+};
 export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
 const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
@@ -259,10 +301,14 @@ const INTERACTIVE_TERMINAL_WARNING = "Run this in a separate external or integra
  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
  * span several lines); without a known command it names the signing step instead of inventing one.
  */
-export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null, env = process.env, compactSignCommand = undefined } = {}) {
+export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null, env = process.env, compactSignCommand = undefined, signatureWaitMode = DEFAULT_SIGNATURE_WAIT_MODE } = {}) {
   const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand, { platform, env }) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
   const compact = compactSignCommand === undefined ? compactSignCommandForProof(proofPath) : compactSignCommand;
-  const extra = [validity, validity === null ? null : signatureRenewalHint({ actionKind: kind }), notice].filter((p) => p != null).map((p) => ` ${p}`).join(""), tail = `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back). ${INTERACTIVE_TERMINAL_WARNING}${extra}`;
+  const waitMode = signatureWaitMode === "off" ? "off" : DEFAULT_SIGNATURE_WAIT_MODE;
+  const waitTail = waitMode === "off"
+    ? `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back).`
+    : `I am waiting for ${proofPath} automatically, so you do not need to reply in chat (nothing to paste back).`;
+  const extra = [validity, validity === null ? null : signatureRenewalHint({ actionKind: kind }), notice].filter((p) => p != null).map((p) => ` ${p}`).join(""), tail = `${waitTail} ${INTERACTIVE_TERMINAL_WARNING}${extra}`;
   const compactLine = compact === null ? "" : `\nShort one-line form (when your terminal does not wrap lines): ${compact}`;
   return cmdBlock === null ? `${hdr}Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}${compactLine}` : `${hdr}Now from you: run the signing command for your shell in your own terminal; nothing else is needed. ${tail}\n${cmdBlock}${compactLine}`;
 }
@@ -287,13 +333,63 @@ export function compactSignCommandForProof(proof) {
   });
 }
 
-export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
+export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null, signatureWaitMode = undefined }) {
+  const explicitMode = typeof signatureWaitMode === "string" && SIGNATURE_WAIT_MODES.includes(signatureWaitMode.trim().toLowerCase()) ? signatureWaitMode.trim().toLowerCase() : null;
+  const waitMode = explicitMode ?? readSignatureWaitMode(root, { env }).mode;
   const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform), compactSignCommand = compactSignCommandForProof(proofPath);
   const renderedBlock = formatDualCommands(commands);
   const powershellOnly = platform === "win32" && typeof renderedBlock === "string" && /^PowerShell:/mu.test(renderedBlock) && !/^POSIX:/mu.test(renderedBlock);
-  const signAndWaitPair = [`[${actionBanner}]`, powershellOnly ? "Signing command (copy the PowerShell signing command verbatim into your reply text for the PO):" : "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", INTERACTIVE_TERMINAL_WARNING, renderedBlock ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
+  const signAndWaitPair = waitMode === "off"
+    ? [`[${actionBanner}]`, powershellOnly ? "Signing command (copy the PowerShell signing command verbatim into your reply text for the PO):" : "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", INTERACTIVE_TERMINAL_WARNING, renderedBlock ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n")
+    : [
+        `[${actionBanner}]`,
+        `Step 1 — Agent proof-wait command (run this background/foreground proof-wait.mjs command first on Claude Code/Antigravity, or after showing poNow on Codex): ${text(wait, platform)}`,
+        powershellOnly ? "Step 2 — Signing command (copy the PowerShell signing command verbatim into your reply text for the PO):" : "Step 2 — Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):",
+        INTERACTIVE_TERMINAL_WARNING,
+        renderedBlock ?? "(the signing step printed it; it cannot be derived here)",
+        ...(notice === null ? [] : [notice]),
+      ].join("\n");
   const cmdInstruction = powershellOnly ? "with the PowerShell signing command" : "with both POSIX and PowerShell commands";
-  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env, compactSignCommand }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, ${cmdInstruction} in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
+  const subjectNote = subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`;
+  const afterSigning = waitMode === "off"
+    ? `Hand the PO the poNow block once, verbatim, ${cmdInstruction} in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectNote}`
+    : [
+        `Signature Waiter v2 (gates.signature_wait: auto; set gates.signature_wait: off in pipeline.user.yaml or PIPELINE_SIGNATURE_WAIT=off to opt out):`,
+        `On Claude Code, start waitAction (${text(wait, platform)}) with run_in_background: true FIRST. Hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it.`,
+        `On Antigravity, start waitAction via run_command with WaitMsBeforeAsync: 500 FIRST, then hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it.`,
+        `${CODEX_WAIT_ROUTE(seconds, "auto")} Hand poNow ${cmdInstruction}.`,
+        `One timeout window (${PROOF_WAIT_MAX_WINDOWS} window of ${seconds}s): ${PROOF_WAIT_GIVE_UP}`,
+        `Never ask the PO to paste back the proof file (nothing to paste back); once proof-present arrives at ${proofPath}, then read the next step from the same inspect readback.${subjectNote}`,
+      ].join(" ");
+  return { proofPath, signatureWaitMode: waitMode, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env, compactSignCommand, signatureWaitMode: waitMode }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning };
+}
+
+/** Compact wait guidance shared by `push-prepare.mjs` (<= 72 col stderr lines) and `push-init.mjs` (`humanGate` hint). */
+export function pushPrepareWaitGuidance({ mode = DEFAULT_SIGNATURE_WAIT_MODE, proofPath = null, seconds = PROOF_WAIT_DEFAULT_SECONDS } = {}) {
+  const waitMode = mode === "off" ? "off" : DEFAULT_SIGNATURE_WAIT_MODE;
+  const targetProof = typeof proofPath === "string" && proofPath.trim() !== "" ? proofPath.trim() : "report.awaitSignature.proofPath";
+  const yieldMs = (Number(seconds) + 30) * 1000;
+  if (waitMode === "off") {
+    return {
+      stderrLines: [
+        "Agent, after handing the human signing command above verbatim:",
+        "stop your turn and wait for the PO's chat reply (nothing to",
+        "paste back; never launch proof-wait.mjs), then run approve-push.",
+      ],
+      hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim into your final visible message, then end your turn and wait for the PO's chat reply. Never launch any background or blocking foreground proof-wait command, and never ask the PO to paste back the proof file (nothing to paste back). Once the PO replies in chat, verify the proof directly at ${targetProof} and continue with approve-push. ${PROOF_WAIT_GIVE_UP}`,
+    };
+  }
+  return {
+    stderrLines: [
+      "Agent, start waitAction (proof-wait.mjs) first on Claude Code",
+      "(run_in_background: true) or Antigravity (WaitMsBeforeAsync: 500),",
+      "then hand the PO poNow verbatim as your final visible message.",
+      "On Codex, emit poNow verbatim first, then run waitAction as one",
+      `foreground exec_command (${seconds}s window). Nothing to paste back;`,
+      "once proof-present arrives, run approve-push.",
+    ],
+    hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim as your final visible message after starting waitAction (Claude Code run_in_background: true; Antigravity run_command with WaitMsBeforeAsync: 500), or on Codex emit awaitSignature.poNow verbatim in assistant commentary first then run waitAction as one foreground exec_command (yield_time_ms >= ${yieldMs}; ${seconds}s window). Never ask the PO to paste back the proof file (nothing to paste back). Once proof-present arrives at ${targetProof}, continue with approve-push. ${PROOF_WAIT_GIVE_UP}`,
+  };
 }
 
 /**
