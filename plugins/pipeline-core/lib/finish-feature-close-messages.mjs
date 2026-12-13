@@ -185,7 +185,8 @@ export function browserVerifierUnobservedForFeature({ root, featureId, runner })
     if (range.status !== "found") return false;
     const listing = git(["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=%x00%H", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
     if (listing?.status !== 0) return false;
-    const commits = parseCommitPaths(String(listing.stdout ?? ""));
+    const rawListing = String(listing.stdout ?? "");
+    const commits = rawListing.includes("\0") ? parseCommitPaths(rawListing) : [{ commit: null, paths: rawListing.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) }];
     const paths = commits.flatMap((entry) => entry.paths);
     const touchesUi = paths.some((path) => WEB_UI_FILE.test(path) && !WEB_UI_EXCLUDED.test(path));
     if (!touchesUi) return false;
