@@ -58,6 +58,52 @@ export function firstUnadmittedGlobValue(command, root) {
   return isReadOnlyDiagnosticCommand([executable, ...swapped.map(quote)].join(" "), root) ? argv[Math.min(...unadmitted)] : null;
 }
 
+const LITERAL_FILENAME_GLOB = /^(?:\*\*\/)?([A-Za-z0-9][A-Za-z0-9._-]*)$/u;
+const renderArg = (token) => (/^[A-Za-z0-9_./:@+-]+$/u.test(token) ? token : quote(token));
+const RG_VALUE_FLAGS = new Set(["-g", "--glob", "-e", "--regexp", "-f", "--file", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "-r", "--replace"]);
+
+// C101 (PO decision 3A): when an `rg --files`/`-l`/`--files-with-matches` command is refused solely for one literal filename glob
+// (e.g. `report.md`, `**/report.md`, `Makefile`), print the exact admitted two-stage `rg ... | rg '<escaped>$'` equivalent only when
+// the grammar itself admits that command. Pure and read-only; grants nothing.
+export function literalGlobReplacementHint(command, glob, root) {
+  if (typeof command !== "string" || typeof glob !== "string" || command.trim() === "") return null;
+  const match = LITERAL_FILENAME_GLOB.exec(glob);
+  if (match === null || match[1].includes("..")) return null;
+  let parsed;
+  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
+    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+  const { executable, argv } = parsed.segments[0];
+  const base = String(executable).split(/[\\/]/u).pop();
+  if (base !== "rg" && base !== "rg.exe") return null;
+  if (isReadOnlyDiagnosticCommand(command, root)) return null;
+  const endOfOptions = argv.indexOf("--");
+  const limit = endOfOptions === -1 ? argv.length : endOfOptions;
+  let listsPaths = false;
+  for (let index = 0; index < limit; index += 1) {
+    const token = argv[index];
+    if (RG_VALUE_FLAGS.has(token)) { index += 1; continue; }
+    if (token === "--files" || token === "-l" || token === "--files-with-matches" || /^-[iInwSsHo]*l[iInwSsHo]*$/u.test(token)) listsPaths = true;
+  }
+  if (!listsPaths) return null;
+  const dropped = new Set();
+  let unadmittedCount = 0;
+  for (let index = 0; index < limit - 1; index += 1) {
+    if (argv[index] !== "-g" && argv[index] !== "--glob") continue;
+    const value = argv[index + 1];
+    if (typeof value === "string" && value !== "" && !isBoundedFilenameFilter(value)) {
+      unadmittedCount += 1;
+      dropped.add(index).add(index + 1);
+    }
+    index += 1;
+  }
+  if (unadmittedCount !== 1) return null;
+  const rest = argv.filter((_, position) => !dropped.has(position));
+  const escaped = match[1].replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const candidate = `${[executable, ...rest.map(renderArg)].join(" ")} | rg ${quote(`${escaped}$`)}`;
+  return isReadOnlyDiagnosticCommand(candidate, root) ? candidate : null;
+}
+
 export const EXTERNAL_DIRECTORY_FILTER_HINT = "a filename filter is admitted for a search inside the project, not for a directory outside it; "
   + "search that directory without the filter, or name one file; to keep only some names, narrow the listing with a second rg, "
   + "the admitted spelling is `rg -l <pattern> <dir> | rg '\\.md$'` (for the names alone: `rg --files <dir> | rg '\\.md$'`)";

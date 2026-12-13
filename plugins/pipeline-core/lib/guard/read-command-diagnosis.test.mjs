@@ -968,3 +968,26 @@ test("C75 GW-1: a scope or display flag may stand before the git config get flag
     assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, bad);
   }
 });
+
+test("C101 PO-3A: literal filename glob refusals on rg --files/-l print the concrete admitted replacement command and keep the glob refused", async () => {
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files docs -g 'report.md'", "report.md", root), "rg --files docs | rg 'report\\.md$'");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files --glob '**/report.md' docs", "**/report.md", root), "rg --files docs | rg 'report\\.md$'");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg -l needle docs -g 'report.md'", "report.md", root), "rg -l needle docs | rg 'report\\.md$'");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files -g 'Makefile' docs", "Makefile", root), "rg --files docs | rg 'Makefile$'");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files plugins -g 'w130*'", "w130*", root), null, "wildcard stem is not a literal filename");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg -n needle docs -g 'report.md'", "report.md", root), null, "line-output rg -n does not emit bare file paths");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files docs -g '.env'", ".env", root), null, "dotfiles never get a replacement hint");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files docs -g '../report.md'", "../report.md", root), null, "traversals never get a replacement hint");
+  assert.equal(diagnosis.literalGlobReplacementHint("rg --files docs -g 'report.md' -g 'other.md'", "report.md", root), null, "two unadmitted globs get no single replacement");
+
+  const cmd = "rg --files docs -g 'report.md'";
+  const res = await refusal(cmd);
+  assert.equal(res.exitCode, 2);
+  assert.match(String(res.stderr), /GUARD-READ-COMMAND-UNSUPPORTED/u);
+  assert.match(String(res.stderr), /admitted equivalent here: `rg --files docs \| rg 'report\\\.md\$'`/u);
+  assert.equal(isReadOnlyDiagnosticCommand(cmd, root), false, "original literal glob stays refused");
+  assert.equal(isReadOnlyDiagnosticCommand("rg --files docs | rg 'report\\.md$'", root), true, "printed equivalent is admitted");
+
+  const wildcardRes = await refusal("rg --files plugins -g 'w130*'");
+  assert.doesNotMatch(String(wildcardRes.stderr), /admitted equivalent here:/u);
+});
