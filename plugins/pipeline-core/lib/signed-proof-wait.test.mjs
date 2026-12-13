@@ -497,3 +497,24 @@ test("C93-W2-4 (GAP-7): formatDualCommands fences pre-rendered renderPoTerminalC
   assert.doesNotMatch(winFields.afterSigning, /both POSIX and PowerShell/u);
 });
 
+test("C102-W1 (Claude H3): awaitSignatureFields keeps sign-intent copy-safe block, surfaces compactSignCommand in poNow, and warns against Claude Code ! prefix", () => {
+  const root = "/home/user/repo";
+  const proofPath = "scratch/acceptance-proof-0123456789abcdef.json";
+  const fields = awaitSignatureFields({ root, proofPath, platform: "linux", env: { WSL_DISTRO_NAME: "Ubuntu" } });
+  // (a) copy-safe sign-intent block stays intact in both poNow and signAndWaitPair:
+  assert.ok(fields.poNow.includes(fields.commands.posix), "poNow keeps POSIX copy-safe sign-intent block");
+  assert.ok(fields.poNow.includes(fields.commands.windows), "poNow keeps PowerShell copy-safe sign-intent block");
+  assert.ok(fields.signAndWaitPair.includes(fields.commands.posix), "signAndWaitPair keeps POSIX copy-safe sign-intent block");
+  assert.ok(fields.signAndWaitPair.includes(fields.commands.windows), "signAndWaitPair keeps PowerShell copy-safe sign-intent block");
+  // (b) compactSignCommand (sign --request) is surfaced in poNow as a short one-line alternative:
+  assert.equal(typeof fields.compactSignCommand, "string");
+  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+  assert.ok(fields.poNow.includes(fields.compactSignCommand), "poNow surfaces compactSignCommand alongside the copy-safe block");
+  // (c) explicit no-!-prefix / /dev/tty warning in both poNow and signAndWaitPair:
+  for (const text of [fields.poNow, fields.signAndWaitPair]) {
+    assert.match(text, /\/dev\/tty/u, "warns that interactive /dev/tty is required");
+    assert.match(text, /! prefix/u, "explicitly warns against Claude Code's ! prefix");
+    assert.match(text, /pipeline\.signing-requires-attended-terminal/u, "names the failure code");
+  }
+});
+

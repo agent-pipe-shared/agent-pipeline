@@ -69,3 +69,4 @@ yet verified; the open acceptance check is tracked in
 - **Desktop WSL sessions load no plugins, so no pipeline guard runs. Do not use them for a governed repository.**
 - Desktop does not load PowerShell profiles; only user/system environment variables or settings `env` apply.
 - PO/human commands (signing, `!`-prefixed commands) run in the integrated or an external terminal.
+- PO signing commands require an interactive terminal (`/dev/tty`) in an integrated or an external terminal and must never be run via Claude Code's `!` prefix (`pipeline.signing-requires-attended-terminal`).

@@ -388,7 +388,7 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
   const seedsProjectVersion = !(inspected.entries ?? []).includes("VERSION");
   // C42 (Bank-Audit trail): create-only zero-dependency third-party-licenses.json seed so license-check runs cleanly without SKIPPED warnings.
   const seedsProjectLicenses = !(inspected.entries ?? []).some((name) => /^third-party-licenses\.json$/iu.test(name));
-  // C92-A2 (Rune_claude P2 #13): create-only telemetry/costs.md header seed so greenfield feature close does not hit telemetryEmpty.
+  // C92-A2 (greenfield run P2 #13): create-only telemetry/costs.md header seed so greenfield feature close does not hit telemetryEmpty.
   const seedsProjectTelemetry = !(inspected.entries ?? []).some((name) => /^telemetry$/iu.test(name));
   // Both scaffold producers answer only to a fresh classification. An `existing-unmanaged`
   // root that the bounded walk proves code-free is presented to them as `fresh`, so the

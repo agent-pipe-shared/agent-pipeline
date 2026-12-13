@@ -171,7 +171,7 @@ export const PROJECT_ATTRIBUTES_SEED = appendEvidenceLinguistAttributes([
   "",
 ].join("\n"));
 
-// C92-A2 (Rune_claude P2 #13): create-only seed for telemetry/costs.md so greenfield feature close never hits telemetryEmpty.
+// C92-A2 (greenfield run P2 #13): create-only seed for telemetry/costs.md so greenfield feature close never hits telemetryEmpty.
 export const PROJECT_TELEMETRY_COSTS_SEED = [
   "# Cost telemetry",
   "",
