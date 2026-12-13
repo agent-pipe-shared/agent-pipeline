@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { inspectPublicationReadback, recordPublicationReadback } from "./publication-readback.mjs";
+import * as pushPrepareCore from "../lib/push-prepare-core.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./publication-readback.mjs", import.meta.url));
 const DESTINATION = "refs/heads/main";
@@ -260,7 +261,7 @@ test("C91-3b: ls-remote uses non-interactive BatchMode=yes/GIT_TERMINAL_PROMPT=0
           seenEnvs.push(opts?.env);
           return { status: 0, stdout: `${context.head}\t${DESTINATION}\n`, stderr: "" };
         };
-        const noDoc = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => fakeHome });
+        const noDoc = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => fakeHome, configuredSshCommand: null });
         assert.equal(noDoc.exitCode, 0);
         assert.equal(seenEnvs[0]?.GIT_TERMINAL_PROMPT, "0");
         assert.equal(seenEnvs[0]?.GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
@@ -295,3 +296,134 @@ test("C91-3b: ls-remote uses non-interactive BatchMode=yes/GIT_TERMINAL_PROMPT=0
     else process.env.GIT_SSH_COMMAND = savedGitSsh;
   }
 });
+
+// C102-W4-SSH-READBACK: respect configured core.sshCommand and GIT_SSH in nonInteractiveLsRemoteEnv and remoteCommit.
+test("C102-W4: nonInteractiveLsRemoteEnv respects OpenSSH core.sshCommand, quoted paths, existing BatchMode, non-OpenSSH wrappers, metacharacters, and GIT_SSH", () => {
+  const { nonInteractiveLsRemoteEnv } = pushPrepareCore;
+
+  const winOpenSsh = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "C:/Windows/System32/OpenSSH/ssh.exe" });
+  assert.equal(winOpenSsh.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(winOpenSsh.GIT_SSH_COMMAND, "C:/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes");
+
+  const winBackslash = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "C:\\Windows\\System32\\OpenSSH\\ssh.exe" });
+  assert.equal(winBackslash.GIT_SSH_COMMAND, "C:\\Windows\\System32\\OpenSSH\\ssh.exe -o BatchMode=yes");
+
+  const quotedSpaces = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "\"C:/Program Files/OpenSSH/ssh.exe\"" });
+  assert.equal(quotedSpaces.GIT_SSH_COMMAND, "\"C:/Program Files/OpenSSH/ssh.exe\" -o BatchMode=yes");
+
+  const sshWithFlags = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "ssh -i ~/.ssh/id_ed25519" });
+  assert.equal(sshWithFlags.GIT_SSH_COMMAND, "ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes");
+
+  const withBatchMode = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "C:/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes" });
+  assert.equal(withBatchMode.GIT_SSH_COMMAND, undefined);
+
+  const withBatchModeLower = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "ssh -o batchmode=no" });
+  assert.equal(withBatchModeLower.GIT_SSH_COMMAND, undefined);
+
+  const nonOpenSsh = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "plink.exe" });
+  assert.equal(nonOpenSsh.GIT_SSH_COMMAND, undefined);
+
+  const nonOpenSshQuoted = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "\"C:/Program Files/PuTTY/plink.exe\" -batch" });
+  assert.equal(nonOpenSshQuoted.GIT_SSH_COMMAND, undefined);
+
+  const withMeta = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "ssh -v; echo hi" });
+  assert.equal(withMeta.GIT_SSH_COMMAND, undefined);
+
+  const withEndOfOpts = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin" }, { configuredSshCommand: "ssh -v --" });
+  assert.equal(withEndOfOpts.GIT_SSH_COMMAND, undefined);
+
+  const withGitSsh = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin", GIT_SSH: "/usr/local/bin/my-ssh" });
+  assert.equal(withGitSsh.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(withGitSsh.GIT_SSH, "/usr/local/bin/my-ssh");
+  assert.equal(withGitSsh.GIT_SSH_COMMAND, undefined);
+
+  const withGitSshAndConfigured = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin", GIT_SSH: "/usr/local/bin/my-ssh" }, { configuredSshCommand: "ssh" });
+  assert.equal(withGitSshAndConfigured.GIT_SSH_COMMAND, undefined);
+
+  const withExistingCmd = nonInteractiveLsRemoteEnv({ PATH: "/usr/bin", GIT_SSH_COMMAND: "ssh -i /custom" }, { configuredSshCommand: "C:/Windows/System32/OpenSSH/ssh.exe" });
+  assert.equal(withExistingCmd.GIT_SSH_COMMAND, "ssh -i /custom");
+});
+
+test("C102-W4: readConfiguredSshCommand reads real git config core.sshCommand and honors deps seams", () => fixture((context) => {
+  assert.equal(typeof pushPrepareCore.readConfiguredSshCommand, "function");
+  const isolatedHome = mkdtempSync(join(tmpdir(), "c102-w4-cfg-"));
+  try {
+    const emptyGlobal = join(isolatedHome, "empty.gitconfig");
+    writeFileSync(emptyGlobal, "");
+    const isolatedEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_NOSYSTEM: "1" };
+
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { configuredSshCommand: null }), null);
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { configuredSshCommand: "  ssh -i /k  " }), "ssh -i /k");
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { configuredSshCommand: "   " }), null);
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { configuredSshCommand: "ssh\necho hi" }), null);
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { gitConfigSpawn: () => ({ status: 1, stdout: "", stderr: "" }) }), null);
+
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { env: isolatedEnv }), null);
+    context.git("config", "core.sshCommand", "C:/Windows/System32/OpenSSH/ssh.exe");
+    assert.equal(pushPrepareCore.readConfiguredSshCommand(context.root, { env: isolatedEnv }), "C:/Windows/System32/OpenSSH/ssh.exe");
+  } finally { rmSync(isolatedHome, { recursive: true, force: true }); }
+}));
+
+test("C102-W4: remoteCommit and recordPublicationReadback respect real core.sshCommand, GIT_SSH, and ssh-key pushTransport precedence", () => fixture((context) => {
+  const fakeHome = mkdtempSync(join(tmpdir(), "c102-w4-home-"));
+  try {
+    const emptyGlobal = join(fakeHome, "empty.gitconfig");
+    writeFileSync(emptyGlobal, "");
+    const baseEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_NOSYSTEM: "1" };
+    delete baseEnv.GIT_SSH_COMMAND;
+    delete baseEnv.GIT_SSH;
+
+    const calls = [];
+    const lsRemoteSpawn = (cmd, args, opts) => {
+      calls.push({ cmd, args, env: opts?.env });
+      return { status: 0, stdout: `${context.head}\t${DESTINATION}\n`, stderr: "" };
+    };
+
+    context.git("config", "core.sshCommand", "\"C:/Program Files/OpenSSH/ssh.exe\"");
+    const quotedReadback = recordPublicationReadback(
+      { root: context.root, remote: "publish", destination: DESTINATION },
+      { lsRemoteSpawn, homedirFn: () => fakeHome, env: baseEnv },
+    );
+    assert.equal(quotedReadback.exitCode, 0);
+    assert.equal(calls[0].env?.GIT_TERMINAL_PROMPT, "0");
+    assert.equal(calls[0].env?.GIT_SSH_COMMAND, "\"C:/Program Files/OpenSSH/ssh.exe\" -o BatchMode=yes");
+
+    context.git("config", "core.sshCommand", "plink.exe");
+    const plinkReadback = recordPublicationReadback(
+      { root: context.root, remote: "publish", destination: DESTINATION },
+      { lsRemoteSpawn, homedirFn: () => fakeHome, env: baseEnv },
+    );
+    assert.equal(plinkReadback.exitCode, 0);
+    assert.equal(calls[1].env?.GIT_SSH_COMMAND, undefined);
+
+    let gitConfigCalls = 0;
+    const withGitSsh = pushPrepareCore.remoteCommit(context.root, "publish", DESTINATION, {
+      lsRemoteSpawn,
+      homedirFn: () => fakeHome,
+      env: { ...baseEnv, GIT_SSH: "/usr/bin/custom-ssh" },
+      gitConfigSpawn: () => { gitConfigCalls += 1; return { status: 0, stdout: "ssh\n" }; },
+    });
+    assert.equal(withGitSsh, context.head);
+    assert.equal(gitConfigCalls, 0);
+    assert.equal(calls[2].env?.GIT_SSH_COMMAND, undefined);
+    assert.equal(calls[2].env?.GIT_SSH, "/usr/bin/custom-ssh");
+
+    context.git("config", "core.sshCommand", "C:/Windows/System32/OpenSSH/ssh.exe");
+    mkdirSync(join(fakeHome, ".agent-pipeline"), { recursive: true });
+    const keyPath = join(fakeHome, ".ssh", "id_c102_w4");
+    writeFileSync(join(fakeHome, ".agent-pipeline", "machine.json"), JSON.stringify({
+      schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-05T00:00:00.000Z",
+      pushTransport: { publish: { kind: "ssh-key", reference: keyPath } },
+    }));
+    const transportPrecedence = recordPublicationReadback(
+      { root: context.root, remote: "publish", destination: DESTINATION },
+      { lsRemoteSpawn, homedirFn: () => fakeHome, env: baseEnv, gitConfigSpawn: () => { gitConfigCalls += 1; return { status: 0, stdout: "ssh\n" }; } },
+    );
+    assert.equal(transportPrecedence.exitCode, 0);
+    assert.equal(gitConfigCalls, 0);
+    const sshArgIndex = calls[3].args.indexOf("-c");
+    assert.ok(sshArgIndex >= 0);
+    assert.equal(calls[3].args[sshArgIndex + 1], `core.sshCommand=ssh -i ${keyPath} -o IdentitiesOnly=yes`);
+    assert.equal(calls[3].env?.GIT_SSH_COMMAND, undefined);
+  } finally { rmSync(fakeHome, { recursive: true, force: true }); }
+}));

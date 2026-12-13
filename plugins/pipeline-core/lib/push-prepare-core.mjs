@@ -39,10 +39,62 @@ export function readActiveGhAccount(deps = {}) {
   } catch { return null; }
 }
 
-/** Env for non-interactive `git ls-remote`: disables terminal prompts and defaults SSH to BatchMode=yes so missing keys fail fast instead of hanging on a passphrase prompt. */
-export function nonInteractiveLsRemoteEnv(baseEnv = process.env, { hasSshOption = false } = {}) {
+const SSH_SHELL_META_RE = /[;&|<>$`\r\n\0]/u;
+
+function firstCommandToken(command) {
+  if (command.startsWith('"')) {
+    const match = /^"([^"]*)"/u.exec(command);
+    return match ? match[1] : null;
+  }
+  if (command.startsWith("'")) {
+    const match = /^'([^']*)'/u.exec(command);
+    return match ? match[1] : null;
+  }
+  const match = /^(\S+)/u.exec(command);
+  return match ? match[1] : null;
+}
+
+function isOpenSshBatchSafe(command) {
+  if (SSH_SHELL_META_RE.test(command) || /\s--$/u.test(command) || /batchmode=/iu.test(command)) return false;
+  const token = firstCommandToken(command);
+  if (token === null || token === "") return false;
+  const base = token.replace(/\\/gu, "/").split("/").pop()?.replace(/^["']|["']$/gu, "").toLowerCase();
+  return base === "ssh" || base === "ssh.exe";
+}
+
+/** Reads `core.sshCommand` from Git config for `dir` via closed-stdin spawn; returns trimmed single-line string or null. */
+export function readConfiguredSshCommand(dir, deps = {}) {
+  if (deps.configuredSshCommand === null) return null;
+  if (typeof deps.configuredSshCommand === "string") {
+    const trimmed = deps.configuredSshCommand.trim();
+    return trimmed === "" || /[\r\n\0]/u.test(trimmed) ? null : trimmed;
+  }
+  if (typeof dir !== "string" || dir === "") return null;
+  try {
+    const spawn = deps.gitConfigSpawn ?? spawnSyncClosed;
+    const res = spawn("git", ["-C", dir, "config", "--get", "core.sshCommand"], {
+      encoding: "utf8",
+      shell: false,
+      timeout: 3000,
+      maxBuffer: 16384,
+      ...(deps.env !== undefined ? { env: deps.env } : {}),
+    });
+    if (res?.error || res?.status !== 0 || typeof res.stdout !== "string") return null;
+    const trimmed = res.stdout.trim();
+    return trimmed === "" || /[\r\n\0]/u.test(trimmed) ? null : trimmed;
+  } catch { return null; }
+}
+
+/** Env for non-interactive `git ls-remote`: disables terminal prompts and defaults SSH to BatchMode=yes so missing keys fail fast instead of hanging on a passphrase prompt, while respecting configured `core.sshCommand` and `GIT_SSH`. */
+export function nonInteractiveLsRemoteEnv(baseEnv = process.env, { hasSshOption = false, configuredSshCommand = null } = {}) {
   const env = { ...(baseEnv ?? {}), GIT_TERMINAL_PROMPT: "0" };
-  if (!hasSshOption && !env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  if (env.GIT_SSH_COMMAND || hasSshOption || env.GIT_SSH) return env;
+  const trimmed = typeof configuredSshCommand === "string" ? configuredSshCommand.trim() : "";
+  if (trimmed !== "") {
+    if (isOpenSshBatchSafe(trimmed)) env.GIT_SSH_COMMAND = `${trimmed} -o BatchMode=yes`;
+    return env;
+  }
+  env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
   return env;
 }
 
@@ -68,9 +120,13 @@ export function remoteCommit(dir, remote, destination, deps = {}) {
       }
     } catch { /* fall back to default git ls-remote */ }
   }
+  const baseEnv = deps.env ?? process.env;
+  const configuredSshCommand = (sshOption.length > 0 || baseEnv.GIT_SSH_COMMAND || baseEnv.GIT_SSH)
+    ? null
+    : readConfiguredSshCommand(dir, deps);
   try {
     const result = spawn("git", ["-C", dir, ...sshOption, "ls-remote", "--", remote, destination],
-      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: nonInteractiveLsRemoteEnv(process.env, { hasSshOption: sshOption.length > 0 }) });
+      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: nonInteractiveLsRemoteEnv(baseEnv, { hasSshOption: sshOption.length > 0, configuredSshCommand }) });
     if (result?.status !== 0 || typeof result.stdout !== "string") return null;
     const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))
       .filter((fields) => fields.length === 2 && fields[1] === destination);
