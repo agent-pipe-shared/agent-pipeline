@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,6 +39,7 @@ import {
   SCHEMA_ARCHITECTURE_BASELINE
 } from "./architecture-fitness.mjs";
 import { initialGreenfieldAgentEntryTarget, initialGreenfieldMapTargets } from "../lib/architecture-map-scaffold.mjs";
+import { architectureDesignTargets, parseArchitectureDesign } from "../lib/architecture-design.mjs";
 import { loadMapBundle } from "./module-inventory.mjs";
 import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { fixtureAdoption, fixtureGit } from "./architecture-adoption-test-fixture.mjs";
@@ -1457,6 +1459,149 @@ describe("AC-264 C101-C Class 5 skips test files", () => {
       assert.equal(failResult.outcome, OUTCOME_FINDING);
       assert.equal(failResult.violations.length, 1);
       assert.equal(failResult.violations[0].target, runtimeFile);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("AC-264 C105-S4 Class 9 profile-drift against materialized design-materialization.json", () => {
+  const sha = (value) => createHash("sha256").update(value).digest("hex");
+  const makeDesignPrd = () => {
+    const design = {
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: {
+        decision: "approved-scoped",
+        scope: ["src/", "tests/", "docs/", "architecture/", "specs/"],
+        rationale: "Explicit greenfield design scope",
+      },
+      modules: [
+        {
+          id: "app",
+          responsibility: "Application module",
+          nonResponsibilities: ["Network"],
+          ownedPaths: ["src/**", "tests/**", "docs/contract.md"],
+          publicContracts: ["docs/contract.md"],
+          allowedDependencies: [],
+          authorityEffects: [],
+          verificationEntryPoints: ["tests/app.test.mjs"],
+          adrReferences: [],
+        },
+      ],
+      implementationSurface: ["src/app.mjs"],
+      fitnessModel: {
+        schema: "pipeline.fitness-model.v1",
+        profileId: "greenfield-app",
+        revision: 1,
+        allowedBoundaryCrossings: [],
+        antiFragmentationPolicy: { rejectTrivialFacades: true },
+      },
+    };
+    return `# Design PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design)}\n\`\`\`\n`;
+  };
+
+  const makeMaterializedRepo = () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class9-pkg-"));
+    const prdText = makeDesignPrd();
+    const parsed = parseArchitectureDesign(prdText);
+    const targets = architectureDesignTargets(parsed);
+    const put = (rel, body) => {
+      const full = path.join(rootDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body, "utf8");
+    };
+    put("AGENTS.md", "# Project\n\nSee [architecture/map/index.md](architecture/map/index.md).\n");
+    put("project/pipeline.yaml", "schema: pipeline.manifest.v2\n");
+    put("project/pipeline.json", `${JSON.stringify({ project: "fitness-class9-pkg", verify: "node --test", handover: "docs/state.md" })}\n`);
+    put("specs/f1/prd.md", prdText);
+    put("docs/contract.md", "# Contract\n\nPublic contract.\n");
+    put("src/app.mjs", "export const ok = true;\n");
+    put("tests/app.test.mjs", "import assert from 'node:assert/strict'; assert.ok(true);\n");
+    for (const target of targets) put(target.path, target.bytes);
+    const receipt = {
+      schema: "pipeline.architecture-design-materialization.v1",
+      featureId: "f1",
+      planPath: "specs/f1/prd.md",
+      planSha256: sha(prdText),
+      specSha256: sha("# Spec\n"),
+      designSha256: sha(`${JSON.stringify(parsed, null, 2)}\n`),
+      targets: targets.map((target) => ({ path: target.path, sha256: sha(target.bytes) })),
+    };
+    put("architecture/design-materialization.json", `${JSON.stringify(receipt, null, 2)}\n`);
+    put("project/pipeline-state.json", `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      planApproved: false,
+      closedFeatures: [{ id: "f1", planPath: "specs/f1/prd.md", closedAt: "2026-10-01T00:00:00.000Z" }],
+    }, null, 2)}\n`);
+    return { rootDir, receipt };
+  };
+
+  it("returns pass with authorityMode approved-design-package when all materialized targets match design-materialization.json", () => {
+    const { rootDir, receipt } = makeMaterializedRepo();
+    try {
+      const res = evaluateProfileDrift({ rootDir });
+      assert.equal(res.outcome, OUTCOME_PASS, JSON.stringify(res));
+      assert.equal(res.details, "Governed module identities match the PO-approved materialized design package.");
+      assert.deepEqual(res.violations, []);
+      assert.deepEqual(res.evidence, {
+        decisionRef: `approved-design-package:${receipt.designSha256}`,
+        authorityMode: "approved-design-package",
+        checkedTargets: receipt.targets.length,
+        changedDimensions: [],
+      });
+
+      const full = evaluateArchitectureFitness({ rootDir });
+      const class9 = full.outcomes.find((o) => o.classId === 9);
+      assert.equal(class9.outcome, OUTCOME_PASS);
+      assert.equal(class9.evidence.authorityMode, "approved-design-package");
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns finding naming each drifted or missing materialized target when a target changes on disk", () => {
+    const { rootDir } = makeMaterializedRepo();
+    try {
+      fs.appendFileSync(path.join(rootDir, "architecture/map/app.md"), "\n<!-- drifted -->\n", "utf8");
+      const res = evaluateProfileDrift({ rootDir });
+      assert.equal(res.outcome, OUTCOME_FINDING, JSON.stringify(res));
+      assert.ok(res.violations.some((v) => v.ruleId === "profile-drift" && v.module === "identity" && v.target === "architecture/map/app.md"), JSON.stringify(res.violations));
+
+      fs.unlinkSync(path.join(rootDir, "architecture/map/index.md"));
+      const missingRes = evaluateProfileDrift({ rootDir });
+      assert.equal(missingRes.outcome, OUTCOME_FINDING, JSON.stringify(missingRes));
+      const targets = missingRes.violations.map((v) => v.target);
+      assert.ok(targets.includes("architecture/map/app.md"));
+      assert.ok(targets.includes("architecture/map/index.md"));
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves unavailable / pass-with-unavailable on pre-materialization greenfield scaffold and malformed receipt", () => {
+    const scaffoldRoot = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class9-scaffold-"));
+    try {
+      for (const target of [...initialGreenfieldMapTargets("fresh"), initialGreenfieldAgentEntryTarget("fresh")]) {
+        fs.mkdirSync(path.dirname(path.join(scaffoldRoot, target.path)), { recursive: true });
+        fs.writeFileSync(path.join(scaffoldRoot, target.path), target.bytes);
+      }
+      const class9 = evaluateProfileDrift({ rootDir: scaffoldRoot });
+      assert.equal(class9.outcome, OUTCOME_UNAVAILABLE);
+      const full = evaluateArchitectureFitness({ rootDir: scaffoldRoot });
+      const verdict = fitnessCheckVerdict(full);
+      assert.equal(verdict.pass, true);
+      assert.equal(verdict.label, "pass-with-unavailable");
+    } finally {
+      fs.rmSync(scaffoldRoot, { recursive: true, force: true });
+    }
+
+    const { rootDir } = makeMaterializedRepo();
+    try {
+      fs.writeFileSync(path.join(rootDir, "architecture/design-materialization.json"), "{}\n", "utf8");
+      const malformed = evaluateProfileDrift({ rootDir });
+      assert.equal(malformed.outcome, OUTCOME_UNAVAILABLE);
+      assert.equal(malformed.evidence?.status, "unavailable");
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }

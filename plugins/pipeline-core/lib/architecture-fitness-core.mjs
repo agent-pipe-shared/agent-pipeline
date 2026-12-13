@@ -4,6 +4,7 @@
  * fitness-model qualification, the size budgets and evaluateArchitectureFitness, moved here byte-identically from scripts/architecture-fitness.mjs (candidate 33, layering slice C33-L3AR3) so that lib files no longer import the script; the script imports from the two parts, re-exports every name it exported before and keeps the CLI.
  * Part 1 is architecture-fitness-evaluators.mjs; this file imports it and is imported by no part of it (no cycle).
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { loadMapBundle, pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
@@ -112,6 +113,88 @@ export function fitnessCheckVerdict(result) {
   return { pass: false, label: typeof status === "string" ? status : "unknown", unavailable: [] };
 }
 
+function isSafeRepoRelativePath(relPath) {
+  return typeof relPath === "string"
+    && relPath.length > 0
+    && !/[\\:\x00-\x1f*?]/u.test(relPath)
+    && !relPath.startsWith("/")
+    && relPath.split("/").every((part) => part && part !== "." && part !== "..");
+}
+
+function readSafeRegularFileBytes(rootDir, relPath) {
+  if (!isSafeRepoRelativePath(relPath)) return null;
+  const resolvedRoot = path.resolve(rootDir);
+  try {
+    if (fs.lstatSync(resolvedRoot).isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  let current = resolvedRoot;
+  const segments = relPath.split("/");
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i]);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      return null;
+    }
+    if (stat.isSymbolicLink()) return null;
+    if (i < segments.length - 1 && !stat.isDirectory()) return null;
+    if (i === segments.length - 1 && !stat.isFile()) return null;
+  }
+  const rel = path.relative(resolvedRoot, current);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  try {
+    return fs.readFileSync(current);
+  } catch {
+    return null;
+  }
+}
+
+function readMaterializedDesignReceipt(rootDir) {
+  const raw = readSafeRegularFileBytes(rootDir, "architecture/design-materialization.json");
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (parsed.schema !== "pipeline.architecture-design-materialization.v1") return null;
+  if (!Array.isArray(parsed.targets) || parsed.targets.length === 0) return null;
+  for (const entry of parsed.targets) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    if (!isSafeRepoRelativePath(entry.path)) return null;
+    if (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(entry.sha256)) return null;
+  }
+  return parsed;
+}
+
+function findDriftedMaterializedTargets(rootDir, receipt) {
+  const drifted = [];
+  for (const entry of receipt.targets) {
+    const fileBytes = readSafeRegularFileBytes(rootDir, entry.path);
+    const actualSha256 = fileBytes ? createHash("sha256").update(fileBytes).digest("hex") : null;
+    if (actualSha256 !== entry.sha256) {
+      drifted.push(entry.path);
+    }
+  }
+  return drifted;
+}
+
+function appendMaterializedDriftViolations(violations, driftedTargets) {
+  for (const targetPath of driftedTargets) {
+    violations.push({
+      ruleId: "profile-drift",
+      module: "identity",
+      target: targetPath,
+      details: "Materialized design target differs from PO-approved design-materialization.json"
+    });
+  }
+}
+
 /**
  * Class 9: Profile Drift & Identity Stability
  */
@@ -120,24 +203,50 @@ export function evaluateProfileDrift({ rootDir, now = new Date(), profileDrift =
   let evidence;
   let unavailable = null;
   let designPackage = false;
+  let designPackageMatched = false;
   try {
     if (!rootDir) throw new Error("Repository root is required for accepted-reference readback");
     const accepted = resolveAdoptionState(rootDir, now);
-    // C28e (Claude test run, PO 2026-11-13): an approved design package is adopted without an adoption authority subject, so there
-    // is no accepted snapshot to measure against. The outcome stays unavailable, marked with its source so the planning projection
-    // reports it instead of blocking every re-entry into implementation.
     designPackage = accepted?.state === "approved-scoped" && typeof accepted.decisionRef === "string" && accepted.decisionRef.startsWith("approved-design-package:");
-    if (accepted.state !== "approved-scoped" || !accepted.authority?.request?.subject) throw new Error("Valid approved-scoped authority is unavailable");
-    const subject = accepted.authority.request.subject;
-    const scope = subject.scope.map(s => s.replace(/\/$/u, ""));
-    const required = ["architecture/map", "project/pipeline.json", "pipeline.user.yaml"];
-    if (!required.every(target => scope.some(s => target === s || target.startsWith(`${s}/`)))) throw new Error("Accepted reference does not cover profile, routing and module map");
-    const current = adoptionSnapshot(rootDir);
-    const changedDimensions = Object.keys(current).filter(key => current[key] !== subject[key]);
-    evidence = { decisionRef: subject.decisionRef, authorityMode: accepted.authority.mode,
-      accepted: Object.fromEntries(Object.keys(current).map(key => [key, subject[key]])), current, changedDimensions };
-    for (const dimension of changedDimensions) violations.push({ ruleId: "profile-drift", module: "identity", target: dimension,
-      details: `Governed ${dimension} differs from the accepted authority snapshot` });
+    if (designPackage) {
+      const receipt = readMaterializedDesignReceipt(rootDir);
+      if (!receipt) throw new Error("Valid approved-scoped authority is unavailable");
+      const driftedTargets = findDriftedMaterializedTargets(rootDir, receipt);
+      evidence = {
+        decisionRef: accepted.decisionRef,
+        authorityMode: "approved-design-package",
+        checkedTargets: receipt.targets.length,
+        changedDimensions: driftedTargets
+      };
+      appendMaterializedDriftViolations(violations, driftedTargets);
+      designPackageMatched = driftedTargets.length === 0;
+    } else if (accepted?.state === "adoption-required") {
+      const receipt = readMaterializedDesignReceipt(rootDir);
+      const driftedTargets = receipt ? findDriftedMaterializedTargets(rootDir, receipt) : [];
+      if (!receipt || driftedTargets.length === 0) throw new Error("Valid approved-scoped authority is unavailable");
+      const decisionRef = typeof receipt.designSha256 === "string" && /^[a-f0-9]{64}$/u.test(receipt.designSha256)
+        ? `approved-design-package:${receipt.designSha256}`
+        : null;
+      evidence = {
+        ...(decisionRef ? { decisionRef } : {}),
+        authorityMode: "approved-design-package",
+        checkedTargets: receipt.targets.length,
+        changedDimensions: driftedTargets
+      };
+      appendMaterializedDriftViolations(violations, driftedTargets);
+    } else {
+      if (accepted.state !== "approved-scoped" || !accepted.authority?.request?.subject) throw new Error("Valid approved-scoped authority is unavailable");
+      const subject = accepted.authority.request.subject;
+      const scope = subject.scope.map(s => s.replace(/\/$/u, ""));
+      const required = ["architecture/map", "project/pipeline.json", "pipeline.user.yaml"];
+      if (!required.every(target => scope.some(s => target === s || target.startsWith(`${s}/`)))) throw new Error("Accepted reference does not cover profile, routing and module map");
+      const current = adoptionSnapshot(rootDir);
+      const changedDimensions = Object.keys(current).filter(key => current[key] !== subject[key]);
+      evidence = { decisionRef: subject.decisionRef, authorityMode: accepted.authority.mode,
+        accepted: Object.fromEntries(Object.keys(current).map(key => [key, subject[key]])), current, changedDimensions };
+      for (const dimension of changedDimensions) violations.push({ ruleId: "profile-drift", module: "identity", target: dimension,
+        details: `Governed ${dimension} differs from the accepted authority snapshot` });
+    }
   } catch (error) { unavailable = error.message; }
 
   if (profileDrift) {
@@ -167,7 +276,9 @@ export function evaluateProfileDrift({ rootDir, now = new Date(), profileDrift =
     classId: 9,
     propertyId: "profile-drift",
     outcome: OUTCOME_PASS,
-    details: "Governed module identities are stable and match accepted baseline.",
+    details: designPackageMatched
+      ? "Governed module identities match the PO-approved materialized design package."
+      : "Governed module identities are stable and match accepted baseline.",
     violations: [],
     evidence
   };
