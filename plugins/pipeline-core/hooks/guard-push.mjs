@@ -131,7 +131,18 @@ if (!cmd) exit(0);
 // `sh -c "git push"`).
 // Shared delivery refusals precede the non-push fast path. Read-only/data and
 // the existing PR-create lane remain unchanged; this grants no delivery authority.
-const ghDelivery = classifyGhCommand(cmd);
+let ghDelivery = classifyGhCommand(cmd);
+
+if (ghDelivery.kind === "refused" && ghDelivery.code === "DELIVERY-GH-UNCLASSIFIED") {
+  if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0);
+  for (const seg of splitShellSegments(cmd)) {
+    const segDelivery = classifyGhCommand(seg.trim());
+    if (segDelivery.kind === "refused" && segDelivery.code !== "DELIVERY-GH-UNCLASSIFIED") {
+      ghDelivery = segDelivery;
+      if (segDelivery.code === "DELIVERY-UNSUPPORTED-PLATFORM-MERGE") break;
+    }
+  }
+}
 
 if (ghDelivery.kind === "refused") emit(2, [
   `[guard-push] ${ghDelivery.code}: ${ghDelivery.reason}`,

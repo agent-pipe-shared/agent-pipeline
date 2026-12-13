@@ -488,6 +488,41 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
   // C73 S8 (E3): commandIsGitPush is a fail-closed CANDIDATE test (a `$PWD` beside a git word, a prose heredoc that names push-init and guard-push). A candidate whose text holds no push verb
   // even once quotes and escapes are read through is no push: it never gets the "restate the push as one plain `git push`" route and falls to the generic one below.
   const deniedPushCommand = commandIsGitPush(command);
+  if (!deniedPushCommand && Array.isArray(context.denials)) {
+    const reasons = context.denials.map((denial) => String(denial?.reason ?? ""));
+    if (reasons.some((reason) => /\bDELIVERY-UNSUPPORTED-PLATFORM-MERGE\b/u.test(reason))) {
+      return {
+        status: "narrower-recovery-required",
+        code: "HGO-PR-MERGE-EXECUTOR-REQUIRED",
+        nextAction: {
+          kind: "typed-recovery",
+          action: {
+            toolName,
+            toolInputSha256: sha(toolInput),
+            requiredChange: "raw `gh pr merge` is blocked; authorize push+merge via `push-init.mjs --pr-merge` (or standalone `pr-merge-executor.mjs prepare`) and execute via `pr-merge-executor.mjs execute`",
+            repositoryRoot: root,
+          },
+          limitation: "raw platform merge commands are never agent-overridable; only the closed pr-merge-executor with a signed PO binding (or chat-mode binding) may merge a PR",
+        },
+      };
+    }
+    if (reasons.some((reason) => /\bDELIVERY-(?:GH-UNCLASSIFIED|UNSUPPORTED-(?:ARTIFACT-HANDOFF|API-MUTATION|PR-RETARGET|CROSS-REPO)|PR-BINDING-INCOMPLETE)\b/u.test(reason))) {
+      return {
+        status: "narrower-recovery-required",
+        code: "HGO-DELIVERY-GH-REFUSED",
+        nextAction: {
+          kind: "typed-recovery",
+          action: {
+            toolName,
+            toolInputSha256: sha(toolInput),
+            requiredChange: "use an admitted read-only `gh` command (e.g. `gh pr view|list|checks|diff`) or `gh pr create --head <branch> --base <branch>` instead of the refused `gh` invocation",
+            repositoryRoot: root,
+          },
+          limitation: "unsupported or unclassified `gh` delivery shapes are not git pushes and cannot be recovered through a git publication executor",
+        },
+      };
+    }
+  }
   const pushVerbMissing = deniedPushCommand && !/(?:^|[^A-Za-z0-9_-])push(?:[^A-Za-z0-9_-]|$)/iu.test(command.replace(/[\\'"]/gu, ""));
   if (!pushVerbMissing && (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
     // Classify ONLY when the denied command is itself a push. A publication-authority
