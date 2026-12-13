@@ -15,13 +15,14 @@
  * `send_message` to its parent (hooks/antigravity-pretool-guard.mjs recognises the child; whether a stop event fires for an Antigravity child is not
  * measured and nothing is built on it). Imports only the packet read half and the schema checker.
  */
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
 import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { CRITIC_DELTA_TARGETS_SCHEMA, constrainDeltaVerdictToDiffHunks } from "./critic-delta-confinement-core.mjs";
 import { diagnoseCriticVerdict, extractCriticVerdict, lastJsonFenceBody } from "./critic-verdict-diagnose.mjs";
+import { observedModelsOfStepRecords } from "./usage-ledger-core.mjs";
 
 export { diagnoseCriticVerdict, extractCriticVerdict };
 
@@ -344,4 +345,134 @@ export function readCriticSourceReturn({ controlRoot, packetId } = {}) {
   if (typeof controlRoot !== "string" || !PACKET_ID.test(packetId ?? "")) return null;
   const path = join(controlRoot, packetId, CRITIC_SOURCE_RETURN_FILE);
   return existsSync(path) ? readJson(path, "SCF-ORIGINAL-SOURCE-RECORD") : null;
+}
+
+export const CRITIC_OBSERVED_MODELS_FILE = "observed-models.json";
+export const CRITIC_OBSERVED_MODELS_SCHEMA = "pipeline.critic-observed-models.v1";
+export const CRITIC_OBSERVED_MODELS_ASSURANCE = "host-transcript-observed; not provider-attested";
+const MAX_CHILD_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+const MAX_OBSERVED_MODELS_BYTES = 64 * 1024;
+const OBSERVED_MODEL_ID_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+
+const normalizeObservedModels = (models) => (!Array.isArray(models) ? []
+  : [...new Set(models.filter((value) => typeof value === "string" && OBSERVED_MODEL_ID_RE.test(value)))].sort());
+
+function resolveObservedPacketDir({ controlRoot, commonDir, packetId } = {}) {
+  if (!PACKET_ID.test(packetId ?? "")) return null;
+  const root = typeof controlRoot === "string" && controlRoot !== "" ? controlRoot
+    : typeof commonDir === "string" && commonDir !== "" ? join(commonDir, "agent-pipeline", "critic-packets") : null;
+  return root === null ? null : join(root, packetId);
+}
+
+/** Observe distinct model IDs from an Antigravity child brain transcript, rejecting symlinks and capping reads at 16 MiB. Never throws. */
+export function observeAntigravityChildModels(artifactDirectoryPath) {
+  if (typeof artifactDirectoryPath !== "string" || artifactDirectoryPath.trim() === "") return [];
+  const transcriptPath = join(artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl");
+  let fd;
+  try {
+    const info = lstatSync(transcriptPath);
+    if (info.isSymbolicLink() || !info.isFile()) return [];
+    fd = openSync(transcriptPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size === 0) return [];
+    const cap = Math.min(opened.size, MAX_CHILD_TRANSCRIPT_BYTES);
+    const buffer = Buffer.allocUnsafe(cap);
+    let offset = 0;
+    while (offset < cap) {
+      const n = readSync(fd, buffer, offset, cap - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    if (offset === 0) return [];
+    let text = buffer.subarray(0, offset).toString("utf8");
+    if (opened.size > MAX_CHILD_TRANSCRIPT_BYTES) {
+      const lastNewline = text.lastIndexOf("\n");
+      text = lastNewline >= 0 ? text.slice(0, lastNewline) : "";
+    }
+    const records = [];
+    for (const line of text.split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      try { records.push(JSON.parse(trimmed)); } catch { /* skip malformed JSONL line */ }
+    }
+    return observedModelsOfStepRecords(records);
+  } catch { return []; }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+}
+
+/** Read the host-transcript-observed model sidecar for a packet, or null when absent/invalid. Never throws. */
+export function readCriticObservedModels({ controlRoot, commonDir, packetId } = {}) {
+  const packetDir = resolveObservedPacketDir({ controlRoot, commonDir, packetId });
+  if (packetDir === null) return null;
+  const target = join(packetDir, CRITIC_OBSERVED_MODELS_FILE);
+  let fd;
+  try {
+    const info = lstatSync(target);
+    if (info.isSymbolicLink() || !info.isFile() || info.size === 0 || info.size > MAX_OBSERVED_MODELS_BYTES) return null;
+    fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size === 0 || opened.size > MAX_OBSERVED_MODELS_BYTES) return null;
+    const buffer = Buffer.allocUnsafe(opened.size);
+    let offset = 0;
+    while (offset < opened.size) {
+      const n = readSync(fd, buffer, offset, opened.size - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    const parsed = JSON.parse(buffer.subarray(0, offset).toString("utf8"));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || parsed.assurance !== CRITIC_OBSERVED_MODELS_ASSURANCE) return null;
+    const models = normalizeObservedModels(parsed.models);
+    if (models.length === 0) return null;
+    return {
+      schema: CRITIC_OBSERVED_MODELS_SCHEMA,
+      assurance: CRITIC_OBSERVED_MODELS_ASSURANCE,
+      models,
+      ...(parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries) ? { entries: parsed.entries } : {}),
+    };
+  } catch { return null; }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+}
+
+/** Persist host-transcript-observed models into `<packetDir>/observed-models.json` (mode 0600), merging split/repeat observations. Never throws. */
+export function recordCriticObservedModel({ controlRoot, commonDir, packetId, models, nowMs = Date.now(), entryId = null } = {}) {
+  try {
+    const packetDir = resolveObservedPacketDir({ controlRoot, commonDir, packetId });
+    if (packetDir === null || !existsSync(packetDir)) return { status: "unavailable" };
+    const clean = normalizeObservedModels(models);
+    if (clean.length === 0) return { status: "empty" };
+    const existing = readCriticObservedModels({ controlRoot, commonDir, packetId });
+    const merged = normalizeObservedModels([...(existing?.models ?? []), ...clean]);
+    const hasEntry = typeof entryId === "string" && entryId !== "";
+    const entries = hasEntry ? { ...(existing?.entries ?? {}), [entryId]: clean } : existing?.entries;
+    const payload = {
+      schema: CRITIC_OBSERVED_MODELS_SCHEMA,
+      assurance: CRITIC_OBSERVED_MODELS_ASSURANCE,
+      models: merged,
+      observedAtMs: Number.isSafeInteger(nowMs) ? nowMs : Date.now(),
+      ...(entries ? { entries } : {}),
+    };
+    const target = join(packetDir, CRITIC_OBSERVED_MODELS_FILE);
+    const body = canonicalJson(payload);
+    if (!existsSync(target)) {
+      const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { writeSync(fd, body); } finally { closeSync(fd); }
+    } else {
+      const info = lstatSync(target);
+      if (info.isSymbolicLink() || !info.isFile()) return { status: "unavailable" };
+      const tmp = join(packetDir, `${CRITIC_OBSERVED_MODELS_FILE}.tmp-${process.pid}-${Number.isSafeInteger(nowMs) ? nowMs : Date.now()}`);
+      const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { writeSync(fd, body); } finally { closeSync(fd); }
+      renameSync(tmp, target);
+    }
+    if (process.platform !== "win32") chmodSync(target, 0o600);
+    return { status: "recorded", models: merged };
+  } catch { return { status: "unavailable" }; }
+}
+
+/** Render the Markdown report line for an observed-models sidecar, or null when absent/empty. Pure. */
+export function formatCriticObservedModelLine(observed) {
+  if (observed === null || typeof observed !== "object") return null;
+  const models = normalizeObservedModels(observed.models);
+  if (models.length === 0) return null;
+  return `- Host-transcript observed model: ${models.join(", ")} (${CRITIC_OBSERVED_MODELS_ASSURANCE})`;
 }

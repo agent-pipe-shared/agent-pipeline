@@ -364,10 +364,16 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
       policyCode: signed?.code ?? null, baseline,
       baselineCode: v3Baseline?.code ?? null,
       observationCode: observed?.code ?? "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE",
+      ...(!observed?.ok ? {
+        observationDetailCode: observed?.detailCode ?? null,
+        observationRepairHint: observed?.repairHint ?? null,
+      } : {}),
       observedModelIds };
   }
   if (!observed?.ok) return { ...fail("MODEL-ROLE-BOOTSTRAP-OBSERVATION-UNAVAILABLE"),
-    observationCode: observed?.code ?? null };
+    observationCode: observed?.code ?? null,
+    observationDetailCode: observed?.detailCode ?? null,
+    observationRepairHint: observed?.repairHint ?? null };
   const proposal = prepareModelRoleHostBootstrap({ sessionId: identity.sessionId,
     candidateCommit: gitState.candidateCommit, observedAt: now(),
     approvedPolicies: approved.approvedPolicies.filter((entry) => entry.runner === runner),

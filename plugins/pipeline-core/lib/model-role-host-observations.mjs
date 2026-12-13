@@ -10,6 +10,14 @@ import { observeCodexModels } from "./codex-model-host-observation.mjs";
 import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 
 const fail = (code) => ({ ok: false, code, observations: [] });
+const failObservation = (runner, result = null) => ({
+  ok: false,
+  code: "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE",
+  observations: [],
+  detailRunner: runner,
+  detailCode: typeof result?.code === "string" && result.code.length > 0 ? result.code : null,
+  repairHint: typeof result?.repairHint === "string" && result.repairHint.length > 0 ? result.repairHint : null,
+});
 const key = (route) => `${route.runner}:${route.role}:${route.effort}`;
 
 export async function collectModelRoleHostObservations({
@@ -38,7 +46,7 @@ export async function collectModelRoleHostObservations({
         } else if (route.runner === "antigravity") {
           result = await observeAgy();
         } else return fail("MODEL-ROLE-HOST-ROUTE-SOURCE-INVALID");
-      } catch { return fail("MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE"); }
+      } catch (error) { return failObservation(route.runner, error); }
       observed.set(observationKey, result);
     }
     const result = observed.get(observationKey);
@@ -47,13 +55,13 @@ export async function collectModelRoleHostObservations({
       if (result?.ok !== true || result.observation?.alias !== route.selector.value
         || result.observation?.assurance !== "host-observed-single-call-not-provider-attested"
         || typeof result.observation.modelId !== "string") {
-        return fail("MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+        return failObservation(route.runner, result);
       }
       availableModelIds = [result.observation.modelId];
     } else {
       if (result?.ok !== true || result.assurance !== "installed-host-observed"
         || !Array.isArray(result.availableModelIds)) {
-        return fail("MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+        return failObservation(route.runner, result);
       }
       availableModelIds = result.availableModelIds;
     }

@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { inspectScratchShellScript, issueAntigravityCriticReturn, normalizeAntigravityToolInput } from "./antigravity-pretool-guard.mjs";
 import { registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";
 import { CRITIC_SOURCE_RETURN_FILE } from "../lib/critic-source-return.mjs";
+import * as criticSourceReturn from "../lib/critic-source-return.mjs";
 import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
 import { admitSessionCriticReview } from "../scripts/session-critic-finalizer.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
@@ -2857,6 +2858,178 @@ check("C99-D2: browser-verifier reads briefed Report path from SYSTEM_MESSAGE ro
       rmSync(root, { recursive: true, force: true });
       rmSync(brain, { recursive: true, force: true });
     }
+  }
+});
+
+// C102-W4-MODEL-OBS: issueAntigravityCriticReturn records host-transcript-observed models sidecar on issued / already-issued without mutating source-return.json.
+check("C102-W4-MODEL-OBS: issueAntigravityCriticReturn writes observed-models.json from child transcript without mutating source-return.json", () => {
+  const verdict = {
+    findings: [],
+    deliberately_not_flagged: ["scope"],
+    trajectory_verdict: "consistent",
+    trajectory_evidence: "candidate evidence inspected",
+    briefing_violations: [],
+    pass: true,
+  };
+  const message = `## Critic review\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`\n`;
+  const root = mkdtempSync(join(tmpdir(), "agy-c102-critic-"));
+  const brain = mkdtempSync(join(tmpdir(), "agy-c102-brain-"));
+  const parentId = "c102-parent-1", childId = "c102-child-1", taskId = "c102-w4-critic-fixture";
+  const git = (args) => {
+    const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return String(r.stdout ?? "").trim();
+  };
+  const commit = (msg) => {
+    git(["add", "."]);
+    git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", msg]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "specs"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+    writeFileSync(join(root, "specs", "spec.md"), "# Spec\nAC-1 AC-2\n");
+    writeFileSync(join(root, "specs", "review-unit.json"), JSON.stringify({
+      schema: "pipeline.critic-review-unit.v1",
+      kind: "related-fixes",
+      purpose: "Verify Antigravity Critic observed-models sidecar",
+      specPath: "specs/spec.md",
+      logicalWorkIds: ["AC-1", "AC-2"],
+      criterionIds: ["AC-1", "AC-2"],
+      deliveryBoundary: { mainRef: "refs/heads/main" },
+      singletonRationale: null,
+    }));
+    const base = commit("base");
+    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nCandidate.\n");
+    const historical = commit("candidate source");
+    writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), JSON.stringify({
+      schema: "pipeline.dispatch-record.v3",
+      taskId,
+      agentType: "default",
+      model: "gemini-4-neon-high",
+      effort: "high",
+      rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0",
+      dispatcher: "elephant",
+      outcome: "completed",
+      commits: [historical],
+      candidateCommit: historical,
+      resultSha256: "a".repeat(64),
+      log: [{ phase: "verify", toolUseCount: 1 }],
+      report: { text: "done", changedFiles: ["specs/spec.md"] },
+      criticRequired: {
+        schema: "pipeline.critic-required-decision.v1",
+        trigger: {
+          schema: "pipeline.critic-trigger-input.v1",
+          rigorLevel: 2,
+          riskClass: "high",
+          riskFlag: true,
+          diff: { mechanical: false, architecture: false, guardrails: true, security: false },
+        },
+        appliedRow: "T1",
+      },
+    }));
+    commit("dispatch record");
+    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nDescendant.\n");
+    const candidate = commit("descendant");
+    writeFileSync(join(root, "evidence", "verify.json"), JSON.stringify(produceCriticDiagnostic({
+      root,
+      candidate,
+      specPath: "specs/spec.md",
+      guardrailPaths: [".claude/pipeline.yaml"],
+      command: [process.execPath, "-e", "console.log('ok'); process.exit(0)"],
+      logPath: "evidence/targeted.log",
+    })));
+    const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
+    mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
+    const registered = registerGenericCriticBatch({
+      repoRoot: root,
+      controlRoot,
+      declaration: {
+        taskId,
+        baseCommit: base,
+        candidateCommit: candidate,
+        logicalWorkIds: ["AC-1", "AC-2"],
+        specPath: "specs/spec.md",
+        guardrailPaths: [".claude/pipeline.yaml"],
+        signedQualityImportAnchor: null,
+        reviewUnitPath: "specs/review-unit.json",
+      },
+    });
+    const packetId = "9".repeat(32);
+    admitSessionCriticReview({
+      preflightInput: {
+        root,
+        base,
+        candidate,
+        specPath: "specs/spec.md",
+        guardrailPaths: [".claude/pipeline.yaml"],
+        evidencePaths: ["evidence/verify.json"],
+        priorCriticEvidencePath: null,
+      },
+      taskId,
+      projectId: "pipeline",
+      sessionId: "session-c102",
+      packetId,
+      route: {
+        routeId: "session-critic",
+        runner: "antigravity",
+        adapter: "session-functional-equivalent",
+        provider: "google",
+        modelTier: "higher-capability",
+        effortTier: "xhigh",
+      },
+      verdict,
+      genericBatchRef: { ...registered.batchRef, memberSha256: registered.memberSha256 },
+    });
+    mkdirSync(join(brain, parentId, ".system_generated", "subagents"), { recursive: true });
+    mkdirSync(join(brain, childId, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(join(brain, parentId, ".system_generated", "subagents", `${childId}.json`), JSON.stringify({
+      conversationId: childId,
+      subagentDescriptor: { typeName: "critic-high-risk", role: "Critic High Risk" },
+      state: "SUBAGENT_STATE_ALIVE",
+      spawnStepIndex: 3,
+      workspaceUris: [],
+    }));
+    writeFileSync(join(brain, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      JSON.stringify({ type: "USER_INPUT", step_index: 0, created_at: "2026-12-13T00:00:00Z", content: "briefing" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 1, created_at: "2026-12-13T00:00:05Z", model: "gemini-4-neon-high" }),
+    ].join("\n") + "\n");
+    const callInput = {
+      conversationId: childId,
+      artifactDirectoryPath: join(brain, childId),
+      stepIdx: 5,
+      toolCall: { name: "send_message", args: { Message: message, Recipient: parentId } },
+      workspacePaths: [root, root],
+    };
+    const attributed = evaluateNativeChildCall(callInput).attributed;
+    const issued = issueAntigravityCriticReturn(callInput, attributed);
+    assert.equal(issued.status, "issued");
+    const sourceReturn = JSON.parse(readFileSync(join(controlRoot, packetId, CRITIC_SOURCE_RETURN_FILE), "utf8"));
+    assert.deepEqual(Object.keys(sourceReturn).sort(), [
+      "claimant", "expiresAtMs", "issuedAtMs", "issuer", "packetDigest", "packetId", "schema", "sessionId", "verdictSha256",
+    ]);
+    assert.equal(typeof criticSourceReturn.readCriticObservedModels, "function");
+    const sidecarPath = join(controlRoot, packetId, "observed-models.json");
+    assert.equal(existsSync(sidecarPath), true, "observed-models.json must be written on issued");
+    if (process.platform !== "win32") assert.equal(statSync(sidecarPath).mode & 0o777, 0o600);
+    const observed = criticSourceReturn.readCriticObservedModels({ controlRoot, packetId });
+    assert.equal(observed.assurance, "host-transcript-observed; not provider-attested");
+    assert.deepEqual(observed.models, ["gemini-4-neon-high"]);
+    // Second hook firing returns already-issued and still enriches/preserves observed-models.json.
+    writeFileSync(join(brain, childId, ".system_generated", "logs", "transcript.jsonl"), [
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 1, created_at: "2026-12-13T00:00:05Z", model: "gemini-4-neon-high" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 2, created_at: "2026-12-13T00:00:08Z", model: "gemini-3.8-pro" }),
+    ].join("\n") + "\n");
+    const second = issueAntigravityCriticReturn(callInput, attributed);
+    assert.equal(second.status, "already-issued");
+    assert.deepEqual(criticSourceReturn.readCriticObservedModels({ controlRoot, packetId }).models,
+      ["gemini-3.8-pro", "gemini-4-neon-high"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(brain, { recursive: true, force: true });
   }
 });
 

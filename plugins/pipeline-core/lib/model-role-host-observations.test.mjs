@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { openSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { collectModelRoleHostObservations } from "./model-role-host-observations.mjs";
+import { observeAntigravityModels } from "./antigravity-model-host-observation.mjs";
+import * as criticSourceReturn from "./critic-source-return.mjs";
+import { trustedToolRepairHint } from "./trusted-tool-resolution.mjs";
 import { functionalTaskRoutesForRunner, registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { devNull } from "node:os";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
 
 const cases = [];
 function test(name, run) { cases.push({ id: `MRO${String(cases.length + 1).padStart(2, "0")}`, name, run }); }
@@ -111,7 +115,99 @@ test("an Antigravity-only installation needs no Claude or Codex account", async 
   assert.ok(result.observations.every((entry) => entry.runner === "antigravity"));
 });
 
-assert.equal(cases.length, 7);
+test("observeAntigravityModels attaches executableStatus and repairHint when executable resolution fails", () => {
+  const missing = observeAntigravityModels({ executableResult: { ok: false, status: "binary_missing" } });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
+  assert.equal(missing.executableStatus, "binary_missing");
+  assert.equal(missing.repairHint, trustedToolRepairHint("agy"));
+  const untrusted = observeAntigravityModels({ executableResult: { ok: false, status: "untrusted_path" } });
+  assert.equal(untrusted.ok, false);
+  assert.equal(untrusted.executableStatus, "untrusted_path");
+  assert.ok(typeof untrusted.repairHint === "string" && untrusted.repairHint.includes("trusted-tool-roots.json"));
+});
+
+test("collectModelRoleHostObservations preserves top-level code while adding detailCode, detailRunner and repairHint on failure", async () => {
+  const agyOnly = functionalTaskRoutesForRunner(registeredFunctionalTaskRoutes(), "antigravity");
+  const missingBin = await collectModelRoleHostObservations({
+    routeSource: agyOnly,
+    observeAgy: () => ({ ok: false, code: "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE",
+      executableStatus: "binary_missing", repairHint: "add agy dir", availableModelIds: [] }),
+  });
+  assert.equal(missingBin.ok, false);
+  assert.equal(missingBin.code, "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+  assert.equal(missingBin.detailCode, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
+  assert.equal(missingBin.detailRunner, "antigravity");
+  assert.equal(missingBin.repairHint, "add agy dir");
+  const catalogueDown = await collectModelRoleHostObservations({
+    routeSource: agyOnly,
+    observeAgy: () => ({ ok: false, code: "MODEL-ROLE-AGY-CATALOGUE-UNAVAILABLE", availableModelIds: [] }),
+  });
+  assert.equal(catalogueDown.code, "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+  assert.equal(catalogueDown.detailCode, "MODEL-ROLE-AGY-CATALOGUE-UNAVAILABLE");
+  assert.equal(catalogueDown.detailRunner, "antigravity");
+  assert.equal(catalogueDown.repairHint, null);
+});
+
+test("observeAntigravityChildModels reads step models, rejects symlinks, caps at 16 MiB and handles malformed JSONL", () => {
+  assert.equal(typeof criticSourceReturn.observeAntigravityChildModels, "function");
+  const root = mkdtempSync(join(tmpdir(), "mro-child-obs-"));
+  try {
+    assert.deepEqual(criticSourceReturn.observeAntigravityChildModels(join(root, "missing")), []);
+    const logs = join(root, "valid", ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "transcript.jsonl"), [
+      "{not-json",
+      JSON.stringify({ type: "USER_INPUT", step_index: 0, created_at: "2026-12-13T00:00:00Z", content: "hi" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 1, created_at: "2026-12-13T00:00:01Z", model: "gemini-4-neon-high" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 2, created_at: "2026-12-13T00:00:02Z", model: "gemini-3.8-flash" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 3, created_at: "2026-12-13T00:00:03Z", model: "gemini-4-neon-high" }),
+    ].join("\n"));
+    assert.deepEqual(criticSourceReturn.observeAntigravityChildModels(join(root, "valid")),
+      ["gemini-3.8-flash", "gemini-4-neon-high"]);
+    const symDir = join(root, "symlinked", ".system_generated", "logs");
+    mkdirSync(symDir, { recursive: true });
+    try {
+      symlinkSync(join(logs, "transcript.jsonl"), join(symDir, "transcript.jsonl"));
+      assert.deepEqual(criticSourceReturn.observeAntigravityChildModels(join(root, "symlinked")), []);
+    } catch { /* symlink privilege absent on some Windows hosts */ }
+    const bigDir = join(root, "oversized", ".system_generated", "logs");
+    mkdirSync(bigDir, { recursive: true });
+    const padLine = `${JSON.stringify({ type: "GENERIC", step_index: 0, created_at: "2026-12-13T00:00:00Z", content: "x".repeat(4000) })}\n`;
+    const repeats = Math.ceil((16 * 1024 * 1024 + 8192) / Buffer.byteLength(padLine));
+    const tail = `${JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 99, created_at: "2026-12-13T00:01:00Z", model: "gemini-past-cap" })}\n`;
+    writeFileSync(join(bigDir, "transcript.jsonl"), `${padLine.repeat(repeats)}${tail}`);
+    assert.deepEqual(criticSourceReturn.observeAntigravityChildModels(join(root, "oversized")), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("recordCriticObservedModel, readCriticObservedModels and formatCriticObservedModelLine manage observed-models.json safely", () => {
+  assert.equal(typeof criticSourceReturn.recordCriticObservedModel, "function");
+  assert.equal(typeof criticSourceReturn.readCriticObservedModels, "function");
+  assert.equal(typeof criticSourceReturn.formatCriticObservedModelLine, "function");
+  const root = mkdtempSync(join(tmpdir(), "mro-sidecar-"));
+  try {
+    const controlRoot = join(root, "critic-packets");
+    const packetId = "a".repeat(32);
+    const packetDir = join(controlRoot, packetId);
+    mkdirSync(packetDir, { recursive: true });
+    assert.equal(criticSourceReturn.readCriticObservedModels({ controlRoot, packetId }), null);
+    assert.equal(criticSourceReturn.formatCriticObservedModelLine(null), null);
+    criticSourceReturn.recordCriticObservedModel({ controlRoot, packetId, models: ["gemini-4-neon-high"], entryId: "e1", nowMs: 1000 });
+    criticSourceReturn.recordCriticObservedModel({ controlRoot, packetId, models: ["gemini-3.8-flash", "gemini-4-neon-high"], entryId: "e2", nowMs: 2000 });
+    const sidecarPath = join(packetDir, "observed-models.json");
+    if (process.platform !== "win32") assert.equal(statSync(sidecarPath).mode & 0o777, 0o600);
+    const raw = JSON.parse(readFileSync(sidecarPath, "utf8"));
+    assert.equal(raw.assurance, "host-transcript-observed; not provider-attested");
+    const read = criticSourceReturn.readCriticObservedModels({ controlRoot, packetId });
+    assert.equal(read.assurance, "host-transcript-observed; not provider-attested");
+    assert.deepEqual(read.models, ["gemini-3.8-flash", "gemini-4-neon-high"]);
+    assert.equal(criticSourceReturn.formatCriticObservedModelLine(read),
+      "- Host-transcript observed model: gemini-3.8-flash, gemini-4-neon-high (host-transcript-observed; not provider-attested)");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+assert.equal(cases.length, 11);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

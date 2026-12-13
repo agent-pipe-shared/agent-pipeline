@@ -30,6 +30,11 @@ import * as finalizerModule from "./session-critic-finalizer.mjs";
 import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 import { writeRoundState } from "../lib/critic-round.mjs";
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+import * as criticSourceReturn from "../lib/critic-source-return.mjs";
+import { observeAntigravityModels } from "../lib/antigravity-model-host-observation.mjs";
+import { collectModelRoleHostObservations } from "../lib/model-role-host-observations.mjs";
+import { registeredFunctionalTaskRoutes } from "../lib/model-role-route-source.mjs";
+import { modelRoleBootstrapCliResult, runModelRoleBootstrap } from "./model-role-bootstrap.mjs";
 import { checkCriticVerdictAtStop } from "../hooks/critic-verdict-stop-check.mjs";
 
 import {
@@ -4632,4 +4637,95 @@ test("C96-1: range-gap backfill admit + finalize end-to-end with HEAD-bound Veri
     rmSync(root2, { recursive: true, force: true });
     cleanup(fx);
   }
+});
+
+test("C102-W4-MODEL-OBS: exportCriticRoundFromJournal renders host-transcript observed model line only when sidecar exists and keeps receipt closed", () => {
+  const fx = fixture();
+  const fxObs = fixture();
+  try {
+    const packetNoObs = "5".repeat(32);
+    assert.equal(finalizeSessionCriticReview(preadmitted(fx, { packetId: packetNoObs })).status, "completed");
+    const outNoObs = `specs/alpha/evidence/critic/${packetNoObs}`;
+    exportCriticRoundFromJournal({ root: fx.root, packetId: packetNoObs, outDir: outNoObs });
+    const reportNoObs = readFileSync(join(fx.root, outNoObs, "report.md"), "utf8");
+    assert.equal(reportNoObs.includes("Host-transcript observed model:"), false, "absent sidecar leaves report.md byte-identical");
+
+    const packetObs = "6".repeat(32);
+    assert.equal(finalizeSessionCriticReview(preadmitted(fxObs, { packetId: packetObs })).status, "completed");
+    assert.equal(typeof criticSourceReturn.recordCriticObservedModel, "function");
+    const controlRoot = join(fxObs.root, ".git", "agent-pipeline", "critic-packets");
+    criticSourceReturn.recordCriticObservedModel({
+      controlRoot,
+      packetId: packetObs,
+      models: ["gemini-4-neon-high"],
+      nowMs: Date.now(),
+    });
+    const outObs = `specs/alpha/evidence/critic/${packetObs}`;
+    exportCriticRoundFromJournal({ root: fxObs.root, packetId: packetObs, outDir: outObs });
+    const reportObs = readFileSync(join(fxObs.root, outObs, "report.md"), "utf8");
+    assert.ok(
+      reportObs.includes("- Host-transcript observed model: gemini-4-neon-high (host-transcript-observed; not provider-attested)"),
+      reportObs,
+    );
+    const receipt = JSON.parse(readFileSync(join(fxObs.root, outObs, "receipt.json"), "utf8"));
+    assert.equal("observedModels" in receipt, false, "receipt.json schema stays closed");
+    const index = JSON.parse(readFileSync(join(fxObs.root, outObs, "index.json"), "utf8"));
+    assert.equal(index.reportSha256, sha(Buffer.from(reportObs, "utf8")));
+  } finally { cleanup(fx); cleanup(fxObs); }
+});
+
+test("C102-W4-MODEL-OBS: runModelRoleBootstrap surfaces observationDetailCode and observationRepairHint on Antigravity observation failure", async () => {
+  const routeSource = registeredFunctionalTaskRoutes();
+  const agyRoute = routeSource.configuredRoutes.find((r) => r.runner === "antigravity");
+  const rows = new Map();
+  const store = {
+    inspect: (id) => ({ ok: true, status: rows.has(id) ? "present" : "absent" }),
+    read: (id) => ({ ok: rows.has(id), ...rows.get(id) }),
+    latest: () => ({ ok: true, sessionId: null, receipts: [] }),
+    persist: (v) => { rows.set(v.sessionId, v); return { ok: true }; },
+  };
+  const baseInput = {
+    rootDir: "/repo",
+    runner: "antigravity",
+    env: {},
+    hostHookSessionId: "agy-session-c102",
+    familyInvocationEntry: { observeActivation: () => ({ ok: true, status: "inactive" }) },
+    routeSource,
+    readGitState: () => ({ candidateCommit: "b".repeat(40), commonDir: "/repo/.git" }),
+    makeStore: () => store,
+    collectObservations: ({ routeSource: scoped }) => collectModelRoleHostObservations({
+      routeSource: scoped,
+      observeAgy: () => observeAntigravityModels({ executableResult: { ok: false, status: "binary_missing" } }),
+    }),
+  };
+  const policyMissing = await runModelRoleBootstrap({
+    ...baseInput,
+    readApprovedPolicy: () => ({ ok: false, code: "absent" }),
+  });
+  assert.equal(policyMissing.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
+  assert.equal(policyMissing.observationCode, "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+  assert.equal(policyMissing.observationDetailCode, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
+  assert.match(policyMissing.observationRepairHint ?? "", /trusted-tool-roots\.json/u);
+  const cli = modelRoleBootstrapCliResult(policyMissing);
+  assert.equal(cli.observationDetailCode, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
+  assert.match(cli.observationRepairHint ?? "", /trusted-tool-roots\.json/u);
+
+  const policyPresent = await runModelRoleBootstrap({
+    ...baseInput,
+    readApprovedPolicy: () => ({
+      ok: true,
+      bundle: { schema: "pipeline.model-role-policy-bundle.v1" },
+      approvedPolicies: [{
+        runner: "antigravity",
+        role: agyRoute.role,
+        effort: agyRoute.effort,
+        policy: { schema: "pipeline.model-role-policy.v1", runner: "antigravity", role: agyRoute.role,
+          approved: [{ modelId: "gemini-4-neon-high", rank: 1, efforts: [agyRoute.effort], compatibilityEvidenceSha256: "a".repeat(64) }] },
+      }],
+    }),
+  });
+  assert.equal(policyPresent.code, "MODEL-ROLE-BOOTSTRAP-OBSERVATION-UNAVAILABLE");
+  assert.equal(policyPresent.observationCode, "MODEL-ROLE-HOST-OBSERVATION-UNAVAILABLE");
+  assert.equal(policyPresent.observationDetailCode, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
+  assert.match(policyPresent.observationRepairHint ?? "", /trusted-tool-roots\.json/u);
 });

@@ -21,7 +21,7 @@ import { commandIsGitPush } from "../lib/git-cmd.mjs";
 import { classifyGhCommand } from "../lib/gh-cmd.mjs";
 import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
 import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeBrowserVerifierWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, recordNativeChildWorktree, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
-import { extractCriticVerdict, issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+import { extractCriticVerdict, issueCriticSourceReturnFromMessage, observeAntigravityChildModels, recordCriticObservedModel } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
@@ -194,7 +194,12 @@ export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.n
     let commonDir = null;
     for (const workspace of workspaces) { commonDir = resolveGitCommonDir(workspace); if (commonDir !== null) break; }
     if (commonDir === null) return { status: "unavailable" };
-    return issueCriticSourceReturnFromMessage({ commonDir, runner: "antigravity", text: args.Message, nowMs, child: attributed.childConversationId, stepIdx: input.stepIdx });
+    const result = issueCriticSourceReturnFromMessage({ commonDir, runner: "antigravity", text: args.Message, nowMs, child: attributed.childConversationId, stepIdx: input.stepIdx });
+    if (result.status === "issued" || result.status === "already-issued") {
+      const models = observeAntigravityChildModels(input.artifactDirectoryPath);
+      if (models.length > 0) recordCriticObservedModel({ commonDir, packetId: result.packetId, models, nowMs, entryId: result.entryId ?? null });
+    }
+    return result;
   } catch { return { status: "unavailable" }; }
 }
 

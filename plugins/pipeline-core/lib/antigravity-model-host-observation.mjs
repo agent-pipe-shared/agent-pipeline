@@ -2,13 +2,21 @@
 /** Repository-free, bounded observation of the installed Antigravity CLI list. */
 import { spawnSync } from "node:child_process";
 import { antigravityAvailableModelIds } from "./model-role-session.mjs";
-import { resolveTrustedSystemExecutable } from "./trusted-tool-resolution.mjs";
+import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "./trusted-tool-resolution.mjs";
 
 export function observeAntigravityModels({ executableResult,
   resolveExecutable = resolveTrustedSystemExecutable, run = spawnSync } = {}) {
   const executable = executableResult ?? resolveExecutable("agy");
   if (!executable?.ok || typeof executable.path !== "string") {
-    return { ok: false, code: "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE", availableModelIds: [] };
+    return {
+      ok: false,
+      code: "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE",
+      availableModelIds: [],
+      executableStatus: typeof executable?.status === "string" ? executable.status : "unknown",
+      repairHint: typeof executable?.hint === "string" && executable.hint.length > 0
+        ? executable.hint
+        : trustedToolRepairHint("agy"),
+    };
   }
   try {
     const result = run(executable.path, ["models"], { shell: false, encoding: "utf8",

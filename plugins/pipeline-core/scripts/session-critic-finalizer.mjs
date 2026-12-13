@@ -13,7 +13,7 @@ import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
 import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
-import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+import { formatCriticObservedModelLine, readAdmittedSplit, readCriticObservedModels, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
 import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
 import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
@@ -740,7 +740,7 @@ export function exportSessionCriticEvidence({ root: rootInput, packetId, reportP
 }
 
 /** The report of a round nobody exported by hand: the verdict the journal holds, and nothing else. The Critic's working notes never enter it. */
-function renderJournalCriticReport(packetId, receipt, verdict) {
+function renderJournalCriticReport(packetId, receipt, verdict, observedModels = null) {
   const text = (value) => String(value ?? "").replace(/\s+/gu, " ").trim();
   const findings = Array.isArray(verdict.findings) ? verdict.findings : [];
   const display = criticRoundDisplay(verdict);
@@ -750,6 +750,7 @@ function renderJournalCriticReport(packetId, receipt, verdict) {
     `- Candidate: \`${receipt.candidate.commit}\``,
     `- Reviewed range: \`${receipt.reviewRange.base}..${receipt.reviewRange.commit}\``,
     `- Review passed: ${receipt.reviewPass ? "yes" : "no"}`,
+    ...(observedModels === null ? [] : [formatCriticObservedModelLine(observedModels)].filter(Boolean)),
     `- Model verdict: pass ${display.modelVerdict.pass}; policy decision: ${display.policyDecision.reviewPass ? "passed" : "did not pass"} (${display.policyDecision.reason}); findings remaining: ${display.remainingFindings.total}`,
     `- Trajectory: ${text(verdict.trajectory_verdict)}${text(verdict.trajectory_evidence) === "" ? "" : ` (${text(verdict.trajectory_evidence)})`}`,
     `- Findings: ${findings.length}`,
@@ -775,7 +776,7 @@ export function exportCriticRoundFromJournal({ root: rootInput, packetId, outDir
   } catch { fail("SCF-EXPORT-UNCONSUMED"); }
   const verdict = consumed?.result?.verdict;
   if (!record(verdict) || !record(consumed?.receipt) || sha256(canonicalJson(verdict)) !== consumed.receipt.verdictSha256) fail("SCF-EXPORT-UNCONSUMED");
-  return exportSessionCriticEvidence({ root, packetId, outDir, reportBytes: renderJournalCriticReport(packetId, consumed.receipt, verdict), skipLineage: true }, deps);
+  return exportSessionCriticEvidence({ root, packetId, outDir, reportBytes: renderJournalCriticReport(packetId, consumed.receipt, verdict, (deps.readCriticObservedModelsFn ?? readCriticObservedModels)({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId })), skipLineage: true }, deps);
 }
 
 /** The additive `export` verb: its own usage and request vocabulary, so the other verbs' dispatch stays untouched. */
