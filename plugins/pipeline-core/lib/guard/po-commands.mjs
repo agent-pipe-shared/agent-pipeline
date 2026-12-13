@@ -8,7 +8,7 @@ import { isAllowedPassiveReadTarget, PASSIVE_READ_CREDENTIAL_ROOTS } from "../pa
 import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
-import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
+import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem, readSignatureWaitMode } from "../signed-proof-wait.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
 import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isNullDeviceOutputRedirect, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, isRejectedReadFamilyCommand, simpleWords } from "./shell-grammar.mjs";
 import { isReadOnlyGitVerbCommand } from "./shell-grammar-core-1.mjs";import { verdict } from "./verdict.mjs";
@@ -184,14 +184,14 @@ function assistantTextShowsSigningCommand(text, proofPath, tokens = null) {
   const name = basename(proofPath);
   if (kind === "key-directory") {
     const intentSha256 = KEY_DIRECTORY_PROOF_NAME.exec(name)?.[1] ?? null;
-    return intentSha256 !== null && /\bsign-intent\b/u.test(haystack) && haystack.includes(intentSha256);
+    return intentSha256 !== null && /\bsign(?:-intent)?\b/u.test(haystack) && haystack.includes(intentSha256);
   }
   if (name.startsWith("critical-")) {
     if (!/\b(?:authorize-critical|approve-critical)\b/u.test(haystack)) return false;
     const criticalKind = CRITICAL_PROOF_KIND.exec(name)?.[1] ?? null;
     return criticalKind === null || haystack.includes(criticalKind);
   }
-  if (!/\bsign-intent\b/u.test(haystack)) return false;
+  if (!/\bsign(?:-intent)?\b/u.test(haystack)) return false;
   const siblingRequest = siblingRequestName(name);
   return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
 }
@@ -384,13 +384,15 @@ export function proofWaitBackgroundWording(runner) {
  * already on disk, refuse `proof-wait.mjs` until (1) a visible assistant `text` block in the transcript contains the
  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
  */
-export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null }) {
-  // ADR-0128 Decision 2 retired the background proof-wait launch requirement and its visibility/foreground refusals.
-  return null;
-  // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
+export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null, env = process.env }) {
+  // C102-W5 (Signature Waiter v2): gated by gates.signature_wait ("auto" default, "off" opt-out).
+  // Never returns GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: Claude Code and Antigravity start proof-wait.mjs in the background FIRST
+  // and emit poNow as the final visible message (enforced at turn end by hooks/proof-wait-stop-check.mjs). Enforces structural
+  // --root / readable --proof across all runners and run_in_background: true on Claude Code Bash calls.
   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
   const target = parseProofWaitCommandTarget(command, root, toolName);
   if (target === null) return null;
+  if (readSignatureWaitMode(root, { env }).mode === "off") return null;
   // C72 W1-E1 (B10): proof-wait.mjs requires --root; without it the wait fails only in the background output, where nobody reads it. Refuse it here, with the missing flag named.
   if (!target.hasRoot) {
     return verdict(
@@ -408,37 +410,10 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
         + "Repair: pass the proofPath the signing step printed, unchanged and spelled with forward slashes (scratch/<name>.json, or an absolute proof-<64 hex>.json); a backslash path is dropped or altered by the shell before the guard and the script read it.\n",
     );
   }
-  const tokens = mergedTestListTokens(root, target.proofPath);
-  if (runner !== "claude" && tokens === null) return null;
   if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
   const transcriptPath = input?.transcript_path;
   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
     return null;
-  }
-  const toolUseId = typeof input?.tool_use_id === "string" && input.tool_use_id !== "" && input.tool_use_id.length <= 200 ? input.tool_use_id : null;
-  // C76 P1: Claude only (the other runners keep the text rule): the signing step's own result in this turn admits the wait; the final-text check at Stop carries the visibility guarantee from here.
-  const stepRecords = runner === "claude" ? currentTurnRecords(transcriptPath) : null;
-  const stepPrinted = stepRecords !== null && turnHasSigningStepResult(stepRecords, target.proofPath, target.subjectSha256, root);
-  const seen = stepPrinted ? { shown: true, callFlushed: null } : transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens, { toolUseId, delaysMs: Array.isArray(rereadDelaysMs) ? rereadDelaysMs : null });
-  if (!seen.shown) {
-    // C73 S3-A: what the re-read established, in words: a flushed call means the missing text is real (retrying the same call cannot help); an unflushed one means the host had not written the message (one identical retry is right).
-    // C76 P1: the host may never write the text before a tool call at all, so both notes name the signing-step route that does not depend on it.
-    const lookedFor = seen.callFlushed === true ? "your tool call is already in the transcript, so nothing is left to wait for" : `re-read the transcript for ${seen.waitedMs === undefined ? "about 600 ms" : `${Math.round(seen.waitedMs / 100) / 10} s`}`;
-    const flushNote = (seen.callFlushed === true
-      ? "Your tool call is already in the transcript, and the transcript holds no signing command in a message the guard can read. Issuing this wait again without new reply text cannot succeed.\n"
-      : (seen.callFlushed === false
-        ? `The host had not written your current message to the transcript within ${Math.round((seen.waitedMs ?? 0) / 100) / 10} s, so a signing command printed in it could not be read. If you did print it in this message, issue the identical wait command once more (no new text is needed); if you did not, put it in your reply text first.\n`
-        : "")) + SIGNING_STEP_ROUTE_NOTE;
-    return verdict(
-      2,
-      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
-        + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
-        + flushNote
-        + `Looked for (and ${lookedFor}): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
-        + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
-        // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
-        + `Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (${proofWaitBackgroundWording(runner)}; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n`,
-    );
   }
   if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
     return verdict(
@@ -446,7 +421,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "
         + `proof-wait.mjs for ${target.proofPath} must run with run_in_background: true on Claude Code, not as a foreground Bash call.\n`
         + "A foreground wait blocks the UI behind a tool spinner for up to 570 seconds and hides or delays the signing prompt.\n"
-        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command between waits), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn, so the PO sees the command as the final text and the background exit wakes your next turn.\n",
+        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true first, then write the complete poNow sentence, including its signing command lines verbatim, as your FINAL visible message with no tool call after it, and end your turn, so the PO sees the command as the final text and the background exit wakes your next turn.\n",
     );
   }
   return null;
@@ -459,8 +434,8 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
 // only a `"status":"proof-present"` result closes the ceremony. A wait whose tool result is an error or a guard refusal (the D1 class: refused, then the turn ended) does not count and puts the proof back to "shown".
 // The quote characters allowed between a flag and its value cover the PowerShell rendering (`'--request' '<path>'`) of the copy-safe command, whose text the reader resolves into one line.
 // C72 W6-RC (W5-A alias): `--proof-request` is accepted by sign-intent as a spelling of `--request`, so both flag names are read; the printers still print `--request`.
-const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--(?:proof-)?request["']?\s+["']?([^\s"']+)["']?/gu;
-const SIGN_INTENT_DIGEST = /sign-intent\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
+const SIGN_INTENT_REQUEST = /\bsign(?:-intent)?\b[^\n]*?--(?:proof-)?request["']?\s+["']?([^\s"']+)["']?/gu;
+const SIGN_INTENT_DIGEST = /\bsign(?:-intent)?\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
 const WAIT_PROOF_FLAG = /--proof\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
 const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b/u;
 
@@ -478,16 +453,8 @@ export function pendingSigningWithoutWait(transcriptPath, root) {
       for (const block of Array.isArray(record.message?.content) ? record.message.content : []) {
         if (block?.type !== "tool_result") continue;
         const result = toolResultText(block.content);
-        if (/"status"\s*:\s*"proof-present"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
-        // C72 W4-G3 (W3-E2 follow-up): a wait that ran out exits 0 with `"status":"awaiting-signature"` (it used to be an error exit): no wait is running, so the proof is "shown" again, exactly as for
-        // the refused wait below. The result names its proof; it arrives under the wait's own tool_use_id or, for a background wait read back later, under another id, so an unknown id is matched by proof name.
-        if (/"status"\s*:\s*"awaiting-signature"/u.test(result)) {
-          const own = waitIds.get(block.tool_use_id);
-          for (const entry of own !== undefined ? [proofs.get(own)] : [...proofs.values()].filter((candidate) => result.includes(candidate.proofName))) {
-            if (entry !== undefined && entry.state === "waited" && (own === undefined || entry.waitId === block.tool_use_id)) { entry.state = "shown"; entry.waitId = null; }
-          }
-          continue;
-        }
+        // C102-W5 (Signature Waiter v2): both proof-present and awaiting-signature (1-window timeout) close the wait requirement cleanly (zero restart loops).
+        if (/"status"\s*:\s*"(?:proof-present|awaiting-signature)"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
         const waited = proofs.get(waitIds.get(block.tool_use_id));
         if (waited !== undefined && waited.waitId === block.tool_use_id && (block.is_error === true || REFUSED_RESULT.test(result))) { waited.state = "shown"; waited.waitId = null; }
       }

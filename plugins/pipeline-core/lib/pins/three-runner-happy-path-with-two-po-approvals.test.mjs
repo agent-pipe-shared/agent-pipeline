@@ -972,7 +972,7 @@ test("C67 TS2: both proof-wait refusals and the push-approval reference name the
   assert.equal(notShown, null);
   writeFileSync(transcriptPath, assistant("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json"));
   const foreground = refusal(false);
-  assert.equal(foreground, null);
+  assert.match(foreground?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
   const signing = "node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json";
   const toolResult = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content }] } })}\n`;
   const turn = assistant(signing) + toolResult("Command running in background with ID: b1") + assistant(signing);
@@ -1087,7 +1087,8 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
     'eval "$CMD"',
   ].join("\n");
   writeTranscript([assistantText(chunkedDesign)]);
-  for (const bg of [undefined, false, true]) assert.equal(check(designWait, { runInBackground: bg }), null);
+  for (const bg of [undefined, false]) assert.match(check(designWait, { runInBackground: bg })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
+  assert.equal(check(designWait, { runInBackground: true }), null);
 
   // 4. Silent timeout retry after PROOF-WAIT-TIMEOUT stays admitted without repeating the signing command.
   writeTranscript([

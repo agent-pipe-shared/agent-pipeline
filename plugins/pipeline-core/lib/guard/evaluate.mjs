@@ -63,6 +63,22 @@ function overrideRouteUnlessRead(code, reason, root, toolName, toolInput, depend
     ? NO_OVERRIDE_FOR_A_READ
     : humanOverrideRoute(code, reason, "command", root, toolName, toolInput, dependencies);
 }
+// C102 (Codex G4): single unparseable pure read-only command (e.g. unquoted git log --format=%H %(trailers)) is a spelling error,
+// never a write requiring HGO/user-copy-only PO escalation. Compound commands and redirects keep their existing HGO reachability.
+const SINGLE_PARSE_READ_EXES = new Set(["rg", "grep", "cat", "head", "tail", "wc", "stat", "file", "ls", "nl", "sha256sum", "shasum"]);
+const SINGLE_PARSE_READ_GIT_VERBS = new Set(["log", "show", "diff", "status", "rev-parse", "ls-files", "ls-tree", "for-each-ref", "describe", "cat-file", "blame", "grep", "diff-tree", "rev-list", "merge-base", "show-ref", "shortlog", "branch", "tag", "hash-object"]);
+function isSingleUnparseableReadOnlyCommand(command) {
+  if (typeof command !== "string" || /[\0\r\n`<>;&|]/u.test(command) || /\$\s*\(/u.test(command)) return false;
+  const tokens = command.trim().split(/\s+/u);
+  if (tokens.length === 0 || tokens[0] === "") return false;
+  const exe = basename(tokens[0].replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
+  if (SINGLE_PARSE_READ_EXES.has(exe)) return true;
+  if (exe !== "git") return false;
+  let i = 1;
+  while (i < tokens.length && ["--no-pager", "-p", "--literal-pathspecs"].includes(tokens[i])) i += 1;
+  const verb = tokens[i];
+  return SINGLE_PARSE_READ_GIT_VERBS.has(verb) && (verb !== "hash-object" || !tokens.slice(i + 1).some((arg) => arg === "-w" || arg === "--write"));
+}
 import { isCurrentSessionArtifactExport } from "../current-session-artifact-export.mjs";
 
 // G2 / EL-36: READY permits agent work, but cannot authorize the human's
@@ -746,7 +762,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       const readCode = outsideRoot ? READ_SCOPE_DENIAL_CODE : READ_COMMAND_UNSUPPORTED_CODE;
       // Candidate 28c (context baseline): only the read-spelling code trims; the read-scope code keeps its own full remedy.
       const firstRead = readCode === READ_COMMAND_UNSUPPORTED_CODE ? isFirstDenialThisScope(input, root, readCode, dependencies) : true;
-      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead, null, outsideCause);
+      const readRemediation = readCode === READ_COMMAND_UNSUPPORTED_CODE && !isNodeInlineCommand(command, root) ? grammarRemediation(command) : null;
+      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, readRemediation, null, false, firstRead, null, outsideCause);
       // C75 E1 T-PY: `node -e` / `--eval` / `-p` with the flag first keeps this code and now also names the admitted route.
       return withLifts(lifts, isNodeInlineCommand(command, root) ? withInlineRoute(readRefusal) : readRefusal);
     }
@@ -791,7 +808,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       // retryActionsForDeniedCommand), so the refusal is about composing reads: the typed actions are the admitted form and no signature is offered for it.
       const rawCommand = input.tool_input.command ?? input.tool_input.CommandLine;
       const retryActions = retryActionsForDeniedCommand(rawCommand, root, sessionRoots);
-      const readerOnlyChain = retryActions.length === 0 && !andChainReadScope && isReaderOnlyRejectedChain(rawCommand, root);
+      const readerOnlyChain = retryActions.length === 0 && !andChainReadScope
+        && (isReaderOnlyRejectedChain(rawCommand, root) || isSingleUnparseableReadOnlyCommand(rawCommand));
       const route = (retryActions.length > 0 || readerOnlyChain) && !andChainReadScope
         ? humanOverrideRoute(code, reason, "command", root, toolName, input.tool_input, dependencies, { offer: false })
         : overrideRouteUnlessRead(

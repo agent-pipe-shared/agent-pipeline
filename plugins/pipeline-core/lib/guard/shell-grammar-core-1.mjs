@@ -903,19 +903,30 @@ export function isDeniedGitReadOption(arg) {
 // diff/log/show operand that is not a revision must resolve inside the project root (lexically AND physically); an
 // operand that cannot be resolved is refused. A project-relative ref or pathspec resolves inside and stays admitted.
 export function areGitReadOperandsInsideRoot(subcommand, subargs, root) {
-  if (!["diff", "log", "show"].includes(subcommand)) return true;
+  if (!["diff", "log", "show", "hash-object"].includes(subcommand)) return true;
   let afterDashDash = false;
   for (let i = 0; i < subargs.length; i += 1) {
     const arg = subargs[i];
     if (!afterDashDash && arg === "--") { afterDashDash = true; continue; }
     if (!afterDashDash && arg.startsWith("-")) {
-      if (GIT_VALUE_FLAGS.has(arg) && /^[0-9]+$/u.test(subargs[i + 1] ?? "")) i += 1;
+      if ((GIT_VALUE_FLAGS.has(arg) && /^[0-9]+$/u.test(subargs[i + 1] ?? "")) || (subcommand === "hash-object" && arg === "-t" && GIT_HASH_OBJECT_TYPES.has(subargs[i + 1] ?? ""))) i += 1;
       continue;
     }
-    if (!afterDashDash && isGitRevisionOperand(arg, root, [])) continue;
-    if (!isGitPathOperandInsideRoot(arg, root)) return false;
+    if (!afterDashDash && subcommand !== "hash-object" && isGitRevisionOperand(arg, root, [])) continue;
+    if (!isGitPathOperandInsideRoot(arg, root) || (subcommand === "hash-object" && !isAllowedPassiveReadTarget(arg, { rootDir: root, recursive: true }))) return false;
   }
   return true;
+}
+const GIT_HASH_OBJECT_TYPES = new Set(["blob", "tree", "commit", "tag"]);
+function isReadOnlyGitHashObjectArgs(subargs) {
+  let after = false, operands = 0;
+  for (let i = 0; i < subargs.length; i += 1) {
+    const arg = subargs[i];
+    if (!after && arg === "--") after = true;
+    else if (!after && arg.startsWith("-")) { if (arg === "-t" && GIT_HASH_OBJECT_TYPES.has(subargs[i + 1] ?? "")) i += 1; else if (arg !== "--no-filters" && !(arg.startsWith("--type=") && GIT_HASH_OBJECT_TYPES.has(arg.slice(7)))) return false; }
+    else operands += 1;
+  }
+  return operands > 0;
 }
 
 function isGitPathOperandInsideRoot(arg, root) {
@@ -938,6 +949,7 @@ export function isReadOnlyGitSubcommand(subcommand, subargs) {
   }
   // C27 (Claude greenfield: every Critic's first chain stopped on this): the closed form the `git -C` pipeline lane already admits, exactly one mode and one revision. `git show` of the same object is admitted.
   if (subcommand === "cat-file") return subargs.length === 2 && GIT_CAT_FILE_MODES.has(subargs[0]) && isStrictGitRevision(subargs[1]);
+  if (subcommand === "hash-object") return isReadOnlyGitHashObjectArgs(subargs);
   // Closed stash readers only: no options, output, extra refs or mutating verbs.
   if (subcommand === "stash") {
     if (subargs.length === 1 && subargs[0] === "list") return true;

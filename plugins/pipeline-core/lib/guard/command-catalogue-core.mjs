@@ -775,11 +775,25 @@ function safeContainedLedgerPath(value, root) {
   return normRoot.length > 0 && value.startsWith(`${normRoot}/`) && value.length > normRoot.length + 1;
 }
 
-/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-or-brain-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-or-brain-file> [--model <name>]`. */
+const SAFE_RUN_SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/u;
+const SAFE_RUN_ISO = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/u;
+/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--since <ISO>] [--until <ISO>] [--session <id>...] [--json]`, `--timeline <contained-or-brain-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-or-brain-file> [--model <name>]`. */
 export function sanctionedUsageLedgerRunArgs(args, root) {
-  const runFlags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
-  if (runFlags !== null && runFlags.switches.has("--run")) {
-    return runFlags.values.get("--root") === root && (!runFlags.values.has("--runner") || VALID_RUNNERS.has(runFlags.values.get("--runner")));
+  if (args.includes("--run")) {
+    let runSeen = false, jsonSeen = false, sessions = 0;
+    const values = new Map();
+    for (let index = 0; index < args.length; index += 1) {
+      const token = args[index];
+      if (token === "--run") { if (runSeen) return false; runSeen = true; continue; }
+      if (token === "--json") { if (jsonSeen) return false; jsonSeen = true; continue; }
+      const value = args[index + 1];
+      if (typeof value !== "string" || value === "" || value.startsWith("--")) return false;
+      if (token === "--session") { if (sessions >= 50 || !SAFE_RUN_SESSION_ID.test(value)) return false; sessions += 1; index += 1; continue; }
+      if (!["--root", "--runner", "--since", "--until"].includes(token) || values.has(token)) return false;
+      values.set(token, value); index += 1;
+    }
+    return runSeen && values.get("--root") === root && (!values.has("--runner") || VALID_RUNNERS.has(values.get("--runner")))
+      && (!values.has("--since") || SAFE_RUN_ISO.test(values.get("--since"))) && (!values.has("--until") || SAFE_RUN_ISO.test(values.get("--until")));
   }
   const timelineFlags = readFlagsStrict(args, 0, { valued: ["--timeline"], switches: ["--json"] });
   if (timelineFlags !== null && timelineFlags.values.has("--timeline")) {

@@ -92,10 +92,17 @@ export function controlPlaneScriptHit(command, root) {
 // D247 follow-up (live probe 2026-11-13: cp, mv and rm into .git/agent-pipeline/ were all admitted). A shell segment that names
 // the control-plane directory -- literally, or through a path whose real location lies in it -- is refused unless its command
 // only reads and the segment carries no redirect. The plugin's own scripts write there with the file system and never name it.
-const READ_ONLY_COMMANDS = new Set(["rg", "grep", "cat", "head", "tail", "wc", "stat", "file", "ls", "git"]);
+const READ_ONLY_COMMANDS = new Set(["rg", "grep", "cat", "head", "tail", "wc", "stat", "file", "ls", "git", "sha256sum", "shasum", "cksum", "md5sum", "sha1sum", "sha512sum", "b2sum"]);
 const REDIRECT = />/u;
 const DISCARD_REDIRECT = /\d?>{1,2}\s*\/dev\/null/gu;
 const CONTROL_PLANE = /(?:^|[^A-Za-z0-9_.-])\.git[\\/]+(?:agent-pipeline|hooks)(?:[\\/]|$|['"`])/u;
+const CONTROL_PLANE_HOOKS = /(?:^|[^A-Za-z0-9_.-])\.git[\\/]+hooks(?:[\\/]|$|['"`])/u;
+const CONTROL_PLANE_PIPELINE = /(?:^|[^A-Za-z0-9_.-])\.git[\\/]+agent-pipeline(?:[\\/]|$|['"`])/u;
+function matchControlPlaneArea(text) {
+  if (CONTROL_PLANE_HOOKS.test(text)) return ".git/hooks/";
+  if (CONTROL_PLANE_PIPELINE.test(text)) return ".git/agent-pipeline/";
+  return null;
+}
 
 function targetInsideGitProtectedDir(targetPath, root) {
   if (typeof targetPath !== "string" || targetPath === "" || targetPath.includes("\0")) return null;
@@ -136,25 +143,27 @@ export function gitHooksOrControlPlaneWriteRefusal(targetPath, root) {
   );
 }
 
-function namesControlPlane(word, root) {
-  if (typeof word !== "string" || word === "") return false;
-  if (CONTROL_PLANE.test(word)) return true;
-  if (word.startsWith("-")) return false;
+function controlPlaneArea(word, root) {
+  if (typeof word !== "string" || word === "") return null;
+  const direct = matchControlPlaneArea(word);
+  if (direct !== null) return direct;
+  if (word.startsWith("-")) return null;
   const plain = word.replace(/^[^=]*=(?=[./\\])/u, "").replace(/^\d?>{1,2}/u, "");
-  if (plain === "") return false;
+  if (plain === "") return null;
   try {
     let probe = resolve(root, plain);
     const rest = [];
     while (true) {
       try { lstatSync(probe); break; } catch { /* keep walking up */ }
       const parent = resolve(probe, "..");
-      if (parent === probe) return false;
+      if (parent === probe) return null;
       rest.unshift(basename(probe));
       probe = parent;
     }
-    return CONTROL_PLANE.test(join(realpathSync(probe), ...rest));
-  } catch { return false; }
+    return matchControlPlaneArea(join(realpathSync(probe), ...rest));
+  } catch { return null; }
 }
+const namesControlPlane = (word, root) => controlPlaneArea(word, root) !== null;
 
 // C32 (Codex greenfield report): `cp <control-plane file> scratch/x` only reads the control plane and was refused as a write. A copy reads it when the
 // destination (the last operand) is not in it. Options that can write there or aim a later write at it keep the refusal: a target directory, a
@@ -196,25 +205,28 @@ function splitSegments(command) {
 }
 const QUOTED_SPAN = /"(?:\\.|[^"\\])*"|'[^']*'/gu;
 
-/** Returns { segment } for the first shell segment that would write the control-plane directory, else null. */
+/** Returns { segment, area } for the first shell segment that would write the control-plane directory, else null. */
 export function controlPlaneShellWriteHit(command, root) {
   if (typeof command !== "string") return null;
   for (const segment of splitSegments(command)) {
     const parts = words(segment);
-    if (parts.length === 0 || !parts.some((word) => namesControlPlane(word, root))) continue;
-    const executable = basename(String(parts[0]).replaceAll("\\", "/"));
+    if (parts.length === 0) continue;
+    let area = null;
+    for (const word of parts) { area = controlPlaneArea(word, root); if (area !== null) break; }
+    if (area === null) continue;
+    const executable = basename(String(parts[0]).replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
     const sedInPlace = executable === "sed" && parts.some((word) => /^-[a-zA-Z]*i/u.test(word) || word.startsWith("--in-place"));
     const findMutates = executable === "find" && parts.some((word) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"].includes(word));
     const readOnly = (READ_ONLY_COMMANDS.has(executable) || (executable === "sed" && !sedInPlace) || (executable === "find" && !findMutates)
       || (executable === "cp" && copyOnlyReadsControlPlane(parts, root)))
       && !REDIRECT.test(segment.replace(QUOTED_SPAN, '""').replace(DISCARD_REDIRECT, ""));
-    if (!readOnly) return { segment: segment.trim().slice(0, 200) };
+    if (!readOnly) return { segment: segment.trim().slice(0, 200), area };
   }
   return null;
 }
 
 export function controlPlaneShellWriteBlocked(hit) {
-  const area = /\.git[\\/]+hooks/u.test(hit.segment) ? ".git/hooks/" : ".git/agent-pipeline/";
+  const area = hit.area ?? (/\.git[\\/]+hooks/u.test(hit.segment) ? ".git/hooks/" : ".git/agent-pipeline/");
   return verdict(
     2,
     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "

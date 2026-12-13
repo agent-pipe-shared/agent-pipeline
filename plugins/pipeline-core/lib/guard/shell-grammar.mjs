@@ -213,7 +213,7 @@ export function isSafeNamesOnlyDirectory(raw, root, extraRoots = []) {
 // C72b G2 (C10): the names-only lane (a directory the recursive screen refuses, such as a protected one, is listed as names) takes the long and the human-readable
 // spellings as well: `ls -l`, `-lh`, `-la`, `-lah` show size, owner and time of the names the plain listing already shows, nothing of the contents. A flag that recurses or
 // follows (-R, -L, -H) or sorts or prints elsewhere is not in the set, and a cluster is admitted only when every letter is.
-const NAMES_ONLY_LS_FLAG = /^-[1aAlh]+$/u;
+const NAMES_ONLY_LS_FLAG = /^-[1aAdlh]+$/u;
 
 export function isNamesOnlyLsArgs(args, root, extraRoots = []) {
   let paths = 0;
@@ -726,6 +726,11 @@ export function isRejectedReadFamilyCommand(command, root) {
   if (name === "git" && argv[0] === "diff"
     && argv.some((arg) => arg === "--output" || arg.startsWith("--output=")
       || arg === "--ext-diff" || arg === "--textconv")) return true;
+  if (name === "git") {
+    let idx = 0;
+    while (idx < argv.length && ["--no-pager", "-p", "--literal-pathspecs"].includes(argv[idx])) idx += 1;
+    if (argv[idx] === "hash-object") { const rest = argv.slice(idx + 1), end = rest.indexOf("--"); if (!(end < 0 ? rest : rest.slice(0, end)).some((arg) => arg === "-w" || arg === "--write")) return true; }
+  }
   if (["node", "node.exe"].includes(name)
     && /^(?:--(?:eval|print)(?:=|$)|-(?:e|p|pe|ep)(?:$|[^-]))/u.test(argv[0] ?? "")) return true;
   if (["node", "node.exe"].includes(name)
@@ -910,8 +915,11 @@ export function grammarRemediation(command) {
   if (typeof command === "string" && /^\s*node(?:\.exe)?\s+(?:-e|--eval|-p|--print)(?:\s|=|$)/u.test(command)) {
     return "Remediation: arbitrary inline Node code stays refused. Write the probe to a workspace scratch/browser-probe.mjs file with Write/Edit, then run node scratch/browser-probe.mjs as a separate tool call. Ordinary lifecycle, role and filesystem guards still apply to that script route.";
   }
-  if (typeof command === "string" && /^\s*git\s+log\b/u.test(command) && /--(?:format|pretty)=[^'"\s]*[()]/u.test(command)) {
+  if (typeof command === "string" && /^\s*git\s+(?:--no-pager\s+)?(?:log|show|for-each-ref|branch|tag)\b/u.test(command) && /--(?:format|pretty)=[^'"\r\n]*[()]/u.test(command)) {
     return "Remediation: single-quote git log format strings that contain parentheses (such as %(trailers)), e.g.: git log '--format=%H %an %ae%n%(trailers)' <base>..<head>.";
+  }
+  if (typeof command === "string" && /^\s*(?:head|tail)\b/u.test(command)) {
+    return "Remediation: head/tail admit -n 1..500 only; for a line slice or larger range use sed -n '1,200p' <file> or the native Read tool.";
   }
   return commitMessageFileRemediation(command) ?? heredocFileRemediation(command);
 }

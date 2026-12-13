@@ -14333,7 +14333,9 @@ test("C70-Z-G1: proof-wait visibility/foreground refusal is retired under ADR-01
     for (const runner of ["claude", "codex", "antigravity"]) {
       assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: retired for other ceremonies too`);
       assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: unknown transcript shape stays null`);
-      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: retired foreground refusal returns null`);
+      const fg = attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false });
+      if (runner === "claude") assert.match(fg?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u, "claude: Waiter v2 refuses foreground proof-wait.mjs");
+      else assert.equal(fg, null, `${runner}: non-claude foreground wait stays null`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
