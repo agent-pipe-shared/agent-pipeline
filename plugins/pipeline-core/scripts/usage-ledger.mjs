@@ -32,7 +32,7 @@ if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     "       usage-ledger.mjs --timeline <transcript-file> [--json]",
     "       usage-ledger.mjs --row [label] --antigravity-transcript <transcript-file> [--model <name>]",
     "       usage-ledger.mjs --row [label] --codex-rollout <transcript-file>",
-    "       usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--json]",
+    "       usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--since <ISO>] [--until <ISO>] [--session <id>...] [--json]",
     "Reads session transcripts and prints a usage table, a close-block cost row, a run timeline or a whole-run summary by role; it writes nothing.",
     "",
   ].join("\n"));
@@ -317,27 +317,43 @@ function runTimeline(args) {
   process.exit(0);
 }
 
-// C73 G9a: `--run --root <project root> [--runner claude|codex|antigravity] [--json]` sums a whole run in one call. It reads the project's own sessions ONLY through
-// the transcript-recovery audit route (the one claim-free, project-scoped, bounded-field reader; no read of its own), prints counts, times and refusal codes (never a
-// path, a message or a tool input), and refuses to print anything that holds a home path, a user name or an e-mail shape: the refusal names the class and the count only.
+const RUN_SESSION_ID_RE = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/u;
+const ISO_TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/u;
+function parseRunIsoMs(value) {
+  const m = ISO_TS_RE.exec(value);
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return null;
+  if (m[4] !== undefined && (+m[4] > 23 || +m[5] > 59 || (m[6] !== undefined && +m[6] > 59))) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// C73 G9a: `--run --root <project root> [--runner claude|codex|antigravity] [--since <ISO>] [--until <ISO>] [--session <id>...] [--json]` sums a whole run in one call.
 async function runRunMode(args) {
-  const form = "node plugins/pipeline-core/scripts/usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--json]";
+  const form = "node plugins/pipeline-core/scripts/usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--since <ISO>] [--until <ISO>] [--session <id>...] [--json]";
   const refuse = (why) => usage(`--run is exclusive: ${why} Runnable form: ${form}`);
-  const flags = new Map();
+  const flags = new Map(), sessionIds = new Set();
   let json = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--run") continue;
     if (arg === "--json") { if (json) refuse("name --json once."); json = true; continue; }
-    if (arg !== "--root" && arg !== "--runner") refuse(`it accepts only --root <dir>, --runner <name> and --json (not ${arg.startsWith("--") ? arg : "a bare value"}).`);
-    if (flags.has(arg)) refuse(`name ${arg} once.`);
+    if (!["--root", "--runner", "--since", "--until", "--session"].includes(arg)) refuse(`it accepts only --root <dir>, --runner <name>, --since <ISO>, --until <ISO>, --session <id> and --json (not ${arg.startsWith("--") ? arg : "a bare value"}).`);
+    if (arg !== "--session" && flags.has(arg)) refuse(`name ${arg} once.`);
     const value = args[++i];
     if (!value || value.startsWith("--")) refuse(`${arg} requires a value.`);
-    flags.set(arg, value);
+    if (arg === "--session") { if (!RUN_SESSION_ID_RE.test(value)) refuse("--session requires a valid session id."); sessionIds.add(value); }
+    else flags.set(arg, value);
   }
   if (args.filter((arg) => arg === "--run").length !== 1) refuse("name --run once.");
   if (!flags.has("--root")) refuse("--root <project root> is required.");
   if (flags.has("--runner") && !["claude", "codex", "antigravity"].includes(flags.get("--runner"))) refuse("--runner is claude, codex or antigravity.");
+  const sinceMs = flags.has("--since") ? parseRunIsoMs(flags.get("--since")) : null;
+  if (flags.has("--since") && sinceMs === null) refuse("--since requires a valid ISO timestamp.");
+  const untilMs = flags.has("--until") ? parseRunIsoMs(flags.get("--until")) : null;
+  if (flags.has("--until") && untilMs === null) refuse("--until requires a valid ISO timestamp.");
+  if (sinceMs !== null && untilMs !== null && sinceMs > untilMs) refuse("--since must not be after --until.");
   const { auditRunnerTranscripts } = await import("./runner-transcript-recovery.mjs");
   const base = { rootDir: flags.get("--root"), env: process.env, ...(flags.has("--runner") ? { runner: flags.get("--runner") } : {}) };
   const list = auditRunnerTranscripts(base);
@@ -345,12 +361,21 @@ async function runRunMode(args) {
     console.error(`usage-ledger --run: ${list.reason ?? "audit-unavailable"}`);
     process.exit(1);
   }
-  // One digest per session, folded to its units at once so a long run never holds every record list at the same time.
-  const entries = list.sessions.map((session) => {
+  const selected = sessionIds.size > 0 ? list.sessions.filter((s) => sessionIds.has(s.sessionId)) : list.sessions;
+  const entries = [];
+  for (const session of selected) {
     const digest = auditRunnerTranscripts({ ...base, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
-    return digest.status === "available" ? runUnitsOfDigest(list.runner, digest, AUDIT_LIST_CAP) : { unavailable: digest.reason ?? "audit-unavailable" };
-  });
-  const run = buildRunSummary(list.runner, list, entries);
+    if (sinceMs !== null || untilMs !== null) {
+      const ok = digest.status === "available";
+      const firstMs = Date.parse((ok ? digest.summary?.firstTimestamp ?? digest.summary?.lastTimestamp : null) ?? session.lastModified ?? "");
+      const lastMs = Date.parse((ok ? digest.summary?.lastTimestamp ?? digest.summary?.firstTimestamp : null) ?? session.lastModified ?? "");
+      if (sinceMs !== null && (!Number.isFinite(lastMs) || lastMs < sinceMs)) continue;
+      if (untilMs !== null && (!Number.isFinite(firstMs) || firstMs > untilMs)) continue;
+    }
+    entries.push(digest.status === "available" ? runUnitsOfDigest(list.runner, digest, AUDIT_LIST_CAP) : { unavailable: digest.reason ?? "audit-unavailable" });
+  }
+  const filtered = sessionIds.size > 0 || sinceMs !== null || untilMs !== null;
+  const run = buildRunSummary(list.runner, filtered ? { ...list, total: entries.length } : list, entries);
   run.pii = "clean";
   const printed = json ? JSON.stringify(run) : renderRunSummary(run);
   const hits = piiHits(printed);

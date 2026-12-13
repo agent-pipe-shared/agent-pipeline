@@ -7,8 +7,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { NATIVE_GOLDFISH_BRANCH_DIRECTIVE } from "../lib/native-goldfish-host-return.mjs";
 import * as agyi from "./agy-native-integrate.mjs";
+
+const INTEGRATE_CLI = fileURLToPath(new URL("./agy-native-integrate.mjs", import.meta.url));
 
 const { apply, plan } = agyi;
 
@@ -273,5 +277,148 @@ test("MAC18-7: parseArgs refuses --worktree with an explicit error naming --bran
     const parsed = agyi.parseArgs(argv);
     assert.equal(typeof parsed.error, "string", JSON.stringify(argv));
     assert.match(parsed.error, /--branch <subagent-\.\.\.> instead of --worktree/u);
+  }
+});
+
+function writeAgyV3Briefing(root, relPath, { dispatchId, candidateCommit, allowedPaths = [FILE], rawText = null }) {
+  const abs = join(root, relPath);
+  mkdirSync(join(abs, ".."), { recursive: true });
+  if (rawText !== null) {
+    writeFileSync(abs, rawText);
+    return;
+  }
+  const block = {
+    schema: "pipeline.native-goldfish-host-briefing.v3",
+    dispatchId,
+    candidateCommit,
+    candidateTree: "c".repeat(40),
+    runner: "antigravity",
+    role: "pipeline-core:goldfish-implementor",
+    agentType: "goldfish-implementor",
+    model: "flash",
+    effort: "high",
+    rulesetSha: "d".repeat(64),
+    allowedPaths,
+    criticDecision: {
+      schema: "pipeline.critic-required-decision.v1",
+      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
+      appliedRow: "T1",
+    },
+    itemDelivery: {
+      schema: "pipeline.item-delivery-briefing.v1",
+      sliceId: dispatchId,
+      itemId: "item-1",
+      criterionLocator: {
+        schema: "pipeline.critic-criterion-locator.v1",
+        sourcePath: "specs/x/spec.md",
+        sourceSha256: "a".repeat(64),
+        criterionId: "AC-1",
+        startByte: 0,
+        endByte: 10,
+        excerptSha256: "b".repeat(64),
+      },
+      checks: [{ id: "check-1", path: "allowed/a.test.mjs", dependencies: allowedPaths }],
+    },
+  };
+  writeFileSync(abs, `${NATIVE_GOLDFISH_BRANCH_DIRECTIVE}\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n`);
+}
+
+test("C102-W4: parseArgs accepts --repo-root alias (rejecting both together) and optional --briefing on plan/apply/keep-authorship while preserving --handback invariants", () => {
+  const okRepoRoot = agyi.parseArgs(["plan", "--repo-root", "/repo", "--branch", "subagent-x", "--allowed-path", "a.txt"]);
+  assert.equal(okRepoRoot.error, undefined);
+  assert.equal(okRepoRoot.root, "/repo");
+
+  for (const argv of [
+    ["plan", "--root", "/repo", "--repo-root", "/repo", "--branch", "subagent-x", "--allowed-path", "a.txt"],
+    ["plan", "--repo-root", "/repo", "--root", "/repo", "--branch", "subagent-x", "--allowed-path", "a.txt"],
+    ["plan", "--repo-root", "/a", "--repo-root", "/b", "--branch", "subagent-x", "--allowed-path", "a.txt"],
+  ]) {
+    const both = agyi.parseArgs(argv);
+    assert.equal(typeof both.error, "string", JSON.stringify(argv));
+  }
+
+  const planBrief = agyi.parseArgs(["plan", "--repo-root", "/repo", "--branch", "subagent-x", "--briefing", "scratch/b.md"]);
+  assert.equal(planBrief.error, undefined, planBrief.error);
+  assert.equal(planBrief.briefing, "scratch/b.md");
+  assert.deepEqual(planBrief.allowed, []);
+
+  const applyBrief = agyi.parseArgs(["apply", "--root", "/repo", "--branch", "subagent-x", "--briefing", "scratch/b.md", "--expect-sha256", "a".repeat(64)]);
+  assert.equal(applyBrief.error, undefined, applyBrief.error);
+  assert.equal(applyBrief.briefing, "scratch/b.md");
+
+  const keepBrief = agyi.parseArgs(["apply", "--repo-root", "/repo", "--branch", "subagent-x", "--briefing", "scratch/b.md", "--keep-authorship", DISPATCH, "--expect-sha256", "a".repeat(64)]);
+  assert.equal(keepBrief.error, undefined, keepBrief.error);
+  assert.equal(keepBrief.briefing, "scratch/b.md");
+  assert.equal(keepBrief.keepAuthorship, DISPATCH);
+
+  // Preserved --handback invariants
+  const common = ["--root", "/r", "--branch", "subagent-x", "--allowed-path", "a"];
+  assert.match(agyi.parseArgs(["apply", ...common, "--commit-dispatch-id", "C102-X", "--briefing", "scratch/b.md"]).error, /come together/u);
+  assert.match(agyi.parseArgs(["apply", ...common, "--briefing", "scratch/b.md", "--handback", "scratch/h.txt"]).error, /belong to --commit-dispatch-id/u);
+  assert.match(agyi.parseArgs(["apply", ...common, "--keep-authorship", "C102-X", "--briefing", "scratch/b.md", "--handback", "scratch/h.txt"]).error, /belong to --commit-dispatch-id/u);
+  assert.equal(typeof agyi.parseArgs(["plan", ...common, "--briefing", "scratch/b.md", "--handback", "scratch/h.txt"]).error, "string");
+});
+
+test("C102-W4: plan and apply (--keep-authorship and CLI --repo-root) derive allowedPaths from --briefing when --allowed-path is omitted, and reject symlinks/escapes/invalid bindings with AGYI-BRIEFING-INVALID", () => {
+  const root = crlfRepository();
+  let wt = null;
+  try {
+    const head = git(root, "rev-parse", "HEAD");
+    const branch = "subagent-c102-briefing";
+    wt = childBranch(root, branch).worktree;
+    writeAgyV3Briefing(root, "scratch/briefing-c102.md", { dispatchId: DISPATCH, candidateCommit: head, allowedPaths: [FILE] });
+
+    const plannedCli = spawnSync(process.execPath, [INTEGRATE_CLI, "plan", "--repo-root", root, "--branch", branch, "--briefing", "scratch/briefing-c102.md"], { encoding: "utf8" });
+    assert.equal(plannedCli.status, 0, plannedCli.stderr || plannedCli.stdout);
+    const planned = JSON.parse(plannedCli.stdout);
+    assert.equal(planned.status, "ready");
+    assert.deepEqual(planned.paths, [FILE]);
+    assert.equal(planned.fastForward.eligible, true);
+
+    const landedCli = spawnSync(process.execPath, [INTEGRATE_CLI, "apply", "--repo-root", root, "--branch", branch, "--briefing", "scratch/briefing-c102.md", "--expect-sha256", planned.planSha256, "--keep-authorship", DISPATCH], { encoding: "utf8" });
+    assert.equal(landedCli.status, 0, landedCli.stderr || landedCli.stdout);
+    const landed = JSON.parse(landedCli.stdout);
+    assert.equal(landed.status, "landed");
+    assert.equal(landed.code, "AGYI-LANDED-WITH-AUTHORSHIP");
+
+    // Negative security checks on a second branch with its own file change
+    const branch2 = "subagent-c102-sec";
+    rmSync(wt, { recursive: true, force: true });
+    wt = join(root, "..", `${branch2}-worktree-${process.pid}`);
+    git(root, "worktree", "add", "-q", "-b", branch2, wt, "HEAD");
+    writeFileSync(join(wt, FILE), "one\ntwo security fixture\nthree\n");
+    git(wt, "add", "--", FILE);
+    git(wt, "commit", "-q", "-m", "feat: sec child", "-m", `AI-Assisted: true\nDispatch: ${DISPATCH} (goldfish)`);
+
+    const outsideDir = mkdtempSync(join(tmpdir(), "agyi-outside-"));
+    try {
+      writeAgyV3Briefing(outsideDir, "outside.md", { dispatchId: DISPATCH, candidateCommit: head });
+      symlinkSync(join(outsideDir, "outside.md"), join(root, "scratch", "symlink-briefing.md"));
+      symlinkSync(outsideDir, join(root, "scratch-link"));
+
+      for (const badBriefing of [
+        "scratch/symlink-briefing.md",
+        "scratch-link/outside.md",
+        "../outside.md",
+        join(outsideDir, "outside.md"),
+        ".git/config",
+        "scratch/missing.md",
+      ]) {
+        const res = plan({ root, branch: branch2, allowed: [], expect: null, briefing: badBriefing });
+        assert.equal(res.status, "refused", `expected refused for ${badBriefing}`);
+        assert.equal(res.code, "AGYI-BRIEFING-INVALID", `expected AGYI-BRIEFING-INVALID for ${badBriefing}, got ${res.code}`);
+      }
+
+      // Invalid binding (missing directive / bad marker / invalid runner)
+      writeAgyV3Briefing(root, "scratch/bad-binding.md", { dispatchId: DISPATCH, candidateCommit: head, rawText: "not a valid briefing\n" });
+      const badBinding = plan({ root, branch: branch2, allowed: [], expect: null, briefing: "scratch/bad-binding.md" });
+      assert.equal(badBinding.status, "refused");
+      assert.equal(badBinding.code, "AGYI-BRIEFING-INVALID");
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (wt) rmSync(wt, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });

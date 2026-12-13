@@ -23,7 +23,7 @@ export const KEY_SEP = "::";
 export function usage(msg) {
   if (msg) console.error(msg);
   console.error(
-    "Usage: node plugins/pipeline-core/scripts/usage-ledger.mjs <transcripts-root> [--session <uuid>] [--latest [projectDirName]] [--row [label]] [--prices <path>] | --metering <sanitized-bundle.json...> | --timeline <transcript-file> [--json] | --row [label] --antigravity-transcript <transcript-file> [--model <name>] | --row [label] --codex-rollout <transcript-file> | --run --root <project root> [--runner claude|codex|antigravity] [--json]",
+    "Usage: node plugins/pipeline-core/scripts/usage-ledger.mjs <transcripts-root> [--session <uuid>] [--latest [projectDirName]] [--row [label]] [--prices <path>] | --metering <sanitized-bundle.json...> | --timeline <transcript-file> [--json] | --row [label] --antigravity-transcript <transcript-file> [--model <name>] | --row [label] --codex-rollout <transcript-file> | --run --root <project root> [--runner claude|codex|antigravity] [--since <ISO>] [--until <ISO>] [--session <id>...] [--json]",
   );
   console.error('Example (full table):  node plugins/pipeline-core/scripts/usage-ledger.mjs "$HOME/.claude/projects"');
   console.error(
@@ -618,7 +618,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
   let unattendedTotal = 0;
   const childrenRecorded = format === "claude"; // only this format records a child's start and its return
   const turnSpans = [];
-  const questionSpans = [];
+  const turnQuestionSpans = [];
   const humanTurns = humanIndexes.map((from, ordinal) => {
     const human = events[from];
     const next = events[humanIndexes[ordinal + 1]];
@@ -629,7 +629,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     if (durationMs !== null) turnSpans.push([human.ms, answerMs]);
     const qEnds = inTurn.filter((event) => event.kind === "question-window" && event.to !== null).map((event) => event.to);
     const qEndMs = human.ms !== null && (answerMs !== null || qEnds.length > 0) ? Math.max(answerMs ?? human.ms, ...qEnds) : null;
-    if (qEndMs !== null && qEndMs >= human.ms) questionSpans.push([human.ms, qEndMs]);
+    turnQuestionSpans.push(qEndMs !== null && qEndMs >= human.ms ? [human.ms, qEndMs] : null);
     const returned = new Set(inTurn.filter((event) => event.kind === "child-return").map((event) => event.id));
     const openChildren = inTurn.filter((event) => event.kind === "child-start" && !returned.has(event.id)).length;
     let waitAfterMs = null;
@@ -671,7 +671,12 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     if (last && window[0] <= last[1]) last[1] = Math.max(last[1], window[1]);
     else union.push([...window]);
   }
+  const questionSpans = turnQuestionSpans.filter(Boolean);
   const questionWaitMs = inSpans(questionSpans, union) - inSpans(questionSpans, merged);
+  for (let i = 0; i < humanTurns.length; i++) {
+    const span = turnQuestionSpans[i];
+    humanTurns[i].questionWaitMs = span ? inSpans([span], union) - inSpans([span], merged) : 0;
+  }
   // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
   const refusals = counting?.refusalsByCode ?? {};
   let currentTurn = 0, responses = [];
@@ -728,7 +733,7 @@ export function renderTimeline(timeline) {
   else if (timeline.humanTurns.length === 0) lines.push("- none");
   else {
     for (const turn of timeline.humanTurns) {
-      lines.push(`- turn ${turn.ordinal} | ${na(turn.at)} | ${na(turn.chars)} chars | duration ${secs(turn.durationMs)} | human wait after ${turn.last ? "none" : secs(turn.humanWaitAfterMs)}`);
+      lines.push(`- turn ${turn.ordinal} | ${na(turn.at)} | ${na(turn.chars)} chars | duration ${secs(turn.durationMs)} | human wait after ${turn.last ? "none" : secs(turn.humanWaitAfterMs)}${turn.questionWaitMs > 0 ? ` | question wait ${secs(turn.questionWaitMs)}` : ""}`);
     }
   }
   lines.push("", "Responses:");

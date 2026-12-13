@@ -2509,3 +2509,90 @@ test("C101-D2 (claude --run): end-to-end child subagents with claude-assistant-m
     rmSync(partialFx.base, { recursive: true, force: true });
   }
 });
+
+test("C102-W4: --run supports --since, --until, and repeatable --session filters and rejects invalid timestamps/ranges/session IDs without leaking paths", () => {
+  const fx = runFixture();
+  try {
+    runClaudeProject(fx);
+    const env = agEnv(fx);
+
+    const sinceMain = run(["--run", "--root", fx.project, "--runner", "claude", "--since", "2026-09-01T08:30:00Z", "--json"], { env });
+    assert.equal(sinceMain.status, 0, sinceMain.stderr);
+    const dSince = JSON.parse(sinceMain.stdout);
+    assert.equal(runRoles(dSince).main.sessions, 1);
+    assert.equal(dSince.total.toolCalls, 2);
+    assert.deepEqual(dSince.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1 });
+
+    const untilPrior = run(["--run", "--root", fx.project, "--runner", "claude", "--until", "2026-09-01T08:30:00Z", "--json"], { env });
+    assert.equal(untilPrior.status, 0, untilPrior.stderr);
+    const dUntil = JSON.parse(untilPrior.stdout);
+    assert.equal(runRoles(dUntil).main.sessions, 1);
+    assert.equal(dUntil.total.toolCalls, 1);
+    assert.deepEqual(dUntil.refusalsByCode, { "GUARD-READ-COMMAND-UNSUPPORTED": 1 });
+
+    const emptyRange = run(["--run", "--root", fx.project, "--runner", "claude", "--since", "2026-09-01T11:00:00Z", "--json"], { env });
+    assert.equal(emptyRange.status, 0, emptyRange.stderr);
+    assert.equal(JSON.parse(emptyRange.stdout).total.sessions, 0);
+
+    const oneSess = run(["--run", "--root", fx.project, "--runner", "claude", "--session", "sess-prior-2", "--json"], { env });
+    assert.equal(oneSess.status, 0, oneSess.stderr);
+    assert.equal(JSON.parse(oneSess.stdout).total.sessions, 1);
+    assert.deepEqual(JSON.parse(oneSess.stdout).refusalsByCode, { "GUARD-READ-COMMAND-UNSUPPORTED": 1 });
+
+    const twoSess = run(["--run", "--root", fx.project, "--runner", "claude", "--session", "sess-prior-2", "--session", "sess-main-1", "--json"], { env });
+    assert.equal(twoSess.status, 0, twoSess.stderr);
+    assert.equal(JSON.parse(twoSess.stdout).total.sessions, 6);
+
+    const combined = run(["--run", "--root", fx.project, "--runner", "claude", "--session", "sess-prior-2", "--session", "sess-main-1", "--since", "2026-09-01T08:30:00Z", "--json"], { env });
+    assert.equal(combined.status, 0, combined.stderr);
+    assert.equal(runRoles(JSON.parse(combined.stdout)).main.sessions, 1);
+    assert.deepEqual(JSON.parse(combined.stdout).refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1 });
+
+    for (const badArgv of [
+      ["--run", "--root", fx.project, "--runner", "claude", "--since", "not-a-date"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--since", "2026-02-30T00:00:00Z"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--until", "12345"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--since", "2026-09-02T00:00:00Z", "--until", "2026-09-01T00:00:00Z"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--session", "../escape"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--session", "bad id"],
+      ["--run", "--root", fx.project, "--runner", "claude", "--since", "2026-09-01T00:00:00Z", "--since", "2026-09-01T00:00:00Z"],
+    ]) {
+      const bad = run(badArgv, { env });
+      assert.notEqual(bad.status, 0, badArgv.join(" "));
+      assert.equal(bad.stdout, "", badArgv.join(" "));
+      assert.equal(bad.stderr.includes(fx.base), false, "stderr must not leak root path");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C102-W4: buildTimeline computes per-turn questionWaitMs (question-window minus sig-window) and renderTimeline appends question wait only when > 0", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "first"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q", "AskUserQuestion", { questions: [{ question: "Which?" }] })),
+    claudeCall("2026-08-19T10:05:00.000Z", "msg_2", toolUse("toolu_pw", "Bash", { command: PW_CMD })),
+    claudeUser("2026-08-19T10:08:00.000Z", [toolResult("toolu_pw", "{}")]),
+    claudeUser("2026-08-19T10:10:10.000Z", [toolResult("toolu_q", "User has answered: A")]),
+    claudeAssistant("2026-08-19T10:10:20.000Z", "msg_3", { input_tokens: 1, output_tokens: 1 }),
+    claudeUser("2026-08-19T10:11:00.000Z", "second"),
+    claudeAssistant("2026-08-19T10:11:05.000Z", "msg_4", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  try {
+    const jsonRes = run(["--timeline", file, "--json"]);
+    assert.equal(jsonRes.status, 0, jsonRes.stderr);
+    const data = JSON.parse(jsonRes.stdout);
+    assert.equal(data.questionWaitMs, 420000);
+    assert.equal(data.humanTurns[0].questionWaitMs, 420000);
+    assert.equal(data.humanTurns[1].questionWaitMs, 0);
+
+    const textRes = run(["--timeline", file]);
+    assert.equal(textRes.status, 0, textRes.stderr);
+    const turnLines = textRes.stdout.split("\n").filter((l) => l.startsWith("- turn "));
+    assert.equal(turnLines.length, 2);
+    assert.match(turnLines[0], /\| question wait 420\.0 s$/u);
+    assert.doesNotMatch(turnLines[1], /question wait/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

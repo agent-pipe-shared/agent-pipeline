@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { join, posix, resolve, isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 
 export const PLAN_SCHEMA = "pipeline.agy-native-integrate-plan.v1";
 export const INTEGRATED_SCHEMA = "pipeline.agy-native-integrated.v1";
@@ -36,7 +37,7 @@ const integratedDirectory = (commonDir) => join(commonDir, "agent-pipeline", "ru
 const SELF = fileURLToPath(import.meta.url);
 const RECOVER = fileURLToPath(new URL("./goldfish-host-commit-recover.mjs", import.meta.url));
 const BRANCH = /^subagent-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/u;
-const SYNTAX = "plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <digest>] [--commit-dispatch-id <briefed dispatch id> [--briefing <briefing file> --handback <hand-back file>] | --keep-authorship <briefed dispatch id>, apply only]";
+const SYNTAX = "plan|apply --root|--repo-root <root> --branch <subagent-...> (--allowed-path <p>... | --briefing <briefing file>) [--expect-sha256 <digest>] [--commit-dispatch-id <briefed dispatch id> [--briefing <briefing file> --handback <hand-back file>] | --keep-authorship <briefed dispatch id>, apply only]";
 const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // the same token the recovery route accepts
 const MAX_COMMITS = 200;
 const MAX_PRESERVED_EVIDENCE_BYTES = 2 * 1024 * 1024;
@@ -57,19 +58,23 @@ export function parseArgs(argv) {
   const [verb, ...rest] = argv;
   if (verb !== "plan" && verb !== "apply") return { error: `unknown verb; usage: ${SYNTAX}` };
   const out = { verb, root: null, branch: null, allowed: [], expect: null, commitDispatchId: null, keepAuthorship: null, briefing: null, handback: null };
+  let rootFlag = null;
   for (let i = 0; i < rest.length; i += 2) {
     const flag = rest[i], value = rest[i + 1];
     if (flag === "--worktree") return { error: `agy-native-integrate.mjs has no --worktree flag; pass --branch <subagent-...> instead of --worktree (git worktree list names the branch); usage: ${SYNTAX}` };
     if (typeof value !== "string" || value === "" || /[\u0000-\u001f\u007f]/u.test(value)) return { error: `flag ${flag} needs one value; usage: ${SYNTAX}` };
-    if (flag === "--root" && out.root === null) out.root = value;
-    else if (flag === "--branch" && out.branch === null) out.branch = value;
+    if (flag === "--root" || flag === "--repo-root") {
+      if (out.root === null) { out.root = value; rootFlag = flag; }
+      else if (rootFlag !== flag) return { error: `--root and --repo-root exclude each other; usage: ${SYNTAX}` };
+      else return { error: `unexpected or repeated flag ${flag}; usage: ${SYNTAX}` };
+    } else if (flag === "--branch" && out.branch === null) out.branch = value;
     else if (flag === "--allowed-path") out.allowed.push(value);
     else if (flag === "--expect-sha256" && out.expect === null) out.expect = value;
     // C28C: apply may also land the ordinary dispatch-trailer commit through the recovery route in the same call (one path, no extra decision).
     else if (flag === "--commit-dispatch-id" && out.commitDispatchId === null && DISPATCH_ID.test(value)) out.commitDispatchId = value;
     // C29 R5 (ADR-0099): apply may instead land the child's own commits unchanged by fast-forward, keeping their authorship.
     else if (flag === "--keep-authorship" && out.keepAuthorship === null && DISPATCH_ID.test(value)) out.keepAuthorship = value;
-    // C30d: the two files the recovery route binds into the typed attested record, so the take-over, the commit and the record are one call.
+    // C30d + C102-W4: --briefing may also supply allowedPaths on plan/apply/keep-authorship; --handback still requires both --commit-dispatch-id and --briefing.
     else if (flag === "--briefing" && out.briefing === null) out.briefing = value;
     else if (flag === "--handback" && out.handback === null) out.handback = value;
     else return { error: `unexpected or repeated flag ${flag}; usage: ${SYNTAX}` };
@@ -77,8 +82,8 @@ export function parseArgs(argv) {
   if (out.commitDispatchId !== null && verb !== "apply") return { error: `--commit-dispatch-id belongs to apply; usage: ${SYNTAX}` };
   if (out.keepAuthorship !== null && verb !== "apply") return { error: `--keep-authorship belongs to apply; usage: ${SYNTAX}` };
   if (out.keepAuthorship !== null && out.commitDispatchId !== null) return { error: `--keep-authorship and --commit-dispatch-id exclude each other; usage: ${SYNTAX}` };
-  if ((out.briefing === null) !== (out.handback === null)) return { error: `--briefing and --handback come together; usage: ${SYNTAX}` };
-  if (out.briefing !== null && out.commitDispatchId === null) return { error: `--briefing and --handback belong to --commit-dispatch-id; usage: ${SYNTAX}` };
+  if (out.handback !== null && out.commitDispatchId === null) return { error: `--briefing and --handback belong to --commit-dispatch-id; usage: ${SYNTAX}` };
+  if (out.commitDispatchId !== null && (out.briefing === null) !== (out.handback === null)) return { error: `--briefing and --handback come together; usage: ${SYNTAX}` };
   return out;
 }
 
@@ -88,6 +93,33 @@ function cleanPath(root, value) {
   const rel = isAbsolute(value) ? relative(root, value).split("\\").join("/") : value;
   if (rel === "" || rel.startsWith("-") || posix.isAbsolute(rel) || rel.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
   return rel;
+}
+
+/** Derives clean repository-relative allowedPaths from a physical repo-local briefing file, rejecting symlinks, path escapes, and invalid bindings. */
+function deriveAllowedFromBriefing(root, briefingPath) {
+  const rel = cleanPath(root, briefingPath);
+  if (!rel || rel === ".git" || rel.startsWith(".git/")) return { error: "briefing path escapes the repository root or is invalid" };
+  let cursor = root;
+  for (const seg of rel.split("/")) {
+    cursor = join(cursor, seg);
+    let info;
+    try { info = lstatSync(cursor); } catch { return { error: `briefing ${rel} is not readable` }; }
+    if (info.isSymbolicLink()) return { error: `briefing path ${rel} must not contain symlinks` };
+  }
+  let text;
+  try {
+    const abs = join(root, rel);
+    const info = lstatSync(abs);
+    if (!info.isFile() || info.size === 0 || info.size > MAX_PRESERVED_EVIDENCE_BYTES) return { error: `briefing ${rel} must be a non-empty bounded file` };
+    const realRel = relative(root, realpathSync(abs)).split("\\").join("/");
+    if (realRel === "" || realRel.startsWith("..") || isAbsolute(realRel) || realRel !== rel) return { error: `briefing ${rel} resolves outside its repository path` };
+    text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(abs));
+  } catch { return { error: `briefing ${rel} is not valid UTF-8 or unreadable` }; }
+  const parsed = parseNativeGoldfishBriefing(text, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
+  if (!parsed.ok) return { error: `briefing ${rel} carries no valid native binding (${parsed.code})` };
+  const derived = [...new Set(parsed.binding.allowedPaths.map((value) => cleanPath(root, value)))];
+  if (derived.length === 0 || derived.includes(null)) return { error: `briefing ${rel} declares invalid allowedPaths` };
+  return { allowed: derived };
 }
 
 export function plan(options) {
@@ -112,9 +144,18 @@ export function plan(options) {
     refusals.push(refuse("AGYI-BRANCH-UNKNOWN", `no local branch ${options.branch}`, "git worktree list shows the child's branch; the child must have committed on it before it is taken over"));
     return refused("AGYI-BRANCH-UNKNOWN");
   }
-  const allowed = [...new Set(options.allowed.map((value) => cleanPath(root, value)))];
+  const rawAllowed = Array.isArray(options.allowed) ? options.allowed : [];
+  let allowed = [...new Set(rawAllowed.map((value) => cleanPath(root, value)))];
+  if (allowed.length === 0 && typeof options.briefing === "string" && options.briefing !== "") {
+    const derived = deriveAllowedFromBriefing(root, options.briefing);
+    if (derived.error) {
+      refusals.push(refuse("AGYI-BRIEFING-INVALID", derived.error, "pass a valid physical repository-local briefing file with --briefing or pass --allowed-path explicitly"));
+      return refused("AGYI-BRIEFING-INVALID");
+    }
+    allowed = derived.allowed;
+  }
   if (allowed.length === 0 || allowed.includes(null)) {
-    refusals.push(refuse("AGYI-ALLOWED-REQUIRED", "the briefed write scope is required as repository-relative --allowed-path values", "pass every briefed path with --allowed-path"));
+    refusals.push(refuse("AGYI-ALLOWED-REQUIRED", "the briefed write scope is required as repository-relative --allowed-path values (or --briefing)", "pass every briefed path with --allowed-path or pass --briefing <file>"));
     return refused("AGYI-ALLOWED-REQUIRED");
   }
   const base = git(root, ["merge-base", "HEAD", tip.out.trim()]);
@@ -392,8 +433,9 @@ export function apply(options) {
   const planned = plan(options);
   if (planned.status !== "ready") return planned;
   if (planned.planSha256 !== options.expect) {
+    const scopeFlags = Array.isArray(options.allowed) && options.allowed.length > 0 ? options.allowed.flatMap((p) => ["--allowed-path", p]) : options.briefing ? ["--briefing", options.briefing] : [];
     return { ...planned, status: "refused", code: "AGYI-PLAN-DIGEST-MISMATCH", paths: [],
-      refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...options.allowed.flatMap((p) => ["--allowed-path", p])].map(shellWord).join(" ")}`)] };
+      refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...scopeFlags].map(shellWord).join(" ")}`)] };
   }
   if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship, options.briefing ?? null);
   const fallbackReason = planned.replayAuthorship?.eligible === true
