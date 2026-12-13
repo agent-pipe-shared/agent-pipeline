@@ -798,8 +798,8 @@ export function handleStateVerb_33(sCtx) {
         compact.pendingSignatures = { count: compact.pendingSignatures.length, seeDetailsPath: detailsPath };
       }
       if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && compact.nextAction && typeof compact.nextAction === "object") {
-        const { kind, invocation, executionBoundary, executable, argv, mutation, requiresConfirmation } = compact.nextAction;
-        compact.nextAction = { kind: kind ?? null, ...(invocation ? { invocation } : {}), ...(executionBoundary ? { executionBoundary } : {}), ...(executable ? { executable } : {}), ...(argv ? { argv } : {}), ...(mutation !== undefined ? { mutation } : {}), ...(requiresConfirmation !== undefined ? { requiresConfirmation } : {}), truncated: true, seeDetailsPath: detailsPath };
+        const { kind, invocation, executionBoundary, executable, argv, mutation, requiresConfirmation, proofPath, reportBackRequired, waitAction, signatureWaitMode } = compact.nextAction;
+        compact.nextAction = { kind: kind ?? null, ...(invocation ? { invocation } : {}), ...(executionBoundary ? { executionBoundary } : {}), ...(executable ? { executable } : {}), ...(argv ? { argv } : {}), ...(mutation !== undefined ? { mutation } : {}), ...(requiresConfirmation !== undefined ? { requiresConfirmation } : {}), ...(proofPath !== undefined ? { proofPath } : {}), ...(reportBackRequired !== undefined ? { reportBackRequired } : {}), ...(waitAction !== undefined ? { waitAction } : {}), ...(signatureWaitMode !== undefined ? { signatureWaitMode } : {}), truncated: true, seeDetailsPath: detailsPath };
       }
       console.log(JSON.stringify(compact));
       return 0;

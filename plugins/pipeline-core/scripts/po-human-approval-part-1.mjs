@@ -18,6 +18,7 @@ import { ORGANIZATION_ARCHITECTURE_CONFIG_PATH, organizationArchitectureConfigIn
 import { canonical as canonicalProofJson } from "../lib/po-approval-proof.mjs";
 import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "../lib/trusted-tool-resolution.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV, own, text } from "../lib/po-human-approval-read.mjs";
+import { readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 import { fail, publicKeyPolicy, assertUnlinkedRegularFileOrAbsent } from "../lib/po-human-approval-core.mjs";
 
 // NVA-SIGENTRY-1: the same resolved-plugin-root derivation guard-human-override.mjs
@@ -496,16 +497,25 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
   return JSON.stringify(result, null, 2) + "\n";
 }
 
-// C70-W (X11, AC-264): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
+// C70-W (X11, AC-264) & C102-W5 (Waiter v2): one plain line after the JSON on the PO's terminal. Only the two outputs whose proof the agent's own wait
 // (lib/signed-proof-wait.mjs, scripts/proof-wait.mjs) observes carry it; PO-HUMAN-PROOF-READY (the key-directory sign route) has no agent wait and says nothing.
 const SIGNATURE_RECORDED_LINE = Object.freeze({
-  // ADR-0128 / C80: no background wait loop runs; the PO types "signed" / "signiert" in chat so the agent continues.
-  en: "Your signature is saved. Type \"signed\" in the chat so the agent continues.",
-  de: "Ihre Signatur ist gespeichert. Schreiben Sie jetzt „signiert“ in den Chat, damit der Agent weitermacht.",
+  auto: Object.freeze({
+    en: "Your signature is saved. The agent is waiting for it automatically (nothing to paste back; only reply in chat if the wait timed out).",
+    de: "Ihre Signatur ist gespeichert. Der Agent wartet automatisch darauf (nichts zurückkopieren; nur im Chat antworten, falls das Zeitfenster abgelaufen ist).",
+  }),
+  off: Object.freeze({
+    en: "Your signature is saved. Type \"signed\" in the chat so the agent continues.",
+    de: "Ihre Signatur ist gespeichert. Schreiben Sie jetzt „signiert“ in den Chat, damit der Agent weitermacht.",
+  }),
 });
-export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en" } = {}) {
+export function signatureRecordedLine(result, { humanFacing = process.stdout.isTTY === true, language = "en", root = null, signatureWaitMode = null, env = process.env } = {}) {
   if (!humanFacing || result?.ok !== true || !["PO-HUMAN-SIGN-INTENT-READY", "PO-HUMAN-CRITICAL-AUTHORIZATION-READY"].includes(result.code)) return "";
-  return `${SIGNATURE_RECORDED_LINE[language] ?? SIGNATURE_RECORDED_LINE.en}\n`;
+  const mode = signatureWaitMode === "auto" || signatureWaitMode === "off"
+    ? signatureWaitMode
+    : (typeof root === "string" && root !== "" ? readSignatureWaitMode(root, { env }).mode : "auto");
+  const table = SIGNATURE_RECORDED_LINE[mode] ?? SIGNATURE_RECORDED_LINE.auto;
+  return `${table[language] ?? table.en}\n`;
 }
 
 export function checkPortableCriticExportRequestOnHost({ repository, requestPath, packetId, intentSha256 }) {

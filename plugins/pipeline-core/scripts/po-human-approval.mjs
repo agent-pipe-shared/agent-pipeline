@@ -984,7 +984,8 @@ if (isDirectInvocation(import.meta.url)) {
       const result = FORK_DISPOSITION_COMMANDS.has(argv[0]) ? await runForkDispositionApproval(argv) : await runHumanApproval(argv);
       process.stdout.write(formatHumanApprovalCliResult(result));
       const repoFlag = argv.indexOf("--repo-root");
-      const line = signatureRecordedLine(result, { language: resolveHumanFacingLanguage(resolve(repoFlag >= 0 && argv[repoFlag + 1] ? argv[repoFlag + 1] : "."), {}) });
+      const repoDir = resolve(repoFlag >= 0 && argv[repoFlag + 1] ? argv[repoFlag + 1] : ".");
+      const line = signatureRecordedLine(result, { language: resolveHumanFacingLanguage(repoDir, {}), root: repoDir });
       if (line !== "") process.stdout.write(line);
     } catch (error) { process.stderr.write(formatHumanApprovalFailure(error)); process.exitCode = 2; }
   }

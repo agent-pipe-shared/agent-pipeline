@@ -35,7 +35,7 @@ const MERGED_PURPOSE_PATTERN = Object.freeze({
 const SIGN_REQUEST = /\bsign(?:-intent)?\b[^\n]*?--(?:proof-)?request["']?\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
 const SIGN_DIGEST = /\bsign(?:-intent)?\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
 const CRITICAL_KIND = /\b(?:authorize|approve)-critical\b[^\n]*?--kind["']?\s+(?:"([a-z0-9-]+)"|'([a-z0-9-]+)'|([a-z0-9-]+))/gu;
-const CRITICAL_PROOF_REF = /scratch\/(critical-[a-z0-9-]+-proof-[A-Za-z0-9._-]+\.json)/gu;
+const CRITICAL_PROOF_REF = /scratch[\\/](critical-[a-z0-9-]+-proof-[A-Za-z0-9._-]+\.json)/gu;
 
 export const markerPath = (root, sessionId, runner = "claude") => (runner === "claude"
   ? join(root, ".claude", `.proof-wait-stop-${sessionId}.json`)

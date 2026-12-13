@@ -13,10 +13,10 @@ import * as queueLib from "../slice-queue.mjs";
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 const REFERENCES = "../../skills/pipeline-start/references/";
 
-test("C75 AF V4 push-approval.md and happy-path.md state the signing command handoff (ADR-0128 Decision 2 retires background proof-wait)", () => {
+test("C75 AF V4 push-approval.md and happy-path.md state the signing command handoff under Signature Waiter v2 (auto and off)", () => {
   const pushApproval = read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " ");
-  assert.match(pushApproval, /hands over `poNow` verbatim once[\s\S]*final visible message, then stops and waits for the PO's chat reply/u, "push-approval.md: ADR-0128 Decision 2 chat-reply handoff");
-  assert.match(pushApproval, /never launching background `proof-wait\.mjs`/u, "push-approval.md: no background proof-wait");
+  assert.match(pushApproval, /hands over `poNow` verbatim once[\s\S]*Signature Waiter v2 \(`gates\.signature_wait: auto`, default\)[\s\S]*Claude Code \(`run_in_background: true`\) and Antigravity \(`run_command` with `WaitMsBeforeAsync: 500`\) start `proof-wait\.mjs` in the background first and emit `poNow` as their final visible message[\s\S]*Codex emits `poNow` verbatim in commentary first and then runs `proof-wait\.mjs` as one foreground `exec_command`/u, "push-approval.md: Signature Waiter v2 auto handoff");
+  assert.match(pushApproval, /`gates\.signature_wait: off` in `pipeline\.user\.yaml` or `PIPELINE_SIGNATURE_WAIT=off` opts out to chat-reply mode \(emit `poNow` in the final visible message, stop without launching `proof-wait\.mjs`, and wait for the PO's chat reply\)/u, "push-approval.md: Signature Waiter v2 off opt-out");
   const happyPath = read(`${REFERENCES}happy-path.md`).replace(/\s+/gu, " ");
   assert.match(happyPath, /same message gives the PO the exact signing command, relayed verbatim/u, "happy-path.md: signing command relayed verbatim");
 });

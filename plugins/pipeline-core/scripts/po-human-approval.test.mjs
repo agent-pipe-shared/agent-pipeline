@@ -7995,12 +7995,26 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
 });
 
 // ---- C68 D1 (R14 + A17; AC-264 is the closest existing accepted criterion, Spec unchanged): nothing to paste back, and the mirrors of an expired proof are set aside before the next wait ----
-test("C68-D1 A17: every after-signing text and the collected proof say plainly that the PO pastes nothing back", async () => {
+test("C68-D1 A17: every after-signing text and the collected proof say plainly that the PO pastes nothing back (Waiter v2 auto default and off opt-out)", async () => {
   const { awaitSignatureFields, waitForSignedProof } = await import("../lib/signed-proof-wait.mjs");
-  const fields = awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this" });
-  assert.match(fields.poNow, /reply in chat once signed[\s\S]*nothing to paste back/iu, "the sentence the PO is handed reflects ADR-0128 chat-reply flow with nothing to paste back");
-  assert.match(fields.afterSigning, /wait for the PO's chat reply/iu, "the agent's own after-signing instruction");
-  assert.equal(fields.reportBackRequired, false);
+  const offRoot = mkdtempSync(join(tmpdir(), "c68-d1-off-"));
+  try {
+    writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    const fields = awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this", env: {} });
+    assert.equal(fields.signatureWaitMode, "auto");
+    assert.match(fields.poNow, /waiting for scratch\/x-proof-1\.json automatically[\s\S]*do not need to reply in chat \(nothing to paste back\)/iu, "default auto mode waits automatically with nothing to paste back");
+    assert.match(fields.afterSigning, /Signature Waiter v2[\s\S]*Never ask the PO to paste back the proof file \(nothing to paste back\)/iu, "auto mode after-signing instruction");
+    assert.equal(fields.reportBackRequired, false);
+    for (const offFields of [
+      awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this", signatureWaitMode: "off", env: {} }),
+      awaitSignatureFields({ root: offRoot, proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this", env: {} }),
+    ]) {
+      assert.equal(offFields.signatureWaitMode, "off");
+      assert.match(offFields.poNow, /reply in chat once signed[\s\S]*nothing to paste back/iu, "off mode reflects chat-reply flow with nothing to paste back");
+      assert.match(offFields.afterSigning, /wait for the PO's chat reply/iu, "off mode after-signing instruction");
+      assert.equal(offFields.reportBackRequired, false);
+    }
+  } finally { rmSync(offRoot, { recursive: true, force: true }); }
   const present = waitForSignedProof({ root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
   assert.equal(present.status, "proof-present");
   assert.equal(present.pasteBack, false, "the collected proof carries the fact");
@@ -8033,24 +8047,45 @@ test("C68-D1 R14: after an expired proof the scratch mirrors of that request are
 // C70-W (X11, AC-264): the PO terminal says, in one plain line, that nothing needs to be pasted back where the agent's proof wait sees the record.
 import * as approvalCli from "./po-human-approval.mjs";
 const nothingToPasteResult = (code, extra = {}) => ({ ok: true, code, intentSha256: "a".repeat(64), paths: { proof: "/repo/scratch/p.json" }, ...extra });
-test("C70-W1: the sign-intent success output ends with one English line: saved, and instructs the PO to type signed in chat", () => {
+test("C70-W1: the sign-intent success output ends with one English line reflecting Waiter v2 auto default and off chat-reply mode", () => {
   assert.equal(typeof approvalCli.signatureRecordedLine, "function", "the line builder is exported");
-  const line = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en" });
-  assert.match(line, /signature is saved/iu);
-  assert.match(line, /Type "signed" in the chat so the agent continues\./u);
-  assert.doesNotMatch(line, /within a few seconds|sees it on its own|nothing needs to be pasted/iu, "the line never claims automatic continuation within a few seconds");
-  assert.doesNotMatch(line, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
-  assert.equal(line.endsWith("\n"), true);
-  assert.equal(line.trimEnd().includes("\n"), false, "exactly one line");
+  const offRoot = mkdtempSync(join(tmpdir(), "c70-w1-off-"));
+  try {
+    writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    const autoLine = approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en", env: {} });
+    assert.equal(autoLine, "Your signature is saved. The agent is waiting for it automatically (nothing to paste back; only reply in chat if the wait timed out).\n");
+    assert.doesNotMatch(autoLine, /within a few seconds|sees it on its own|nothing needs to be pasted/iu, "the line never claims automatic continuation within a few seconds");
+    assert.doesNotMatch(autoLine, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
+    assert.equal(autoLine.trimEnd().includes("\n"), false, "exactly one line");
+    for (const offLine of [
+      approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en", signatureWaitMode: "off", env: {} }),
+      approvalCli.signatureRecordedLine(nothingToPasteResult("PO-HUMAN-SIGN-INTENT-READY"), { humanFacing: true, language: "en", root: offRoot, env: {} }),
+    ]) {
+      assert.equal(offLine, "Your signature is saved. Type \"signed\" in the chat so the agent continues.\n");
+      assert.doesNotMatch(offLine, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
+      assert.equal(offLine.trimEnd().includes("\n"), false, "exactly one line");
+    }
+  } finally { rmSync(offRoot, { recursive: true, force: true }); }
 });
-test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the line, in German when the ceremony language is de", () => {
+test("C70-W2: the critical authorization (authorize-critical, push approval) success output carries the mode-aware line in en and de", () => {
   const result = nothingToPasteResult("PO-HUMAN-CRITICAL-AUTHORIZATION-READY", { action: { kind: "push" }, externalPaths: { proof: "/keys/proof-x.json" } });
-  assert.match(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), /Type "signed" in the chat so the agent continues\./u);
-  const de = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de" });
-  assert.match(de, /Signatur ist gespeichert/u);
-  assert.match(de, /Schreiben Sie jetzt „signiert“ in den Chat, damit der Agent weitermacht\./u);
-  assert.doesNotMatch(de, /innerhalb weniger Sekunden|sieht sie selbst/u, "the German line makes no automatic timing promise either");
-  assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr" }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en" }), "an unknown language falls back to English");
+  const offRoot = mkdtempSync(join(tmpdir(), "c70-w2-off-"));
+  try {
+    writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en", env: {} }), "Your signature is saved. The agent is waiting for it automatically (nothing to paste back; only reply in chat if the wait timed out).\n");
+    const autoDe = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de", env: {} });
+    assert.equal(autoDe, "Ihre Signatur ist gespeichert. Der Agent wartet automatisch darauf (nichts zurückkopieren; nur im Chat antworten, falls das Zeitfenster abgelaufen ist).\n");
+    assert.doesNotMatch(autoDe, /innerhalb weniger Sekunden|sieht sie selbst/u, "the German line makes no automatic timing promise either");
+    assert.doesNotMatch(autoDe, /claude|codex|antigravity|powershell|wsl|terminal/iu, "runner- and platform-neutral");
+    assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr", env: {} }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en", env: {} }), "an unknown language falls back to English in auto mode");
+    for (const opts of [{ signatureWaitMode: "off", env: {} }, { root: offRoot, env: {} }]) {
+      assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en", ...opts }), "Your signature is saved. Type \"signed\" in the chat so the agent continues.\n");
+      const offDe = approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "de", ...opts });
+      assert.equal(offDe, "Ihre Signatur ist gespeichert. Schreiben Sie jetzt „signiert“ in den Chat, damit der Agent weitermacht.\n");
+      assert.doesNotMatch(offDe, /innerhalb weniger Sekunden|sieht sie selbst/u, "the German off line makes no automatic timing promise either");
+      assert.equal(approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "fr", ...opts }), approvalCli.signatureRecordedLine(result, { humanFacing: true, language: "en", ...opts }), "an unknown language falls back to English in off mode");
+    }
+  } finally { rmSync(offRoot, { recursive: true, force: true }); }
 });
 test("C70-W3: no line where no agent wait sees the record, nor for a refusal or a non-terminal output", () => {
   assert.equal(typeof approvalCli.signatureRecordedLine, "function");
@@ -8073,6 +8108,7 @@ async function w4e3Pair(libraryFile, fieldsName, requestName, proofName) {
   const requestPath = `scratch/${requestName}-${W4E3_HEX}.json`;
   const proofPath = `scratch/${proofName}-${W4E3_HEX}.json`;
   const fields = library[fieldsName]({ root: "/repo", requestPath });
+  assert.equal(fields.signatureWaitMode, "auto");
   assert.equal(typeof fields.poCommand, "string");
   assert.ok(fields.poCommand.includes("sign-intent") && fields.poCommand.includes(`${requestName}-${W4E3_HEX}.json`), "the signing block names the request (the copy-safe block wraps the long path, its file name stays whole)");
   assert.equal(fields.proofPath, proofPath, "the proof path is the request path with request- read as proof-");
@@ -8080,9 +8116,18 @@ async function w4e3Pair(libraryFile, fieldsName, requestName, proofName) {
   assert.equal(fields.reportBackRequired, false);
   assert.ok(fields.waitAction.argv.includes("--proof") && fields.waitAction.argv.includes(proofPath), "the wait names the same proof");
   assert.ok(fields.signAndWaitPair.includes("sign-intent"), "the pair prints the signing command");
-  assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128: signAndWaitPair does not instruct polling via proof-wait.mjs");
+  assert.match(fields.signAndWaitPair, /proof-wait\.mjs/u, "Waiter v2 auto: signAndWaitPair includes Step 1 proof-wait.mjs");
   assert.ok(fields.afterSigning.includes(proofPath), "afterSigning carries the exact proof path");
   assert.ok(fields.poNow.includes("sign-intent"), "poNow carries the command lines");
+  const offRoot = mkdtempSync(join(tmpdir(), "w4e3-off-"));
+  try {
+    writeFileSync(join(offRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+    const offFields = library[fieldsName]({ root: offRoot, requestPath });
+    assert.equal(offFields.signatureWaitMode, "off");
+    assert.ok(offFields.signAndWaitPair.includes("sign-intent"), "off mode: the pair prints the signing command");
+    assert.doesNotMatch(offFields.signAndWaitPair, /proof-wait\.mjs/u, "off mode: signAndWaitPair does not instruct polling via proof-wait.mjs");
+    assert.match(offFields.afterSigning, /wait for the PO's chat reply/iu, "off mode: afterSigning instructs chat reply");
+  } finally { rmSync(offRoot, { recursive: true, force: true }); }
   return fields;
 }
 test("C72-W4E3 B10: the Critic PO exception printer pairs its signing block with the exact wait", async () => {

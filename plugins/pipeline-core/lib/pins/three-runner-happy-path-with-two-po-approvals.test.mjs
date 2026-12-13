@@ -981,8 +981,8 @@ test("C67 TS2: both proof-wait refusals and the push-approval reference name the
   writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "proof-present", proofPath: proof })));
   assert.equal(refusal(true), null);
   const reference = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "push-approval.md"), "utf8");
-  assert.match(reference, /final visible message, then stops and waits for the PO's chat reply/u);
-  assert.match(reference, /never launching background `proof-wait\.mjs`/u);
+  assert.match(reference, /Signature Waiter v2 \(`gates\.signature_wait: auto`, default\)[\s\S]*`proof-wait\.mjs` in the background first and emit `poNow` as their final visible message/u);
+  assert.match(reference, /`gates\.signature_wait: off`[\s\S]*stop without launching `proof-wait\.mjs`, and wait for the PO's chat reply/u);
 });
 
 test("G20-76: the shell grammar admits the proof wait with --subject only as a 64 hex value after --timeout", async () => {
