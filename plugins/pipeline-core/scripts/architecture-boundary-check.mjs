@@ -119,9 +119,11 @@ const order = (a, b) => a.file.localeCompare(b.file) || a.rule.localeCompare(b.r
 
 // C31-M3 (L2, AC-112) + C103-S5 (ADR-0126): a test file in no module's ownedPaths counts to the module it tests when it maps to exactly one module (via verificationEntryPoints, stem/dir name, or mirrored stem).
 // Cross-module or multi-module tests (0 or >1 derived modules) are exempt from unowned-path and derived ambiguous-ownership unless listed in keepUnowned (legacy unowned-path exceptions); explicit ownedPaths overlap stays ambiguous.
-const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec"]);
+const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec", "e2e"]);
 const isTestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file) || /(?:^|\/)test_[^/]+$/u.test(file)
   || file.split("/").slice(0, -1).some((segment) => TEST_DIRECTORIES.has(segment));
+const isRootToolingConfig = (file) => !file.includes("/")
+  && (/^[A-Za-z0-9._-]+\.config\.[cm]?[jt]s$/u.test(file) || /^\.(?:eslint|prettier|stylelint|commitlint)rc\.[cm]?js$/u.test(file));
 // C33-O1 (ADR-0107 Decision 4, ADR-0109): a test file's relative imports are not checked against `allowedDependencies` (see `observe`), and a test-support file (`*.fixture.<ext>`, `test-*-fixture.<ext>`) is a test file for that
 // import rule and for the hard line bound ONLY: ownership derivation, the mirrored-stem table and the size reports keep reading `isTestFile`, so nothing else about such a file changes. The imports of a test still count
 // for ownership, the size reports and the edge graph; an import that leaves the project stays a finding for a test as for any file.
@@ -174,7 +176,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     const tested = owners.length === 0 && isTestFile(file) && !keepUnowned.has(file) ? testOwners(file, modules, mirrored) : [];
     if (tested.length === 1) {
       owners = tested;
-    } else if (owners.length === 0 && (!isTestFile(file) || keepUnowned.has(file))) {
+    } else if (owners.length === 0 && ((!isTestFile(file) && !isRootToolingConfig(file)) || keepUnowned.has(file))) {
       violations.push({ file, module: null, rule: "unowned-path", detail: `${file} is in no module's ownedPaths` });
     } else if (owners.length > 1) {
       const ids = owners.map((owner) => owner.id).sort();
@@ -192,7 +194,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       violations.push({ file, module: owners.length === 1 ? owners[0].id : null, rule: "over-line-bound", lines,
         detail: `${file} has ${lines} lines, over the bound of ${policy.lineBound}` });
     }
-    if ((owners.length !== 1 && !isTestFile(file)) || !IMPORT_EXTENSIONS.has(path.extname(file))) continue;
+    if ((owners.length !== 1 && !isTestFile(file) && !isRootToolingConfig(file)) || !IMPORT_EXTENSIONS.has(path.extname(file))) continue;
     const caller = owners.length === 1 ? owners[0] : null;
     if (caller && !isTestOrSupportFile(file)) for (const access of extractGlobalAccesses(text)) globalAccesses.push({ file, module: caller.id, ...access });
     const allowed = caller?.allowedDependencies ?? [];
@@ -272,7 +274,7 @@ const SCRIPT_SRC = /<script\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/giu;
 /** The local, relative script sources of an HTML text: comments are ignored; an absolute URL, a protocol-relative or site-root path, a data URI, a query and a fragment are not part of a project path. */
 export function extractScriptSources(text) {
   const found = [];
-  for (const match of text.replace(/<!--[\s\S]*?-->/gu, "").matchAll(SCRIPT_SRC)) {
+  for (const match of text.replace(new RegExp("\\x3c!--[\\s\\S]*?--\\x3e", "gu"), "").matchAll(SCRIPT_SRC)) {
     const raw = (match[1] ?? match[2] ?? "").trim().split(/[?#]/u)[0];
     if (raw === "" || raw.startsWith("/") || /^[a-z][a-z0-9+.-]*:/iu.test(raw)) continue;
     found.push(raw);

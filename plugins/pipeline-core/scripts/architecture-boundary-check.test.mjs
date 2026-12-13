@@ -2967,3 +2967,124 @@ test("C93-W2-5 (GAP-11): zeroEdges with declared allowedDependencies sets status
   assert.equal(singleRes.openItems, undefined);
   assert.deepEqual(singleRes.verdict.reportOnlyOpen, []);
 });
+
+// C104-S2 (AC-264): exempt e2e/ directory and unowned root tooling configs from unowned-path while preserving out-of-repo escape checks, explicit ownership, legacy exceptions, and HTML comment script extraction.
+test("C104-S2 e2e/ directory files are classified as tests: 0 violations for e2e helpers/smoke/setup, forbidden-dependency on out-of-repo escape", () => {
+  const baseFiles = {
+    "src/app/main.mjs": 'import "../lib/x.mjs";\n',
+    "src/lib/x.mjs": "export {};\n",
+  };
+  const e2ePass = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: {
+        ...baseFiles,
+        "e2e/helpers.mjs": 'import "../src/app/main.mjs";\n',
+        "e2e/smoke.mjs": 'import "./helpers.mjs";\nimport "../src/lib/x.mjs";\n',
+        "e2e/setup.ts": lines(DEFAULT_LINE_BOUND + 5),
+      },
+    }),
+  });
+  assert.equal(e2ePass.status, "pass", JSON.stringify(e2ePass.violations));
+  assert.deepEqual(rules(e2ePass), []);
+
+  const e2eEscape = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: {
+        ...baseFiles,
+        "e2e/escape.mjs": 'import "../../outside.mjs";\n',
+      },
+    }),
+  });
+  assert.deepEqual(rules(e2eEscape), [["forbidden-dependency", "e2e/escape.mjs", "../outside.mjs"]]);
+  assert.equal(e2eEscape.violations[0].module, null);
+});
+
+test("C104-S2 unowned root tooling configs yield 0 violations while nested configs, root source files, out-of-repo escapes, explicit ownership, and legacy exceptions keep strict rules", () => {
+  const baseFiles = {
+    "src/app/main.mjs": 'import "../lib/x.mjs";\n',
+    "src/lib/x.mjs": "export {};\n",
+  };
+  const configsPass = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: {
+        ...baseFiles,
+        "vite.config.mjs": 'import "./src/app/main.mjs";\nexport default {};\n',
+        "vitest.config.ts": "export default {};\n",
+        "playwright.config.mjs": "export default {};\n",
+        "eslint.config.mjs": "export default [];\n",
+        ".eslintrc.cjs": "module.exports = {};\n",
+        ".prettierrc.js": "module.exports = {};\n",
+      },
+    }),
+  });
+  assert.equal(configsPass.status, "pass", JSON.stringify(configsPass.violations));
+  assert.deepEqual(rules(configsPass), []);
+
+  const strictUnowned = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: {
+        ...baseFiles,
+        "src/app.config.js": "export default {};\n",
+        "server.mjs": "export {};\n",
+        "app.js": "export {};\n",
+      },
+    }),
+  });
+  assert.deepEqual(rules(strictUnowned), [
+    ["unowned-path", "app.js", null],
+    ["unowned-path", "server.mjs", null],
+    ["unowned-path", "src/app.config.js", null],
+  ]);
+
+  const configEscape = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: {
+        ...baseFiles,
+        "vite.config.mjs": 'import "../outside.mjs";\n',
+      },
+    }),
+  });
+  assert.deepEqual(rules(configEscape), [["forbidden-dependency", "vite.config.mjs", "../outside.mjs"]]);
+  assert.equal(configEscape.violations[0].module, null);
+
+  const ownedConfig = checkArchitectureBoundaries({
+    rootDir: fixture({
+      modules: { app: ["src/app/**", "vite.config.mjs"], lib: ["src/lib/**"] },
+      deps: { app: [] },
+      files: {
+        "src/app/main.mjs": "export {};\n",
+        "src/lib/x.mjs": "export {};\n",
+        "vite.config.mjs": 'import "./src/lib/x.mjs";\n',
+      },
+    }),
+  });
+  assert.deepEqual(rules(ownedConfig), [["forbidden-dependency", "vite.config.mjs", "src/lib/x.mjs"]]);
+  assert.equal(ownedConfig.violations[0].module, "app");
+
+  const ambiguousConfig = checkArchitectureBoundaries({
+    rootDir: fixture({
+      modules: { app: ["src/app/**", "vite.config.mjs"], infra: ["vite.config.mjs"], lib: ["src/lib/**"] },
+      files: { ...baseFiles, "vite.config.mjs": "export default {};\n" },
+    }),
+  });
+  assert.deepEqual(rules(ambiguousConfig), [["ambiguous-ownership", "vite.config.mjs", null]]);
+  assert.equal(ambiguousConfig.violations[0].module, "app, infra");
+
+  const legacyExcepted = checkArchitectureBoundaries({
+    rootDir: fixture({
+      files: { ...baseFiles, "vite.config.mjs": "export default {};\n" },
+      policy: {
+        schema: BOUNDARY_POLICY_SCHEMA,
+        exceptions: [{ rule: "unowned-path", path: "vite.config.mjs", reason: "legacy exception" }],
+      },
+    }),
+  });
+  assert.equal(legacyExcepted.status, "pass");
+  assert.equal(legacyExcepted.counts.excepted, 1);
+  assert.deepEqual(legacyExcepted.staleExceptions ?? [], []);
+});
+
+test("C104-S2 extractScriptSources ignores script tags inside HTML comments", () => {
+  const html = '<!-- <script src="ignored.js"></script> -->\n<!--\n<script src="ignored-multiline.js"></script>\n-->\n<script src="kept.js"></script>\n';
+  assert.deepEqual(extractScriptSources(html), ["kept.js"]);
+});

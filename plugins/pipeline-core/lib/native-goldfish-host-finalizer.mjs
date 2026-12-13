@@ -668,7 +668,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       correlationId: input.tool_use_id });
     if (!pending.ok) {
       const marked = typeof input.tool_input?.prompt === "string"
-        && /<!-- pipeline-native-goldfish-host-commit:v[123](?:\s|$)/u.test(input.tool_input.prompt);
+        && new RegExp("\\x3c!-- pipeline-native-goldfish-host-commit:v[123](?:\\s|$)", "u").test(input.tool_input.prompt);
       // The exact reason, so the hook message can name it: a background launch (async_launched or an explicit
       // run_in_background true) never reaches a final PostToolUse return, whereas every other missing-state case
       // means the pre-launch preparation did not write pending state (its PreToolUse WARNING names the code).
