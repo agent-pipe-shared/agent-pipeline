@@ -233,11 +233,16 @@ export function projectCloseDispatches({ featureId, records = [], briefings = ne
     const recordSource = source !== null && typeof source.path === "string" && digest(source.sha256) !== null ? { path: source.path, sha256: source.sha256 } : null;
     const red = redEvidence instanceof Map ? redEvidence.get(record.taskId) ?? null : null;
     const redEvidenceSource = red !== null && typeof red.path === "string" && digest(red.sha256) !== null ? { path: red.path, sha256: red.sha256 } : undefined;
+    const wave = {};
+    if (typeof record.startedAt === "string" && record.startedAt !== "") wave.startedAt = record.startedAt;
+    if (typeof record.completedAt === "string" && record.completedAt !== "") wave.completedAt = record.completedAt;
+    if (Array.isArray(record.dependsOn)) wave.dependsOn = [...record.dependsOn];
     dispatches.push({
       taskId: record.taskId,
       record: projectRedactedDispatchRecord(record),
       recordSource,
       ...(redEvidenceSource === undefined ? {} : { redEvidenceSource }),
+      ...(Object.keys(wave).length === 0 ? {} : { wave }),
       briefing: projectedBriefing(record, hits),
     });
   }

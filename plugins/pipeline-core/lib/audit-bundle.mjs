@@ -116,7 +116,11 @@ function criticReportFacts(output, bundlePath) {
     const full = join(output, bundlePath); const stat = lstatSync(full);
     if (!stat.isFile() || stat.isSymbolicLink()) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
     const text = readFileSync(full, "utf8").slice(0, 65536);
-    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null; const time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
+    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null;
+    let time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
+    if (time === null || !INDEX_TIME.test(time)) {
+      for (const s of ["result.json", "receipt.json"]) { try { const t = extractIndexTime(parseStrictJson(readFileSync(join(full, "..", s)))); if (INDEX_TIME.test(t)) { time = t; break; } } catch { /* absent */ } }
+    }
     return { result: verdict !== null && INDEX_TOKEN.test(verdict) ? verdict : INDEX_NOT_RECORDED, time: time !== null && INDEX_TIME.test(time) ? time : INDEX_NOT_RECORDED };
   } catch { return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED }; }
 }
@@ -239,10 +243,7 @@ const ACK_CLASSES = new Set(["none", "partial", "accepted"]); const TERMINAL_DIS
 const RECEIPT_KEYS = ["destinationProfile", "policyRevision", "projectionDigest", "batchId", "eventCount", "attempt", "acknowledgementClass", "terminalDisposition", "cursor", "lag"];
 const EXPORT_METADATA_VARIANTS = [["profileDigest"], ["receipt"], ["profileDigest", "receipt"]];
 function hasExportMetadata(value) { return value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "exportMetadata"); }
-// E-AC-20: export metadata is informational only -- a profile digest plus the delivery receipt's
-// own already-public-safe fields (never `mappings`/`outbox`/`acknowledgement`, which carry live or
-// authority-adjacent content) -- and is never consulted by the signature/digest-chain/verification
-// logic below, so a bundle with wrong/mismatched export metadata still builds and verifies.
+// E-AC-20: informational export metadata only; never consulted by signature/digest-chain verification.
 function receiptShape(receipt) { return exact(receipt, RECEIPT_KEYS) && KEY_ID.test(receipt.destinationProfile) && SHA.test(receipt.policyRevision) && SHA.test(receipt.projectionDigest) && KEY_ID.test(receipt.batchId) && Number.isSafeInteger(receipt.eventCount) && receipt.eventCount >= 0 && Number.isSafeInteger(receipt.attempt) && receipt.attempt >= 1 && ACK_CLASSES.has(receipt.acknowledgementClass) && TERMINAL_DISPOSITIONS.has(receipt.terminalDisposition) && Number.isSafeInteger(receipt.cursor) && receipt.cursor >= 0 && Number.isSafeInteger(receipt.lag) && receipt.lag >= 0; }
 function exportMetadataShape(value) { return EXPORT_METADATA_VARIANTS.some((keys) => exact(value, keys)) && (!Object.hasOwn(value, "profileDigest") || SHA.test(value.profileDigest)) && (!Object.hasOwn(value, "receipt") || receiptShape(value.receipt)); }
 function sanitizeExportEvidence(exportEvidence) {

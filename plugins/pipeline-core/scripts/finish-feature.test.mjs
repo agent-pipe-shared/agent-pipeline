@@ -5573,8 +5573,8 @@ test("C93-W2-3B GAP-5: oneShotClose lowers Critic range bound to prior closed fe
 
 test("C93-W2-3B GAP-9b: recordAcceptanceOpenItems deduplicates open security backlog items by rule+path+reason across shifted findingIds while recreating when closed, and PROOF_WAIT_ORDER uses block(s) wording", async () => {
   const { PROOF_WAIT_ORDER, recordAcceptanceOpenItems } = await import("./finish-feature-support.mjs");
-  const { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA, securityFindingId } = await import("../lib/security-triage-receipt.mjs");
-  const { writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
+  const { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA, dismissalCheckLines, recordPoAcceptance, securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const { writeAcceptanceRecord, acceptanceDecisionDigest } = await import("../lib/close-acceptance-record.mjs");
   assert.ok(PROOF_WAIT_ORDER.includes("with its signing command block(s)"), PROOF_WAIT_ORDER);
   assert.ok(!PROOF_WAIT_ORDER.includes("with both its POSIX and PowerShell command lines"), PROOF_WAIT_ORDER);
 
@@ -6447,4 +6447,119 @@ test("C101-F (AC-264): low-risk and waived mini one-shot closes commit audit-bun
     assert.ok(md.includes("waived-by-po-mini"));
     assert.ok(md.includes("close-quality-snapshot.json"));
   } finally { rmSync(miniWaived.root, { recursive: true, force: true }); }
+});
+
+test("C102-W2 (4,5,6,7,8): criterion 600-char bound, pushTarget fallback, idempotent telemetry row, PO triage wording, auto-register before result-bootstrap, and readmeFreshnessAdvisory", async () => {
+  const { mergedAcceptanceFacts, recordAcceptanceOpenItems } = await import("./finish-feature-support.mjs");
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  const { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA, dismissalCheckLines, recordPoAcceptance, securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const { writeAcceptanceRecord, acceptanceDecisionDigest } = await import("../lib/close-acceptance-record.mjs");
+
+  // (4b) 350-char criterion text is preserved through mergedAcceptanceFacts (not truncated at 200)
+  const critText = `WHEN a user submits a close, THE SYSTEM SHALL ${"verify persistence and audit trail for every step ".repeat(6)}end`.slice(0, 350);
+  const blobMap = {
+    "project/push-threat-model.md": "# Threat model\n",
+    "specs/f/prd.md": "# PRD\n",
+    "specs/f/spec.md": `# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | ${critText} | unit |\n`,
+    "README.md": "# App\n\n## How to start\nnode app.js\n",
+  };
+  const mFacts = mergedAcceptanceFacts({
+    root: "/repo",
+    candidate: { commit: "a".repeat(40), tree: "b".repeat(40) },
+    planPath: "specs/f/prd.md",
+    repositoryMode: "remote-tracked",
+    runGit: (args) => {
+      const cmd = args.join(" ");
+      if (cmd === "symbolic-ref -q HEAD") return { status: 0, stdout: "refs/heads/feat/x\n" };
+      if (cmd === "config --get branch.feat/x.remote") return { status: 0, stdout: "upstream\n" };
+      if (cmd === "config --get branch.feat/x.merge") return { status: 0, stdout: "refs/heads/feat/x\n" };
+      if (cmd === "remote") return { status: 0, stdout: "upstream\n" };
+      return { status: 1, stdout: "" };
+    },
+    readBlob: (path) => (blobMap[path] ? Buffer.from(blobMap[path], "utf8") : null),
+  });
+  assert.equal(mFacts.criteria.rows[0].text, critText);
+
+  // (4a) pushTarget uses signed merged acceptance request when multiple remotes and no upstream
+  const multiRemote = closedLocalFixture();
+  try {
+    multiRemote.git("remote", "add", "origin", "https://example.invalid/origin.git");
+    multiRemote.git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+    writeFileSync(join(multiRemote.root, "specs/feature-abc/evidence/acceptance-signature-request.json"), JSON.stringify({
+      schema: "pipeline.feature-acceptance-push-request.v1",
+      subject: { remote: "upstream", destination: "refs/heads/feat/merged" },
+    }));
+    const done = oneShotClose(multiRemote.resumed, { runCommand: multiRemote.runner });
+    assert.equal(done.status, "closed-local");
+    assert.equal(done.pushTarget.remote, "upstream");
+    assert.equal(done.pushTarget.destination, "refs/heads/feat/merged");
+  } finally { rmSync(multiRemote.root, { recursive: true, force: true }); }
+
+  // (5) Idempotent telemetry/costs.md row appended on local close & committed
+  assert.equal(typeof closeMsgs.appendCloseTelemetryRow, "function");
+  const tel = oneShotFixture({ handover: true, telemetry: true });
+  try {
+    const res = oneShotClose(tel.input, { runCommand: tel.runner });
+    assert.equal(res.status, "commit-required");
+    assert.ok(res.commit.paths.includes("telemetry/costs.md"), `expected telemetry/costs.md in ${res.commit.paths}`);
+    const costsMd = readFileSync(join(tel.root, "telemetry/costs.md"), "utf8");
+    assert.ok(costsMd.includes("| feature-abc |"), costsMd);
+    const secondAppend = closeMsgs.appendCloseTelemetryRow({ root: tel.root, featureId: "feature-abc", profile: "feature" });
+    assert.equal(secondAppend, false);
+  } finally { rmSync(tel.root, { recursive: true, force: true }); }
+
+  // (6) PO-accepted security backlog item clarifies Follow-up Triage
+  const secRoot = mkdtempSync(join(tmpdir(), "c102-w2-sec-"));
+  try {
+    mkdirSync(join(secRoot, "backlog/items"), { recursive: true });
+    mkdirSync(join(secRoot, "docs"), { recursive: true });
+    mkdirSync(join(secRoot, "evidence"), { recursive: true });
+    mkdirSync(join(secRoot, "project"), { recursive: true });
+    mkdirSync(join(secRoot, "specs/feature-two/evidence"), { recursive: true });
+    writeFileSync(join(secRoot, "docs/state.md"), "# State\n");
+    writeAcceptanceRecord({ root: secRoot, featureId: "feature-two", record: { candidate: "a".repeat(40), answer: "yes", openChecks: ["any manual or real-device check of the product, which this close does not run"] } });
+    const fObj = { tool: "semgrep", rule: "r-po", severity: "medium", path: "src/x.js", line: 10 };
+    const fId = securityFindingId(fObj);
+    writeFileSync(join(secRoot, "evidence/security-latest.json"), JSON.stringify({ findings: [fObj], execution: null }));
+    writeFileSync(join(secRoot, SECURITY_TRIAGE_RECEIPTS_PATH), JSON.stringify({
+      schema: SECURITY_TRIAGE_RECEIPT_SCHEMA,
+      receipts: [{ findingId: fId, decision: "accepted-with-reason", reason: "verified safe", recordedAt: "2026-12-12T10:00:00.000Z" }],
+    }));
+    const accDigest = acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes" });
+    recordPoAcceptance({ root: secRoot, featureId: "feature-two", acceptanceSha256: accDigest, basis: "attribution", coveredLines: dismissalCheckLines(secRoot) });
+    recordAcceptanceOpenItems({ root: secRoot, featureId: "feature-two", handoverPath: "docs/state.md", created: "2026-12-13" });
+    const itemText = readFileSync(join(secRoot, `backlog/items/2026-12-13-open-minor-security-${fId}.md`), "utf8");
+    assert.match(itemText, /## Follow-up Triage/u);
+    assert.match(itemText, /\*\*Prior PO acceptance:\*\* accepted-with-reason on 2026-12-13 \(follow-up triage before expiry\)/u);
+  } finally { rmSync(secRoot, { recursive: true, force: true }); }
+
+  // (7) Defensive auto-register before result-bootstrap when planApproved: true and lifecycle.json missing
+  const miniAuto = oneShotFixture({ continuity: true, resultBound: false, bootstrap: "ok" });
+  try {
+    const curState = JSON.parse(readFileSync(join(miniAuto.root, STATE_PATH), "utf8"));
+    writeFileSync(join(miniAuto.root, STATE_PATH), `${JSON.stringify({ ...curState, planApproved: true })}\n`);
+    assert.equal(existsSync(join(miniAuto.root, "specs/feature-abc/lifecycle.json")), false);
+    const res = oneShotClose(miniAuto.input, { runCommand: miniAuto.runner });
+    assert.equal(res.status, "stopped");
+    assert.ok(miniAuto.calls.includes("register-feature-package.mjs"), miniAuto.calls.join(", "));
+    assert.ok(miniAuto.calls.indexOf("register-feature-package.mjs") < miniAuto.calls.indexOf("pipeline-state continuity-result-bootstrap-plan"), miniAuto.calls.join(", "));
+  } finally { rmSync(miniAuto.root, { recursive: true, force: true }); }
+
+  // (8) readmeFreshnessAdvisory emitted on product changes without README.md
+  assert.equal(typeof closeMsgs.readmeFreshnessAdvisory, "function");
+  const adv = oneShotFixture({ acceptance: false });
+  try {
+    commitFile(adv, "src/feature.mjs", "export const v = 1;\n", "feat: add product code");
+    const stopped = oneShotClose(adv.input, { runCommand: adv.runner });
+    assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.match(String(stopped.readmeFreshnessAdvisory ?? ""), /README\.md/u);
+
+    const accepted = oneShotClose({ ...adv.input, humanAcceptance: "yes, I accept" }, { runCommand: adv.runner });
+    assert.equal(accepted.status, "commit-required");
+    adv.git("add", "--", ...accepted.commit.paths);
+    adv.git("commit", "-q", "-m", accepted.commit.message);
+    const closed = oneShotClose({ ...adv.input, resumeLifecycleId: accepted.lifecycleId }, { runCommand: adv.runner });
+    assert.equal(closed.status, "closed-local");
+    assert.match(String(closed.readmeFreshnessAdvisory ?? ""), /README\.md/u);
+  } finally { rmSync(adv.root, { recursive: true, force: true }); }
 });

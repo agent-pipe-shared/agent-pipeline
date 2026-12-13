@@ -1740,3 +1740,55 @@ test("C102-W1 (AC-264): readableIndexSection summarizes pipeline.security-eviden
     rmSync(input.root, { recursive: true, force: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C102-W2 (3,9): readableIndexSection falls back to sibling receipt.json timestamp for critic-report, and projectCloseDispatches preserves optional wave fields", async () => {
+  const mod = await import("./audit-bundle.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ab-c102-w2-"));
+  try {
+    mkdirSync(join(root, "artifacts"), { recursive: true });
+    writeFileSync(join(root, "artifacts/report.md"), "# Critic Review\n\nOverall verdict: PASS\n");
+    writeFileSync(join(root, "artifacts/receipt.json"), JSON.stringify({
+      schema: "pipeline.session-critic-receipt.v1",
+      recordedAt: "2026-12-13T10:15:30.000Z",
+    }));
+    const section = mod.readableIndexSection({
+      evidence: {
+        items: [
+          { item: `critic-report:${"a".repeat(32)}`, status: "carried", bundlePath: "artifacts/report.md" },
+        ],
+      },
+    }, root);
+    assert.match(section, /\| Critic round report \| Critic \| pass \| 2026-12-13T10:15:30\.000Z \|/u);
+
+    const baseRecord = {
+      schema: "pipeline.dispatch-record.v3",
+      taskId: "D-BASE",
+      agentType: "goldfish-implementor",
+      model: "flash",
+      effort: "medium",
+      rulesetSha: "a".repeat(64),
+      dispatcher: "elephant",
+      candidateCommit: "b".repeat(40),
+      commits: ["b".repeat(40)],
+      outcome: "succeeded",
+      report: { changedFiles: ["src/a.mjs"] },
+      log: [{ phase: "done", toolUseCount: 2 }],
+    };
+    const waveRecord = {
+      ...baseRecord,
+      taskId: "D-WAVE",
+      startedAt: "2026-12-13T09:00:00.000Z",
+      completedAt: "2026-12-13T09:05:00.000Z",
+      dependsOn: ["D-BASE"],
+    };
+    const bareProj = projectCloseDispatches({ featureId: FEATURE_ID, records: [{ record: baseRecord }] });
+    assert.equal(Object.hasOwn(bareProj.dispatches[0], "wave"), false);
+    const waveProj = projectCloseDispatches({ featureId: FEATURE_ID, records: [{ record: baseRecord }, { record: waveRecord }] });
+    assert.equal(Object.hasOwn(waveProj.dispatches[0], "wave"), false);
+    assert.deepEqual(waveProj.dispatches[1].wave, {
+      startedAt: "2026-12-13T09:00:00.000Z",
+      completedAt: "2026-12-13T09:05:00.000Z",
+      dependsOn: ["D-BASE"],
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

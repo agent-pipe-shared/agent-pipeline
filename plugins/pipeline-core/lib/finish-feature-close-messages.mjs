@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the dirty-tree route text of the one-shot close, the close commit facts and the evidence follow-up commit,
 // the closed-local status facts (C66 CM) and the stop-free evidence writers (released rounds, dispatch projection, gate changes). Everything the closure of the close used to supply is an explicit parameter.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
 import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
-import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
+import { featureRangeBase, isEvidencePath, parseCommitPaths } from "./close-commit-split.mjs";
 import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
 import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-session-descriptor.mjs";
@@ -164,17 +164,18 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
   } catch { return null; }
 }
 
-// PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside architecture/backlog/docs/specs/evidence/scratch/tests and no browser-verifier report exists.
-const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte)$/iu;
+// PO Decision E2-A: report-only quality gap when a feature's committed product range touches web/UI files outside architecture/backlog/docs/specs/evidence/scratch/tests and no feature-bound browser-verifier report exists.
+const WEB_UI_FILE = /\.(?:html|htm|tsx|jsx|vue|svelte|css|scss|less)$/iu;
 const WEB_UI_EXCLUDED = /^(?:architecture|backlog|docs|specs|evidence|scratch|tests|__tests__)\/|(?:^|\/)(?:tests|__tests__)\//iu;
-function hasBrowserVerifierReport(dir) {
+function executedBrowserReports(dir, prefix, out = []) {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && hasBrowserVerifierReport(join(dir, entry.name))) return true;
-      if (entry.isFile() && BROWSER_REPORT_RE.test(entry.name) && isExecutedBrowserReport(join(dir, entry.name))) return true;
+      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) executedBrowserReports(join(dir, entry.name), rel, out);
+      else if (entry.isFile() && BROWSER_REPORT_RE.test(entry.name) && isExecutedBrowserReport(join(dir, entry.name))) out.push(rel);
     }
   } catch { /* directory missing or unreadable */ }
-  return false;
+  return out;
 }
 export function browserVerifierUnobservedForFeature({ root, featureId, runner }) {
   try {
@@ -182,12 +183,27 @@ export function browserVerifierUnobservedForFeature({ root, featureId, runner })
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
     const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
     if (range.status !== "found") return false;
-    const listing = git(["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
+    const listing = git(["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=%x00%H", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
     if (listing?.status !== 0) return false;
-    const paths = String(listing.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+    const commits = parseCommitPaths(String(listing.stdout ?? ""));
+    const paths = commits.flatMap((entry) => entry.paths);
     const touchesUi = paths.some((path) => WEB_UI_FILE.test(path) && !WEB_UI_EXCLUDED.test(path));
     if (!touchesUi) return false;
-    return !hasBrowserVerifierReport(resolve(root, "evidence")) && !hasBrowserVerifierReport(resolve(root, `specs/${featureId}/evidence`));
+    if (executedBrowserReports(resolve(root, `specs/${featureId}/evidence`), `specs/${featureId}/evidence`).length > 0) return false;
+    const rootReports = executedBrowserReports(resolve(root, "evidence"), "evidence");
+    if (rootReports.length === 0) return true;
+    const pathSet = new Set(paths);
+    const dirtySet = new Set(dirtyEntriesRead(runner).filter((entry) => entry.kind !== "deleted").map((entry) => entry.path));
+    const commitOids = commits.map((entry) => entry.commit).filter(Boolean);
+    const idPattern = typeof featureId === "string" && featureId !== "" ? new RegExp(`(?<![A-Za-z0-9-])${featureId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![A-Za-z0-9-])`, "u") : null;
+    const bound = rootReports.some((rel) => {
+      if (pathSet.has(rel) || dirtySet.has(rel)) return true;
+      try {
+        const text = readFileSync(resolve(root, rel), "utf8").slice(0, 65536);
+        return (idPattern !== null && idPattern.test(text)) || commitOids.some((oid) => text.includes(oid) || text.includes(oid.slice(0, 12)));
+      } catch { return false; }
+    });
+    return !bound;
   } catch { return false; }
 }
 
@@ -238,12 +254,50 @@ export function writeGateChangesRecord({ root, evidenceDir, listGateChanges }) {
 const BROWSER_OPEN_CHECK = /\b(?:browser|chrome|firefox|safari|webkit|playwright|chromium|android|ios|tablet|mobile|device|ger[aä]te?|headless)\b/iu;
 export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
   if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
-  if (browserOpen?.browserProduct === true || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
+  if ((browserOpen?.browserProduct === true && browserOpen?.browserCapabilityState !== "ready") || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
   return {
     code: "ONESHOT-BROWSER-VERIFY-UNACCOUNTED",
-    reason: `This feature changed web/UI product files, no browser-verifier report exists under evidence/ or specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
-    repair: `Either (1) run the browser-verifier subagent and write its report to evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
+    reason: `This feature changed web/UI product files, no feature-scoped browser-verifier report exists under specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
+    repair: `Either (1) run the browser-verifier subagent and write its report to specs/${featureId}/evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
   };
+}
+
+const cleanCell = (value, fallback) => { const s = String(value ?? "").replace(/[\r\n\t|]+/gu, " ").replace(/\s+/gu, " ").trim(); return s === "" ? fallback : s; };
+/** Append one idempotent ledger row to telemetry/costs.md when the file exists and does not yet list this featureId. */
+export function appendCloseTelemetryRow({ root, featureId, profile = null, criticStatus = null, telemetryRun = null, date = new Date().toISOString().slice(0, 10) } = {}) {
+  try {
+    if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return false;
+    const target = resolve(root, "telemetry/costs.md");
+    if (!existsSync(target)) return false;
+    const content = readFileSync(target, "utf8");
+    const safeFeature = cleanCell(featureId, "");
+    if (safeFeature === "" || content.includes(`| ${safeFeature} |`)) return false;
+    const t = telemetryRun?.tokens;
+    const tokenSummary = t !== null && t !== undefined && typeof t === "object"
+      ? `in ${t.input ?? "n/a"} / out ${t.output ?? "n/a"} / cache-write ${t.cacheWrite ?? "n/a"} / cache-read ${t.cacheRead ?? "n/a"}`
+      : typeof telemetryRun?.sessions === "number" ? `${telemetryRun.sessions} session(s)` : "-";
+    const row = `| ${cleanCell(date, "-")} | ${safeFeature} | ${cleanCell(profile, "feature")} | - | close (${cleanCell(criticStatus, "reviewed")}) | ${cleanCell(tokenSummary, "-")} | - | - | auto-recorded at local close |\n`;
+    appendFileSync(target, `${content !== "" && !content.endsWith("\n") ? "\n" : ""}${row}`, "utf8");
+    return true;
+  } catch { return false; }
+}
+
+const README_ADVISORY_EXCLUDED = /^(?:docs|specs|architecture|backlog|evidence|tests|__tests__|\.claude|project)\//iu;
+/** Non-blocking advisory when product files changed in the feature range without updating README.md. */
+export function readmeFreshnessAdvisory({ root, featureId, runner } = {}) {
+  try {
+    if (typeof runner !== "function" || typeof featureId !== "string" || featureId === "") return null;
+    const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
+    const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
+    if (range.status !== "found") return null;
+    const listing = git(["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
+    if (listing?.status !== 0) return null;
+    const paths = String(listing.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+    if (paths.length === 0 || paths.includes("README.md")) return null;
+    const touchesProduct = paths.some((path) => !README_ADVISORY_EXCLUDED.test(path) && !TEST_PATH.test(path));
+    if (!touchesProduct) return null;
+    return "Advisory: this feature modified product files without updating README.md; verify README.md still reflects current usage and commands (non-blocking).";
+  } catch { return null; }
 }
 
 /** Auto-archive strictly unbound zero-authority non-own orphan descriptors before cleanup-complete; fail-open on any error. */

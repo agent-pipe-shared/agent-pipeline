@@ -841,3 +841,97 @@ test("C102-W1 (AC-264): Critic receipt reads nested receipt.session freshContext
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C102-W2 (1,2): multi-feature stale browser report does not clear or copy to feature 2, browserVerifyGapStop gates ready capability, and snapshot populates handover-freshness + mini profile", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const closeMsgs = await import("./finish-feature-close-messages.mjs");
+  const { renderAuditBundleQualitySection, writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+
+  const root = mkdtempSync(join(tmpdir(), "c102-w2-cqr-"));
+  try {
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git(["init", "-q"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.invalid"]);
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+    mkdirSync(join(root, "specs/feat-one/evidence"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-one/spec.md"), "# Spec 1\n");
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src/one.tsx"), "export const One = () => null;\n");
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence/browser-verifier-report.md"), "# Browser Verification\nFeature: feat-one\nStatus: PASS\n");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "feat: close feat-one"]);
+
+    // Feature 2 touches .css only and has NO feature-2 browser report -> stale evidence/browser-verifier-report.md must NOT clear it!
+    mkdirSync(join(root, "specs/feat-two"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-two/spec.md"), "# Spec 2\n");
+    writeFileSync(join(root, "src/two.css"), "body { color: red; }\n");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "feat: start feat-two"]);
+    const runner = (cmd, args) => spawnSync(cmd, args, { cwd: root, encoding: "utf8" });
+
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root, featureId: "feat-two", runner }), true);
+
+    const stopReady = closeMsgs.browserVerifyGapStop({
+      root,
+      featureId: "feat-two",
+      runner,
+      openChecks: [],
+      browserOpen: { browserProduct: true, browserCapabilityState: "ready" },
+      rerunCommand: "finish-feature --one-shot",
+    });
+    assert.ok(stopReady !== null && stopReady.code === "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+    assert.ok(stopReady.repair.includes("specs/feat-two/evidence/browser-verifier-report.md"));
+
+    const stopNotReady = closeMsgs.browserVerifyGapStop({
+      root,
+      featureId: "feat-two",
+      runner,
+      openChecks: [],
+      browserOpen: { browserProduct: true, browserCapabilityState: "unavailable" },
+      rerunCommand: "finish-feature --one-shot",
+    });
+    assert.equal(stopNotReady, null);
+
+    // Snapshot with closedFeatures: [feat-one] must NOT copy stale evidence/browser-verifier-report.md into specs/feat-two/evidence/
+    const snapRes = writeTrackedCloseEvidenceSnapshot({
+      root,
+      featureId: "feat-two",
+      state: { closedFeatures: [{ id: "feat-one" }], planSubmission: { profile: "mini" }, rigorHistory: [] },
+      handoverPath: "docs/state.md",
+      criticStatus: "skipped-mini-low-risk",
+    });
+    assert.equal(snapRes.browserReportPath, null);
+    assert.equal(existsSync(join(root, "specs/feat-two/evidence/browser-verifier-report.md")), false);
+
+    const snap = JSON.parse(readFileSync(join(root, "specs/feat-two/evidence/close-quality-snapshot.json"), "utf8"));
+    const handoverRow = snap.rows.find((r) => r.id === "handover-freshness");
+    assert.equal(handoverRow.status, "present");
+    assert.equal(handoverRow.evidence, "docs/state.md");
+    assert.equal(snap.profile, "mini");
+    assert.equal(snap.profileNote, "mini profile permits direct implementation; test-first is advisory");
+
+    const section = renderAuditBundleQualitySection({ root, featureId: "feat-two", manifest: null });
+    assert.match(section, /mini/u);
+    assert.match(section, /test-first is advisory/u);
+
+    // Feature-scoped report under evidence/ naming feat-two DOES clear it and IS copied.
+    writeFileSync(join(root, "evidence/browser-verifier-report.md"), "# Browser Verification\nFeature: feat-two\nStatus: PASS\n");
+    assert.equal(closeMsgs.browserVerifierUnobservedForFeature({ root, featureId: "feat-two", runner }), false);
+    const snapRes2 = writeTrackedCloseEvidenceSnapshot({
+      root,
+      featureId: "feat-two",
+      state: { closedFeatures: [{ id: "feat-one" }], planSubmission: { profile: "mini" }, rigorHistory: [] },
+      handoverPath: "docs/state.md",
+      criticStatus: "skipped-mini-low-risk",
+    });
+    assert.equal(snapRes2.browserReportPath, "specs/feat-two/evidence/browser-verifier-report.md");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

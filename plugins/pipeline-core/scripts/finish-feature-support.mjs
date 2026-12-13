@@ -23,7 +23,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
-import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, fallbackPublicationPushTarget, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, boundedCriterionText, createMergedAcceptanceRequest, fallbackPublicationPushTarget, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
@@ -109,9 +109,12 @@ export function recordAcceptanceOpenItems({ root, featureId, handoverPath, creat
     const normalizedSig = summaryLine.replace(/\s+/gu, " ").trim();
     if (openSignatures.has(normalizedSig)) continue;
     const decided = row.decidedBy === "po-acceptance" ? "decided by the PO's acceptance" : "proposed by the agent; no acceptance of the PO has decided it (an open item, not accepted)";
+    const triageSection = row.decidedBy === "po-acceptance"
+      ? `## Follow-up Triage (for future expiry / re-decision)\n\n- **Prior PO acceptance:** accepted-with-reason on ${created} (follow-up triage before expiry)\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`
+      : "## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n";
     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-security-${row.findingId}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\nsource: "security finding ${row.findingId} dismissed with a reason at the close of ${featureId}; ${decided}"\nsprint: none\ndone_when: manual\n---\n\n`
       + `# Dismissed security finding ${row.findingId}\n\n## Description\n\n${summaryLine}\n\n## Triggering situation\n\nThe finding was dismissed (accepted-with-reason) and is ${decided}. The dismissal expires; the finding stays to be fixed or re-decided.\n\n`
-      + "## Affected artifact\n\nThe file named above, in the delivered result of the closed feature.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n";
+      + `## Affected artifact\n\nThe file named above, in the delivered result of the closed feature.\n\n## Proposal\n\nNone yet.\n\n${triageSection}`;
     writeFileSync(resolve(dir, `${created}-open-minor-security-${row.findingId}.md`), text, { encoding: "utf8", flag: "wx" });
     openSignatures.add(normalizedSig);
   }
@@ -268,7 +271,7 @@ export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMod
     const seen = new Set(); const rows = [];
     for (const row of scanAcceptedCriterionRows(spec.toString("utf8"))) {
       if (!row.normative || row.valid === false || seen.has(row.id)) continue;
-      seen.add(row.id); rows.push({ id: row.id, text: String(row.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 200).trim() || row.id });
+      seen.add(row.id); rows.push({ id: row.id, text: boundedCriterionText(row.text, row.id) });
     }
     if (rows.length === 0 || rows.length > 30) return null;
     return { remote, destination, threatModel: { path: PUSH_THREAT_MODEL_DEFAULT_PATH, sha256: sha256Hex(threatModel) }, planSha256: sha256Hex(plan), specSha256: sha256Hex(spec),

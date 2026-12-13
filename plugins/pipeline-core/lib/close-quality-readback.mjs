@@ -24,6 +24,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { SCANNER_EXCEPTIONS_PATH, closeSecurityScopeNote, elementsOfCompletedScan, formatSecurityCloseStatus, formatSecurityCoverageLine, isCriticalStakes, parseScannerExceptions } from "./security-close-status.mjs";
 import { LEGACY_CALIBRATION, NEUTRAL_CALIBRATION } from "./project-authority-read.mjs";
 import { inspectSpecJourneys, JOURNEY_REPAIR } from "./spec-journey-coverage.mjs";
@@ -426,6 +427,15 @@ function selectBrowserReport(dir) {
   return executed === undefined ? { path: candidates[0], executed: false } : { path: executed, executed: true };
 }
 
+function reportMentionsFeature(filePath, featureId) {
+  if (typeof featureId !== "string" || featureId === "") return false;
+  try {
+    const text = readFileSync(filePath, "utf8").slice(0, 65536);
+    const escaped = featureId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    return new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`, "u").test(text);
+  } catch { return false; }
+}
+
 export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null, criticStatus = null } = {}) {
   try {
     let effectiveState = state;
@@ -444,26 +454,36 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
       readBytes: (rel) => readFileSync(abs(rel)),
       rigorHistory: () => (Array.isArray(effectiveState?.rigorHistory) ? effectiveState.rigorHistory : []),
       architectureImpact: () => architectureImpact ?? null,
+      handoverUpdatedMs: () => (existsSync(abs(handoverPath)) ? lstatSync(abs(handoverPath)).mtimeMs : null),
+      headCommitMs: () => {
+        const r = spawnSyncClosed("git", ["-C", root, "log", "-1", "--format=%ct"], { encoding: "utf8", timeout: 5000 });
+        const raw = r?.status === 0 ? String(r.stdout ?? "").trim() : "";
+        const sec = raw === "" ? NaN : Number(raw);
+        return Number.isFinite(sec) ? sec * 1000 : Date.now();
+      },
     };
     const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers, criticStatus });
     const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState, featureId });
+    const hasPriorClosed = Array.isArray(effectiveState?.closedFeatures) && effectiveState.closedFeatures.some((entry) => entry?.id !== featureId);
     let browserReportPath = null;
     const trackedChoice = selectBrowserReport(abs(resolvedEvidenceDir));
-    if (!trackedChoice?.executed) {
-      const rootChoice = selectBrowserReport(abs("evidence"));
-      if (rootChoice !== null && (trackedChoice === null || rootChoice.executed)) {
-        const targetName = rootChoice.path.toLowerCase().endsWith(".json") ? basename(rootChoice.path) : "browser-verifier-report.md";
-        browserReportPath = `${resolvedEvidenceDir}/${targetName}`;
-        writeFileSync(abs(browserReportPath), readFileSync(rootChoice.path));
-      }
+    const rootChoice = selectBrowserReport(abs("evidence"));
+    const rootBound = rootChoice !== null && (!hasPriorClosed || reportMentionsFeature(rootChoice.path, featureId));
+    if (!trackedChoice?.executed && rootBound && (trackedChoice === null || rootChoice.executed)) {
+      const targetName = rootChoice.path.toLowerCase().endsWith(".json") ? basename(rootChoice.path) : "browser-verifier-report.md";
+      browserReportPath = `${resolvedEvidenceDir}/${targetName}`;
+      writeFileSync(abs(browserReportPath), readFileSync(rootChoice.path));
     }
-    const verifierState = inspectBrowserVerifierState({ root, featureId, evidenceDir: resolvedEvidenceDir });
+    const verifierState = inspectBrowserVerifierState({ root, featureId, evidenceDir: resolvedEvidenceDir, allowRootFallback: !hasPriorClosed || rootBound });
+    const profile = effectiveState?.planSubmission?.profile ?? null;
     const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
     mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
     writeFileSync(abs(snapshotPath), `${JSON.stringify({
       schema: "pipeline.close-quality-snapshot.v1",
       featureId,
       generatedAt: new Date().toISOString(),
+      profile,
+      ...(profile === "mini" ? { profileNote: "mini profile permits direct implementation; test-first is advisory" } : {}),
       rows,
       architectureFitnessGaps,
       ...(verifierState.sandboxVerifierStatus !== null ? { sandboxVerifierStatus: verifierState.sandboxVerifierStatus } : {}),
@@ -550,7 +570,7 @@ function formatSupplementaryHostNote(rawNote) {
   return `${SUPPLEMENTARY_HOST_LABEL}: ${excerpt}`;
 }
 
-function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDir = null, snapshot = null } = {}) {
+function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDir = null, snapshot = null, allowRootFallback = true } = {}) {
   const safeFeature = typeof featureId === "string" && QUALITY_FEATURE_ID.test(featureId) && !featureId.includes("..") ? featureId : null;
   let browserReport = null;
   let sandboxVerifierStatus = null;
@@ -559,7 +579,7 @@ function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDi
   if (typeof root === "string" && root !== "") {
     const trackedDir = evidenceDir ?? (safeFeature !== null ? `specs/${safeFeature}/evidence` : null);
     const trackedChoice = trackedDir !== null ? selectBrowserReport(resolve(root, trackedDir)) : null;
-    const rootChoice = selectBrowserReport(resolve(root, "evidence"));
+    const rootChoice = allowRootFallback ? selectBrowserReport(resolve(root, "evidence")) : null;
     const selected = trackedChoice?.executed ? trackedChoice : rootChoice?.executed ? rootChoice : (trackedChoice ?? rootChoice ?? null);
     if (selected !== null) {
       const rel = relative(resolve(root), selected.path).split(sep).join("/");
@@ -660,6 +680,9 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
       openGaps.push({ source: "manifest-evidence", item: sanitizeQualityCell(entry.item), status: "gap", detail: sanitizeQualityCell(entry.code, "gap") });
     }
     const parts = ["\n## Close quality & browser evidence\n"];
+    if (snapshot?.profile === "mini") {
+      parts.push(`\n- Profile: \`mini\` (${sanitizeQualityCell(snapshot.profileNote ?? "mini profile permits direct implementation; test-first is advisory")})\n`);
+    }
     if (snapshotRows.length > 0) {
       parts.push("\n| Quality row | Status | Evidence |\n| --- | --- | --- |\n");
       parts.push(snapshotRows.map((entry) => `| ${sanitizeQualityCell(entry.id)} | ${sanitizeQualityCell(entry.status, "unknown")} | ${sanitizeQualityCell(entry.evidence, "-")} |`).join("\n"));
