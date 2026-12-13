@@ -961,10 +961,10 @@ test("C95-3: explicit --no-auto-commit keeps commit-required -> manual commit + 
   await walkTheClosePath({ identity: RUNNER_IDENTITIES[0], criticReturn: "stop-hook", oneShot: true, noAutoCommit: true });
 });
 
-// C28e (Claude test run, PO 2026-11-13): the real approve -> materialize -> set-phase route, then every planned surface written and
-// committed: a second implementation entry (the one a re-approved design asks for) met class 9 profile-drift "unavailable" on every
-// design-package project, and the greenfield-pending allowance no longer applied. Class 9 is now reported as unmeasured, not blocking.
-test("C28e (Claude test run): a design-package project re-enters implementation after every planned surface is written; class 9 is reported, not blocking", { timeout: 300_000 }, async () => {
+// C28e (Claude test run, PO 2026-11-13; updated C105-S4/S5): the real approve -> materialize -> set-phase route, then every planned surface written and
+// committed: a second implementation entry (the one a re-approved design asks for) evaluates class 9 profile-drift deterministically
+// against the materialized design-materialization.json targets and passes with authorityMode 'approved-design-package'.
+test("C28e (Claude test run): a design-package project re-enters implementation after every planned surface is written; class 9 passes, not blocking", { timeout: 300_000 }, async () => {
   const fx = consumerFixture([], RUNNER_IDENTITIES[0]);
   walkEnv = runnerEnv(RUNNER_IDENTITIES[0].runner, fx.root);
   try {
@@ -980,8 +980,8 @@ test("C28e (Claude test run): a design-package project re-enters implementation 
       { evaluateArchitectureFitnessFn: (input) => { const result = evaluateArchitectureFitness(input); seen.push(result); return result; } });
     assert.equal(seen.length, 1, "the guard evaluated planning fitness once");
     const class9 = seen[0].outcomes.find((outcome) => outcome.classId === 9);
-    assert.equal(class9.outcome, "unavailable", JSON.stringify(class9));
-    assert.equal(class9.evidence?.source, "approved-design-package", "the unmeasured class 9 names the design package as its source");
+    assert.equal(class9.outcome, "pass", JSON.stringify(class9));
+    assert.equal(class9.evidence?.authorityMode, "approved-design-package", "the measured class 9 names the approved design package as its authority mode");
     assert.deepEqual(seen[0].outcomes.filter((outcome) => outcome.classId !== 9 && outcome.classId !== 10 && outcome.outcome !== "pass").map((outcome) => outcome.propertyId), [],
       "every other blocking class passes with all planned surfaces written");
     assert.equal(verdict, null, verdict === null ? "" : verdict.stderr);

@@ -475,6 +475,7 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
     const trackedChoice = selectBrowserReport(abs(resolvedEvidenceDir));
     const rootChoice = selectBrowserReport(abs("evidence"));
     const rootBound = rootChoice !== null && (!hasPriorClosed || reportMentionsFeature(rootChoice.path, featureId));
+    mkdirSync(abs(resolvedEvidenceDir), { recursive: true });
     if (!trackedChoice?.executed && rootBound && (trackedChoice === null || rootChoice.executed)) {
       const targetName = rootChoice.path.toLowerCase().endsWith(".json") ? basename(rootChoice.path) : "browser-verifier-report.md";
       browserReportPath = `${resolvedEvidenceDir}/${targetName}`;
@@ -483,7 +484,6 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
     const verifierState = inspectBrowserVerifierState({ root, featureId, evidenceDir: resolvedEvidenceDir, allowRootFallback: !hasPriorClosed || rootBound });
     const profile = effectiveState?.planSubmission?.profile ?? null;
     const snapshotPath = `${resolvedEvidenceDir}/close-quality-snapshot.json`;
-    mkdirSync(dirname(abs(snapshotPath)), { recursive: true });
     writeFileSync(abs(snapshotPath), `${JSON.stringify({
       schema: "pipeline.close-quality-snapshot.v1",
       featureId,

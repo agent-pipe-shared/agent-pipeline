@@ -273,7 +273,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["plan-reopen-current-action-tests","harness/scripts/plan-reopen-current-action.test.mjs","top-level-assertions",27],
     ["po-human-approval-signing-handoff-tests","plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs","top-level-assertions",27],
     ["pr-merge-core-tests","plugins/pipeline-core/lib/pr-merge-core.test.mjs","top-level-assertions",131], // C103 (QG-04: extension only, measured with the unchanged classifier): new suite
-    ["pr-merge-executor-tests","plugins/pipeline-core/scripts/pr-merge-executor.test.mjs","top-level-assertions",99], // C103 (QG-04: extension only, measured with the unchanged classifier): new suite // C67C S2 (QG-04: extension only, measured): 23->27
+    ["pr-merge-executor-tests","plugins/pipeline-core/scripts/pr-merge-executor.test.mjs","top-level-assertions",109], // C105-S5 (QG-04: extension only, measured with the unchanged classifier): 99->109 (C104-S1); before: C103: new suite
     ["project-onboarding-foreign-residue-tests","plugins/pipeline-core/lib/project-onboarding-foreign-residue.test.mjs","top-level-assertions",13],
     ["project-onboarding-foreign-residue-unit-tests","plugins/pipeline-core/lib/project-onboarding-foreign-residue-unit.test.mjs","top-level-assertions",15],
     ["project-onboarding-temp-root-tests","plugins/pipeline-core/lib/project-onboarding-temp-root.test.mjs","top-level-assertions",20],
