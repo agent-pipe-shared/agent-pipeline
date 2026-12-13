@@ -14,6 +14,7 @@ import { featureRangeBase, isEvidencePath, parseCommitPaths } from "./close-comm
 import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
 import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-session-descriptor.mjs";
+import { readProjectBranchModel } from "./pr-merge-core.mjs";
 
 // C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
 // Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
@@ -99,6 +100,20 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
 
 // C74 W4b (F:127): the push target reader lives in the import-free lib/push-destination-policy.mjs (push-init.mjs is a kernel file); the close reads it from here.
 export { readPushTargetFacts } from "./push-destination-policy.mjs";
+
+export function enrichPrFlowPushTarget(root, target, rawGit) {
+  if (target?.status !== "configured" || readProjectBranchModel(root) !== "pr-flow") return target;
+  const prefix = typeof target.remote === "string" && target.remote !== "" ? `refs/remotes/${target.remote}/` : null;
+  const sym = prefix !== null && typeof rawGit === "function" ? rawGit(["symbolic-ref", "--quiet", `${prefix}HEAD`]) : null;
+  const branch = typeof sym === "string" && prefix !== null && sym.startsWith(prefix) ? sym.slice(prefix.length) : null;
+  const defaultBase = (branch !== null && branch !== "" && !branch.startsWith("refs/") ? normalizePushDestination(branch) : null) ?? "refs/heads/main";
+  if (target.destination === defaultBase) return target;
+  return {
+    ...target,
+    branchModel: "pr-flow",
+    prMergeCommand: `${target.command} --pr-merge --pr-base ${defaultBase} --merge-method merge --delete-remote-branch true`,
+  };
+}
 
 // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
 // C67-TD T22: returns the written path (the audit request names it so the bundle carries it) or null.
@@ -286,7 +301,7 @@ export function appendCloseTelemetryRow({ root, featureId, profile = null, criti
   } catch { return false; }
 }
 
-const README_ADVISORY_EXCLUDED = /^(?:docs|specs|architecture|backlog|evidence|tests|__tests__|\.claude|project)\//iu;
+const README_ADVISORY_EXCLUDED = /^(?:docs|specs|architecture|backlog|evidence|tests|__tests__|e2e|\.claude|project)\//iu;
 /** Non-blocking advisory when product files changed in the feature range without updating README.md. */
 export function readmeFreshnessAdvisory({ root, featureId, runner } = {}) {
   try {

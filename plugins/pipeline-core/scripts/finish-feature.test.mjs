@@ -6857,3 +6857,66 @@ test("C102-W5: proofWaitOrder and finish-feature acceptance/SBOM signing stops h
     rmSync(sbomAuto.root, { recursive: true, force: true });
   }
 });
+
+test("C104-S1: enrichPrFlowPushTarget emits pr-flow prMergeCommand with dynamic base, skips default base/non-pr-flow, and readmeFreshnessAdvisory excludes e2e/", async () => {
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof closeMsgs.enrichPrFlowPushTarget, "function");
+
+  const nonPrFlow = realpathSync(mkdtempSync(join(tmpdir(), "c104-nonpr-")));
+  const prFlow = realpathSync(mkdtempSync(join(tmpdir(), "c104-prflow-")));
+  try {
+    mkdirSync(join(nonPrFlow, "project"), { recursive: true });
+    writeFileSync(join(nonPrFlow, "project", "pipeline.json"), JSON.stringify({ project: "x" }));
+    const featTarget = { status: "configured", remote: "origin", destination: "refs/heads/feat/x", command: "node push-init.mjs --root /r --by PO --remote origin --destination refs/heads/feat/x", probes: "none" };
+    assert.deepEqual(closeMsgs.enrichPrFlowPushTarget(nonPrFlow, featTarget, () => null), featTarget);
+
+    mkdirSync(join(prFlow, "project"), { recursive: true });
+    writeFileSync(join(prFlow, "project", "pipeline.json"), JSON.stringify({ project: "x", branchModel: "pr-flow" }));
+
+    const enrichedMain = closeMsgs.enrichPrFlowPushTarget(prFlow, featTarget, () => null);
+    assert.equal(enrichedMain.branchModel, "pr-flow");
+    assert.equal(enrichedMain.prMergeCommand, `${featTarget.command} --pr-merge --pr-base refs/heads/main --merge-method merge --delete-remote-branch true`);
+
+    const onMain = { ...featTarget, destination: "refs/heads/main" };
+    assert.deepEqual(closeMsgs.enrichPrFlowPushTarget(prFlow, onMain, () => null), onMain);
+
+    const enrichedMaster = closeMsgs.enrichPrFlowPushTarget(prFlow, featTarget, () => "refs/remotes/origin/master");
+    assert.equal(enrichedMaster.branchModel, "pr-flow");
+    assert.equal(enrichedMaster.prMergeCommand, `${featTarget.command} --pr-merge --pr-base refs/heads/master --merge-method merge --delete-remote-branch true`);
+
+    const onMaster = { ...featTarget, destination: "refs/heads/master" };
+    assert.deepEqual(closeMsgs.enrichPrFlowPushTarget(prFlow, onMaster, () => "refs/remotes/origin/master"), onMaster);
+  } finally {
+    rmSync(nonPrFlow, { recursive: true, force: true });
+    rmSync(prFlow, { recursive: true, force: true });
+  }
+
+  // readmeFreshnessAdvisory excludes e2e/ files while still flagging product changes
+  const e2eRepo = c67Repo();
+  try {
+    e2eRepo.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
+    e2eRepo.commit({ "e2e/smoke.js": "export const ok = true;\n" }, "test: add e2e smoke");
+    assert.equal(closeMsgs.readmeFreshnessAdvisory({ root: e2eRepo.root, featureId: "shop-demo", runner: e2eRepo.runner }), null);
+    e2eRepo.commit({ "src/app.js": "export const v = 1;\n" }, "feat: add app");
+    assert.match(String(closeMsgs.readmeFreshnessAdvisory({ root: e2eRepo.root, featureId: "shop-demo", runner: e2eRepo.runner }) ?? ""), /README\.md/u);
+  } finally {
+    rmSync(e2eRepo.root, { recursive: true, force: true });
+  }
+
+  // End-to-end closed-local pushTarget enrichment under pr-flow
+  const f = closedLocalFixture();
+  try {
+    mkdirSync(join(f.root, "project"), { recursive: true });
+    writeFileSync(join(f.root, "project", "pipeline.json"), JSON.stringify({ project: "x", branchModel: "pr-flow" }));
+    f.git("add", "project/pipeline.json");
+    f.git("commit", "-q", "-m", "chore: set branchModel pr-flow");
+    f.git("remote", "add", "origin", "https://example.invalid/repo.git");
+
+    const done = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(done.status, "closed-local");
+    assert.equal(done.pushTarget?.branchModel, "pr-flow");
+    assert.equal(done.pushTarget?.prMergeCommand, `${done.pushTarget.command} --pr-merge --pr-base refs/heads/main --merge-method merge --delete-remote-branch true`);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});

@@ -674,3 +674,28 @@ test("C102-W5 (3): proof-wait.mjs emits C74 W1 AG6d first line plus t=0ms full c
   }
 });
 
+test("C104-S1: pr-merge signature actionKind, banner, inferSignatureActionKind, awaitSignatureFields, and readOpenDecisionsForPo", () => {
+  assert.ok(signedProofWait.SIGNATURE_ACTION_KINDS.includes("pr-merge"));
+  assert.equal(signedProofWait.inferSignatureActionKind({ proofPath: "scratch/pr-merge-proof-abc.json" }), "pr-merge");
+  assert.match(signedProofWait.signatureActionBanner("pr-merge"), /PR-MERGE SIGNATURE/u);
+
+  const fields = awaitSignatureFields({
+    root: "/p",
+    proofPath: "scratch/pr-merge-proof-0123456789abcdef.json",
+    signCommand: "node sign-pr",
+    actionKind: "pr-merge",
+  });
+  assert.equal(fields.actionKind, "pr-merge");
+  assert.match(fields.actionBanner, /PR-MERGE SIGNATURE/u);
+  assert.match(fields.poNow, /PR-MERGE SIGNATURE/u);
+
+  const sRoot = stateRoot({});
+  const reqName = `pr-merge-request-${"f".repeat(64)}.json`;
+  writeFileSync(join(sRoot, "scratch", reqName), `${JSON.stringify({ schema: "pipeline.pr-merge-request.v1", expiresAt: "2026-12-15T12:00:00.000Z" })}\n`);
+  const decisions = readOpenDecisionsForPo(sRoot);
+  const prMergeCard = decisions.find((entry) => entry.requestPath === `scratch/${reqName}`);
+  assert.ok(prMergeCard, "expected pending pr-merge-request card");
+  assert.equal(prMergeCard.actionKind, "pr-merge");
+  assert.match(prMergeCard.actionBanner, /PR-MERGE SIGNATURE/u);
+});
+

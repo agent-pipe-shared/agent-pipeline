@@ -50,8 +50,10 @@ Mini express path: for a `mini` feature use `prepare-mini-plan.mjs --by <name> -
    required. It needs a bootstrap acknowledgement receipt and a prior `present-plan` for this exact submission. **No further syntax documented**: follow
    the action `pipeline-state.mjs inspect` returns. Whenever you wait for a PO signature (this one, a push, a residual acceptance), the
    same message gives the PO the exact signing command, relayed verbatim from the tool output that printed it; never announce that you
-   wait for a signature without it. Order: first write the signing command into your visible message text, then start the wait in the
-   same turn; a refused wait is reissued unchanged at once (`push-approval.md`). **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
+   wait for a signature without it. Under Signature Waiter v2 (`gates.signature_wait: auto`, default), Claude Code (`run_in_background: true`)
+   and Antigravity (`run_command` with `WaitMsBeforeAsync: 500`) start `proof-wait.mjs` in the background first and emit `poNow` verbatim
+   as their final visible message; Codex emits `poNow` verbatim in commentary first then runs foreground `proof-wait.mjs`; `gates.signature_wait: off`
+   emits `poNow` and ends the turn without waiting (`push-approval.md`). **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
    same transaction. A project bound before this change (`bound-unapproved`) stays locked until its approval; `pipeline-state.mjs reopen-design --by <name>` is executable in
    every state (it voids a prepared seal plan, unlocks a bound package, releases a sealed one) and is named as the exit by the refusals about a draft or bound package.
    It is the PO's own step in the PO's own terminal: the guard refuses it from an agent (`PO-REOPEN-HUMAN-ONLY`) and admits only the preview `reopen-design --by <name> --dry-run`. A correction of the approved Spec during implementation needs no reopen: it is a Spec addendum with one PO approval (ADR-0095).

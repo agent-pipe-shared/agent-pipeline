@@ -146,7 +146,7 @@ function writeScratchRequestExclusive(root, relPath, record) {
   const scratchDir = join(root, "scratch");
   mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
   const scratchInfo = lstatSync(scratchDir);
-  if (!scratchInfo.isDirectory() || scratchInfo.isSymbolicLink() || realpathSync(scratchDir) !== join(root, "scratch")) {
+  if (!scratchInfo.isDirectory() || scratchInfo.isSymbolicLink() || !sameCheckoutRoot(realpathSync(scratchDir), join(root, "scratch"))) {
     return fail("PR-MERGE-SCRATCH-PATH-INVALID", "scratch/ must be a physical directory inside repository root");
   }
   const absPath = join(root, relPath);
@@ -272,6 +272,8 @@ export function preparePrMerge(input, deps = {}) {
   if (!remoteRes.ok) return remoteRes;
   const candRes = resolveCandidate(repo.root, undefined, deps);
   if (!candRes.ok) return candRes;
+  const gates = checkPublicationGates(repo, candRes.candidate, deps);
+  if (!gates.ok) return gates;
   const nowIso = resolveNowIso(deps.now);
   const expiresAt = rawExpiresAt ?? defaultSignatureExpiresAt(nowIso);
   if (!Number.isFinite(Date.parse(expiresAt)) || new Date(Date.parse(expiresAt)).toISOString() !== expiresAt || Date.parse(expiresAt) <= Date.parse(nowIso)) {
@@ -308,15 +310,33 @@ export function preparePrMerge(input, deps = {}) {
     ...(deps.hostPlatform === undefined ? {} : { hostPlatform: deps.hostPlatform }),
   });
   const awaitSignature = awaitSignatureFields({
-    root, proofPath, signCommand, actionKind: "push", expiresAt, purpose: signaturePurpose.text,
+    root, proofPath, signCommand, actionKind: "pr-merge", expiresAt, purpose: signaturePurpose.text,
     ...(deps.env === undefined ? {} : { env: deps.env }),
     ...(deps.hostPlatform === undefined ? {} : { platform: deps.hostPlatform }),
+  });
+  const executeCommand = renderPoTerminalCommand({
+    label: "agent pr merge",
+    executable: process.execPath,
+    argv: [
+      fileURLToPath(import.meta.url), "execute",
+      "--root", root,
+      "--pr", String(prNumber),
+      "--remote", remote,
+      "--head-ref", headRef,
+      "--base-ref", baseRef,
+      "--merge-method", mergeMethod,
+      "--delete-remote-branch", String(Boolean(deleteRemoteBranch)),
+      "--request", requestPath,
+      "--proof", proofPath,
+    ],
+    ...(deps.env === undefined ? {} : { env: deps.env }),
+    ...(deps.hostPlatform === undefined ? {} : { hostPlatform: deps.hostPlatform }),
   });
   return {
     ok: true, schema: PR_MERGE_PREPARE_SCHEMA, status: "awaiting-signature",
     prNumber, remote, headRef, baseRef, mergeMethod, deleteRemoteBranch,
     candidate: candRes.candidate, repositoryFingerprint: remoteRes.repositoryFingerprint, expiresAt,
-    requestPath, proofPath, intentSha256: request.intentSha256, signaturePurpose, signCommand, awaitSignature,
+    requestPath, proofPath, intentSha256: request.intentSha256, signaturePurpose, signCommand, awaitSignature, executeCommand,
   };
 }
 

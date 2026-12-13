@@ -1,7 +1,7 @@
 # The push-approval gate, and what a human actually has to do
 
 Load this when a session reaches, explains, or is about to discuss the push
-gate. Everything here is about the moment a **human** has to act; the session hands over `poNow` verbatim once (distinct ACCEPTANCE / GUARD OVERRIDE / PUSH / PLAN banner plus POSIX and PowerShell commands, nothing to paste back). Under Signature Waiter v2 (`gates.signature_wait: auto`, default), Claude Code (`run_in_background: true`) and Antigravity (`run_command` with `WaitMsBeforeAsync: 500`) start `proof-wait.mjs` in the background first and emit `poNow` as their final visible message, while Codex emits `poNow` verbatim in commentary first and then runs `proof-wait.mjs` as one foreground `exec_command`; setting `gates.signature_wait: off` in `pipeline.user.yaml` or `PIPELINE_SIGNATURE_WAIT=off` opts out to chat-reply mode (emit `poNow` in the final visible message, stop without launching `proof-wait.mjs`, and wait for the PO's chat reply).
+gate. Everything here is about the moment a **human** has to act; the session hands over `poNow` verbatim once (distinct ACCEPTANCE / GUARD OVERRIDE / PUSH / PR-MERGE / PLAN banner plus POSIX and PowerShell commands, nothing to paste back). Under Signature Waiter v2 (`gates.signature_wait: auto`, default), Claude Code (`run_in_background: true`) and Antigravity (`run_command` with `WaitMsBeforeAsync: 500`) start `proof-wait.mjs` in the background first and emit `poNow` as their final visible message, while Codex emits `poNow` verbatim in commentary first and then runs `proof-wait.mjs` as one foreground `exec_command`; setting `gates.signature_wait: off` in `pipeline.user.yaml` or `PIPELINE_SIGNATURE_WAIT=off` opts out to chat-reply mode (emit `poNow` in the final visible message, stop without launching `proof-wait.mjs`, and wait for the PO's chat reply).
 Once proof arrives (or the PO replies in chat in `off` mode), emit one short visible status line to the PO (e.g. `"Signature detected — verifying proof and continuing."`) before starting the next tool call, and verify the proof directly (or via `inspect`). Validity defaults to 3h (merged acceptance+push 12h), local time then UTC, with renewal guidance; a new commit voids the prepared approval.
 
 > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
@@ -80,7 +80,7 @@ routes merge the pull request without raw `gh pr merge` (which stays refused by
    `scratch/pr-merge-request-<intentSha256>.json`, have the PO run
    `po-human-approval.mjs sign-intent --repo-root <repo> --request <file>` once, emit the
    visible post-wait acknowledgement line when proof arrives, and run
-   `pr-merge-executor.mjs execute ... --pr-merge-request <file> --pr-merge-proof <proof>`
+   `pr-merge-executor.mjs execute ... --request <file> --proof <proof>`
    (single-use proof; replay is refused with `PR-MERGE-PROOF-REPLAY`).
 3. **Remote-only branch deletion:**
    When `--delete-remote-branch true` is bound, `pr-merge-executor.mjs` never runs

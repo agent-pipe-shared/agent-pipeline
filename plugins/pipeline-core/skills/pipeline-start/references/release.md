@@ -10,6 +10,7 @@ Owner: `docs/push-release-flow.md`.
 2. PO terminal: `po-human-approval.mjs authorize-critical ... --kind push --subject-sha256 <hash> --expires-at <ISO-8601>` (the PO types the passphrase). In `chat` mode there is no proof file.
 3. `pipeline-state.mjs approve-push --by <name> --remote <remote> --destination refs/heads/<branch>` with the proof flags in signature mode.
 4. `git push <remote> <branch>:refs/heads/<branch>` (full refspec; never force). A stop at the runner's own prompt is the runner's gate, not a Pipeline refusal.
+   When `project/pipeline.json` sets `branchModel: "pr-flow"`, merge via `push-init.mjs --pr-merge` + `pr-merge-executor.mjs execute` (or standalone `pr-merge-executor.mjs prepare` + `execute`) rather than raw `gh pr merge` (`references/push-approval.md`).
 
 ## Release of a consumer project: one version tag, the last step (happy-path section 6)
 

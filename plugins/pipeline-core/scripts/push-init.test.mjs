@@ -2531,6 +2531,23 @@ test("C103-S4 (3): push-init --target emits pr-flow branchModel and prMergeComma
     assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => mainOut.push(text) }), 0);
     const mainAnswer = JSON.parse(mainOut.join(""));
     assert.equal(mainAnswer.prMergeCommand, undefined);
+
+    // Dynamic refs/remotes/origin/HEAD -> refs/remotes/origin/master emits --pr-base refs/heads/master on feature branch and skips on master
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+    git("checkout", "-q", "feat/prflow");
+    const dynOut = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => dynOut.push(text) }), 0);
+    const dynAnswer = JSON.parse(dynOut.join(""));
+    assert.equal(dynAnswer.branchModel, "pr-flow");
+    assert.equal(dynAnswer.prMergeCommand, `${dynAnswer.command} --pr-merge --pr-base refs/heads/master --merge-method merge --delete-remote-branch true`);
+
+    git("checkout", "-q", "-b", "master");
+    git("config", "branch.master.remote", "origin");
+    git("config", "branch.master.merge", "refs/heads/master");
+    const masterOut = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => masterOut.push(text) }), 0);
+    const masterAnswer = JSON.parse(masterOut.join(""));
+    assert.equal(masterAnswer.prMergeCommand, undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

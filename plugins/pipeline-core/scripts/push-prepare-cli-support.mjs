@@ -7,6 +7,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PR_MERGE_METHODS, readProjectBranchModel, resolvePrMergeBindingForPush } from "../lib/pr-merge-core.mjs";
 import { commandText } from "../lib/signed-proof-wait.mjs";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE } from "../lib/project-authority.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
@@ -119,13 +120,32 @@ export function buildPrMergeFollowOn({ dir, remote, destination, prBase, mergeMe
   return { prCreate, prMergeExecute };
 }
 
-export function withPrFlowTargetHint(root, answer) {
-  if (answer?.status !== "configured" || answer.destination === "refs/heads/main") return answer;
+export function resolveDefaultBaseBranch(root, remote, rawGit = null) {
+  if (typeof remote !== "string" || !REMOTE_RE.test(remote)) return "refs/heads/main";
+  const prefix = `refs/remotes/${remote}/`;
+  let sym = null;
+  if (typeof rawGit === "function") {
+    sym = rawGit(["symbolic-ref", "--quiet", `${prefix}HEAD`]);
+  } else if (typeof root === "string" && root !== "") {
+    const res = spawnSyncClosed("git", ["-C", root, "symbolic-ref", "--quiet", `${prefix}HEAD`], { encoding: "utf8", timeout: 5000 });
+    if (isSuccessfulSpawn(res) && typeof res.stdout === "string") sym = res.stdout.trim();
+  }
+  if (typeof sym === "string" && sym.startsWith(prefix)) {
+    const candidate = `refs/heads/${sym.slice(prefix.length)}`;
+    if (isValidBranchRef(candidate)) return candidate;
+  }
+  return "refs/heads/main";
+}
+
+export function withPrFlowTargetHint(root, answer, rawGit = null) {
+  if (answer?.status !== "configured") return answer;
   if (readProjectBranchModel(root) !== "pr-flow") return answer;
+  const defaultBase = resolveDefaultBaseBranch(root, answer.remote, rawGit);
+  if (answer.destination === defaultBase) return answer;
   return {
     ...answer,
     branchModel: "pr-flow",
-    prMergeCommand: `${answer.command} --pr-merge --pr-base refs/heads/main --merge-method merge --delete-remote-branch true`,
+    prMergeCommand: `${answer.command} --pr-merge --pr-base ${defaultBase} --merge-method merge --delete-remote-branch true`,
   };
 }
 

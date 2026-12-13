@@ -317,7 +317,7 @@ const cases = [
 
       const prep = exec.preparePrMerge({
         root: repo.root, prNumber: 42, remote: "origin", headRef: HEAD_REF, baseRef: BASE_REF, mergeMethod: "squash", deleteRemoteBranch: false, expiresAt: EXPIRES,
-      }, { now: () => NOW, ghSpawn: gh.ghSpawn });
+      }, { ...makeGreenGateDeps(), ghSpawn: gh.ghSpawn });
       assert.equal(prep.ok, true, JSON.stringify(prep));
       assert.equal(prep.schema, "pipeline.pr-merge-prepare.v1");
       assert.equal(prep.status, "awaiting-signature");
@@ -326,6 +326,14 @@ const cases = [
       assert.equal(prep.signaturePurpose?.kind, "pr-merge");
       assert.ok(prep.signCommand?.text?.includes("sign-intent"));
       assert.equal(prep.awaitSignature?.proofPath, prep.proofPath);
+      assert.equal(prep.awaitSignature?.actionKind, "pr-merge");
+      assert.equal(prep.awaitSignature?.poNow?.includes("PR-MERGE SIGNATURE"), true);
+      assert.equal(typeof prep.executeCommand?.text, "string");
+      assert.equal(prep.executeCommand?.command?.includes(`--request ${prep.requestPath}`), true);
+      assert.equal(prep.executeCommand?.command?.includes(`--proof ${prep.proofPath}`), true);
+      const unwrappedExecText = prep.executeCommand.text.replace(/'\r?\nCMD=\$\{CMD\}'/gu, "").replace(/'\r?\n\$CMD \+= '/gu, "");
+      assert.equal(unwrappedExecText.includes(`--request ${prep.requestPath}`), true);
+      assert.equal(unwrappedExecText.includes(`--proof ${prep.proofPath}`), true);
 
       const origWrite = process.stdout.write;
       process.stdout.write = (chunk, ...rest) => { const cb = rest.find((x) => typeof x === "function"); if (cb) cb(); return true; };
@@ -654,6 +662,14 @@ const cases = [
       assert.equal(symRes.ok, false);
       assert.equal(symRes.code, "PR-MERGE-SCRATCH-PATH-INVALID");
       assert.equal(gh.calls.length, 0);
+
+      const redRepo = initRepo(t, { key });
+      const redPrep = exec.preparePrMerge({
+        root: redRepo.root, prNumber: 42, remote: "origin", headRef: HEAD_REF, baseRef: BASE_REF, mergeMethod: "merge", deleteRemoteBranch: false, expiresAt: EXPIRES,
+      }, { ...makeGreenGateDeps({ checkEvidenceFreshness: (id) => ({ id, ok: false, code: "STALE_COMMIT", message: "stale" }) }), ghSpawn: makeGhStub({ commit: redRepo.commit }).ghSpawn });
+      assert.equal(redPrep.ok, false);
+      assert.equal(redPrep.code, "PR-MERGE-VERIFY-NOT-GREEN");
+      assert.equal(existsSync(join(redRepo.root, "scratch")), false);
     },
   },
   {
