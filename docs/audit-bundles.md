@@ -80,6 +80,12 @@ names no such item, so a missing item is not evidence that none exists. Push and
 release approvals and the final Verify and Security records are added to the
 bundle by later follow-up lists under `proofs/`.
 
+On a `mini` feature closed without an independent Critic (`skipped-mini-low-risk`
+or `waived-by-po-mini`), `finish-feature --one-shot` writes a lightweight summary
+guide at `audit-bundles/<feature>/<commit>/README.md` (without `manifest.json`),
+whereas Critic-reviewed closes write full manifest-backed bundles verified with
+`audit-bundle.mjs verify`.
+
 A verified bundle does not prove who created or approved its contents, when they
 were produced, or how an exported bundle was stored or transported. Signing and
 long-term retention are separate operations: a signature can bind bytes but

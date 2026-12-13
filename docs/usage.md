@@ -106,6 +106,14 @@ and stakes:
   ADR-0129), binding `po-waived-mini` inside the single final acceptance
   signature (`waived-by-po-mini`, also honored end to end at push while
   deterministic Verify, Security-Scan, and SBOM stay mandatory).
+- **Express planning and follow-up architecture in `mini` (`ADR-0130`):**
+  one-input `prepare-mini-plan` generates compliant PRD/Spec files from a
+  compact `scratch/` JSON brief, validates follow-up architecture designs
+  before the PO signs, handles automatic architecture inheritance or additive
+  `ownedPaths` growth (`planPath` scope inheritance and single-signature
+  adopted-repo additive materialization preserving `architecture/baseline.json`),
+  and `approve-plan ... --enter-implementation` transitions straight into
+  `implementation` after the single approval.
 - **Direct implementation vs. slicing in `mini`:** direct Elephant
   implementation is the default (no line or file cap), while optional Goldfish
   slicing and dispatch remain permitted whenever splitting a task is helpful.
@@ -113,18 +121,18 @@ and stakes:
 | Phase | Function / gate | `mini` | `feature` | `epic` |
 | --- | --- | --- | --- | --- |
 | Onboarding | Governance consent, git hooks, toolchain/scanner checks, calibration, `pipeline.user.yaml`, scaffold commit | Full | Full | Full |
-| Design & planning | PRD & Spec | Compact required (no fixed line/file cap) | Full structured PRD & Spec | Full structured PRD & Spec |
-| Design & planning | Architecture map & boundary policy | Minimal single-module baseline (non-blocking `MINI-MULTI-MODULE-ADVISORY` if >1 module) | Full module map & fitness model | Full module map & fitness model |
+| Design & planning | PRD & Spec | Compact required (no fixed line/file cap; or generated via one-input `prepare-mini-plan`, ADR-0130) | Full structured PRD & Spec | Full structured PRD & Spec |
+| Design & planning | Architecture map & boundary policy | Minimal single-module baseline, automatic inheritance, or additive `ownedPaths` growth + adopted-repo additive materialization (pre-signature validated; non-blocking `MINI-MULTI-MODULE-ADVISORY` if >1 module) | Full module map & fitness model (pre-signature validated; strict K-13 `ownedPaths`) | Full module map & fitness model (pre-signature validated; strict K-13 `ownedPaths`) |
 | Design & planning | `readiness-reviewer` & optional `consult-advisor` | Skipped | Required `readiness-reviewer` (+ optional consented Advisor) | Required `readiness-reviewer` (+ optional consented Advisor) |
 | Design & planning | ADR drafts & companion binding | Not used (concise decision notes in PRD/Spec; `bind-adr-proposals.mjs` requires `feature`/`epic`) | Required for architecture/design decisions | Full ADR chain |
-| Plan approval | `signature` / `chat` mode | 1 single-turn Ed25519 design-approval signature (`mini-plan-approval`; chat confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) |
+| Plan approval | `signature` / `chat` mode | 1 single-turn Ed25519 design-approval signature (`mini-plan-approval`; chat confirmation in `chat` mode) + optional `--enter-implementation` to materialize and enter implementation in one command | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) | 1 Ed25519 design signature (`chat` confirmation in `chat` mode) |
 | Implementation | Who writes code (`EL-01` / Stage-0 cap) | Elephant directly by default (`M1`, no line/file cap; optional Goldfish slicing/dispatch permitted) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) | Goldfish workers required from first product edit (Elephant bounded to Stage-0) |
 | Implementation | Slice queue, `prepare-dispatch`, `wave-check`, overlap guard | Optional (only if Elephant chooses to slice) | Active | Full multi-wave queue & dependencies |
 | Implementation | Test-first (RED->GREEN), guardrails, Spec addenda | Full | Full | Full |
 | Verify & Security | Calibrated Verify + Security scan (`gitleaks`, `semgrep`, `osv-scanner`, `trivy`, `license-check`) | Always mandatory | Always mandatory | Always mandatory |
 | Verify & Security | Web/UI `browser-verifier` (or explicit `--open-check`) | Active when web/UI product files change | Active when web/UI product files change | Active when web/UI product files change |
 | Independent Critic | Review & binding | Skipped for low-risk (`skipped-mini-low-risk`); on architecture/guardrails/security/critical zones, PO actively chooses Critic (`mini-direct-<id>`) or one-shot PO waiver (`--waive-mini-critic` → `waived-by-po-mini`, bound in final acceptance signature, ADR-0129) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds) | Always mandatory (split >3000 LOC / >18 files, max 2 delta rounds; plus `critic-high-risk` on critical zones) |
-| Feature close | `finish-feature.mjs --one-shot` (SBOM, audit bundle, quality-gap readback, PO acceptance, auto-commit through `closed-local` + push-ready evidence refresh) | Active (low-risk `mini` seals `skipped-mini-low-risk`; PO-waived `mini` seals `waived-by-po-mini`) | Active | Active |
+| Feature close | `finish-feature.mjs --one-shot` (SBOM, audit bundle, quality-gap readback, PO acceptance, auto-commit through `closed-local` + push-ready evidence refresh) | Active (low-risk `mini` seals `skipped-mini-low-risk`; PO-waived `mini` seals `waived-by-po-mini`; both emit lightweight `audit-bundles/<feature>/<commit>/README.md` without `manifest.json`) | Active | Active |
 | Push | `push-init`, `push-prepare`, `guard-push`, `pre-push` hook, threat model (blocks incomplete close lifecycles via `PUSH-FEATURE-CLOSE-INCOMPLETE`) | Consistent end to end (`skipped-mini-low-risk` / `waived-by-po-mini` honored across post-close push-setup and `audit-bundles` commits) | Consistent end to end (`audit-proof-followup`) | Consistent end to end (`audit-proof-followup`) |
 | Consumer release | `release-preflight-cli.mjs`, `VERSION`, `RELEASE-NOTES.md`, tag `v<VERSION>` | Consistent end to end (inherits `skipped-mini-low-risk` from `push-prepare`; 1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) | Consistent end to end (1 release signature includes `main` push) |
 | Summary | Typical PO signatures (`signature` mode) | 2 (design + close/push or release) | 2-3 | 2-3+ |

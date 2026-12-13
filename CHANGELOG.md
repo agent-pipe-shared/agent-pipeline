@@ -11,16 +11,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 93 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 101 (`0` open
 `sprint: alfred` backlog items at Candidate 65). The last recorded clean full
 count is the Candidate 65 Full Verify (`1,239 / 1,239` GREEN on `b7ff07ea1`,
-security scan CLEAN); the final `0.7.0` Full Verify is pending (Candidate 93
-passed integrated targeted regression across all touched Wave 1/Wave 2/guard
-suites, `10 / 10` `post-sitting-checks`, `0` `architecture-boundary-check`
-violations with max 1,000 lines per non-test source file, and
-`check-private-identifiers` CLEAN under Node `v26.15.0`; Candidate 92 also
-passed `security-scan` CLEAN with `0` findings,
-`check-required-evidence-not-ignored` GREEN, and `0 / 0` `arch-release-numbers`).
+security scan CLEAN); the final `0.7.0` Full Verify is pending. Candidate 101
+(`e32da9b11`, 2026-12-13, Node `v26.15.0`) passed its pre-Full-Verify readiness
+checks: `11 / 11` `post-sitting-checks` (including `kernel-closure`), `0 / 0`
+`arch-release-numbers` (`0` over-1,000-line non-test files, `0` upward
+`lib`/`lib/guard` edges, `10 / 10` modules), `security-scan` CLEAN (`0` findings
+with v1/v2 scanner versions populated), `check-close-security-completeness`
+ADMITTED, `check-required-evidence-not-ignored` GREEN (D106 renewed to
+`2027-01-31`), `check-adr-consistency` `130 / 130` ADRs (`35` retained drafts),
+and `check-private-identifiers` CLEAN.
 Status words match `0.6.2`: **built**, **gated**, **wired**, **exercised**.
 Greenfield runs completed across Claude Code, Codex, and Antigravity
 (Linux/WSL, macOS, Windows). Final `0.7.0` qualification (fresh `T7` reader
@@ -193,6 +195,29 @@ acknowledgement, signed PO acceptance) stays pending.
   post-close quality snapshot on `feature`/`epic` closes; bundled Critic
   lineage+export+evidence commits; and `telemetry/costs.md` portable seeding.
   **Built. Gated. Wired. Exercised.**
+- **Mini-profile PO Critic waiver and express plan preparation** (`ADR-0129`,
+  `ADR-0130`): adds active `miniCriticChoice` stop and `--waive-mini-critic`
+  close flow for `mini` critical surfaces with a closed 7-key `po-waived-mini`
+  disposition bound inside the single final acceptance signature, end-to-end
+  `waived-by-po-mini` push parity, `CLOSE-MINI-WAIVER-UNVERIFIED`, and
+  `src/hooks/` app-source false-positive cleanup (`critic-skip-decision.mjs`);
+  and adds one-input `prepare-mini-plan.mjs` (`lib/mini-express-plan.mjs`),
+  `approve-plan ... --enter-implementation` for `mini`, pre-signature follow-up
+  architecture validation (`architecture-design-followup.mjs`), `mini` additive
+  `ownedPaths` growth + `planPath` scope inheritance, and single-signature
+  adopted-repo additive materialization preserving `architecture/baseline.json`.
+  **Built. Gated. Wired. Exercised.**
+- **Automated one-shot close, Critic backfill, lightweight `mini` bundles, and
+  mechanical pre-stamp gates** (C95–C101): automates `finish-feature --one-shot`
+  end-to-end through `closed-local` (`autoCommit: true` default with
+  `--no-auto-commit`/`--stage` opt-out, push-ready Verify/security evidence
+  refresh, and `PUSH-FEATURE-CLOSE-INCOMPLETE`), adds `--range-gap-backfill`
+  Critic backfill with descendant Verify evidence admission, emits a
+  lightweight `audit-bundles/<feature>/<commit>/README.md` (no `manifest.json`)
+  on low-risk/waived `mini` closes (`C101-F`), and enforces 6 mechanical
+  pre-stamp gates in `scripts/stamp-candidate.mjs` plus `kernel-closure` in
+  `scripts/post-sitting-checks.mjs` and Rule #5 in `AGENTS.md` (`C100-3`).
+  **Built. Gated. Wired. Exercised.**
 
 ### Changed
 
@@ -267,7 +292,7 @@ acknowledgement, signed PO acceptance) stays pending.
 - **Documentation correction batches** (Candidates 66, 67F): the documents that
   the T7 reader review named were corrected in two batches. Setup step 0 now
   holds the full consent copy and the kickoff contract lives in
-  `docs/onboarding-recovery.md`. Because Candidates 68–93 refreshed covered
+  `docs/onboarding-recovery.md`. Because Candidates 68–101 refreshed covered
   Reader inputs across >32 commits, final `0.7.0` qualification starts a fresh
   single-round T7 course on the frozen candidate. **Built.**
 - **Signing ceremony, compaction, and cross-OS hardening** (C71–C92, `ADR-0127`,
@@ -283,9 +308,52 @@ acknowledgement, signed PO acceptance) stays pending.
   recursive `ls` bypasses; disallowed built-in runner Advisor in Critic agents;
   and resolved Node `v26.15.0`, Semgrep parse, and security-snapshot remote
   regressions. **Built. Gated. Wired. Exercised.**
+- **Security exceptions, scanner provenance, and start-preflight notices**
+  (C99–C101): revoked D109 `NE-2` (`.ssh/config`) and `NE-4` (`.aws/config`)
+  passive-read exceptions (`C99-E`), propagated scanner tool versions
+  (`semgrep`/`osv-scanner`/`gitleaks`/`trivy`) into v1/v2 security evidence
+  (`C101-E`), and surfaced additive `orphanSessionDescriptors`,
+  `publicationReadback`, and Claude `commitPolicyNotice` in start preflight
+  (`C101-C`). **Built. Gated. Wired.**
 
 ### Fixed
 
+- **Mini-profile lifecycle, close commit splitting, adoption paths, and
+  range-gap fixes** (Candidates 94–98): forbade pre-signature `mini` ADR
+  bindings (`ADR-MINI-BINDING-FORBIDDEN`) and excluded `--discard` records from
+  the `mini` close anchor; separated Pipeline setup paths (including
+  `.gitignore`, non-executable `project/**`, `backlog/README.md`,
+  `.gitleaksignore`, and post-close `audit-bundles/<featureId>/`) in
+  `close-commit-split.mjs` with oldest-first `--reverse` /
+  `deriveFeatureRoundOneBase` and stdin-closed `finish-feature`; cleared
+  greenfield-to-adopted `ARCHITECTURE-DESIGN-RECEIPT-STALE` via
+  `isDesignReceiptSupersededByAdoption`; supported legacy pre-C78
+  `rigorHistory` epochs and Windows `rigor-lifecycle.mjs` drive-case/CRLF;
+  cleaned stale plan fields on close/discard/submit; fixed Windows
+  `architecture-adoption.mjs apply` `realpathSync` and Unicode `--rationale`;
+  resolved PR-merge-commit `ONESHOT-CRITIC-RANGE-GAP`; and fixed the
+  `--range-gap-backfill` Critic deadlock with Antigravity T1 envelope rows.
+  **Built. Gated. Wired. Exercised.**
+- **Cross-runner follow-up `mini`, ledger, audit-bundle, browser, and `rg`
+  fixes** (Candidates 99–101): cleaned closed-feature handovers; fixed
+  Antigravity `turnCount`/`toolCallCount`, audit-bundle
+  `design-approval`/`browser-verifier`/`critic-high-risk` & close-quality
+  ordering, Round-1 pre-manifest design genesis, `critic-high-risk` Source
+  return + freshly-armed `SKILL.md` path + `SYSTEM_MESSAGE` browser-verifier
+  briefing, Windows Antigravity `&&` `GUARD-PARSE-UNSUPPORTED`, multi-feature
+  `mini-direct-<featureId>` Critic admission + active-feature packet filtering +
+  Windows `MIGRATION-GATE-FILE-COMMIT-REQUIRED`, `SDC-AUTHORITY-CAS`
+  implementation-entry fix + draft PRD `technical-spec-sha256`/`po-language`
+  auto-seal, `extractPlanningSurfacePaths` fence/out-of-scope strip + Class-5
+  test skip + `uncoveredTestFilesWarning`, Claude child `tokens`/`steps` +
+  Codex rollout linkage, `ONESHOT-PACKAGE-PLAN` for `approved` manifests +
+  unbound orphan auto-archive + `mini` `close-quality-snapshot.json`
+  `criticStatus` + executed `*-browser-smoke.*` superseding +
+  `publication-readback` handover lines, CRLF/`evidence/briefing-*.md`
+  discovery, shell-free `--system-browser-smoke`, compact WSL
+  `browserCapability` `<700` bytes, negated `rg` exclusion globs, and PO-3A
+  admitted `rg` pipeline hint on literal-filename glob refusals.
+  **Built. Gated. Wired. Exercised.**
 - **Follow-up-feature governance, cross-runner UX, Critic/delta bounds, and
   audit-proof parity** (Candidate 93):
   - Enforced follow-up feature design-gate planning fitness before PO signature

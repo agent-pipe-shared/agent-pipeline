@@ -16,9 +16,24 @@ Codex and Antigravity. At every stop the tool names the reason and the repair.
   reviewer reads them, and you sign once. The chapter
   [From an idea to the implementation phase](usage.md#from-an-idea-to-the-implementation-phase)
   walks the path and says who does each step.
-- **A review with an upper bound.** One full review and at most two follow-up
-  rounds. Findings that are still open after the third go to your signature
-  instead of a fourth round.
+- **A design readiness review with an upper bound.** Design readiness review
+  runs one full review and at most two follow-up rounds; findings still open
+  after the third go to your signature instead of a fourth round. Independent
+  Critic code review runs one full review followed by diff-scoped delta rounds.
+- **Choose the slim `mini` work profile for smaller changes.** Alongside
+  `feature` and `epic`, [`mini`](usage.md#work-profiles-mini-feature-and-epic)
+  supports one-input express plan preparation (`prepare-mini-plan`), one-command
+  post-approval implementation entry (`approve-plan ... --enter-implementation`
+  with automatic architecture inheritance or additive `ownedPaths` growth), and
+  direct Elephant implementation (with optional Goldfish slicing) without a
+  line or file cap. Low-risk `mini` closes skip the independent Critic
+  (`skipped-mini-low-risk`); when a `mini` change touches critical surfaces,
+  you actively choose in chat whether to run the independent Critic or waive it
+  for that feature (`--waive-mini-critic`), binding `waived-by-po-mini` inside
+  your single final acceptance signature while Verify, Security-Scan, and SBOM
+  remain mandatory. Low-risk or PO-waived `mini` closes emit a lightweight
+  summary at `audit-bundles/<feature>/<commit>/README.md` (without
+  `manifest.json`).
 - **Architecture decisions travel with the design.** A decision you accept with
   the design is recorded as a proposal and published by the same signature.
 - **An architecture boundary check you can preview.** Before you sign a design
@@ -27,18 +42,26 @@ Codex and Antigravity. At every stop the tool names the reason and the repair.
   the local `<script src>` of HTML files that belong to a module.
 - **Restart without losing what you said.** Input you gave in the session is
   kept in a short, bounded note and read back at the start of the next session.
-- **A quality readback at the close.** The close lists the acceptance criteria
-  with their user journeys, the risk trace and the scanner results next to the
-  Verify result, and asks one acceptance question once the Verify has passed.
-- **A browser smoke step.** The Verify id `browser-smoke` is reserved: its
-  command runs only behind a check for Playwright and Chromium. Without a
-  launchable browser it stops with a typed "browser verification pending" and
-  one human step.
-- **Clear refusals.** A refusal now says what is wrong and where: the draft
-  markers left in the PRD or Spec, the field and value in the architecture
-  block, a missing output directory, or a stale scratch file.
-- **`--help` on the close scripts**, and one rule for waiting on a signature:
-  the agent waits in a few bounded windows and then tells you what is open.
+- **Streamlined signing ceremonies and automated one-shot close.** Passphrase
+  signatures require one human act without typing a prior `approve` word, show
+  expiry in local time first with a 3-hour window, and accept the compact
+  `sign --request` CLI alias. `finish-feature --one-shot` lists criteria,
+  journeys, risk trace, scanner results, and Verify together, auto-commits
+  through `closed-local` with push-ready evidence refresh, and exports portable
+  [audit bundles](audit-bundles.md) including a 1-page auditor summary.
+- **A write-free `browser-verifier` role and `browser-smoke` step.** The
+  dedicated read/report-only `browser-verifier` role checks web-UI journeys
+  alongside the reserved Verify id `browser-smoke`, with a system
+  Chrome/Chromium fallback when Playwright is absent (or stops with a typed
+  pending check when no launchable browser is available).
+- **Clear refusals and `--help` on core CLIs.** Refusals name what is wrong
+  and where—such as draft markers in the PRD or Spec, fields in the
+  architecture block, missing output directories, or stale scratch files—and
+  core close/governance scripts provide exit-0 `--help`.
+- **Switch or uninstall runners cleanly across Claude Code, Codex, and
+  Antigravity.** Use `runner-switch.mjs` to switch active runners mid-flight and
+  PO-terminal-only global `runner-uninstall.mjs` to remove global runner
+  registrations cleanly.
 
 ## What remains open
 
@@ -70,16 +93,36 @@ finale Abnahme stehen aus.
 **Was jetzt geht:** Ein neues Projekt wird auf Claude Code, Codex und
 Antigravity von der Idee über ein signiertes Design bis in die Implementierung
 geführt. Der Agent schreibt PRD und Spec mit dir, ein unabhängiger lesender
-Reviewer prüft sie, und du signierst einmal. Das Review hat eine Obergrenze: eine
-volle Runde und höchstens zwei Folgerunden; danach gehen offene Befunde in deine
-Signatur. Eine Architekturentscheidung, die du mit dem Design annimmst, wird mit
-derselben Signatur veröffentlicht. Die Architekturgrenzprüfung lässt sich vor
-der Signatur ansehen, ohne etwas zu schreiben, und liest auch lokale
-`<script src>` in HTML-Dateien eines Moduls. Material aus der Sitzung bleibt über
-einen Neustart in einer kurzen Notiz erhalten. Der Abschluss zeigt Kriterien,
-Journeys, Risikospur und Scanner-Ergebnisse neben dem Verify und stellt die
-Abnahmefrage einmal. Die Verify-ID `browser-smoke` ist reserviert und läuft nur
-hinter dem Playwright-/Chromium-Check. Ablehnungen nennen jetzt, was und wo.
+Reviewer prüft sie, und du signierst einmal. Die Design-Readiness-Prüfung hat
+eine Obergrenze: eine volle Runde und höchstens zwei Folgerunden; danach gehen
+offene Befunde in deine Signatur (das unabhängige Code-Review des Critic nutzt
+dagegen diff-bezogene Delta-Runden). Für kleinere Änderungen unterstützt das
+schlanke Profil `mini` eine kompakte Planeinreichung über `prepare-mini-plan`,
+den direkten Implementierungseinstieg über `approve-plan ... --enter-implementation`
+(mit automatischer Architekturvererbung bzw. additivem `ownedPaths`-Ausbau),
+direkte Elephant-Implementierung (optional mit Goldfish-Slicing) ohne
+Zeilen-/Dateigrenze, den Critic-Verzicht bei niedrigem Risiko
+(`skipped-mini-low-risk`) oder bei kritischen Bereichen die bewusste
+PO-Entscheidung im Chat für Critic oder einmaligen Verzicht
+(`--waive-mini-critic`, in der Schlussabnahme als `waived-by-po-mini`
+signiert), sowie eine schlanke Zusammenfassung unter
+`audit-bundles/<feature>/<commit>/README.md` (ohne `manifest.json`). Eine
+Architekturentscheidung, die du mit dem Design annimmst, wird mit derselben
+Signatur veröffentlicht; die Architekturgrenzprüfung lässt sich vor der
+Signatur vorschauen und liest auch lokale `<script src>` in HTML-Dateien eines
+Moduls. Material aus der Sitzung bleibt über einen Neustart in einer kurzen
+Notiz erhalten. Passphrase-Signaturen brauchen genau einen menschlichen Schritt
+ohne getipptes `approve`, zeigen das 3-Stunden-Ablaufdatum zuerst in Ortszeit
+und kennen den kurzen Alias `sign --request`. `finish-feature --one-shot` führt
+Kriterien, Journeys, Risikospur, Scanner-Ergebnisse und Verify zusammen,
+committet automatisch bis `closed-local` mit push-fertiger Nachweispflege und
+erzeugt portierbare Audit-Bundles inklusive einseitiger Prüfer-Zusammenfassung.
+Eine eigene schreibfreie Rolle `browser-verifier` ergänzt die reservierte
+Verify-ID `browser-smoke` samt System-Chrome/Chromium-Fallback, wenn Playwright
+fehlt. Ablehnungen nennen konkret Was und Wo, Kernskripte bieten `--help`, und
+`runner-switch.mjs` sowie das PO-Terminal-Kommando `runner-uninstall.mjs`
+wechseln oder entfernen Runner-Registrierungen sauber über Claude Code, Codex
+und Antigravity.
 
 **Offen:** keine Veröffentlichung, kein Tag, keine Marketplace-Verfügbarkeit;
 die Läufe ersetzen weder Full Verify noch Review, Abnahme und Remote-Readback;
