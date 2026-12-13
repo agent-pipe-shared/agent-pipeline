@@ -444,6 +444,8 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
     "scripts/release-preflight-cli.mjs": ["prepared.signaturePurpose"],
     "lib/onboarding-continuity.mjs": ['kind: "bootstrap-plan-acknowledgement"'],
     "lib/po-human-approval-core.mjs": ["signaturePurposeForRepo(rest.repoRoot, kind)"],
+    "lib/mini-express-plan.mjs": ['signaturePurposeForRepo(root, "design-approval")'],
+    "scripts/pr-merge-executor.mjs": ["signaturePurposeForRepo(root, PR_MERGE_PURPOSE_KIND)"],
   });
 
   const readFamily = (rel) => {

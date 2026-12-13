@@ -19,6 +19,7 @@ import { readState } from "./pipeline-state-core.mjs";
 import { buildMiniPlanApprovalRequest } from "./pipeline-state-plan-approval-core.mjs";
 import { inspectPlanDeliveryHandoff } from "./plan-handoff-readiness.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PO_GATE_PRD_LANGUAGE_MARKER } from "./po-gate-authority-read.mjs";
+import { signaturePurposeForRepo } from "./po-human-approval-core.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "./push-threat-model-gate.mjs";
 import { awaitSignatureFields } from "./signed-proof-wait.mjs";
 import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "./stage0-commit-footprint.mjs";
@@ -623,12 +624,13 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
   const poApproveScript = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
 
   const isSig = modeInfo?.mode === "signature" && (modeInfo?.scope === "global" || existsSync(join(root, "project", "critical-human-proof.json")));
-  let requestPath = null, proofPath = null, signCommand = null, poCommand = null, awaitSignature = null, approveCommand, nextStep;
+  let requestPath = null, proofPath = null, signCommand = null, poCommand = null, awaitSignature = null, signaturePurpose = null, approveCommand, nextStep;
   if (isSig && submission) {
     const built = buildMiniPlanApprovalRequest({ dir: root, submission });
     if (!built.ok) return { ok: false, code: built.code, message: "failed to build mini-plan approval request" };
     requestPath = built.requestPath;
     proofPath = built.proofPath;
+    signaturePurpose = signaturePurposeForRepo(root, "design-approval");
     const signArgv = [poApproveScript, "sign-intent", "--repo-root", root, "--request", resolve(root, requestPath)];
     const renderedSign = renderPoTerminalCommand({
       label: "PO approves mini plan",
@@ -668,6 +670,7 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
       signCommand,
       poCommand,
       awaitSignature,
+      signaturePurpose,
       approveCommand,
       nextStep,
     },
