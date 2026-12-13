@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: SUL-1.0
 // Helpers moved out of scripts/finish-feature.mjs without a behaviour change (C66 FFS): the dirty-tree route text of the one-shot close, the close commit facts and the evidence follow-up commit,
 // the closed-local status facts (C66 CM) and the stop-free evidence writers (released rounds, dispatch projection, gate changes). Everything the closure of the close used to supply is an explicit parameter.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
 import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
@@ -121,17 +122,19 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
     const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
     if (range.status !== "found") return null;
-    const listing = git(["log", "--first-parent", "--format=%H%x09%s", "--grep=^Dispatch: stage-0 (elephant)$", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
+    const listing = git(["log", "--first-parent", "--no-renames", "--name-only", "--format=%x00%H%x09%s", "--grep=^Dispatch: stage-0 (elephant)$", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
     if (listing?.status !== 0) return null;
     const commits = [];
-    for (const line of String(listing.stdout ?? "").split("\n")) {
-      const [commit, ...subject] = line.split("\t");
-      if (!/^[a-f0-9]{40,64}$/u.test(commit ?? "") || subject.join("\t").startsWith("chore(close):")) continue;
-      const shown = git(["show", "--no-renames", "--name-only", "--format=", commit]);
-      if (shown?.status !== 0) continue;
-      const paths = String(shown.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+    for (const chunk of String(listing.stdout ?? "").split("\0")) {
+      if (chunk.trim() === "") continue;
+      const [header, ...rest] = chunk.split(/\r?\n/u);
+      const [rawCommit, ...subjectParts] = header.split("\t");
+      const commit = (rawCommit ?? "").trim();
+      const subject = subjectParts.join("\t");
+      if (!/^[a-f0-9]{40,64}$/u.test(commit) || subject.startsWith("chore(close):")) continue;
+      const paths = rest.map((path) => path.trim()).filter((path) => path !== "");
       if (paths.every((path) => isEvidencePath(path, featureId) || GOVERNANCE_OR_DOC_PATH.test(path)) || paths.some((path) => TEST_PATH.test(path))) continue;
-      commits.push({ commit: commit.slice(0, 12), subject: subject.join("\t").slice(0, 120) });
+      commits.push({ commit: commit.slice(0, 12), subject: subject.slice(0, 120) });
     }
     if (commits.length === 0) return null;
     return { status: "listed", commits, notice: `Warning: ${commits.length} stage-0 commit(s) of this feature change product files but add or change no test file: ${commits.slice(0, 8).map((entry) => `${entry.commit} ${entry.subject}`).join("; ")}${commits.length > 8 ? "; ..." : ""}. Nothing is refused; a stage-0 fix is meant to carry its test.` };
@@ -330,4 +333,75 @@ export function archiveUnboundZeroAuthorityOrphans({ root, actor, commonDir = nu
   } catch {
     return { archived: 0 };
   }
+}
+
+const PUSH_REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
+const PUSH_DEST_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+export function normalizePushDestination(value) {
+  if (typeof value !== "string" || value === "" || /[\u0000-\u001f\u007f\s\\]/u.test(value)) return null;
+  if (value.startsWith("refs/") && !value.startsWith("refs/heads/")) return null;
+  const normalized = value.startsWith("refs/heads/") ? value : `refs/heads/${value}`;
+  if (!PUSH_DEST_RE.test(normalized) || normalized.includes("..") || normalized.includes("//") || normalized.endsWith("/") || normalized.endsWith(".")) return null;
+  const branch = normalized.slice("refs/heads/".length);
+  if (branch.startsWith("-") || branch.startsWith(".") || branch.endsWith(".lock")) return null;
+  const segments = branch.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === ".." || seg.startsWith(".") || seg.startsWith("-") || seg.endsWith(".lock"))) return null;
+  return normalized;
+}
+export function validatePushRemote(value) {
+  if (typeof value !== "string" || !PUSH_REMOTE_RE.test(value)) return null;
+  if (value.includes("..") || value.endsWith(".lock") || /[\u0000-\u001f\u007f\s/\\]/u.test(value)) return null;
+  return value;
+}
+
+function sanitizeAutoCommitDetail(text, root) {
+  let out = String(text ?? "").replace(/[\r\n]+/gu, " ").replace(/\s+/gu, " ").trim();
+  for (const base of [root, typeof root === "string" && root !== "" ? resolve(root) : "", tmpdir()]) {
+    if (typeof base === "string" && base.length > 1) out = out.split(base).join("<path>").split(base.replace(/\\/gu, "/")).join("<path>");
+  }
+  return out.replace(/[A-Za-z]:[\\/][^\s'")]+/gu, "<path>").replace(/(?:^|(?<=[\s'"(=:]))\/[^\s'"),:;]+/gu, "<path>").slice(0, 240);
+}
+const AUTO_COMMIT_ADD_BATCH_SIZE = 40;
+/** GF16-3 (ADR-0128 Decision 5) + C102-W4: chunks git add in batches of 40 paths, commits with -F without repeating paths, and returns typed diagnostics. */
+export function autoCommitCloseOutputsDetailed({ runner, root, paths, message, forceAdd = false, stages = null, stageName = "critic-addenda-auto-committed" }) {
+  if (!Array.isArray(paths) || paths.length === 0) return { ok: false, reasonCode: "empty-paths", detail: "no paths supplied for auto-commit" };
+  for (const path of paths) {
+    if (typeof path !== "string" || path === "" || isAbsolute(path) || path.includes("\\") || path.split(/[\\/]/u).includes("..")) {
+      return { ok: false, reasonCode: "path-unclean", detail: sanitizeAutoCommitDetail(`invalid path in auto-commit list: ${String(path)}`, root) };
+    }
+    if (!existsSync(resolve(root, path)) && runner("git", ["ls-files", "--error-unmatch", "--", path])?.status !== 0) {
+      return { ok: false, reasonCode: "path-unclean", detail: sanitizeAutoCommitDetail(`path missing on disk and untracked: ${path}`, root) };
+    }
+  }
+  const staged = runner("git", ["diff", "--cached", "--name-only"]);
+  if (staged?.status !== 0) return { ok: false, reasonCode: "staged-changes-present", detail: sanitizeAutoCommitDetail(staged?.stderr || staged?.stdout || "unable to inspect staged index", root) };
+  const stagedNames = String(staged.stdout ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  if (stagedNames.length > 0) {
+    return { ok: false, reasonCode: "staged-changes-present", detail: sanitizeAutoCommitDetail(`unrelated staged changes present: ${stagedNames.slice(0, 5).join(", ")}${stagedNames.length > 5 ? ", ..." : ""}`, root) };
+  }
+  for (let i = 0; i < paths.length; i += AUTO_COMMIT_ADD_BATCH_SIZE) {
+    const batch = paths.slice(i, i + AUTO_COMMIT_ADD_BATCH_SIZE);
+    const added = runner("git", ["add", ...(forceAdd ? ["-f"] : []), "--", ...batch]);
+    if (added?.status !== 0) {
+      if (i > 0) runner("git", ["reset", "-q"]);
+      return { ok: false, reasonCode: "git-add-failed", detail: sanitizeAutoCommitDetail(added?.stderr || added?.stdout || "git add failed", root) };
+    }
+  }
+  const msgDir = mkdtempSync(join(tmpdir(), "close-auto-msg-"));
+  const msgPath = join(msgDir, "commit-msg.txt");
+  writeFileSync(msgPath, `${String(message ?? "chore(evidence): bind close outputs").trim()}\n`);
+  try {
+    const committed = runner("git", ["commit", "-q", "-F", msgPath]);
+    if (committed?.status !== 0) {
+      runner("git", ["reset", "-q"]);
+      return { ok: false, reasonCode: "git-commit-failed", detail: sanitizeAutoCommitDetail(committed?.stderr || committed?.stdout || "git commit failed", root) };
+    }
+    if (Array.isArray(stages)) stages.push(stageName);
+    return { ok: true };
+  } finally {
+    rmSync(msgDir, { recursive: true, force: true });
+  }
+}
+export function autoCommitCloseOutputs(options) {
+  return autoCommitCloseOutputsDetailed(options).ok;
 }

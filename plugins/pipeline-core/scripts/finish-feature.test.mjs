@@ -6563,3 +6563,231 @@ test("C102-W2 (4,5,6,7,8): criterion 600-char bound, pushTarget fallback, idempo
     assert.match(String(closed.readmeFreshnessAdvisory ?? ""), /README\.md/u);
   } finally { rmSync(adv.root, { recursive: true, force: true }); }
 });
+
+test("C102-W4 (1): autoCommitCloseOutputsDetailed chunks >40 paths, uses mkdtempSync and commit -F without paths, returns typed fallback reasons, and surfaces autoCommitFallbackReason", async () => {
+  const support = await import("./finish-feature-support.mjs");
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof closeMsgs.autoCommitCloseOutputsDetailed, "function");
+  assert.equal(typeof closeMsgs.autoCommitCloseOutputs, "function");
+  assert.equal(typeof support.autoCommitCloseOutputsDetailed, "function");
+
+  // 1. Chunked git add (>40 paths -> 3 batches: 40, 40, 5) and commit -q -F <msgPath> without repeating paths
+  const batchRoot = realpathSync(mkdtempSync(join(tmpdir(), "c102-w4-batch-")));
+  try {
+    const bGit = (...args) => execFileSync("git", ["-C", batchRoot, ...args], { encoding: "utf8" });
+    bGit("init", "-q"); bGit("config", "user.name", "Test"); bGit("config", "user.email", "test@example.invalid");
+    writeFileSync(join(batchRoot, "seed.txt"), "seed\n");
+    bGit("add", "--", "seed.txt"); bGit("commit", "-q", "-m", "seed");
+    const paths = [];
+    for (let i = 0; i < 85; i += 1) {
+      const p = `out/file-${String(i).padStart(3, "0")}.txt`;
+      mkdirSync(dirname(join(batchRoot, p)), { recursive: true });
+      writeFileSync(join(batchRoot, p), `v${i}\n`);
+      paths.push(p);
+    }
+    const gitCalls = [];
+    const spyRunner = (cmd, args) => {
+      if (cmd === "git") gitCalls.push(args);
+      return spawnSync(cmd, args, { cwd: batchRoot, encoding: "utf8" });
+    };
+    const stages = [];
+    const detailed = closeMsgs.autoCommitCloseOutputsDetailed({
+      runner: spyRunner, root: batchRoot, paths, message: "chore(close): batched commit", stages, stageName: "close-auto-committed",
+    });
+    assert.deepEqual(detailed, { ok: true });
+    assert.deepEqual(stages, ["close-auto-committed"]);
+    const addCalls = gitCalls.filter((args) => args[0] === "add");
+    assert.equal(addCalls.length, 3, `expected 3 chunked add calls, got ${addCalls.length}`);
+    assert.equal(addCalls[0].slice(addCalls[0].indexOf("--") + 1).length, 40);
+    assert.equal(addCalls[1].slice(addCalls[1].indexOf("--") + 1).length, 40);
+    assert.equal(addCalls[2].slice(addCalls[2].indexOf("--") + 1).length, 5);
+    const commitCalls = gitCalls.filter((args) => args[0] === "commit");
+    assert.equal(commitCalls.length, 1);
+    assert.equal(commitCalls[0].includes("--"), false, "git commit -F must not repeat all paths");
+    assert.equal(bGit("status", "--porcelain").trim(), "");
+  } finally { rmSync(batchRoot, { recursive: true, force: true }); }
+
+  // 2. Typed fallback reasons: empty-paths, path-unclean, staged-changes-present, git-add-failed, git-commit-failed (bounded sanitized detail)
+  const errRoot = realpathSync(mkdtempSync(join(tmpdir(), "c102-w4-err-")));
+  try {
+    const eGit = (...args) => execFileSync("git", ["-C", errRoot, ...args], { encoding: "utf8" });
+    eGit("init", "-q"); eGit("config", "user.name", "Test"); eGit("config", "user.email", "test@example.invalid");
+    writeFileSync(join(errRoot, "seed.txt"), "seed\n");
+    eGit("add", "--", "seed.txt"); eGit("commit", "-q", "-m", "seed");
+    const realRunner = (cmd, args) => spawnSync(cmd, args, { cwd: errRoot, encoding: "utf8" });
+
+    assert.equal(closeMsgs.autoCommitCloseOutputsDetailed({ runner: realRunner, root: errRoot, paths: [], message: "m" }).reasonCode, "empty-paths");
+    assert.equal(closeMsgs.autoCommitCloseOutputsDetailed({ runner: realRunner, root: errRoot, paths: ["../escape.txt"], message: "m" }).reasonCode, "path-unclean");
+    assert.equal(closeMsgs.autoCommitCloseOutputsDetailed({ runner: realRunner, root: errRoot, paths: ["missing.txt"], message: "m" }).reasonCode, "path-unclean");
+
+    writeFileSync(join(errRoot, "a.txt"), "a\n");
+    writeFileSync(join(errRoot, "staged.txt"), "s\n");
+    eGit("add", "--", "staged.txt");
+    const stagedFail = closeMsgs.autoCommitCloseOutputsDetailed({ runner: realRunner, root: errRoot, paths: ["a.txt"], message: "m" });
+    assert.equal(stagedFail.ok, false);
+    assert.equal(stagedFail.reasonCode, "staged-changes-present");
+    assert.match(stagedFail.detail, /staged\.txt/u);
+    eGit("reset", "-q");
+
+    const addFail = closeMsgs.autoCommitCloseOutputsDetailed({
+      runner: (cmd, args) => (cmd === "git" && args[0] === "add" ? { status: 1, stdout: "", stderr: `fatal: ${errRoot}/a.txt failed\nline2` } : realRunner(cmd, args)),
+      root: errRoot, paths: ["a.txt"], message: "m",
+    });
+    assert.equal(addFail.ok, false);
+    assert.equal(addFail.reasonCode, "git-add-failed");
+    assert.equal(addFail.detail.includes(errRoot), false, "detail must strip absolute root path");
+    assert.equal(addFail.detail.includes("\n"), false, "detail must strip newlines");
+    assert.ok(addFail.detail.length <= 240);
+
+    const longStderr = `${errRoot}/hook-failed\n${"x".repeat(300)}`;
+    let sawReset = false;
+    const commitFail = closeMsgs.autoCommitCloseOutputsDetailed({
+      runner: (cmd, args) => {
+        if (cmd === "git" && args[0] === "commit") return { status: 1, stdout: "", stderr: longStderr };
+        if (cmd === "git" && args[0] === "reset") sawReset = true;
+        return realRunner(cmd, args);
+      },
+      root: errRoot, paths: ["a.txt"], message: "m",
+    });
+    assert.equal(commitFail.ok, false);
+    assert.equal(commitFail.reasonCode, "git-commit-failed");
+    assert.equal(sawReset, true, "failed git commit must roll back staged index via git reset");
+    assert.equal(commitFail.detail.includes(errRoot), false);
+    assert.equal(commitFail.detail.includes("\n"), false);
+    assert.ok(commitFail.detail.length <= 240);
+  } finally { rmSync(errRoot, { recursive: true, force: true }); }
+
+  // 3. oneShotClose includes autoCommitFallbackReason when autoCommit=true and omits it when autoCommit=false
+  const conflict = oneShotFixture({ handover: true });
+  try {
+    writeFileSync(join(conflict.root, "unrelated.txt"), "staged before close\n");
+    conflict.git("add", "--", "unrelated.txt");
+    const autoRes = oneShotClose({ ...conflict.input, autoCommit: true }, { runCommand: conflict.runner });
+    assert.equal(autoRes.status, "commit-required");
+    assert.equal(autoRes.autoCommitFallbackReason?.code, "staged-changes-present");
+    assert.match(autoRes.autoCommitFallbackReason?.detail ?? "", /unrelated\.txt/u);
+  } finally { rmSync(conflict.root, { recursive: true, force: true }); }
+
+  const manual = oneShotFixture({ handover: true });
+  try {
+    const manualRes = oneShotClose({ ...manual.input, autoCommit: false }, { runCommand: manual.runner });
+    assert.equal(manualRes.status, "commit-required");
+    assert.equal(Object.hasOwn(manualRes, "autoCommitFallbackReason"), false);
+  } finally { rmSync(manual.root, { recursive: true, force: true }); }
+});
+
+test("C102-W4 (2): --push-destination and --push-remote validate strictly, thread through parseOneShot, FINISH_HELP, mergedAcceptanceFacts, rerunBase, and closed-local pushTarget", async () => {
+  const { FINISH_HELP, mergedAcceptanceFacts, parseOneShot } = await import("./finish-feature-support.mjs");
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof closeMsgs.normalizePushDestination, "function");
+  assert.equal(typeof closeMsgs.validatePushRemote, "function");
+  assert.match(FINISH_HELP, /--push-destination/u);
+  assert.match(FINISH_HELP, /--push-remote/u);
+
+  const parsedBare = parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--push-destination", "main", "--push-remote", "upstream"]);
+  assert.equal(parsedBare.pushDestination, "refs/heads/main");
+  assert.equal(parsedBare.pushRemote, "upstream");
+
+  const parsedFull = parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--push-destination", "refs/heads/feat/v2"]);
+  assert.equal(parsedFull.pushDestination, "refs/heads/feat/v2");
+  assert.equal(parsedFull.pushRemote, null);
+
+  for (const badDest of ["a..b", "a//b", "feat/", "branch.lock", "feat/a.lock/b", "-branch", ".hidden", "feat/.hidden", "refs/tags/v1", "a\nb", ""]) {
+    assert.throws(() => parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--push-destination", badDest]), (err) => err.code === "FINISH-USAGE", `expected FINISH-USAGE for dest ${JSON.stringify(badDest)}`);
+  }
+  for (const badRemote of ["-origin", ".origin", "a/b", "a..b", "origin\nx", ""]) {
+    assert.throws(() => parseOneShot(["--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", "--push-remote", badRemote]), (err) => err.code === "FINISH-USAGE", `expected FINISH-USAGE for remote ${JSON.stringify(badRemote)}`);
+  }
+
+  // mergedAcceptanceFacts with explicit pushDestination / pushRemote and without upstream branch config
+  const blobMap = {
+    "project/push-threat-model.md": "# Threat model\n",
+    "specs/f/prd.md": "# PRD\n",
+    "specs/f/spec.md": "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user acts, THE SYSTEM SHALL pass. | unit |\n",
+    "README.md": "# App\n",
+  };
+  const noUpstreamGit = (args) => {
+    const cmd = args.join(" ");
+    if (cmd === "symbolic-ref -q HEAD") return { status: 0, stdout: "refs/heads/feat/x\n" };
+    if (cmd === "remote") return { status: 0, stdout: "origin\nupstream\n" };
+    return { status: 1, stdout: "" };
+  };
+  const baseFactsOpts = { root: "/repo", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, planPath: "specs/f/prd.md", repositoryMode: "remote-tracked", runGit: noUpstreamGit, readBlob: (p) => (blobMap[p] ? Buffer.from(blobMap[p], "utf8") : null) };
+  assert.equal(mergedAcceptanceFacts(baseFactsOpts), null, "without overrides or upstream, mergedAcceptanceFacts stays null");
+  const overriddenFacts = mergedAcceptanceFacts({ ...baseFactsOpts, pushDestination: "refs/heads/main", pushRemote: "upstream" });
+  assert.equal(overriddenFacts?.remote, "upstream");
+  assert.equal(overriddenFacts?.destination, "refs/heads/main");
+  assert.equal(mergedAcceptanceFacts({ ...baseFactsOpts, pushDestination: "refs/heads/main", pushRemote: "missing-remote" }), null, "non-existent remote must still be rejected");
+
+  // Signature-mode oneShotClose binds merged acceptance request and preserves flags in rerunBase
+  const sig = signatureFixture();
+  try {
+    mkdirSync(join(sig.root, "specs/feature-abc"), { recursive: true });
+    writeFileSync(join(sig.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(sig.root, "specs/feature-abc/spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user closes, THE SYSTEM SHALL bind push target. | unit |\n");
+    writeFileSync(join(sig.root, "project/push-threat-model.md"), "# Threat\n");
+    writeFileSync(join(sig.root, "README.md"), "# App\n");
+    writeFileSync(join(sig.root, "pipeline.user.yaml"), "repositoryMode: remote-tracked\ngates:\n  human_approval: signature\n");
+    const st = JSON.parse(readFileSync(join(sig.root, STATE_PATH), "utf8"));
+    writeFileSync(join(sig.root, STATE_PATH), `${JSON.stringify({ ...st, activeFeature: { id: "feature-abc", planPath: "specs/feature-abc/prd.md" } })}\n`);
+    sig.git("add", "-A"); sig.git("commit", "-q", "-m", "add remote-tracked spec and threat model");
+    sig.git("remote", "add", "origin", "https://example.invalid/origin.git");
+    sig.git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+
+    const stopped = oneShotClose({ ...sig.input, pushDestination: "main", pushRemote: "upstream" }, { runCommand: sig.runner });
+    assert.equal(stopped.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const req = JSON.parse(readFileSync(join(sig.root, stopped.acceptanceRequest), "utf8"));
+    assert.equal(req.schema, "pipeline.feature-acceptance-push-request.v1");
+    assert.equal(req.subject.remote, "upstream");
+    assert.equal(req.subject.destination, "refs/heads/main");
+    assert.match(stopped.stop.repair, /--push-remote upstream/u);
+    assert.match(stopped.stop.repair, /--push-destination refs\/heads\/main/u);
+  } finally { rmSync(sig.root, { recursive: true, force: true }); }
+
+  // closed-local fallbackTarget uses --push-destination and --push-remote when multiple remotes exist without upstream
+  const multi = closedLocalFixture();
+  try {
+    multi.git("remote", "add", "origin", "https://example.invalid/origin.git");
+    multi.git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+    const done = oneShotClose({ ...multi.resumed, pushDestination: "feat/target", pushRemote: "upstream" }, { runCommand: multi.runner });
+    assert.equal(done.status, "closed-local");
+    assert.equal(done.pushTarget?.remote, "upstream");
+    assert.equal(done.pushTarget?.destination, "refs/heads/feat/target");
+    assert.match(done.pushTarget?.command ?? "", /--remote upstream --destination refs\/heads\/feat\/target/u);
+  } finally { rmSync(multi.root, { recursive: true, force: true }); }
+});
+
+test("C102-W4 (3): stageZeroCommitsWithoutTest batches into one git log --name-only call with zero git show calls, and oneShotCloseStages memoizes common()", async () => {
+  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
+  const r = c67Repo();
+  try {
+    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
+    r.commit({ "src/a.mjs": "export const a = 1;\n" }, "fix: a without test", "stage-0 (elephant)");
+    r.commit({ "src/b.mjs": "export const b = 1;\n", "src/b.test.mjs": "// t\n" }, "fix: b with test", "stage-0 (elephant)");
+    r.commit({ "docs/notes.md": "notes\n" }, "docs: doc only", "stage-0 (elephant)");
+    r.commit({ "specs/shop-demo/evidence/e.json": "{}\n" }, "chore(close): evidence", "stage-0 (elephant)");
+
+    const gitCalls = [];
+    const spyRunner = (exe, args) => {
+      if (exe === "git") gitCalls.push(args);
+      return r.runner(exe, args);
+    };
+    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: spyRunner });
+    assert.equal(listed?.status, "listed");
+    assert.deepEqual(listed.commits.map((c) => c.subject), ["fix: a without test"]);
+    assert.equal(gitCalls.filter((args) => args.includes("show")).length, 0, "must spawn zero git show calls");
+    assert.equal(gitCalls.filter((args) => args.includes("log") && args.includes("--name-only")).length, 1, "must use one batched git log --name-only call");
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+
+  const f = oneShotFixture({ handover: true });
+  try {
+    let commonDirCalls = 0;
+    const spyRunner = (exe, argv) => {
+      if (exe === "git" && argv.includes("--git-common-dir")) commonDirCalls += 1;
+      return f.runner(exe, argv);
+    };
+    const res = oneShotClose({ ...f.input, autoCommit: true }, { runCommand: spyRunner });
+    assert.equal(res.status, "closed-local");
+    assert.ok(commonDirCalls <= 1, `expected at most 1 git rev-parse --git-common-dir call, saw ${commonDirCalls}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

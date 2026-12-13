@@ -15,7 +15,8 @@ import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
-import { isPipelineTransientRunFile, browserVerifyGapStop } from "../lib/finish-feature-close-messages.mjs";
+import { isPipelineTransientRunFile, browserVerifyGapStop, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
+export { autoCommitCloseOutputs, autoCommitCloseOutputsDetailed, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 import { architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
 import { securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
@@ -255,16 +256,21 @@ export const SIGNATURE_EVIDENCE = Object.freeze({ request: "acceptance-signature
  * for byte, the way the closed-feature projection of the push readers reads them; the README at A is the start section; the spec's acceptance rows are the test list. Any unreadable fact is "not offered", never a guess.
  */
 const CLOSED_PLAN_PATH = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.md$/u;
-export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMode, runGit, readBlob } = {}) {
+export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMode, runGit, readBlob, pushDestination = null, pushRemote = null } = {}) {
   try {
     if (repositoryMode !== "remote-tracked" || typeof planPath !== "string" || !CLOSED_PLAN_PATH.test(planPath) || planPath.split("/").some((part) => part === "." || part === "..")) return null;
+    const overrideDest = pushDestination === null ? null : normalizePushDestination(pushDestination);
+    const overrideRemote = pushRemote === null ? null : validatePushRemote(pushRemote);
+    if ((pushDestination !== null && overrideDest === null) || (pushRemote !== null && overrideRemote === null)) return null;
     const blob = readBlob ?? ((path) => { const shown = spawnSync("git", ["-C", root, "show", `${candidate.commit}:${path}`], { encoding: "buffer", shell: false, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }); return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? shown.stdout : null; });
     const git = (args) => { const out = runGit(args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
     const ref = git(["symbolic-ref", "-q", "HEAD"]);
     if (ref === null || !ref.startsWith("refs/heads/")) return null;
-    const branch = ref.slice("refs/heads/".length); let remote = git(["config", "--get", `branch.${branch}.remote`]); let destination = git(["config", "--get", `branch.${branch}.merge`]);
+    const branch = ref.slice("refs/heads/".length); const remotes = (git(["remote"]) ?? "").split(/\r?\n/u).filter(Boolean);
+    let remote = overrideRemote ?? git(["config", "--get", `branch.${branch}.remote`]); let destination = overrideDest ?? git(["config", "--get", `branch.${branch}.merge`]);
     if (remote === null || destination === null) { const fb = fallbackPublicationPushTarget(root, runGit); if (fb !== null) { remote = remote ?? fb.remote; destination = destination ?? fb.destination; } }
-    if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !(git(["remote"]) ?? "").split(/\r?\n/u).includes(remote)) return null;
+    if (remote === null && overrideDest !== null && remotes.length === 1) remote = remotes[0];
+    if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !remotes.includes(remote)) return null;
     const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
     const [threatModel, plan, spec, readme] = [PUSH_THREAT_MODEL_DEFAULT_PATH, planPath, specPath, "README.md"].map(blob);
     if ([threatModel, plan, spec, readme].some((bytes) => bytes === null)) return null;
@@ -716,16 +722,20 @@ export function splitOneShotArgv(argv) {
 export function parseOneShot(argvWithStage) {
   const split = splitOneShotArgv(["--one-shot", ...argvWithStage.filter((entry) => entry !== "--one-shot")]);
   const { stage, waiveMiniCritic, noAutoCommit, rest: argv } = split;
-  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--open-check", "--sbom-override-proof", "--acceptance-proof", "--started-note", "--po-test-note"]; const value = {}; const openCheck = [];
+  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--open-check", "--sbom-override-proof", "--acceptance-proof", "--started-note", "--po-test-note", "--push-destination", "--push-remote"]; const value = {}; const openCheck = [];
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]; const next = argv[i + 1];
     if (flag === "--open-check" && typeof next === "string" && !next.startsWith("--")) { openCheck.push(next); continue; } // C72 W2-CL (C56): repeatable; a semicolon stays inside the one check
-    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--no-auto-commit] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --no-auto-commit stops at commit-required instead of auto-committing close outputs; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--push-destination <ref>] [--push-remote <name>] [--no-auto-commit] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --no-auto-commit stops at commit-required instead of auto-committing close outputs; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
     value[flag] = next;
   }
+  const pushDestination = value["--push-destination"] === undefined ? null : normalizePushDestination(value["--push-destination"]);
+  if (value["--push-destination"] !== undefined && pushDestination === null) fail("FINISH-USAGE", "--push-destination must be a valid branch name or refs/heads/<branch> ref.");
+  const pushRemote = value["--push-remote"] === undefined ? null : validatePushRemote(value["--push-remote"]);
+  if (value["--push-remote"] !== undefined && pushRemote === null) fail("FINISH-USAGE", "--push-remote must be a valid git remote name.");
   if (openCheck.length > 0 && value["--open-checks"] !== undefined) fail("FINISH-USAGE", "--open-check (repeatable, one check each) and the older --open-checks \"<check; check>\" are exclusive: use --open-check for every check.");
   if (value["--open-checks"] !== undefined) process.stderr.write("finish-feature --one-shot: warning: --open-checks \"<check; check>\" is deprecated and splits every check at a semicolon; give each check as its own --open-check \"<check>\".\n");
-  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, poTestNote: value["--po-test-note"] ?? null, stage, waiveMiniCritic, autoCommit: !stage && !noAutoCommit };
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, poTestNote: value["--po-test-note"] ?? null, pushDestination, pushRemote, stage, waiveMiniCritic, autoCommit: !stage && !noAutoCommit };
 }
 
 export function parse(argv) {
@@ -760,7 +770,7 @@ export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code }) 
 }
 
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
-export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--no-auto-commit] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--waive-mini-critic] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> [--root <repo>] [--critic-packet-id <32-hex>] [--waive-mini-critic] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--po-test-note \"<one line: PO manual test confirmation>\"] [--push-destination <ref>] [--push-remote <name>] [--no-auto-commit] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--waive-mini-critic] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
 
 /** GF16-16 (ADR-0128 Decision 6): blocks feature/epic close with CLOSE-README-SKELETON when AGENTS.md asks for a current README and README.md still holds onboarding placeholders. */
 export function readmeSkeletonCloseGate({ root, state, rerun }) {
@@ -777,31 +787,6 @@ export function readmeSkeletonCloseGate({ root, state, rerun }) {
     reason: `README.md still carries onboarding placeholder text while AGENTS.md asks to keep README.md current for this ${profile} close (required sections: How to start, How to test).`,
     repair: `fill the required sections of README.md (How to start, How to test), commit README.md, and rerun the identical command: ${rerun}`,
   };
-}
-
-/** GF16-3 (ADR-0128 Decision 5): auto-commits written critic addenda or Pipeline-owned outputs when all named paths exist and no unrelated staged changes conflict. */
-export function autoCommitCloseOutputs({ runner, root, paths, message, forceAdd = false, stages = null, stageName = "critic-addenda-auto-committed" }) {
-  if (!Array.isArray(paths) || paths.length === 0) return false;
-  const clean = paths.every((path) => typeof path === "string" && path !== "" && !isAbsolute(path) && !path.split("/").includes("..") && (existsSync(resolve(root, path)) || runner("git", ["ls-files", "--error-unmatch", "--", path])?.status === 0));
-  if (!clean) return false;
-  const staged = runner("git", ["diff", "--cached", "--name-only"]);
-  if (staged?.status !== 0 || String(staged.stdout ?? "").trim() !== "") return false;
-  const addArgs = ["add", ...(forceAdd ? ["-f"] : []), "--", ...paths];
-  if (runner("git", addArgs)?.status !== 0) return false;
-  const msgDir = mkdirSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true });
-  const msgPath = join(msgDir ?? join(tmpdir(), `close-auto-msg-${process.pid}`), "commit-msg.txt");
-  writeFileSync(msgPath, `${String(message ?? "chore(evidence): bind close outputs").trim()}\n`);
-  try {
-    const committed = runner("git", ["commit", "-q", "-F", msgPath, "--", ...paths]);
-    if (committed?.status !== 0) {
-      runner("git", ["reset", "--", ...paths]);
-      return false;
-    }
-    if (Array.isArray(stages)) stages.push(stageName);
-    return true;
-  } finally {
-    rmSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true, force: true });
-  }
 }
 
 /** GF16-3 (ADR-0128 Decision 5): auto-reconciles agent-runnable FPR-MANIFEST-CONFLICT once; refuses when PO signature is required. */

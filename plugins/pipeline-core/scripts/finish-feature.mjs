@@ -33,7 +33,7 @@ import { SBOM_OVERRIDE_CODES, createSbomOverrideRequest, verifySbomOverrideProof
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
 import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, autoCommitCloseOutputs, autoReconcileManifestConflict, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, closedMiniCriticStatus, decideTriageByAcceptance, proposedFindingsStopSentence, readmeSkeletonCloseGate, recordAcceptanceOpenItems, registerAndAdvanceOneShotPackage, resolveMiniLowRiskFinishInputs, resolveOneShotMissingPacket, resolvePriorClosedLowerBound, runVerifyWithStaleCleanup, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, openCheckChecklistOf, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, preserveReusedSbomFiles, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, reuseSignedAcceptanceInputs, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withAlsoPendingStop, withEntryRefusalText, withStageProgress, writeOneShotSbomAndAudit, writeRepoJson } from "./finish-feature-support.mjs";
+import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, autoCommitCloseOutputsDetailed, autoReconcileManifestConflict, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, closedMiniCriticStatus, decideTriageByAcceptance, proposedFindingsStopSentence, readmeSkeletonCloseGate, recordAcceptanceOpenItems, registerAndAdvanceOneShotPackage, resolveMiniLowRiskFinishInputs, resolveOneShotMissingPacket, resolvePriorClosedLowerBound, runVerifyWithStaleCleanup, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, normalizePushDestination, oneShotStdout, openCheckChecklistOf, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, preserveReusedSbomFiles, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, reuseSignedAcceptanceInputs, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, validatePushRemote, withAlsoPendingStop, withEntryRefusalText, withStageProgress, writeOneShotSbomAndAudit, writeRepoJson } from "./finish-feature-support.mjs";
 import { RERUN_KEEPS_VERIFY, collectCriticReports, criticCourseRangeGap, decideVerifyReuse, filterCriticPacketsForActiveFeature, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, refreshPushEvidenceAtClosedLocal, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
 import { appendCloseTelemetryRow, archiveUnboundZeroAuthorityOrphans, browserVerifyGapStop, cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, readmeFreshnessAdvisory, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
 export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
@@ -143,13 +143,15 @@ export function oneShotClose(options = {}, deps = {}) {
   return warnings.length === 0 || result?.warnings !== undefined ? result : Object.freeze({ ...result, warnings });
 }
 
-function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, criticPacketId = null, resumeLifecycleId = null, humanAcceptance = null, humanDecline = null, openChecks = null, sbomOverrideProof = null, acceptanceProof = null, startedNote = null, poTestNote = null, waiveMiniCritic = false, autoCommit = false } = {}, deps = {}) {
+function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, criticPacketId = null, resumeLifecycleId = null, humanAcceptance = null, humanDecline = null, openChecks = null, sbomOverrideProof = null, acceptanceProof = null, startedNote = null, poTestNote = null, waiveMiniCritic = false, autoCommit = false, pushDestination = null, pushRemote = null } = {}, deps = {}) {
   const root = (deps.realpathSyncFn ?? realpathSync)(resolve(rootDir));
   if (typeof by !== "string" || by.trim() === "") fail("FINISH-BY", "Feature close requires a non-empty --by.");
   if (!IMPACT.has(architectureImpact)) fail("FINISH-IMPACT", `Feature close requires a known architecture impact; allowed --architecture-impact values: ${[...IMPACT].join(", ")}.`);
   if (criticPacketId !== null && !HEX32.test(criticPacketId)) fail("FINISH-CRITIC-PACKET", "The Critic packet id must be 32 lowercase hex characters.");
   if (criticPacketId !== null && waiveMiniCritic === true) fail("FINISH-MINI-WAIVER-CONFLICT", "--critic-packet-id and --waive-mini-critic cannot both be supplied.");
   if (resumeLifecycleId !== null && !/^[A-Za-z0-9._-]{1,100}$/u.test(resumeLifecycleId)) fail("FINISH-LIFECYCLE", "Lifecycle ID is invalid.");
+  if (pushDestination !== null) { pushDestination = normalizePushDestination(pushDestination); if (pushDestination === null) fail("FINISH-USAGE", "--push-destination must be a valid branch name or refs/heads/<branch> ref."); }
+  if (pushRemote !== null) { pushRemote = validatePushRemote(pushRemote); if (pushRemote === null) fail("FINISH-USAGE", "--push-remote must be a valid git remote name."); }
   // C22 (CGR-06): the human's literal answer to the acceptance question is recorded as given, so only its presence and size are checked.
   if (humanAcceptance !== null && (typeof humanAcceptance !== "string" || humanAcceptance.trim() === "" || humanAcceptance.length > 500 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(humanAcceptance))) fail("FINISH-ACCEPTANCE", "The human acceptance must be the human's literal answer: non-empty, at most 500 characters, no control characters.");
   // C28: the human's literal words of a decline, held to the same bounds; the two answers exclude each other.
@@ -177,7 +179,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
   // C73 G13 (AG4): a stop before the acceptance is asked restores the tracked package record the stages moved (the shadow keeps every stop below on one path; the acceptance-ask stops keep their evidence).
   let packetForRerun = criticPacketId;
   const stopResult = (stage, code, reason, repair, extra) => { if (featureId !== undefined) restoreBeforeAcceptanceStop({ runner, featureId, stage, code }); const b = featureId === undefined ? { stage, code, reason, repair, extra } : withAlsoPendingStop({ stage, code, reason, repair, extra }, { root, state, featureId, runner, openChecks, browserOpen: () => browserOpenOptions(root, featureId, by, deps), planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: () => rawGit(["rev-parse", "HEAD^{tree}"]), criticPacketMissing: packetForRerun === null && !miniLowRiskSkip }); return stopWithoutRestore(b.stage, b.code, b.reason, b.repair, b.extra); };
-  const rerunBase = humanCommandLine({ argv: [fileURLToPath(import.meta.url), "--one-shot", "--root", root, "--by", actor, "--architecture-impact", String(architectureImpact), ...(waiveMiniCritic ? ["--waive-mini-critic"] : [])] });
+  const rerunBase = humanCommandLine({ argv: [fileURLToPath(import.meta.url), "--one-shot", "--root", root, "--by", actor, "--architecture-impact", String(architectureImpact), ...(waiveMiniCritic ? ["--waive-mini-critic"] : []), ...(pushRemote === null ? [] : ["--push-remote", pushRemote]), ...(pushDestination === null ? [] : ["--push-destination", pushDestination])] });
   // C24 (Claude greenfield): a resume dropped the packet, and with two Critic rounds on record the printed command stopped at ONESHOT-CRITIC-PACKET-MISSING.
   const rerun = (id) => `${rerunBase}${packetForRerun === null ? "" : ` --critic-packet-id ${packetForRerun}`}${id ? ` --resume-lifecycle-id ${id}` : ""}`;
   const repairFor = (error, id) => `${error.refusalMessage ? `${error.refusalMessage} -- then` : "repair the refusal above, then"} rerun the identical command: ${rerun(id)}`;
@@ -201,7 +203,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     const chosenDrafts = chosenUnmaterializedAdrDrafts(root);
     if (chosenDrafts.length > 0) return stopResult("adr-drafts", "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", `${chosenDrafts.length === 1 ? "An ADR draft" : `${chosenDrafts.length} ADR drafts`} the PO chose an option for ${chosenDrafts.length === 1 ? "is" : "are"} still ${chosenDrafts.length === 1 ? "a draft" : "drafts"}: ${chosenDrafts.map((entry) => entry.path).join(", ")}.`, `nothing was written; materialize the chosen decisions (the approved design package carries them: run node ${STATE_WRITER} materialize-architecture, then the design approval flow if the draft is not bound yet) or discard a draft that was dropped with create-adr.mjs --discard --reason, then rerun the identical command: ${rerun(null)}`);
   }
-  const common = () => { const value = rawGit(["rev-parse", "--git-common-dir"]); return value === null ? null : resolve(root, value); };
+  let cachedCommon;
+  const common = () => { if (cachedCommon !== undefined) return cachedCommon; const value = rawGit(["rev-parse", "--git-common-dir"]); cachedCommon = value === null ? null : resolve(root, value); return cachedCommon; };
   const failedText = (out) => String(out?.stderr ?? "").trim() || String(out?.stdout ?? "").trim() || "no output";
   const packetOfAuditRequest = (path) => packetOfAuditRequestIn(root, common, path);
   const pushEvidenceStep = (closedId) => pushEvidenceStepOf({ root, criticPacketId, closedId, packetOfAuditRequest, verifyProducer: VERIFY_PRODUCER });
@@ -280,7 +283,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         }
         if (moved !== null) {
           const note = `This call first moved the package record ${moved.manifest} from ${moved.from} back to implementing, because State proves a correction round; that change is written but not committed yet (the owned commit this close names commits it), and every "nothing was written" below counts from that move on.`;
-          const entered = oneShotClose({ rootDir: root, by: actor, architectureImpact, criticPacketId, resumeLifecycleId, humanAcceptance, humanDecline, openChecks, sbomOverrideProof, acceptanceProof, startedNote, poTestNote, waiveMiniCritic, autoCommit }, { ...deps, packageMovedBack: moved });
+          const entered = oneShotClose({ rootDir: root, by: actor, architectureImpact, criticPacketId, resumeLifecycleId, humanAcceptance, humanDecline, openChecks, sbomOverrideProof, acceptanceProof, startedNote, poTestNote, waiveMiniCritic, autoCommit, pushDestination, pushRemote }, { ...deps, packageMovedBack: moved });
           if (entered.status === "stopped") return Object.freeze({ ...entered, stop: Object.freeze({ ...entered.stop, repair: `${note} ${entered.stop.repair}` }), packageBack: moved });
           return Object.freeze({ ...entered, ...(Array.isArray(entered.stages) ? { stages: ["package-correction-round", ...entered.stages] } : {}), packageBack: entered.packageBack ?? moved });
         }
@@ -436,7 +439,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         const note = `This call first ran the Result bootstrap and committed it${info.commit === null ? " (nothing was left to commit)" : ` as ${info.commit}`}${info.paths.length === 0 ? "" : ` (${info.paths.join(", ")})`}; every "nothing was written" below counts from that commit on, and the rerun command below does not run the bootstrap again.${humanAcceptance === null ? "" : " The answer given with --human-acceptance was not carried over: it was given before this candidate existed, so the question is asked again for the candidate it names."}${acceptanceProof === null ? "" : " The proof given with --acceptance-proof was not carried over: it names the commit before this one, so the signature is asked for again for the candidate the new request names."}`;
         // The one re-entry: everything the close derived from the old State and HEAD is read again from the committed result.
         // A signed SBOM override names the HEAD it was signed at (its request is derived from the candidate), so the commit above made it stale: it is not carried into the re-entry, which then asks for a new signature.
-        const entered = oneShotClose({ rootDir: root, by: actor, architectureImpact, criticPacketId: packet, resumeLifecycleId, humanAcceptance: null, humanDecline: null, openChecks, sbomOverrideProof: null, acceptanceProof: null, startedNote, poTestNote, waiveMiniCritic, autoCommit }, { ...deps, resultBootstrapped: info });
+        const entered = oneShotClose({ rootDir: root, by: actor, architectureImpact, criticPacketId: packet, resumeLifecycleId, humanAcceptance: null, humanDecline: null, openChecks, sbomOverrideProof: null, acceptanceProof: null, startedNote, poTestNote, waiveMiniCritic, autoCommit, pushDestination, pushRemote }, { ...deps, resultBootstrapped: info });
         if (entered.status === "stopped") return Object.freeze({ ...entered, stop: Object.freeze({ ...entered.stop, repair: `${note} ${entered.stop.repair}` }), resultBootstrap: info });
         return Object.freeze({ ...entered, ...(Array.isArray(entered.stages) ? { stages: ["result-bootstrap", ...entered.stages] } : {}), resultBootstrap: info });
       }
@@ -474,9 +477,10 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       if (!miniLowRiskSkip) { try { addenda = command(runner, process.execPath, [COORDINATOR, "critic-addenda", "--root", root, ...(typeof packet === "string" && packet !== "" ? ["--critic-packet-id", packet] : [])], "ONESHOT-CRITIC-ADDENDA"); } catch { addenda = null; } }
       if (addenda?.status === "written") {
         stages.push("critic-addenda");
-        if (!autoCommitCloseOutputs({ runner, root, paths: addenda.commitPaths, message: addenda.subject, forceAdd: true, stages })) {
+        const addendaAuto = autoCommitCloseOutputsDetailed({ runner, root, paths: addenda.commitPaths, message: addenda.subject, forceAdd: true, stages });
+        if (!addendaAuto.ok) {
           const steps = writerCommitSteps(addenda.commitPaths, addenda.subject); steps[0] = steps[0].replace("git add --", "git add -f --");
-          return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId, lifecycleId: again, resumeLifecycleId: again, stages, commit: { paths: addenda.commitPaths, excluded: [], capability: null, message: addenda.subject, steps }, next: rerun(again), message: "The close derived the Critic addenda from the passed review and wrote them; Verify has not run yet. Run the commit, then the next command. Do not build addenda by hand." });
+          return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId, lifecycleId: again, resumeLifecycleId: again, stages, commit: { paths: addenda.commitPaths, excluded: [], capability: null, message: addenda.subject, steps }, ...(autoCommit === true ? { autoCommitFallbackReason: { code: addendaAuto.reasonCode, detail: addendaAuto.detail } } : {}), next: rerun(again), message: "The close derived the Critic addenda from the passed review and wrote them; Verify has not run yet. Run the commit, then the next command. Do not build addenda by hand." });
         }
       }
       // C22 (CGR-06): the human acceptance. HEAD is final here (the addenda commit above moved it) and the irreversible State close is still ahead. C30G-E1 (PO decision 2026-11-17): the QUESTION is asked after the
@@ -519,7 +523,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
       let mergedFacts = null; let mergedChecks = askedChecks;
       if (signatureMode && headTree !== null && humanDecline === null) {
         let repositoryModeNow = null; try { repositoryModeNow = (deps.declaredRepositoryModeFn ?? declaredRepositoryMode)(root)?.mode ?? null; } catch { repositoryModeNow = null; }
-        mergedFacts = mergedAcceptanceFacts({ root, candidate: { commit: candidateHead, tree: headTree }, planPath: state.activeFeature?.planPath, repositoryMode: repositoryModeNow, runGit: (args) => runner("git", args) });
+        mergedFacts = mergedAcceptanceFacts({ root, candidate: { commit: candidateHead, tree: headTree }, planPath: state.activeFeature?.planPath, repositoryMode: repositoryModeNow, runGit: (args) => runner("git", args), pushDestination, pushRemote });
         if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); const mergedOthers = [...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]; const overflowMerged = dismissalOverflow(mergedOthers); if (overflowMerged !== null && !reusedAcceptance.reused) return overflowMerged; mergedChecks = reusedAcceptance.reused ? reusedAcceptance.openChecks : openChecksOf([...dismissals, ...mergedOthers], browserOpen); }
       }
       let recordedSigned = null;
@@ -854,14 +858,15 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     writeRepoJson(root, trackedPath, { schema: "pipeline.close-tracked-effects.v1", ...trackedDigests, emptyInputs: Object.keys(trackedDigests).filter((key) => trackedDigests[key] === EMPTY_SHA256).sort() });
     const tracked = step("tracked-close-finalized", () => transition("tracked-close-finalized", { evidence: trackedPath })); if (tracked.stop) return tracked.stop;
     const commit = commitFacts();
+    let autoCommitFallbackReason = null;
     if (autoCommit === true) {
       const forceAdd = typeof commit.steps?.[0] === "string" && commit.steps[0].startsWith("git add -f --");
-      if (commit.paths.length === 0 || autoCommitCloseOutputs({ runner, root, paths: commit.paths, message: `${commit.message}\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)`, forceAdd, stages, stageName: "close-auto-committed" })) {
-        phase = "tracked-close-finalized";
-      }
+      const autoRes = commit.paths.length === 0 ? { ok: true } : autoCommitCloseOutputsDetailed({ runner, root, paths: commit.paths, message: `${commit.message}\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)`, forceAdd, stages, stageName: "close-auto-committed" });
+      if (autoRes.ok) phase = "tracked-close-finalized";
+      else autoCommitFallbackReason = { code: autoRes.reasonCode, detail: autoRes.detail };
     }
     if (phase === "feature-close-prepared") {
-      return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(telemetryFacts.reason === null ? {} : { telemetryEmpty: telemetryFacts.reason }), ...(telemetryRun === null ? {} : { telemetryRun }), ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
+      return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(autoCommitFallbackReason === null ? {} : { autoCommitFallbackReason }), ...(telemetryFacts.reason === null ? {} : { telemetryEmpty: telemetryFacts.reason }), ...(telemetryRun === null ? {} : { telemetryRun }), ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
         next: rerun(id), message: "Run the commit (the pre-commit hook admits exactly these bytes), then run the next command: it continues to closed-local. Nothing here signs or pushes." });
     }
   }
@@ -917,14 +922,26 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
     const securityScope = closeSecurityScope(securityDocument);
     const securitySentence = describeCloseSecurityScope(securityScope);
     const { remotes, repositoryMode, remoteSetup } = readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn: declaredRepositoryMode });
+    const knownRemotes = pushRemote === null && pushDestination === null ? remotes : String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
     const fallbackTarget = (() => {
+      let base = null;
       try {
         const req = readJsonFile(root, `specs/${closedFeatureId}/evidence/${SIGNATURE_EVIDENCE.request}`);
-        if (req?.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA && typeof req?.subject?.remote === "string" && typeof req?.subject?.destination === "string") return { remote: req.subject.remote, destination: req.subject.destination };
+        if (req?.schema === MERGED_ACCEPTANCE_REQUEST_SCHEMA && typeof req?.subject?.remote === "string" && typeof req?.subject?.destination === "string") base = { remote: req.subject.remote, destination: req.subject.destination };
       } catch { /* fallback below */ }
-      return fallbackPublicationPushTarget(root, (args) => runner("git", args));
+      if (base === null) base = fallbackPublicationPushTarget(root, (args) => runner("git", args));
+      if (pushRemote === null && pushDestination === null) return base;
+      const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
+      const remote = pushRemote ?? base?.remote ?? (branch ? rawGit(["config", "--get", `branch.${branch}.remote`]) : null) ?? (knownRemotes.length === 1 ? knownRemotes[0] : null);
+      const destination = pushDestination ?? base?.destination ?? (branch ? rawGit(["config", "--get", `branch.${branch}.merge`]) : null) ?? (branch ? `refs/heads/${branch}` : null);
+      return remote !== null && destination !== null ? { remote, destination } : base;
     })();
-    const pushTarget = (() => { const target = readPushTargetFacts({ root, rawGit, by, fallbackTarget }); return target.status === "configured" ? target : null; })(); // C74 W4b (F:127): the configured push target and the exact push-init command, from local git configuration only
+    const pushTarget = (() => {
+      const target = readPushTargetFacts({ root, rawGit, by, fallbackTarget });
+      if (pushRemote === null && pushDestination === null) return target.status === "configured" ? target : null;
+      if (fallbackTarget === null || !knownRemotes.includes(fallbackTarget.remote)) return null;
+      return { status: "configured", remote: fallbackTarget.remote, destination: fallbackTarget.destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${fallbackTarget.remote} --destination ${fallbackTarget.destination}`, probes: "none: read from the repository's own git configuration" };
+    })(); // C74 W4b (F:127): the configured push target and the exact push-init command, from local git configuration or explicit overrides
     let dispatchCheckCoverage = null; try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
     let adrCoverage = null; try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
     const adrDrafts = detectOpenAdrDrafts(root); // C71 A (W15): a listing, never a refusal
@@ -962,7 +979,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.length ==
     for (const warning of result.warnings ?? []) process.stderr.write(`finish-feature --one-shot: warning ${warning.code}: ${warning.reason}\n`); // C72 W1-F1 (B20/B23): before anything asks for a signature
     process.stdout.write(`${JSON.stringify(oneShotStdout(rootReal, result, fullOutput))}\n`);
     if (result.status === "stopped") { process.stderr.write(`finish-feature --one-shot: stopped at ${result.stage}: ${result.stop.code}: ${result.stop.reason}\nrepair: ${result.stop.repair}\n${typeof result.poCommand === "string" ? `${result.poCommand}\n` : ""}`); process.exitCode = 2; }
-    else if (result.status === "commit-required") process.stderr.write(`finish-feature --one-shot: run the commit, then the next command.\n${(result.commit.steps ?? []).join("\n")}\nnext: ${result.next}\n`);
+    else if (result.status === "commit-required") { if (result.autoCommitFallbackReason) process.stderr.write(`finish-feature --one-shot: auto-commit fallback (${result.autoCommitFallbackReason.code}): ${result.autoCommitFallbackReason.detail}\n`); process.stderr.write(`finish-feature --one-shot: run the commit, then the next command.\n${(result.commit.steps ?? []).join("\n")}\nnext: ${result.next}\n`); }
     else if (result.status === "declined") process.stderr.write(`finish-feature --one-shot: the acceptance was declined; the feature returns to a correction round. Next, in order:\n${result.next.map((line, index) => `${index + 1}. ${line}`).join("\n")}\n`);
   } catch (error) { process.stderr.write(`finish-feature: ${error?.code ?? "FINISH-ERROR"}: ${error.message}\n`); process.exitCode = 2; }
 } else if (process.argv[1] === fileURLToPath(import.meta.url)) {
