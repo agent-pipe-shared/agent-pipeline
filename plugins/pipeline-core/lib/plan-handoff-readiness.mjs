@@ -27,7 +27,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSyncClosed as spawnSync } from './sync-process.mjs';
+import { isSandboxExecRestriction, SANDBOX_EXEC_RESTRICTION_DIAGNOSTIC } from './node-sandbox-probe.mjs';
 import { observeGovernanceScope } from './governance-scope.mjs';
 import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCriterionRows } from './critic-accepted-contract.mjs';
 import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
@@ -280,11 +281,18 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
       }
     }
     const checks = [];
+    const runSpawn = typeof deps?.spawnSync === 'function' ? deps.spawnSync : spawnSync;
     for (const path of paths) {
-      const ignored = spawnSync('git', ['check-ignore', '-q', '--', path], { cwd: root, encoding: 'utf8', timeout: 30000 });
-      if (ignored.error || ignored.signal || typeof ignored.status !== 'number') throw new Error('git check-ignore unavailable');
+      const ignored = runSpawn('git', ['check-ignore', '-q', '--', path], { cwd: root, encoding: 'utf8', timeout: 30000 });
+      if (ignored.error || ignored.signal || typeof ignored.status !== 'number') {
+        if (isSandboxExecRestriction(ignored)) return unavailable(SANDBOX_EXEC_RESTRICTION_DIAGNOSTIC);
+        throw new Error('git check-ignore unavailable');
+      }
       if (ignored.status === 0) return refuse('PLR-HANDOFF-CHECK-NOT-TRACKABLE', 'a test path named in the Spec is git-ignored, so a delivery commit could never contain it', { path });
-      if (ignored.status !== 1) throw new Error('git check-ignore refused');
+      if (ignored.status !== 1) {
+        if (isSandboxExecRestriction(ignored)) return unavailable(SANDBOX_EXEC_RESTRICTION_DIAGNOSTIC);
+        throw new Error('git check-ignore refused');
+      }
       const state = checkState(root, path);
       if (state === null) return refuse('PLR-HANDOFF-CHECK-UNADMITTED', 'a test path named in the Spec is a symlink or has a non-file or non-directory component', { path });
       checks.push({ path, state });

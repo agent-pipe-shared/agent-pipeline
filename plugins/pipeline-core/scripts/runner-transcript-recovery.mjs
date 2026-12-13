@@ -246,7 +246,7 @@ function withCodexNameIndex(found, options, sessionId) {
   const projectIdentity = repositoryPathIdentityOrSelf(root);
   const known = new Set(found.candidates.map((candidate) => candidate.filePath));
   const added = namedFor(nameIndex, sessionId).filter((filePath) => !known.has(filePath))
-    .map((filePath) => candidateMetadata(filePath, projectIdentity))
+    .map((filePath) => candidateMetadata(filePath, projectIdentity, found.cwdMatcher))
     .filter((candidate) => candidate !== null && candidate.sessionId === sessionId);
   // The bound stays reached unless the name walk is whole AND every file beyond the bound names its own session (a UUID
   // suffix): only then can no unopened file be a segment of this session. Same sorted walk, so the first maxCandidates paths
@@ -260,7 +260,7 @@ function withCodexNameIndex(found, options, sessionId) {
   const addedPaths = new Set(added.map((candidate) => candidate.filePath));
   const later = oldest === null ? [] : beyond
     .filter((filePath) => !known.has(filePath) && !addedPaths.has(filePath) && CODEX_ROLLOUT_NAME.test(basename(filePath)) && basename(filePath) > oldest)
-    .map((filePath) => candidateMetadata(filePath, projectIdentity))
+    .map((filePath) => candidateMetadata(filePath, projectIdentity, found.cwdMatcher))
     .filter((candidate) => candidate !== null && candidate.sessionId !== options.excludeSession);
   const resolved = nameIndex.complete && oldest !== null && beyond.every((filePath) => CODEX_ROLLOUT_NAME.test(basename(filePath)));
   return {
@@ -546,7 +546,7 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
   });
   const listed = new Set((found?.candidates ?? []).map((candidate) => candidate.filePath));
   const located = [...spawnedIds].flatMap((id) => namedFor(found?.nameIndex ?? null, id)).filter((filePath) => !listed.has(filePath))
-    .map((filePath) => candidateMetadata(filePath, projectIdentity)).filter((candidate) => candidate !== null);
+    .map((filePath) => candidateMetadata(filePath, projectIdentity, found?.cwdMatcher)).filter((candidate) => candidate !== null);
   const candidates = [...(found?.candidates ?? []), ...located];
   const spawned = candidates.filter((candidate) => candidate.spawn?.parentId === sessionId && candidate.sessionId !== sessionId);
   const byChild = new Map();
@@ -578,7 +578,7 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
     try {
       const read = segments.map((segment) => {
         const bytes = readStableFile(segment.filePath);
-        if (candidateMetadata(segment.filePath, projectIdentity)?.sessionId !== childId) throw new Error("segment-identity-changed");
+        if (candidateMetadata(segment.filePath, projectIdentity, found?.cwdMatcher)?.sessionId !== childId) throw new Error("segment-identity-changed");
         const summary = childTranscriptSummary(CODEX_RUNNER, [bytes]);
         return { bytes, mtimeMs: statSync(segment.filePath).mtimeMs, filePath: segment.filePath, firstMs: recordTimestampMs(summary.records[0]), spawn: segment.spawn };
       }).sort(compareSegments);
@@ -700,7 +700,7 @@ function snapshotSession(runner, sessionId, options) {
   const currentRoot = realDirectory(options.rootDir);
   if (matches.length === 0 || currentRoot === null) return failed();
   const projectIdentity = repositoryPathIdentityOrSelf(currentRoot);
-  const authenticate = (filePath) => (runner === CLAUDE_RUNNER ? claudeCandidateMetadata : candidateMetadata)(filePath, projectIdentity);
+  const authenticate = (filePath) => (runner === CLAUDE_RUNNER ? claudeCandidateMetadata : (path, id) => candidateMetadata(path, id, found?.cwdMatcher))(filePath, projectIdentity);
   let snapshots;
   try {
     snapshots = snapshotExportSegments({

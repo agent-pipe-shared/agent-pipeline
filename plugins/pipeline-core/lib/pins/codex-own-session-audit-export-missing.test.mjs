@@ -623,3 +623,53 @@ test("C101-D2: own-session audit matches thread_id, session_id, and agent_path s
     });
   } finally { cleanup(fx); }
 });
+
+test("C102-W1 (Codex P1 #4): Codex child rollout in a sibling git worktree or subdirectory is matched as a lineage member while unrelated repo stays child-outside-repository", { skip: HOST_LIMIT }, () => {
+  const fx = fixture();
+  try {
+    const repo = join(fx.base, "git-repo");
+    const wtChild = join(fx.base, "git-repo-wt");
+    const otherRepo = join(fx.base, "other-git-repo");
+    mkdirSync(repo);
+    mkdirSync(otherRepo);
+    const gitIn = (cwd, args) => {
+      const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 0, `${cwd} git ${args.join(" ")}: ${r.stderr}`);
+    };
+    gitIn(repo, ["init", "-q"]);
+    writeFileSync(join(repo, "README.md"), "root\n");
+    gitIn(repo, ["add", "README.md"]);
+    gitIn(repo, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"]);
+    gitIn(repo, ["worktree", "add", "-q", wtChild, "-b", "wt-child"]);
+    const subDir = join(repo, "packages", "sub");
+    mkdirSync(subDir, { recursive: true });
+    gitIn(otherRepo, ["init", "-q"]);
+
+    const spawn = (ts, callId, output) => [
+      at(ts, { type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: callId, arguments: "{}" } }),
+      at(ts, { type: "response_item", payload: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) } }),
+    ];
+    const KID_WT = "audit-kid-worktree", KID_SUB = "audit-kid-subdir", KID_OTHER = "audit-kid-other-repo";
+    put(fx, "2026/10", SESSION, repo, {
+      ts: "2026-10-19T10:00:00.000Z",
+      rows: [
+        ...spawn("2026-10-19T10:01:00.000Z", "c1", { thread_id: KID_WT }),
+        ...spawn("2026-10-19T10:02:00.000Z", "c2", { thread_id: KID_SUB }),
+        ...spawn("2026-10-19T10:03:00.000Z", "c3", { thread_id: KID_OTHER }),
+      ],
+    });
+    put(fx, "2026/10", KID_WT, wtChild, { ts: "2026-10-19T10:01:05.000Z", payload: viaSource(SESSION) });
+    put(fx, "2026/10", KID_SUB, subDir, { ts: "2026-10-19T10:02:05.000Z", payload: viaSource(SESSION) });
+    put(fx, "2026/10", KID_OTHER, otherRepo, { ts: "2026-10-19T10:03:05.000Z", payload: viaSource(SESSION) });
+
+    withEnv(ENV(fx), () => {
+      const out = auditCurrentRunnerSession({ rootDir: repo, runner: "codex", metadataConsent: "approved" });
+      assert.equal(out.status, "available", JSON.stringify(out));
+      assert.deepEqual(out.lineage, { ancestors: 0, descendants: 2 });
+      assert.equal(out.unknownChildren, 0);
+      assert.equal(out.outsideChildren, 1);
+      assert.equal(out.incompleteReasons.includes("child-segment-not-found"), false);
+      assert.equal(out.incompleteReasons.includes("child-outside-repository"), true);
+    });
+  } finally { cleanup(fx); }
+});

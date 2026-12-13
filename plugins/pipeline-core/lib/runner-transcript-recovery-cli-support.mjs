@@ -4,9 +4,10 @@
 import { lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, closeSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
 import { repositoryPathIdentityOrSelf, windowsNotationCandidate } from "./repository-path-identity.mjs";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { hookDenialCode } from "./usage-ledger-core.mjs";
 
 export const SCHEMA = "pipeline.runner-transcript-recovery.v1";
@@ -153,6 +154,84 @@ export function metadataIdentity(path) {
   try { return repositoryPathIdentityOrSelf(realpathSync(path)); } catch { return null; }
 }
 
+function gitOutputInDir(directory, args) {
+  const res = spawnSyncClosed("git", ["-C", directory, ...args], {
+    encoding: "utf8",
+    env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" },
+    timeout: 5_000,
+  });
+  return res.error || res.signal || res.status !== 0 ? null : String(res.stdout).trim();
+}
+
+function realGitCommonDir(directory) {
+  const common = gitOutputInDir(directory, ["rev-parse", "--git-common-dir"]);
+  if (!common) return null;
+  try { return realpathSync(resolve(directory, common)); } catch { return null; }
+}
+
+/**
+ * Cached matcher admitting `root`, verified subdirectories of `root` (when not nested foreign git repos),
+ * and verified sibling Git worktrees sharing the exact same physical `git-common-dir` as `root`.
+ */
+export function createRepositoryCwdMatcher(root) {
+  const rootIdentity = repositoryPathIdentityOrSelf(root);
+  let rootCommonDir = null;
+  let worktreeRoots = [root];
+  const toplevel = gitOutputInDir(root, ["rev-parse", "--show-toplevel"]);
+  if (toplevel) {
+    try {
+      if (realpathSync(toplevel) === root) {
+        rootCommonDir = realGitCommonDir(root);
+        if (rootCommonDir !== null) {
+          const listed = gitOutputInDir(root, ["worktree", "list", "--porcelain"]);
+          const roots = new Set([root]);
+          if (listed) {
+            for (const line of listed.split(/\r?\n/u)) {
+              if (!line.startsWith("worktree ")) continue;
+              try {
+                const wtReal = realpathSync(line.slice("worktree ".length));
+                if (statSync(wtReal).isDirectory()) roots.add(wtReal);
+              } catch { /* A vanished worktree is not a match. */ }
+            }
+          }
+          worktreeRoots = [...roots];
+        }
+      }
+    } catch { /* Not a git worktree toplevel. */ }
+  }
+  const cache = new Map();
+  return (cwd) => {
+    if (typeof cwd !== "string" || cwd.trim() === "" || cwd.includes("\0")) return false;
+    if (cache.has(cwd)) return cache.get(cwd);
+    let matched = false;
+    if (metadataIdentity(cwd) === rootIdentity) {
+      matched = true;
+    } else if (isAbsolute(cwd)) {
+      let real = null;
+      try {
+        real = realpathSync(cwd);
+        if (!statSync(real).isDirectory()) real = null;
+      } catch { real = null; }
+      if (real !== null && worktreeRoots.some((wt) => pathInside(wt, real))) {
+        if (rootCommonDir !== null) {
+          matched = realGitCommonDir(real) === rootCommonDir;
+        } else {
+          const nestedTop = gitOutputInDir(real, ["rev-parse", "--show-toplevel"]);
+          if (!nestedTop) matched = true;
+          else {
+            try {
+              const nestedReal = realpathSync(nestedTop);
+              matched = !pathInside(root, nestedReal) || nestedReal === root;
+            } catch { matched = false; }
+          }
+        }
+      }
+    }
+    cache.set(cwd, matched);
+    return matched;
+  };
+}
+
 function readTranscriptPrefix(filePath, maximumBytes) {
   let size;
   try {
@@ -202,7 +281,7 @@ function directSessionIds(meta) {
   return ids;
 }
 
-export function candidateMetadata(filePath, projectIdentity) {
+export function candidateMetadata(filePath, projectIdentity, matchesCwd = null) {
   const metadataBytes = readTranscriptMetadataBytes(filePath);
   if (metadataBytes === null) return null;
   const records = parseJsonLines(metadataBytes, MAX_METADATA_LINES);
@@ -220,8 +299,12 @@ export function candidateMetadata(filePath, projectIdentity) {
   });
   const projectPaths = ownMetas.flatMap((meta) => stringsAtKnownKeys(meta, PROJECT_PATH_KEYS));
   if (projectPaths.length === 0) return null;
-  const identities = projectPaths.map(metadataIdentity);
-  if (identities.some((identity) => identity === null) || !identities.every((identity) => identity === projectIdentity)) return null;
+  if (typeof matchesCwd === "function") {
+    if (!projectPaths.every((path) => matchesCwd(path))) return null;
+  } else {
+    const identities = projectPaths.map(metadataIdentity);
+    if (identities.some((identity) => identity === null) || !identities.every((identity) => identity === projectIdentity)) return null;
+  }
   try { return { filePath, sessionId, mtimeMs: statSync(filePath).mtimeMs, spawn: spawnProvenance(ownMetas) }; } catch { return null; }
 }
 
@@ -234,11 +317,11 @@ function spawnProvenance(metas) {
     const body = meta.payload !== null && typeof meta.payload === "object" ? meta.payload : meta;
     const subagent = body?.source?.subagent;
     const spawn = subagent?.thread_spawn && typeof subagent.thread_spawn === "object" ? subagent.thread_spawn : subagent;
-    const parentId = spawn?.parent_thread_id ?? subagent?.parent_thread_id;
+    const parentId = spawn?.parent_thread_id ?? subagent?.parent_thread_id ?? body?.source?.thread_spawn?.parent_thread_id ?? body?.parent_thread_id;
     if (typeof parentId !== "string" || !SAFE_ID.test(parentId)) return null;
     const role = [body.agent_role, spawn?.agent_role, subagent?.agent_role].find((value) => typeof value === "string" && SAFE_LABEL.test(value));
     const depth = [spawn?.depth, subagent?.depth].find((value) => Number.isSafeInteger(value) && value >= 0);
-    const agentPath = codexAgentPath(spawn?.agent_path ?? subagent?.agent_path ?? body?.agent_path);
+    const agentPath = codexAgentPath(spawn?.agent_path ?? subagent?.agent_path ?? body?.source?.thread_spawn?.agent_path ?? body?.agent_path);
     return { parentId, depth: depth ?? null, role: role ?? null, agentPath };
   }).filter((entry) => entry !== null);
   return found.length > 0 && found.every((entry) => entry.parentId === found[0].parentId) ? found[0] : null;
@@ -271,11 +354,12 @@ export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession
   const root = realDirectory(rootDir);
   if (root === null) return { unavailable: unavailable(runner, "project-root-unavailable") };
   const projectIdentity = repositoryPathIdentityOrSelf(root);
+  const cwdMatcher = createRepositoryCwdMatcher(root);
   const sessionsDirectory = resolveCodexSessionsDirectory(env, homedirFn);
   if (sessionsDirectory === null) return { unavailable: unavailable(runner, "runner-session-storage-unavailable") };
   const enumeration = {};
   const candidates = regularJsonlFiles(sessionsDirectory, limits?.maxCandidates ?? MAX_CANDIDATES, enumeration)
-    .map((filePath) => candidateMetadata(filePath, projectIdentity))
+    .map((filePath) => candidateMetadata(filePath, projectIdentity, cwdMatcher))
     .filter((candidate) => candidate !== null && (includeCurrent || candidate.sessionId !== excludeSession))
     // Recency, then session id and path: a total order, so a pagination cursor stays stable across equal mtimes.
     .sort((left, right) => right.mtimeMs - left.mtimeMs
@@ -285,7 +369,7 @@ export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession
   if (candidates.length === 0 && !allowEmpty) {
     return { unavailable: unavailable(runner, "no-prior-project-matching-transcript") };
   }
-  return { candidates, boundReached: enumeration.boundReached === true };
+  return { candidates, boundReached: enumeration.boundReached === true, cwdMatcher };
 }
 
 function boundedDetail(value) {
@@ -480,12 +564,40 @@ function windowOfTranscript(whole, windowBytes, offset, digest) {
   const wholeDigest = createHash("sha256").update(all).digest("hex").slice(0, 16);
   if (digest !== null && (digest !== wholeDigest || offset >= all.length)) return unavailable(CODEX_RUNNER, "cursor-stale");
   let end = Math.min(all.length, offset + windowBytes);
+  let bytes;
+  let oversizedLinesOmitted = 0;
   if (end < all.length && all[end - 1] !== 10) {
     const lastNewline = all.subarray(offset, end).lastIndexOf(10);
-    if (lastNewline >= 0) end = offset + lastNewline + 1;
-    else { const next = all.indexOf(10, end); end = next < 0 ? all.length : next + 1; }
+    if (lastNewline >= 0) {
+      end = offset + lastNewline + 1;
+      bytes = all.subarray(offset, end);
+    } else {
+      const next = all.indexOf(10, end);
+      const lineEnd = next < 0 ? all.length : next + 1;
+      const rawLine = all.subarray(offset, lineEnd);
+      if (rawLine.length <= READ_PAGE_WINDOW_BYTES) {
+        end = lineEnd;
+        bytes = rawLine;
+      } else {
+        const startLineNumber = offset === 0 ? 1 : all.subarray(0, offset).reduce((count, byte) => count + (byte === 10 ? 1 : 0), 1);
+        const lineSha256 = createHash("sha256").update(rawLine).digest("hex");
+        bytes = Buffer.from(
+          `${JSON.stringify({
+            type: "pipeline_oversized_line_omitted",
+            lineNumber: startLineNumber,
+            byteLength: rawLine.length,
+            sha256: lineSha256,
+            reason: "single JSONL record exceeded page windowBytes",
+          })}\n`,
+          "utf8",
+        );
+        end = lineEnd;
+        oversizedLinesOmitted = 1;
+      }
+    }
+  } else {
+    bytes = all.subarray(offset, end);
   }
-  const bytes = all.subarray(offset, end);
   const done = end >= all.length;
   const nextCursor = done ? null : `${end}.${wholeDigest}`;
   return {
@@ -495,6 +607,7 @@ function windowOfTranscript(whole, windowBytes, offset, digest) {
     eventsComplete: done,
     startOffset: offset, endOffset: end, totalBytes: all.length,
     lineCount: bytes.toString("utf8").split("\n").filter((line) => line !== "").length,
+    ...(oversizedLinesOmitted > 0 ? { oversizedLinesOmitted } : {}),
     nextCursor,
     // C73 S7b: the (1-based) line the next window starts at, null at the end.
     nextFromLine: done ? null : all.subarray(0, end).reduce((count, byte) => count + (byte === 10 ? 1 : 0), 1),
@@ -523,6 +636,7 @@ export function readRunnerTranscript({ sessionId, ...options } = {}) {
   const currentRoot = realDirectory(options.rootDir);
   if (currentRoot === null) return unavailable(CODEX_RUNNER, "requested-session-unavailable");
   const projectIdentity = repositoryPathIdentityOrSelf(currentRoot);
+  const cwdMatcher = found.cwdMatcher ?? createRepositoryCwdMatcher(currentRoot);
   const segments = [...matches].sort((left, right) => left.mtimeMs - right.mtimeMs
     || (left.filePath < right.filePath ? -1 : left.filePath > right.filePath ? 1 : 0));
   const snapshots = [];
@@ -530,7 +644,7 @@ export function readRunnerTranscript({ sessionId, ...options } = {}) {
     for (const segment of segments) {
       const before = lstatSync(segment.filePath);
       if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) throw new Error("segment-unsafe");
-      const identity = candidateMetadata(segment.filePath, projectIdentity);
+      const identity = candidateMetadata(segment.filePath, projectIdentity, cwdMatcher);
       if (identity?.sessionId !== sessionId) throw new Error("segment-identity-changed");
       const bytes = readTranscriptBytes(segment.filePath);
       const after = lstatSync(segment.filePath);

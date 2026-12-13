@@ -878,7 +878,10 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
   // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` is one more additive field next to the admit fields; every other key still equals the library result.
   // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` are two more additive fields; every other key still equals the library result.
   // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additive fields too; every other key still equals the library result.
-  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, recommendedAgentType: _printedAgentType, agentTypeGuidance: _printedGuidance, ...printedRest } = JSON.parse(printedRun.stdout);
+  // C102-W1 (QG-04 restated in place): `verifyEvidenceStatus` (and `verifyAdvisory` when diagnostic-only) are printed-only additive fields; every other key still equals the library result.
+  const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, recommendedAgentType: _printedAgentType, agentTypeGuidance: _printedGuidance, verifyEvidenceStatus: _printedVerifyStatus, verifyAdvisory: _printedVerifyAdvisory, ...printedRest } = JSON.parse(printedRun.stdout);
+  assert.equal(_printedVerifyStatus, "candidate-verify-present");
+  assert.equal(_printedVerifyAdvisory, undefined);
   const { criticToolBudget: budgetForFiles } = await import("../lib/critic-split.mjs");
   assert.deepEqual(_printedSizing.parts, [{ id: null, files: 1, toolBudget: budgetForFiles(1), workingCap: 85, aboveBound: false }], "the one-file range prints the sizing of its one part");
   assert.deepEqual(_printedPaths, ["specs/spec.md"]);
@@ -2585,7 +2588,9 @@ test("G20-69 the printed packet-ready result carries the complete admit request,
     // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` joins the admit fields; the other keys are still exactly the coverage result.
     // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` join the admit fields too.
     // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` join the printed-only fields too.
-    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, recommendedAgentType: _agentType, agentTypeGuidance: _guidance, ...rest } = printed;
+    // C102-W1 (QG-04 restated in place): `verifyEvidenceStatus` (and `verifyAdvisory` when diagnostic-only) join the printed-only fields too.
+    const { admitRequest, admitCommand, nextStep, criticDispatchPromptLines: _lines, routeAssurance: _assurance, criticSizing: _sizing, criticReviewPaths: _paths, recommendedAgentType: _agentType, agentTypeGuidance: _guidance, verifyEvidenceStatus: _verifyStatus, verifyAdvisory: _verifyAdvisory, ...rest } = printed;
+    assert.equal(_verifyStatus, "candidate-verify-present");
     assert.deepEqual(rest, covered, "the admit fields are the only difference");
     assert.deepEqual(Object.keys(admitRequest), G2069_KEYS);
     assert.equal(admitRequest.schema, "pipeline.session-critic-finalization-request.v3", "a review that is no feature package is a generic batch request");
@@ -2852,7 +2857,9 @@ test("G20-72 above SPLIT_MAX_CHANGED_FILES the printed result carries one split 
     // C22 (CGF-03, QG-04 restated in place): `routeAssurance` is printed-only like the other admit fields and is set aside before the library comparison.
     // Restated 2026-11-10 (C28-CRITIC-TOIL, QG-04): the printed sizing of each part and the printed review paths are two more printed-only additions, set aside like the others.
     // CLD17-1 (QG-04 restated in place): `recommendedAgentType` and `agentTypeGuidance` are printed-only additions, set aside like the others.
-    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, recommendedAgentType: _at, agentTypeGuidance: _ag, ...rest } = printed;
+    // C102-W1 (QG-04 restated in place): `verifyEvidenceStatus` (and `verifyAdvisory` when diagnostic-only) are printed-only additions, set aside like the others.
+    const { admitRequest: _a, admitCommand: _c, nextStep: _n, criticDispatchPromptLines: _l, taskIdResolution: _t, split: _s, routeAssurance: _r, criticSizing: _z, criticReviewPaths: _p, recommendedAgentType: _at, agentTypeGuidance: _ag, verifyEvidenceStatus: _vs, verifyAdvisory: _va, ...rest } = printed;
+    assert.equal(_vs, "candidate-verify-present");
     assert.deepEqual(rest, preflightModule.preflightCriticDispatchWithCoverage(g2072Input(fx)), "the admit fields and the split are the only additions");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
@@ -3934,6 +3941,78 @@ test("C100-1: preflightCriticDispatchWithAdmitRequest auto-resolves mini-direct-
       courseContext: { featureId, registrationCommit: dGhost.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: null },
     }, { env: {} }), "CDP-INPUTS-MISSING");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C102-W1 (Claude M1 + Codex P1 #1): batch evidence validation collects all failing evidence errors into allErrors, ready preflight surfaces verifyEvidenceStatus & verifyAdvisory, and critic.md consolidates duplicate-invariant findings", () => {
+  const fx = fixture();
+  try {
+    writeFileSync(join(fx.root, "evidence", "bad-json.json"), "{not json");
+    writeFileSync(join(fx.root, "evidence", "stale.json"), `${JSON.stringify(verifyValue(fx.base, git(fx.root, ["rev-parse", `${fx.base}^{tree}`])))}\n`);
+    let batchedError = null;
+    assert.throws(
+      () => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/bad-json.json", "evidence/stale.json"] })),
+      (error) => { batchedError = error; return error instanceof CriticDispatchPreflightError; },
+    );
+    assert.equal(batchedError.code, "CDP-EVIDENCE-JSON");
+    assert.equal(Array.isArray(batchedError.details?.allErrors), true);
+    assert.equal(batchedError.details.allErrors.length, 2);
+    assert.deepEqual(
+      batchedError.details.allErrors.map((entry) => ({ code: entry.code, path: entry.path })),
+      [
+        { code: "CDP-EVIDENCE-JSON", path: "evidence/bad-json.json" },
+        { code: "CDP-EVIDENCE-BINDING", path: "evidence/stale.json" },
+      ],
+    );
+    assert.match(batchedError.message, /evidence\/stale\.json/u);
+    assert.match(batchedError.details.reason, /evidence\/bad-json\.json/u);
+    assert.match(batchedError.details.reason, /evidence\/stale\.json/u);
+    const refusalPayload = JSON.parse(criticDispatchPreflightRefusalLine(batchedError));
+    assert.equal(refusalPayload.allErrors.length, 2);
+
+    // Single error stays backwards-compatible (no allErrors field).
+    let singleError = null;
+    assert.throws(
+      () => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/stale.json"] })),
+      (error) => { singleError = error; return error instanceof CriticDispatchPreflightError; },
+    );
+    assert.equal(singleError.code, "CDP-EVIDENCE-BINDING");
+    assert.equal(singleError.details, null);
+
+    // Ready preflight with pipeline.verify-evidence.v0 reports candidate-verify-present.
+    const withVerify = preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx), { env: {} });
+    assert.equal(withVerify.status, "packet-ready");
+    assert.equal(withVerify.verifyEvidenceStatus, "candidate-verify-present");
+    assert.equal(withVerify.verifyAdvisory, undefined);
+
+    // Ready preflight with diagnostic-only evidence on a full round reports diagnostic-only-full-verify-pending + verifyAdvisory.
+    const logPath = "evidence/diag.log";
+    const diagPath = "evidence/diag.json";
+    const logText = `command: node --test\nlabel: diag\nexitCode: 0\nhead: ${fx.candidate}\ntree: ${fx.tree}\ndirty: false\n--- stdout ---\nok\n--- stderr ---\n\n`;
+    writeFileSync(join(fx.root, logPath), logText);
+    const diagDoc = {
+      schema: "pipeline.critic-diagnostic-evidence.v1",
+      producer: "critic-diagnostic-evidence",
+      assurance: "captured-process-output-not-host-attested",
+      candidate: { commit: fx.candidate, tree: fx.tree },
+      spec: { path: "specs/spec.md", sha256: sha256(readFileSync(join(fx.root, "specs", "spec.md"))) },
+      guardrails: [
+        { path: ".claude/pipeline.yaml", sha256: sha256(readFileSync(join(fx.root, ".claude", "pipeline.yaml"))) },
+        { path: "governance/guidelines/review.md", sha256: sha256(readFileSync(join(fx.root, "governance", "guidelines", "review.md"))) },
+        { path: "governance/policies/checklist.md", sha256: sha256(readFileSync(join(fx.root, "governance", "policies", "checklist.md"))) },
+      ],
+      fullVerify: { status: "not-run", evidence: null },
+      targeted: { label: "diag", status: "passed", exitCode: 0, log: { path: logPath, sha256: sha256(Buffer.from(logText, "utf8")) } },
+      pending: ["full-verify"],
+    };
+    writeFileSync(join(fx.root, diagPath), `${JSON.stringify(diagDoc, null, 2)}\n`);
+    const diagOnly = preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [diagPath] }), { env: {} });
+    assert.equal(diagOnly.status, "packet-ready");
+    assert.equal(diagOnly.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+    assert.match(diagOnly.verifyAdvisory, /verify-evidence-producer\.mjs --mode critic/u);
+
+    const criticAgent = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
+    assert.match(criticAgent, /consolidate.*same root invariant/iu);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

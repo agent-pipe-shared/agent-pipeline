@@ -3,6 +3,7 @@
 // C73 S7b: after the split, this suite holds the recover, claim, list, read (paged) and audit cases of runner-transcript-recovery.mjs.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -500,17 +501,28 @@ test("C73 S7b CX15: a quote-heavy session (JSON escaping doubles every quote) st
   });
 });
 
-test("C73 S7b CX15: a single line longer than the bound is printed whole and says so (nothing is cut in the middle of a record); every other page keeps the bound", () => {
+// C102-W1 restatement (supersedes C73 S7b CX15's unbounded-line emission, which deadlocked JSON tool-output limits):
+// a single line longer than the page window is replaced by a bounded `pipeline_oversized_line_omitted` JSONL marker
+// with its byteLength & sha256 so EVERY page keeps the READ_BOUND and pagination never deadlocks.
+test("C73 S7b CX15 (restated C102-W1): a single line longer than the page window is omitted with byteLength and sha256 so every page keeps the bound", () => {
   withExportFixture(({ project, codexHome }) => {
     const records = [...pagedRecords(5, "a".repeat(1000)), ...pagedRecords(1, "y".repeat(300_000)), ...pagedRecords(5, "b".repeat(1000))];
     const file = codexSegment(codexHome, "wide.jsonl", { cwd: project, sessionId: "wide", metaTimestamp: stamp("06:00:00"), records });
-    const whole = readFileSync(file);
+    const rawLines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+    const wideRaw = Buffer.from(`${rawLines[6]}\n`, "utf8");
+    const wideSha = createHash("sha256").update(wideRaw).digest("hex");
     const pages = readAllPages(project, codexHome, "wide");
-    const over = pages.filter(({ size }) => size > READ_BOUND);
-    assert.equal(over.length, 1, "exactly the page holding the long line exceeds the bound");
-    assert.equal(over[0].page.lineExceedsBound, true);
-    assert.ok(pages.filter(({ size }) => size <= READ_BOUND).every(({ page }) => page.lineExceedsBound === undefined));
-    assert.deepEqual(Buffer.from(pages.map(({ page }) => page.text).join("")), whole, "the long record is intact");
+    assert.ok(pages.every(({ size }) => size <= READ_BOUND), "every page stays within READ_BOUND");
+    assert.ok(pages.every(({ page }) => page.lineExceedsBound === undefined));
+    const omitted = pages.filter(({ page }) => page.oversizedLinesOmitted === 1);
+    assert.equal(omitted.length, 1);
+    const parsedLines = pages.flatMap(({ page }) => page.text.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
+    assert.equal(parsedLines.length, rawLines.length);
+    assert.equal(parsedLines[6].type, "pipeline_oversized_line_omitted");
+    assert.equal(parsedLines[6].byteLength, wideRaw.length);
+    assert.equal(parsedLines[6].sha256, wideSha);
+    assert.equal(parsedLines[1].payload.message, `0:${"a".repeat(1000)}`);
+    assert.equal(parsedLines.at(-1).payload.message, `4:${"b".repeat(1000)}`);
   });
 });
 
@@ -1118,5 +1130,99 @@ test("C101-D2 (codex): child rollouts with inherited parent session_meta or nest
     const badExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: badChildId, env: { CODEX_HOME: codexHome } });
     assert.equal(badExport.status, "unavailable");
   });
+});
+
+test("C102-W1 (Codex P1 #4): a 200 KB single JSONL line is replaced by pipeline_oversized_line_omitted so every page stays <= READ_BOUND and pagination completes", () => {
+  withExportFixture(({ project, codexHome }) => {
+    const records = [...pagedRecords(1, "z".repeat(200 * 1024)), ...pagedRecords(90, "k".repeat(1000))];
+    const file = codexSegment(codexHome, "oversized-200k.jsonl", { cwd: project, sessionId: "oversized-200k", metaTimestamp: stamp("06:00:00"), records });
+    const rawLines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+    const expectedLine2Raw = Buffer.from(`${rawLines[1]}\n`, "utf8");
+    const expectedLine2Sha = createHash("sha256").update(expectedLine2Raw).digest("hex");
+
+    const env = readEnv(codexHome);
+    const args = { rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: "oversized-200k", env };
+    const win1 = recovery.readRunnerTranscriptWindow({ ...args, windowBytes: 84_640 });
+    assert.equal(win1.status, "available");
+    const win2 = recovery.readRunnerTranscriptWindow({ ...args, windowBytes: 84_640, cursor: win1.nextCursor });
+    assert.equal(win2.status, "available");
+    assert.equal(win2.oversizedLinesOmitted, 1);
+    const marker = JSON.parse(win2.bytes.toString("utf8").trim());
+    assert.equal(marker.type, "pipeline_oversized_line_omitted");
+    assert.equal(marker.lineNumber, 2);
+    assert.equal(marker.byteLength, expectedLine2Raw.length);
+    assert.equal(marker.sha256, expectedLine2Sha);
+
+    const pages = readAllPages(project, codexHome, "oversized-200k");
+    assert.ok(pages.length >= 2);
+    for (const { size } of pages) assert.ok(size <= READ_BOUND, `every page must stay <= ${READ_BOUND}, got ${size}`);
+    assert.equal(pages.at(-1).page.eventsComplete, true);
+    const omittedPages = pages.filter(({ page }) => page.oversizedLinesOmitted === 1);
+    assert.equal(omittedPages.length, 1);
+    const combinedLines = pages.flatMap(({ page }) => page.text.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
+    assert.equal(combinedLines.length, rawLines.length);
+    assert.equal(combinedLines[1].type, "pipeline_oversized_line_omitted");
+    assert.equal(combinedLines[1].sha256, expectedLine2Sha);
+    assert.equal(combinedLines.at(-1).payload.message, `89:${"k".repeat(1000)}`);
+  });
+});
+
+test("C102-W1 (Codex P1 #4): Codex child rollout in a sibling git worktree or subdirectory authenticates and matches without child-segment-not-found", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "runner-transcript-wt-"));
+  const repo = join(fixture, "repo");
+  const wtChild = join(fixture, "wt-child");
+  const otherRepo = join(fixture, "other-repo");
+  const codexHome = join(fixture, "codex-home");
+  try {
+    mkdirSync(repo);
+    mkdirSync(otherRepo);
+    const gitIn = (cwd, args) => {
+      const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 0, `${cwd} git ${args.join(" ")}: ${r.stderr}`);
+    };
+    gitIn(repo, ["init", "-q"]);
+    writeFileSync(join(repo, "README.md"), "root\n");
+    gitIn(repo, ["add", "README.md"]);
+    gitIn(repo, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"]);
+    gitIn(repo, ["worktree", "add", "-q", wtChild, "-b", "wt-child"]);
+    const subDir = join(repo, "packages", "sub");
+    mkdirSync(subDir, { recursive: true });
+    gitIn(otherRepo, ["init", "-q"]);
+
+    const parentId = "11111111-1111-4111-8111-111111111111";
+    const childWtId = "22222222-2222-4222-8222-222222222222";
+    const childSubId = "33333333-3333-4333-8333-333333333333";
+    const childForeignId = "44444444-4444-4444-8444-444444444444";
+    const dir = join(codexHome, "sessions", "2026", "09");
+    mkdirSync(dir, { recursive: true });
+    const writeRollout = (name, rows) => writeFileSync(join(dir, name), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    writeRollout(`rollout-2026-09-01T10-00-00-${parentId}.jsonl`, [
+      { timestamp: stamp("10:00:00"), type: "session_meta", payload: { id: parentId, cwd: repo } },
+      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c1", arguments: "{}" } },
+      { timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: JSON.stringify({ thread_id: childWtId }) } },
+      { timestamp: stamp("10:00:04"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c2", arguments: "{}" } },
+      { timestamp: stamp("10:00:05"), type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: JSON.stringify({ thread_id: childSubId }) } },
+    ]);
+    writeRollout(`rollout-2026-09-01T10-00-03-${childWtId}.jsonl`, [
+      { timestamp: stamp("10:00:03"), type: "session_meta", payload: { id: childWtId, cwd: wtChild, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "goldfish-deep" } } } } },
+    ]);
+    writeRollout(`rollout-2026-09-01T10-00-05-${childSubId}.jsonl`, [
+      { timestamp: stamp("10:00:05"), type: "session_meta", payload: { id: childSubId, cwd: subDir, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "critic" } } } } },
+    ]);
+    writeRollout(`rollout-2026-09-01T10-00-07-${childForeignId}.jsonl`, [
+      { timestamp: stamp("10:00:07"), type: "session_meta", payload: { id: childForeignId, cwd: otherRepo, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1 } } } } },
+    ]);
+
+    const exported = recovery.exportRunnerTranscript({ rootDir: repo, runner: "codex", excludeSession: "current-session", sessionId: parentId, env: { CODEX_HOME: codexHome } });
+    assert.equal(exported.status, "available", JSON.stringify(exported));
+    assert.equal(exported.unknownChildren, 0);
+    assert.equal(exported.outsideChildren, 0);
+    assert.deepEqual(exported.incompleteReasons, []);
+    assert.deepEqual(exported.childSessions.map((c) => c.childId).sort(), [childSubId, childWtId].sort());
+
+    const foreignExport = recovery.exportRunnerTranscript({ rootDir: repo, runner: "codex", excludeSession: "current-session", sessionId: childForeignId, env: { CODEX_HOME: codexHome } });
+    assert.equal(foreignExport.status, "unavailable");
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 

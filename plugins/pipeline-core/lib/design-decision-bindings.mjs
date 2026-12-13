@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Physical decision subsets of canonical signed DAB. Drafts never create authority. */
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSyncClosed as spawnSync } from './sync-process.mjs';
+import { isSandboxExecRestriction, SANDBOX_EXEC_RESTRICTION_DIAGNOSTIC } from './node-sandbox-probe.mjs';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, existsSync, mkdirSync, readdirSync, writeSync, fsyncSync, renameSync, unlinkSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
@@ -279,12 +280,13 @@ export function inspectDesignDecisionBindingsDraft({ rootDir, sources } = {}) {
 }
 function refusal(error) {
   const result = fail(error?.message?.startsWith('DDB-') ? error.message : 'DDB-SOURCE-UNAVAILABLE');
-  return typeof error?.path === 'string' ? { ...result, path: error.path } : result;
+  const withPath = typeof error?.path === 'string' ? { ...result, path: error.path } : result;
+  return typeof error?.diagnostic === 'string' ? { ...withPath, message: `${withPath.code}: ${error.diagnostic}` } : withPath;
 }
 /** The two facts the signed approval is later verified against and that can already be read before it exists: a registered trust anchor
  * and every bound source in the candidate commit. The same owners as verifyBasis, so the entry gate cannot disagree with them. */
-export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate, signature = true } = {}) {
-  try { const root = rootPath(rootDir); if (signature !== false) trust(root); candidateProvenance(root, candidate, sources); return { ok: true }; }
+export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate, signature = true } = {}, deps = {}) {
+  try { const root = rootPath(rootDir); if (signature !== false) trust(root); candidateProvenance(root, candidate, sources, deps?.spawnSync); return { ok: true }; }
   catch (error) { return refusal(error); }
 }
 function reopen(root, files) {
@@ -300,11 +302,16 @@ function trust(root) {
 // U3's pure request verifier deliberately delegates physical candidate
 // provenance. Resolve the original commit's real tree and signed source blobs
 // here, retaining lawful later descendants without requiring HEAD equality.
-function candidateProvenance(root, candidate, sources) {
+function candidateProvenance(root, candidate, sources, spawn = spawnSync) {
   requireValue(own(candidate,['commit','tree']) && OID.test(candidate.commit) && OID.test(candidate.tree), 'DDB-CANDIDATE-SHAPE');
+  const runSpawn = typeof spawn === 'function' ? spawn : spawnSync;
   const git = (args, maxBuffer=1048577) => {
-    const result=spawnSync('git',['-C',root,...args],{encoding:null,timeout:10000,maxBuffer,env:process.env});
-    requireValue(result.status===0 && !result.error && !result.signal && Buffer.isBuffer(result.stdout), 'DDB-CANDIDATE-UNAVAILABLE');
+    const result=runSpawn('git',['-C',root,...args],{encoding:null,timeout:10000,maxBuffer,env:process.env});
+    if (result.status!==0 || result.error || result.signal || !Buffer.isBuffer(result.stdout)) {
+      const err = new Error('DDB-CANDIDATE-UNAVAILABLE');
+      if (isSandboxExecRestriction(result)) err.diagnostic = SANDBOX_EXEC_RESTRICTION_DIAGNOSTIC;
+      throw err;
+    }
     return result.stdout;
   };
   requireValue(git(['cat-file','-t',candidate.commit],128).toString('utf8').trim()==='commit'

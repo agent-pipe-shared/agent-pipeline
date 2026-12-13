@@ -17,7 +17,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.mjs';
-import { codexAgentPath, parseCodexSpawnOutput } from './runner-transcript-recovery-cli-support.mjs';
+import { codexAgentPath, createRepositoryCwdMatcher, parseCodexSpawnOutput } from './runner-transcript-recovery-cli-support.mjs';
 import { PHASE_MARKERS, codexCallCommand, hookDenialCode } from './usage-ledger-core.mjs';
 
 // C29 (Codex run 3, C1; PO tile 2026-11-13 "full paginated audit export"): a lineage member is read whole, page by page
@@ -117,32 +117,34 @@ function firstRecord(path, hook, LIM, scan) {
 // Assumed Codex session_meta linkage to the session this one was forked or spawned from. These two
 // spellings are not verified against a live session store; a session without either has no parent.
 function parentOf(meta) {
-  for (const candidate of [meta.forked_from_id, meta.source?.subagent?.thread_spawn?.parent_thread_id, meta.source?.subagent?.parent_thread_id]) {
+  for (const candidate of [
+    meta.forked_from_id,
+    meta.source?.subagent?.thread_spawn?.parent_thread_id,
+    meta.source?.subagent?.parent_thread_id,
+    meta.source?.thread_spawn?.parent_thread_id,
+    meta.parent_thread_id,
+  ]) {
     if (typeof candidate === 'string' && SESSION_ID.test(candidate)) return candidate;
   }
   return null;
 }
 
 function agentPathOf(meta) {
-  return codexAgentPath(meta.source?.subagent?.thread_spawn?.agent_path ?? meta.source?.subagent?.agent_path ?? meta.agent_path);
+  return codexAgentPath(
+    meta.source?.subagent?.thread_spawn?.agent_path
+    ?? meta.source?.subagent?.agent_path
+    ?? meta.source?.thread_spawn?.agent_path
+    ?? meta.agent_path
+  );
 }
 
 /** Newest-first, repository-filtered enumeration. Foreign sessions are counted and discarded. */
 function enumerate(storage, root, active, LIM, hook) {
   const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, emptyCandidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
     nonSessionFiles: 0, skippedCandidates: 0, bytesRead: 0 };
-  const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], cache = new Map(), foreignIds = new Set(), foreignAgentPaths = new Set();
+  const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], foreignIds = new Set(), foreignAgentPaths = new Set();
   let firstFailure = null, stop = false;
-  const inRepository = cwd => {
-    if (typeof cwd !== 'string' || !isAbsolute(cwd)) return false;
-    if (resolve(cwd) === root) return true;
-    if (!cache.has(cwd)) {
-      let real = null;
-      try { real = realpathSync(cwd); } catch { /* A vanished working directory is not this repository. */ }
-      cache.set(cwd, real === root);
-    }
-    return cache.get(cwd);
-  };
+  const inRepository = createRepositoryCwdMatcher(root);
   while (stack.length && !stop) {
     const directory = stack.pop();
     if (directory.depth > LIM.depth) { reasons.add('depth-bound-reached'); continue; }

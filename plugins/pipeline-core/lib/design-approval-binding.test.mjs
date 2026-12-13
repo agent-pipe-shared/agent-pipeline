@@ -1349,3 +1349,117 @@ test("C67-4: both presentation builders ask the same helper for the acknowledgem
   assert.match(legacy.slice(legacyAt, legacyAt + 400), /criticFallbackAckForPresentation\(/u, "the legacy builder");
   assert.equal(/criticFallbackAck|probeCriticRoute/u.test(c67Source("../scripts/critic-dispatch-preflight.mjs")), false, "the preflight import closure stays read-only");
 });
+
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inspectDesignApprovalPreconditions } from "./design-decision-bindings.mjs";
+import { inspectPlanDeliveryHandoff, planHandoffRefusal } from "./plan-handoff-readiness.mjs";
+import { observeNodeSandboxProbe } from "./node-sandbox-probe.mjs";
+
+test("C102-W1 (Codex P0 #2): DDB-CANDIDATE-UNAVAILABLE and PLR-HANDOFF-UNAVAILABLE surface EPERM/EROFS sandbox restriction explicitly, and observeNodeSandboxProbe reports gitSpawnable and gitControlWritable", () => {
+  const root = mkdtempSync(join(tmpdir(), "c102-sandbox-diag-"));
+  try {
+    mkdirSync(join(root, "specs", "f"), { recursive: true });
+    mkdirSync(join(root, ".git"), { recursive: true });
+    const specText = [
+      "# Spec",
+      "",
+      "## Acceptance criteria",
+      "",
+      "| ID | Criterion |",
+      "| --- | --- |",
+      "| 1 | The system persists each record with a timestamp. |",
+      "",
+      "Check: plugins/pipeline-core/lib/x.test.mjs",
+      "",
+    ].join("\n");
+    const prdText = "# PRD\n";
+    writeFileSync(join(root, "specs", "f", "spec.md"), specText);
+    writeFileSync(join(root, "specs", "f", "prd.md"), prdText);
+    const shaOf = (text) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+
+    const epermSpawn = () => ({ status: null, signal: null, error: Object.assign(new Error("spawnSync git EPERM"), { code: "EPERM" }), stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    const erofsSpawn = () => ({ status: 128, signal: null, error: null, stdout: Buffer.alloc(0), stderr: Buffer.from("fatal: Unable to create index.lock: Read-only file system\n") });
+
+    const ddbEperm = inspectDesignApprovalPreconditions({
+      rootDir: root,
+      signature: false,
+      candidate: { commit: "a".repeat(40), tree: "b".repeat(40) },
+      sources: {
+        prd: { path: "specs/f/prd.md", sha256: shaOf(prdText) },
+        spec: { path: "specs/f/spec.md", sha256: shaOf(specText) },
+        companions: [],
+      },
+    }, { spawnSync: epermSpawn });
+    assert.equal(ddbEperm.ok, false);
+    assert.equal(ddbEperm.code, "DDB-CANDIDATE-UNAVAILABLE");
+    assert.match(ddbEperm.message ?? "", /EPERM\/EROFS/u);
+    assert.match(ddbEperm.message ?? "", /NOT a project defect/u);
+
+    const ddbErofs = inspectDesignApprovalPreconditions({
+      rootDir: root,
+      signature: false,
+      candidate: { commit: "a".repeat(40), tree: "b".repeat(40) },
+      sources: {
+        prd: { path: "specs/f/prd.md", sha256: shaOf(prdText) },
+        spec: { path: "specs/f/spec.md", sha256: shaOf(specText) },
+        companions: [],
+      },
+    }, { spawnSync: erofsSpawn });
+    assert.equal(ddbErofs.ok, false);
+    assert.equal(ddbErofs.code, "DDB-CANDIDATE-UNAVAILABLE");
+    assert.match(ddbErofs.message ?? "", /EPERM\/EROFS/u);
+
+    const plrEperm = inspectPlanDeliveryHandoff(
+      { rootDir: root, specPath: "specs/f/spec.md", expectedSpecSha256: shaOf(specText) },
+      { observeScope: () => ({ requiresEnforcement: true }), spawnSync: epermSpawn },
+    );
+    assert.equal(plrEperm.ok, false);
+    assert.equal(plrEperm.code, "PLR-HANDOFF-UNAVAILABLE");
+    assert.match(plrEperm.message, /EPERM\/EROFS/u);
+    assert.match(plrEperm.message, /NOT a project defect/u);
+    assert.match(planHandoffRefusal("submit-plan", plrEperm), /EPERM\/EROFS/u);
+
+    const okSpawn = (cmd, args) => ({
+      status: 0,
+      stdout: cmd === "git" && args.includes("--git-dir") ? `${join(root, ".git")}\n` : "v22.0.0\n",
+    });
+    const probeWritable = observeNodeSandboxProbe({ execPath: "/usr/bin/node", rootDir: root, spawn: okSpawn, access: () => {} });
+    assert.equal(probeWritable.ready, true);
+    assert.equal(probeWritable.gitSpawnable, true);
+    assert.equal(probeWritable.gitControlWritable, true);
+
+    const probeReadonly = observeNodeSandboxProbe({
+      execPath: "/usr/bin/node",
+      rootDir: root,
+      spawn: okSpawn,
+      access: () => { throw Object.assign(new Error("EROFS"), { code: "EROFS" }); },
+    });
+    assert.equal(probeReadonly.ready, true);
+    assert.equal(probeReadonly.gitSpawnable, true);
+    assert.equal(probeReadonly.gitControlWritable, false);
+
+    const probeBlockedGit = observeNodeSandboxProbe({
+      execPath: "/usr/bin/node",
+      rootDir: root,
+      spawn: (cmd) => (cmd === "git" ? { status: null, error: Object.assign(new Error("EPERM"), { code: "EPERM" }) } : { status: 0, stdout: "v22.0.0\n" }),
+      access: () => {},
+    });
+    assert.equal(probeBlockedGit.gitSpawnable, false);
+    assert.equal(probeBlockedGit.gitControlWritable, true);
+
+    const probeNoGit = observeNodeSandboxProbe({
+      execPath: "/usr/bin/node",
+      rootDir: join(root, "specs"),
+      spawn: (cmd, args) => (cmd === "git" && args.includes("--git-dir") ? { status: 128, stdout: "" } : { status: 0, stdout: "v22.0.0\n" }),
+      access: () => {},
+    });
+    assert.equal(probeNoGit.gitSpawnable, true);
+    assert.equal(probeNoGit.gitControlWritable, "not-applicable");
+
+    const probeWithoutRoot = observeNodeSandboxProbe({ execPath: "/usr/bin/node", spawn: okSpawn });
+    assert.equal(Object.hasOwn(probeWithoutRoot, "gitSpawnable"), false);
+    assert.equal(Object.hasOwn(probeWithoutRoot, "gitControlWritable"), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

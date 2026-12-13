@@ -22,7 +22,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBackfillEvidenceCandidate, resolveBase, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, collectCandidateEvidence, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBackfillEvidenceCandidate, resolveBase, resolveVerifyEvidenceStatus, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, enumerateEvidenceArtifacts } from "../lib/critic-dispatch-preflight-cli-support.mjs";
@@ -348,7 +348,7 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
   stage = "evidence";
   const missingInputs = missingRequestInputs(realRoot, { baseCommit, candidateCommit, scope, evidence });
   if (missingInputs !== null) throw missingInputs;
-  const evidenceReadback = evidence.map((path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit, rangeGapBackfillBinding?.headCommit ?? null));
+  const evidenceReadback = collectCandidateEvidence(evidence, (path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit, rangeGapBackfillBinding?.headCommit ?? null));
   stage = "prior-evidence";
   const priorReadback = prior === null ? null : { path: prior, sha256: sha256(localEvidence(realRoot, prior)) };
   const sourceCoverage = scope === null ? null : currentArtifactCoverage(realRoot, candidateCommit, byPath, scope);
@@ -824,7 +824,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     ...(taskIdResolution === null ? {} : { taskIdResolution }), ...(promptLines === null ? {} : { criticDispatchPromptLines: promptLines }), ...(split === null ? {} : { split }),
     ...(!selection.highRisk ? {} : { criticHighRisk: { specPath: selection.signed.specPath, specSha256: selection.signed.specSha256, zones: selection.touched } }),
     criticSizing: { parts: sizingParts }, ...(reviewPaths === null ? {} : { criticReviewPaths: reviewPaths }),
-    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance };
+    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance, ...resolveVerifyEvidenceStatus({ evidence: result.evidence, courseAdmission: course }) };
 }
 
 export function parseCriticDispatchPreflightArgs(argv) {

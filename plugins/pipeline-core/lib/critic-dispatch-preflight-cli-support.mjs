@@ -397,3 +397,45 @@ export function resolveLocalDispatchBindingWithBackfill({ createBinding, root, t
     throw error;
   }
 }
+
+export function collectCandidateEvidence(paths, validatePath) {
+  const results = [];
+  const errors = [];
+  for (const path of paths) {
+    try {
+      results.push(validatePath(path));
+    } catch (error) {
+      errors.push({ path, error });
+    }
+  }
+  if (errors.length === 0) return results;
+  if (errors.length === 1) throw errors[0].error;
+  const typed = errors.filter((entry) => entry.error instanceof CriticDispatchPreflightError);
+  if (typed.length !== errors.length) throw errors[0].error;
+  const first = typed[0].error;
+  const firstCode = first.code;
+  const allErrors = typed.map(({ path, error }) => ({ code: error.code, path, message: error.message }));
+  const summary = allErrors.map((entry) => `${entry.path} (${entry.code}: ${entry.message})`).join("; ");
+  const baseDetails = isObject(first.details) ? first.details : {};
+  const combinedReason = typeof baseDetails.reason === "string" && baseDetails.reason.length > 0
+    ? `${baseDetails.reason} | ${typed.length} evidence errors: ${summary}`
+    : `${typed.length} evidence errors: ${summary}`;
+  const combined = new CriticDispatchPreflightError(
+    firstCode,
+    `${first.message} (+${typed.length - 1} more evidence error${typed.length - 1 === 1 ? "" : "s"}: ${summary})`,
+    { ...baseDetails, reason: combinedReason, allErrors },
+  );
+  combined.allErrors = allErrors;
+  sourceFailureCodes.set(combined, firstCode);
+  throw combined;
+}
+
+export function resolveVerifyEvidenceStatus({ evidence, courseAdmission = null }) {
+  const hasCandidateVerify = Array.isArray(evidence) && evidence.some((entry) => entry?.diagnostic?.kind === "verify-diagnostic");
+  const verifyEvidenceStatus = hasCandidateVerify ? "candidate-verify-present" : "diagnostic-only-full-verify-pending";
+  const isNonDeltaFullRound = courseAdmission === null || courseAdmission?.round === 1 || courseAdmission?.fallbackFull === true;
+  const verifyAdvisory = verifyEvidenceStatus === "diagnostic-only-full-verify-pending" && isNonDeltaFullRound
+    ? "Diagnostic-only evidence attached (Full Verify pending for this candidate). Run verify-evidence-producer.mjs --mode critic and pass its output with --evidence before the full Critic round so Critic and Verify do not contradict each other."
+    : undefined;
+  return { verifyEvidenceStatus, ...(verifyAdvisory === undefined ? {} : { verifyAdvisory }) };
+}
