@@ -9,6 +9,7 @@ import { PUSH_THREAT_MODEL_ANSWER_MAX, PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE
 import { derivePoGateRepositoryFingerprint } from "../lib/po-gate-authority.mjs";
 import { appendExternalPushLedgerConsumption, checkExternalPushLedgerConsumption, externalPushLedgerGate } from "../lib/external-push-ledger.mjs";
 import { isCriticalProofConsumedPrivately, readLastPrivateApproval, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+import { resolvePrMergeBindingForPush } from "../lib/pr-merge-core.mjs";
 import { inSealScope, readAuthoritySeal } from "../lib/authority-seal-reader.mjs";
 import { SEAL_PLAN_PATH, advisoryBindingFromAdmission, buildSealPlan, provenanceUnavailableRefusal, readinessBindingFromSources, unreadableReviewRefusal } from "../lib/authority-seal-plan.mjs";
 import { applyDesignInputRecapture, planDesignInputRecapture, readPromotionDesignInputCapture, updatePublicHandoverDuty, KickoffError as OnboardingContinuityKickoffError, inactiveLifecycleTransitionTimestamp } from "../lib/onboarding-continuity.mjs";
@@ -272,6 +273,17 @@ export function handleStateVerb_17(sCtx) {
       const actionEventRequested = rest.includes("--action-event-out");
       // C70 Z (T1 S3): `--merged-feature <id>` consumes the ONE merged acceptance-and-push proof the close committed to the feature's evidence, in place of the three proof paths; never in chat mode (the flag is then not admitted).
       const mergedRequested = rest.includes("--merged-feature");
+      const prBaseRequested = rest.includes("--pr-base");
+      const mergeMethodRequested = rest.includes("--merge-method");
+      const deleteRemoteBranchRequested = rest.includes("--delete-remote-branch");
+      if (!prBaseRequested && (mergeMethodRequested || deleteRemoteBranchRequested)) {
+        console.error("Error: approve-push refuses --merge-method or --delete-remote-branch without --pr-base.");
+        return 2;
+      }
+      if (mergedRequested && prBaseRequested) {
+        console.error("Error: approve-push cannot combine --merged-feature with --pr-base.");
+        return 2;
+      }
       const pushBaseFlags = pushWaived
         ? ["by", "remote", "destination"]
         : mergedRequested ? ["by", "remote", "destination", "merged-feature"] : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
@@ -279,6 +291,7 @@ export function handleStateVerb_17(sCtx) {
         ...flagNamesWithOptionalBy(pushBaseFlags, rest), // C68 D1 (X2): without --by the name the PO recorded once for this machine stands in (never invented, EL-36)
         ...(decisionReferenceRequested ? ["decision-reference"] : []),
         ...(actionEventRequested ? ["action-event-out"] : []),
+        ...(prBaseRequested ? ["pr-base", ...(mergeMethodRequested ? ["merge-method"] : []), ...(deleteRemoteBranchRequested ? ["delete-remote-branch"] : [])] : []),
       ]);
       const parsed = parseExactFlags(rest, expectedFlags);
       const by = approverLabel(parsed.value?.by, deps);
@@ -326,6 +339,12 @@ export function handleStateVerb_17(sCtx) {
         console.error("Error: approve-push requires a safe --remote and full --destination ref.");
         return 2;
       }
+      let prMerge;
+      if (prBaseRequested) {
+        const resolved = resolvePrMergeBindingForPush({ dir, remote, destination, prBase: parsed.value["pr-base"], ...(mergeMethodRequested ? { mergeMethod: parsed.value["merge-method"] } : {}), ...(deleteRemoteBranchRequested ? { deleteRemoteBranch: parsed.value["delete-remote-branch"] } : {}) });
+        if (!resolved.ok) { console.error(`Error: approve-push refused (${resolved.code}); ${resolved.message}.`); return 2; }
+        prMerge = resolved.prMerge;
+      }
       let gatePlan = null;
       if (actionEventRequested) {
         const observedCandidate = gitCandidate(dir);
@@ -340,7 +359,7 @@ export function handleStateVerb_17(sCtx) {
           return 2;
         }
         const threatModelBinding = { path: threatModel.path, sha256: threatModel.sha256 };
-        const subject = { sourceCommit: candidate.commit, remote, destination, threatModel: threatModelBinding };
+        const subject = { sourceCommit: candidate.commit, remote, destination, threatModel: threatModelBinding, ...(prMerge === undefined ? {} : { prMerge }) };
         try {
           const approvalSubjectSha256 = criticalActionSubjectSha256({ kind: "push", candidate, subject });
           const eventOutPath = parsed.value["action-event-out"];
@@ -428,7 +447,7 @@ export function handleStateVerb_17(sCtx) {
         authorityOf: (candidateAt) => criticalActionAuthority({ state: base, kind: "push", candidate: candidateAt, projectDir: dir }) }) : null;
       const verified = merged !== null ? (merged.ok ? { ok: true, proof: merged.criticalProof } : { ok: false, code: merged.code }) : verifyCriticalHumanProof({
         dir, state: base, kind: "push", candidate: observed,
-        subject: { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding }, flags: parsed.value, now: approvedAt, required: true,
+        subject: { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding, ...(prMerge === undefined ? {} : { prMerge }) }, flags: parsed.value, now: approvedAt, required: true,
       });
       const approvalForCommit = merged?.ok === true ? merged.forCommit : head.commit;
       if (!verified.ok) {
@@ -462,7 +481,7 @@ export function handleStateVerb_17(sCtx) {
       if (verified.proof !== null && isCriticalProofConsumedPrivately(approvalCommon, verified.proof.proofSha256)) {
         // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
         const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
-        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === approvalForCommit) {
+        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === approvalForCommit && JSON.stringify(already.approval?.prMerge ?? null) === JSON.stringify(prMerge ?? null)) {
           // C68C: the private store is only ONE of the two consumption records. With the external push ledger gate on, "already recorded" is answered only
           // when the ledger holds this proof for this repository too; a half-written state (approval stored, ledger append failed) stays a replay refusal
           // that names the missing entry. A retry never completes the append: the exclusive `wx` claim is made once, by the ceremony that stored the approval.
@@ -512,6 +531,7 @@ export function handleStateVerb_17(sCtx) {
       // The record states on its face what backed it: a consumed proof, or the waiver
       // and its reason. There is no third, unlabelled state.
       const approvalRecord = { approvedBy: by, approvedAt, forCommit: approvalForCommit, criticalProof: verified.proof, remote, destination, threatModel: threatModelBinding,
+        ...(prMerge === undefined ? {} : { prMerge }),
         ...(merged?.ok === true ? { deliveryTip: merged.deliveryTip, acceptance: merged.acceptance, followUp: merged.followUp } : {}) };
       if (verified.waived?.mode === "chat-attributed-unattested") {
         approvalRecord.humanApproval = chatAttributionRecord({ kind: "push", by });
@@ -818,7 +838,14 @@ export function handleStateVerb_20(sCtx) {
 export function handleStateVerb_21(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
-      const parsed = parseExactFlags(rest, new Set(["by", "remote", "destination"]));
+      const prBaseRequested = rest.includes("--pr-base");
+      const mergeMethodRequested = rest.includes("--merge-method");
+      const deleteRemoteBranchRequested = rest.includes("--delete-remote-branch");
+      if (!prBaseRequested && (mergeMethodRequested || deleteRemoteBranchRequested)) {
+        console.error("Error: prepare-push-subject refuses --merge-method or --delete-remote-branch without --pr-base.");
+        return 2;
+      }
+      const parsed = parseExactFlags(rest, new Set(["by", "remote", "destination", ...(prBaseRequested ? ["pr-base", ...(mergeMethodRequested ? ["merge-method"] : []), ...(deleteRemoteBranchRequested ? ["delete-remote-branch"] : [])] : [])]));
       const by = parsed.value?.by;
       if (!parsed.ok || isBlank(by)) {
         console.error("Error: prepare-push-subject requires --by, --remote and --destination.");
@@ -830,6 +857,12 @@ export function handleStateVerb_21(sCtx) {
         || typeof destination !== "string" || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination)) {
         console.error("Error: prepare-push-subject requires a safe --remote and full --destination ref.");
         return 2;
+      }
+      let prMerge;
+      if (prBaseRequested) {
+        const resolved = resolvePrMergeBindingForPush({ dir, remote, destination, prBase: parsed.value["pr-base"], ...(mergeMethodRequested ? { mergeMethod: parsed.value["merge-method"] } : {}), ...(deleteRemoteBranchRequested ? { deleteRemoteBranch: parsed.value["delete-remote-branch"] } : {}) });
+        if (!resolved.ok) { console.error(`Error: prepare-push-subject refused (${resolved.code}); ${resolved.message}.`); return 2; }
+        prMerge = resolved.prMerge;
       }
       const observed = gitCandidate(dir);
       if (!observed.ok) {
@@ -847,7 +880,7 @@ export function handleStateVerb_21(sCtx) {
       }
       const threatModelBinding = { path: threatModel.path, sha256: threatModel.sha256 };
       const candidate = { commit: observed.commit, tree: observed.tree };
-      const subject = { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding };
+      const subject = { sourceCommit: observed.commit, remote, destination, threatModel: threatModelBinding, ...(prMerge === undefined ? {} : { prMerge }) };
       let subjectSha256;
       try {
         subjectSha256 = criticalActionSubjectSha256({ kind: "push", candidate, subject });

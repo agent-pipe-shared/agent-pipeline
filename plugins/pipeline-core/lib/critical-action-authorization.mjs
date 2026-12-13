@@ -64,6 +64,8 @@ import { CRITICAL_HUMAN_PROOF_POLICY_PATH, CRITICAL_HUMAN_PROOF_POLICY_V3, criti
 import { fsyncDirectoryDurable } from "./fs-durability.mjs";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { ACCEPTED_FOLLOW_UP_RULE, authorizeAcceptedCandidateFollowUp } from "./accepted-candidate-follow-up.mjs";
+import { PR_MERGE_METHODS, validatePrMergeBinding } from "./pr-merge-core.mjs";
+import { resolveSecurityRemoteIdentity } from "./security-remote-identity.mjs";
 import { SHA256, canonical, object, trustAnchorsFor, localOperatorAnchorFor, verifySignedAction, validCandidate, validNow } from "./critical-action-authorization-read.mjs";
 export { authorizeRecordedChatResidualAcceptance } from "./critical-action-authorization-read.mjs";
 import { authorizeRecordedResidualAcceptance as authorizeRecordedResidualAcceptanceRead, authorizeRecordedResidualAcceptanceByMode as authorizeRecordedResidualAcceptanceByModeRead } from "./critical-action-authorization-read.mjs";
@@ -540,6 +542,12 @@ export function authorizeRecordedPush({
   if (approval.remote !== remote || approval.destination !== destination) {
     return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
   }
+  const prMerge = approval.prMerge;
+  if (prMerge !== undefined) {
+    if (!validatePrMergeBinding(prMerge) || prMerge.baseRef === destination) return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
+    const remoteId = resolveSecurityRemoteIdentity(projectDir, remote);
+    if (!remoteId.ok || remoteId.repositorySha256 !== prMerge.repositoryFingerprint) return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
+  }
 
   // The threat model is inside the signed subject, so its CURRENT bytes must still be the
   // ones that were signed. Editing it after approval revokes the authorization.
@@ -555,6 +563,7 @@ export function authorizeRecordedPush({
       remote,
       destination,
       threatModel: { path: approval.threatModel.path, sha256: approval.threatModel.sha256 },
+      ...(prMerge === undefined ? {} : { prMerge }),
     },
   });
   if (!verified.ok) return { authorized: false, code: verified.code };
@@ -589,6 +598,7 @@ export function authorizeRecordedPush({
   return {
     authorized: true, code: `${prefix}-VERIFIED`,
     keyReference: verified.signer.keyReference, publicKeySha256: verified.signer.publicKeySha256,
+    ...(prMerge === undefined ? {} : { prMerge }),
     ...(merged === null ? {} : { merged: { acceptedCommit: merged.accepted, deliveryTip: merged.deliveryTip, featureId: merged.featureId } }),
   };
 }
@@ -637,7 +647,31 @@ export function authorizeRecordedChatPush({
   if (threatModelDigest === null || threatModelDigest !== approval.threatModel.sha256) {
     return { authorized: false, code: `${prefix}-THREAT-MODEL` };
   }
-  return { authorized: true, code: "PUSH-PROOF-WAIVED", mode: waiver.waiver.mode };
+  const prMerge = approval.prMerge;
+  if (prMerge !== undefined) {
+    if (!validatePrMergeBinding(prMerge) || prMerge.baseRef === destination) return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
+    const remoteId = resolveSecurityRemoteIdentity(projectDir, remote);
+    if (!remoteId.ok || remoteId.repositorySha256 !== prMerge.repositoryFingerprint) return { authorized: false, code: `${prefix}-BINDING-MISMATCH` };
+  }
+  return { authorized: true, code: "PUSH-PROOF-WAIVED", mode: waiver.waiver.mode, ...(prMerge === undefined ? {} : { prMerge }) };
+}
+
+/** Authorize a PR merge from a combined Push+PR-Merge approval (Ed25519 or explicit chat waiver). */
+export function authorizeRecordedPrMerge({ projectDir, anchorDir = projectDir, state, candidate, remote, headRef, baseRef, mergeMethod, deleteRemoteBranch, repositoryFingerprint, now, machinePlaneDeps = {} } = {}) {
+  if (typeof headRef !== "string" || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(headRef) || typeof baseRef !== "string" || !PR_MERGE_METHODS.includes(mergeMethod) || typeof deleteRemoteBranch !== "boolean" || !SHA256.test(repositoryFingerprint ?? "")) {
+    return { authorized: false, code: "PR-MERGE-INPUT-INVALID" };
+  }
+  let waiver;
+  try { waiver = criticalProofWaiverFor(anchorDir, "push"); } catch { return { authorized: false, code: "PR-MERGE-CHAT-POLICY-UNREADABLE" }; }
+  const auth = waiver?.waived === true
+    ? authorizeRecordedChatPush({ projectDir, anchorDir, state, candidate, remote, destination: headRef })
+    : authorizeRecordedPush({ projectDir, anchorDir, state, candidate, remote, destination: headRef, now, machinePlaneDeps });
+  if (!auth.authorized) return auth;
+  if (auth.prMerge === undefined) return { authorized: false, code: "PR-MERGE-NOT-AUTHORIZED" };
+  if (auth.prMerge.baseRef !== baseRef || auth.prMerge.mergeMethod !== mergeMethod || auth.prMerge.deleteRemoteBranch !== deleteRemoteBranch || auth.prMerge.repositoryFingerprint !== repositoryFingerprint) {
+    return { authorized: false, code: "PR-MERGE-BINDING-MISMATCH" };
+  }
+  return auth;
 }
 
 /**

@@ -147,11 +147,11 @@ export function artifactPath(directory, name) {
  * `featureId`/`kind` checks in `runHumanApproval` above already own that).
  */
 export function authorizeCriticalPushCommand({
-  repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt,
+  repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt, subjectFile = null,
   launcher = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)),
 } = {}) {
   return renderAuthorizeCriticalCommand("authorizeCriticalPushCommand", {
-    kind: "push", repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, launcher,
+    kind: "push", repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, subjectFile, launcher,
   });
 }
 
@@ -168,11 +168,11 @@ export const AUTHORIZE_CRITICAL_COMMAND_KINDS = Object.freeze(["push", "deploy",
  * It renders; it never executes, signs or reads a key.
  */
 export function authorizeCriticalActionCommand({
-  kind, repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null,
+  kind, repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null, subjectFile = null,
   launcher = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)),
 } = {}) {
   return renderAuthorizeCriticalCommand("authorizeCriticalActionCommand", {
-    kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket, addendum, launcher,
+    kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket, addendum, subjectFile, launcher,
   });
 }
 
@@ -204,7 +204,7 @@ export function prepareAuthorizeCriticalLine({ kind, candidate, subject, ...rest
 }
 
 function renderAuthorizeCriticalCommand(name, {
-  kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null, launcher,
+  kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null, subjectFile = null, launcher,
 }) {
   if ((addendum !== null) !== (kind === SPEC_ADDENDUM_KIND)) throw new TypeError(`${name} takes an addendum exactly for kind ${SPEC_ADDENDUM_KIND}`);
   if (!AUTHORIZE_CRITICAL_COMMAND_KINDS.includes(kind)) {
@@ -215,6 +215,9 @@ function renderAuthorizeCriticalCommand(name, {
   }
   if (directory !== null && (typeof directory !== "string" || directory.length === 0)) {
     throw new TypeError(`${name} requires directory to be null or a non-empty string`);
+  }
+  if (subjectFile !== null && (typeof subjectFile !== "string" || subjectFile.length === 0)) {
+    throw new TypeError(`${name} requires subjectFile to be null or a non-empty string`);
   }
   const argv = [
     launcher, "authorize-critical",
@@ -228,6 +231,7 @@ function renderAuthorizeCriticalCommand(name, {
     "--kind", kind,
     ...(criticPacket === null ? [] : ["--critic-packet", criticPacket]),
     ...(addendum === null ? [] : ["--addendum", addendum]),
+    ...(subjectFile === null ? [] : ["--subject", subjectFile]),
     "--subject-sha256", subjectSha256,
     "--expires-at", expiresAt,
   );

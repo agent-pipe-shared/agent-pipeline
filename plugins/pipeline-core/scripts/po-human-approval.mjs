@@ -35,6 +35,7 @@ import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, de
 import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } from "../lib/critic-po-exception.mjs";
 import { own, text } from "../lib/po-human-approval-read.mjs";
 import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
+import { PR_MERGE_REQUEST_SCHEMA, describePrMergeRequest, prMergeConfirmationLines } from "../lib/pr-merge-core.mjs";
 import { ADOPTION_APPROVAL_REQUEST_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, FORK_DISPOSITION_COMMANDS, MINI_PLAN_APPROVAL_REQUEST_SCHEMA, PLUGIN_ROOT, SCRIPT, SETUP_NEW_AUTHORITY_NEEDS_NAME, SET_OPERATOR_LABEL_COMMAND, SET_PO_KEY_DIRECTORY_COMMAND, SHA, SIGNING_REVIEW_MAX_BYTES, USAGE, canonicalJson, checkPortableAgyAuthorshipRequestOnHost, checkPortableCriticExportRequestOnHost, compactSigningDisclosure, describeAdoptionApprovalRequest, describeArchitectureInheritedSourcesRequest, describeBootstrapAcknowledgementRequest, describeMiniPlanApprovalRequest, describePortableAgyAuthorshipRequest, designSigningApprovalModeRefusal, designSigningGit, designSigningHash, directorySourceLabel, formatHumanApprovalCliResult, json, localAuthority, persistExplicitDirectoryPointers, publishSigningReviewMaterial, readDesignSigningFile, repoScratchRelativePath, runSetOperatorLabel, runSetPoKeyDirectory, scratchSiblingPath, signatureRecordedLine, signingApprovalModeRefusal, signingConfirmationCard } from "./po-human-approval-part-1.mjs";
 import { assertPoPrivateKeyProtected, assertSigningReadyBeforePrompt, failParse, formatHumanApprovalFailure, inspectKeyDirectory, isPrivateKeyPassphraseProtected, mirrorCriticalArtifacts, parseHumanArgs, probeKeyDirectory, readPoPrivateKeyOrRefuse, readinessFailure, refuseUnencryptedPoPrivateKey, runOpenssl, spawnOpenssl } from "./po-human-approval-part-2.mjs";
 import { assertPoKeyPairing, confirmBeforeSigning, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, runRotateTrustAnchor, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
@@ -483,6 +484,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       ...(request.action.kind === MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND ? maintenanceAcknowledgementConfirmationLines(subjectPreimage) : []),
       ...(request.action.kind === VERIFY_REPLACEMENT_KIND ? verifyReplacementConfirmationLines(subjectPreimage) : []),
       ...(request.action.kind === "push" ? pushThreatModelRiskConfirmationLines(repository, { threatModelPath: subjectPreimage?.threatModel?.path, language: humanFacingLanguage }) : []),
+      ...prMergeConfirmationLines(request.action.kind, subjectPreimage, humanFacingLanguage),
       "this approval does NOT cover: any other commit or tree than the candidate above, any other subject digest, any action attempted after the expiry above, and any action of a different kind -- each of those needs its own approval.",
     ];
     // C66-SIGNONCE: the same one-human-act rule sign-intent follows (NVA-SIGNONCE-1). The key was just proven
@@ -688,6 +690,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       case RUNNER_SWITCH_REBIND_REQUEST_SCHEMA:
         record = describeRunnerSwitchRebindRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the runner-switch packet rebind request does not bind its exact packet, candidate, target route, settled returns and intent digest"; break;
+      case PR_MERGE_REQUEST_SCHEMA:
+        record = describePrMergeRequest(scratchRequestRecord, intentSha256);
+        invalidRequest = "the PR-merge request does not bind its exact PR, candidate, remote, branch, merge method and intent digest"; break;
       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
       default:

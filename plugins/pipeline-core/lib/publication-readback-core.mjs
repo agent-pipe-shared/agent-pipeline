@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { ensurePrivateDirectory } from "./private-boundary.mjs";
 import { remoteCommit } from "./push-prepare-core.mjs";
 import { resolveSecurityRemoteIdentity } from "./security-remote-identity.mjs";
+import { PR_MERGE_METHODS } from "./pr-merge-core.mjs";
 
 export const PUBLICATION_READBACK_RECORD_SCHEMA = "pipeline.publication-readback.v1";
 export const RESULT_SCHEMA = "pipeline.publication-readback-result.v1";
@@ -45,7 +46,9 @@ function appendLine(path, line) {
 }
 
 const refused = (code, reason, repair) => ({ exitCode: 1, result: { schema: RESULT_SCHEMA, status: "refused", code, reason, repair } });
-const lineFor = (record) => `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
+const lineFor = (record) => record?.prMerge
+  ? `**PR Merge:** PR #${record.prMerge.prNumber} (${record.prMerge.headRef} -> ${record.prMerge.baseRef}, method: ${record.prMerge.mergeMethod}, remoteBranchDeleted: ${record.prMerge.remoteBranchDeleted}) on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`
+  : `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
 const DAMAGED_REPAIR = "Do not edit the file. Compare it with the remote by hand and report it; the record is append-only, so there is no repair command.";
 
 /**
@@ -90,4 +93,39 @@ export function inspectPublicationReadback({ root }) {
   if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it`, DAMAGED_REPAIR);
   const latest = existing.records.at(-1) ?? null;
   return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: latest === null ? "no-record" : "read", count: existing.records.length, latest, ...(latest === null ? {} : { handoverLine: lineFor(latest) }) } };
+}
+
+const REF_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+export function recordPrMergeReadback({ root, remote, headRef, baseRef, headCommit, mergeCommit, prNumber, mergeMethod, remoteBranchDeleted, mergedAt, targetSha256 }, deps = {}) {
+  const remotes = String(git(root, ["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  if (!remotes.includes(remote)) return refused("PRB-REMOTE-UNKNOWN", `this repository has no remote named "${remote}"`, "use a name from git remote");
+  if (targetSha256 !== undefined) {
+    const identity = resolveSecurityRemoteIdentity(root, remote);
+    if (!identity.ok || identity.repositorySha256 !== targetSha256) return refused("PRB-TARGET-MISMATCH", `the effective push URL of remote "${remote}" does not resolve to the approved target; nothing was read or written`, "check `git remote get-url --push <remote>` against the approved repository");
+  }
+  if (!REF_RE.test(headRef ?? "") || !REF_RE.test(baseRef ?? "") || headRef === baseRef
+    || !OID_RE.test(headCommit ?? "") || !OID_RE.test(mergeCommit ?? "")
+    || !Number.isSafeInteger(prNumber) || prNumber < 1 || !PR_MERGE_METHODS.includes(mergeMethod)
+    || typeof remoteBranchDeleted !== "boolean" || (mergedAt !== undefined && mergedAt !== null && typeof mergedAt !== "string")) {
+    return refused("PRB-PR-MERGE-INPUT-INVALID", "PR-merge readback inputs are incomplete or invalid; nothing was written", "pass valid PR number, refs, commits, method, and boolean delete flag");
+  }
+  const head = git(root, ["rev-parse", "--verify", `${headCommit}^{commit}`]);
+  if (head !== headCommit) return refused("PRB-CANDIDATE-UNKNOWN", "the named headCommit is not a commit of this repository; nothing was written", "pass the full commit id of the merged head commit");
+  const path = recordsPath(root);
+  if (path === null) return refused("PRB-REPOSITORY-UNREADABLE", "the Git directory could not be read", "repair the repository, then run this again");
+  const held = remoteCommit(root, remote, baseRef, deps);
+  if (held === null) return refused("PRB-REMOTE-UNREADABLE", `the remote gave no single answer for ${baseRef}; nothing was written`, "check that the merge completed and that the remote is reachable, then run this again");
+  const existing = readRecords(path);
+  if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it; nothing was written`, DAMAGED_REPAIR);
+  const status = held === mergeCommit ? "confirmed" : "differs";
+  const prMerge = { prNumber, headRef, baseRef, headCommit, mergeCommit, mergeMethod, remoteBranchDeleted, mergedAt: mergedAt ?? null };
+  const last = existing.records.at(-1);
+  const same = last !== undefined && last.remote === remote && last.destination === baseRef && last.head === headCommit && last.remoteCommit === held && last.status === status && JSON.stringify(last.prMerge) === JSON.stringify(prMerge);
+  const record = same ? last : { schema: PUBLICATION_READBACK_RECORD_SCHEMA, recordedAt: (deps.now ?? (() => new Date()))().toISOString(), remote, destination: baseRef, head: headCommit, remoteCommit: held, status, prMerge, previousSha256: existing.lastDigest };
+  if (!same) appendLine(path, JSON.stringify(record));
+  const failure = status === "confirmed" ? null : { code: "PRB-REMOTE-DIFFERS", repair: "the remote base ref does not hold the expected merge commit: fetch and inspect the remote before proceeding" };
+  return { exitCode: failure === null ? 0 : 1, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record), target: { remote, destination: baseRef, identity: targetSha256 === undefined ? "not-checked" : "matches-approved" }, ...(failure ?? {}),
+    message: status === "confirmed" ? "The remote base branch holds the PR merge commit. Recorded privately outside the working tree." : "The remote base branch does not hold the expected PR merge commit." } };
 }

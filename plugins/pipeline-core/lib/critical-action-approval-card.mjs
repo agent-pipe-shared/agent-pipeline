@@ -15,6 +15,7 @@
  * names, paths, ids and hashes are data and are never translated.
  */
 import { criticDispositionSentence } from "./close-critic-disposition.mjs";
+import { validatePrMergeBinding } from "./pr-merge-core.mjs";
 
 /** The fixed line that ends the card, so a reader (and a test) can tell the card from the evidence lines that follow it. */
 export const CARD_END_LINE = "-----";
@@ -98,14 +99,18 @@ const SPECS = Object.freeze({
   push: (f, de) => {
     const remote = line(f.subject?.remote); const destination = line(f.subject?.destination);
     const target = [remote === null ? null : (de ? `an das Remote "${remote}"` : `to remote "${remote}"`), destination === null ? null : (de ? `auf den Ziel-Ref "${destination}"` : `to destination ref "${destination}"`)].filter(Boolean).join(", ");
+    const pm = validatePrMergeBinding(f.subject?.prMerge) ? f.subject.prMerge : null;
+    const mergeWhat = pm === null ? "" : (de ? ` sowie das Mergen des PR in Zielbranch "${pm.baseRef}" (Methode: ${pm.mergeMethod}, Remote-Branch löschen: ${pm.deleteRemoteBranch})` : ` plus PR merge into base ref "${pm.baseRef}" (method: ${pm.mergeMethod}, delete remote branch: ${pm.deleteRemoteBranch})`);
+    const mergeAllows = pm === null ? "" : (de ? ` Zusätzlich darf der Agent den zugehörigen Pull Request in "${pm.baseRef}" per ${pm.mergeMethod} mergen (Remote-Branch löschen: ${pm.deleteRemoteBranch}; kein lokaler Checkout-Wechsel).` : ` Additionally, this approves merging the pull request into "${pm.baseRef}" via ${pm.mergeMethod} (delete remote branch: ${pm.deleteRemoteBranch}; no local checkout switch).`);
+    const mergeLimits = pm === null ? "" : (de ? " Ein anderer PR-Zielbranch, eine andere Merge-Methode oder ein anderer Repository-Fingerabdruck ist nicht abgedeckt." : " Another PR base ref, merge method or repository fingerprint is not covered.");
     const hidden = remote === null || destination === null
       ? (de ? " Diese Bestätigung zeigt das Remote oder den Ziel-Ref nicht an; sie sind nur im Subject-Digest unten gebunden." : " This confirmation does not show the remote or the destination ref; they are only bound inside the subject digest below.")
       : "";
     return {
-      what: de ? `Ein Push des Commits ${short(f.commit)} (Feature ${f.feature})${target === "" ? "" : ` ${target}`}.${hidden}` : `A push of commit ${short(f.commit)} (feature ${f.feature})${target === "" ? "" : ` ${target}`}.${hidden}`,
+      what: de ? `Ein Push des Commits ${short(f.commit)} (Feature ${f.feature})${target === "" ? "" : ` ${target}`}${mergeWhat}.${hidden}` : `A push of commit ${short(f.commit)} (feature ${f.feature})${target === "" ? "" : ` ${target}`}${mergeWhat}.${hidden}`,
       why: de ? "Das Push-Gate (GIT-05, ADR-0061) lässt einen Push nur mit einer Freigabe zu, die genau für diesen Commit signiert wurde." : "The push gate (GIT-05, ADR-0061) admits a push only with an approval signed for exactly this commit.",
-      allows: de ? "Der Agent darf genau diesen Commit pushen; der Push-Guard prüft die signierte Freigabe gegen Commit, Remote und Ziel-Ref." : "The agent may push exactly this commit; the push guard checks the signed approval against the commit, the remote and the destination ref.",
-      limits: de ? "Ein anderer Commit, ein anderes Remote oder ein anderer Ziel-Ref ist nicht abgedeckt." : "A push of any other commit, to any other remote or destination ref, is not covered.",
+      allows: (de ? "Der Agent darf genau diesen Commit pushen; der Push-Guard prüft die signierte Freigabe gegen Commit, Remote und Ziel-Ref." : "The agent may push exactly this commit; the push guard checks the signed approval against the commit, the remote and the destination ref.") + mergeAllows,
+      limits: (de ? "Ein anderer Commit, ein anderes Remote oder ein anderer Ziel-Ref ist nicht abgedeckt." : "A push of any other commit, to any other remote or destination ref, is not covered.") + mergeLimits,
       closed: de ? "der Push bleibt ohne Freigabe" : "the push stays without approval",
     };
   },
@@ -682,6 +687,37 @@ const MERGED_ACCEPTANCE_PURPOSES = Object.freeze({
   },
 });
 
+export const PUSH_PR_MERGE_PURPOSE_KIND = "push-pr-merge";
+export const PR_MERGE_PURPOSE_KIND = "pr-merge";
+const PUSH_PR_MERGE_PURPOSES = Object.freeze({
+  en: {
+    approves: "Approves pushing this verified commit to the target branch AND merging its pull request into the bound base branch on the remote.",
+    binds: "Binds the exact commit and tree, remote, repository fingerprint, head branch, PR base branch, merge method, remote-branch deletion flag, threat-model digest, and expiry.",
+    afterSigning: "After you sign, the agent records the combined approval, pushes the commit, merges the pull request remotely when checks pass, and records readback.",
+    withoutSigning: "If you do not sign, nothing is pushed or merged: all commits stay local only.",
+  },
+  de: {
+    approves: "Genehmigt den Push dieses verifizierten Commits auf den Ziel-Branch UND das anschließende Mergen des Pull Requests in den gebundenen Ziel-Branch auf dem Remote.",
+    binds: "Bindet exakt Commit und Tree, Remote, Repository-Fingerabdruck, Quell-Branch, PR-Zielbranch, Merge-Methode, Remote-Branch-Löschung, Threat-Model-Digest und Ablaufzeit.",
+    afterSigning: "Nach Ihrer Signatur verbucht der Agent die kombinierte Freigabe, pusht den Commit, merged den Pull Request bei grünen Checks remote und hält die Rücklesung fest.",
+    withoutSigning: "Wenn Sie nicht signieren, wird weder gepusht noch gemerged: alle Commits bleiben rein lokal.",
+  },
+});
+const PR_MERGE_PURPOSES = Object.freeze({
+  en: {
+    approves: "Approves merging the named pull request on the remote into its bound base branch without switching the local checkout.",
+    binds: "Binds the exact PR number, candidate commit and tree, remote, repository fingerprint, head branch, base branch, merge method, remote-branch deletion flag, and expiry.",
+    afterSigning: "After you sign, the agent verifies PR readiness, merges the pull request remotely, optionally deletes the remote head branch, and writes a hash-chained readback.",
+    withoutSigning: "If you do not sign, the pull request stays unmerged on the remote.",
+  },
+  de: {
+    approves: "Genehmigt das Remote-Mergen des genannten Pull Requests in den gebundenen Ziel-Branch ohne lokalen Checkout-Wechsel.",
+    binds: "Bindet exakt die PR-Nummer, Commit und Tree des Kandidaten, Remote, Repository-Fingerabdruck, Quell-Branch, Ziel-Branch, Merge-Methode, Remote-Branch-Löschung und Ablaufzeit.",
+    afterSigning: "Nach Ihrer Signatur prüft der Agent die PR-Bereitschaft, merged den Pull Request remote, löscht bei Freigabe den Remote-Branch und schreibt eine Hash-verkettete Rücklesung.",
+    withoutSigning: "Wenn Sie nicht signieren, bleibt der Pull Request auf dem Remote unmerged.",
+  },
+});
+
 export function wrapSignaturePurposeLines(text, maxColumns = 72) {
   const words = String(text ?? "").trim().split(/\s+/u).filter(Boolean);
   if (words.length === 0) return [];
@@ -718,9 +754,13 @@ function triageReceiptSentence(receipts, lang) {
 // C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
 export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null, triageReceipts = [] } = {}) {
   const merged = kind === MERGED_ACCEPTANCE_PURPOSE_KIND;
-  if (!merged && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+  const special = merged ? MERGED_ACCEPTANCE_PURPOSES
+    : kind === PUSH_PR_MERGE_PURPOSE_KIND ? PUSH_PR_MERGE_PURPOSES
+    : kind === PR_MERGE_PURPOSE_KIND ? PR_MERGE_PURPOSES
+    : null;
+  if (special === null && !Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
   const lang = /^de(?:[-_]|$)/iu.test(String(language ?? "")) ? "de" : "en";
-  const entry = merged ? MERGED_ACCEPTANCE_PURPOSES[lang] : HANDOVER_PURPOSES[kind][lang];
+  const entry = special !== null ? special[lang] : HANDOVER_PURPOSES[kind][lang];
   const named = kind === "feature-acceptance" || merged ? criticDispositionSentence(criticDisposition, lang) : "";
   const receipted = kind === "feature-acceptance" || merged ? triageReceiptSentence(triageReceipts, lang) : "";
   // The merged purpose line stays the exact sentence the PO is asked to stand behind; a named Critic disposition is added to what the signature binds.
