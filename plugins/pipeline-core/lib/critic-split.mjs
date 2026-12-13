@@ -145,11 +145,18 @@ const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdic
 export const criticSplitDigest = (split) => sha256Canonical(split);
 
 function gitLines(root, args) {
-  const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", ...args], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 64 * 1024 * 1024 });
+  const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", ...args], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   return run.status === 0 && typeof run.stdout === "string" ? run.stdout.split("\0").filter((line) => line !== "") : null;
 }
 
-/** The modules (id and owned paths only) of the one PRD under the spec's directory that holds an approved architecture design block, read from the candidate commit. */
+function validPlanModules(modules) {
+  if (!Array.isArray(modules) || modules.length === 0 || new Set(modules.map((module) => module?.id)).size !== modules.length
+    || !modules.every((module) => isObject(module) && ENTRY_ID.test(module.id ?? "") && module.id !== SPLIT_SHARED_ENTRY_ID && Array.isArray(module.ownedPaths) && module.ownedPaths.length > 0
+      && module.ownedPaths.every((path) => typeof path === "string" && path !== "" && !path.startsWith("/") && !path.includes("..")))) return null;
+  return modules.map(({ id, ownedPaths }) => ({ id, ownedPaths }));
+}
+
+/** The modules (id and owned paths only) of the one PRD under the spec's directory that holds an approved architecture design block (or architecture/fitness-model.json fallback), read from the candidate commit. */
 function readPlan(root, candidate, specPath) {
   const slash = specPath.lastIndexOf("/");
   const dir = slash < 0 ? "" : specPath.slice(0, slash + 1);
@@ -158,20 +165,28 @@ function readPlan(root, candidate, specPath) {
   for (const file of files ?? []) {
     const rest = file.slice(dir.length);
     if (rest.split("/").length > 3 || !/^prd[^/]*\.md$/iu.test(rest.slice(rest.lastIndexOf("/") + 1))) continue;
-    const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${file}`], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: MAX_PRD_BYTES });
+    const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${file}`], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: MAX_PRD_BYTES, stdio: ["ignore", "pipe", "pipe"] });
     if (shown.status !== 0 || typeof shown.stdout !== "string") continue;
     const blocks = [...shown.stdout.matchAll(/^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/gmu)];
     if (blocks.length !== 1) continue;
     let design;
     try { design = JSON.parse(blocks[0][1]); } catch { continue; }
-    const modules = design?.modules;
-    if (!Array.isArray(modules) || modules.length === 0 || new Set(modules.map((module) => module?.id)).size !== modules.length
-      || !modules.every((module) => isObject(module) && ENTRY_ID.test(module.id ?? "") && module.id !== SPLIT_SHARED_ENTRY_ID && Array.isArray(module.ownedPaths) && module.ownedPaths.length > 0
-        && module.ownedPaths.every((path) => typeof path === "string" && path !== "" && !path.startsWith("/") && !path.includes("..")))) continue;
-    plans.push({ path: file, modules: modules.map(({ id, ownedPaths }) => ({ id, ownedPaths })) });
+    const modules = validPlanModules(design?.modules);
+    if (modules === null) continue;
+    plans.push({ path: file, modules });
   }
   if (plans.length === 1) return { status: "approved", path: plans[0].path, modules: plans[0].modules };
-  return { status: plans.length === 0 ? "none" : "ambiguous", path: null, modules: [] };
+  if (plans.length > 1) return { status: "ambiguous", path: null, modules: [] };
+  const fitnessPath = "architecture/fitness-model.json";
+  const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${fitnessPath}`], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: MAX_PRD_BYTES, stdio: ["ignore", "pipe", "pipe"] });
+  if (shown.status === 0 && typeof shown.stdout === "string") {
+    try {
+      const model = JSON.parse(shown.stdout);
+      const modules = model?.schema === "pipeline.fitness-model.v1" ? validPlanModules(model?.modules) : null;
+      if (modules !== null) return { status: "approved", path: fitnessPath, modules };
+    } catch { /* unreadable or malformed fitness model falls through to status: "none" */ }
+  }
+  return { status: "none", path: null, modules: [] };
 }
 
 /**
@@ -270,16 +285,12 @@ function packSmallGroups(parts, max, taken, weigh, { maxCombinedLines = Infinity
   });
 }
 
-/**
- * C33-FR3: the line count of each path at the candidate commit (one `git cat-file --batch`). A path that is gone at the candidate (a deletion), has a line break in its name or cannot be
- * read weighs 0, so a repository Git cannot read falls back to the file-count bound alone.
- */
-function pathLines(root, candidate, paths) {
-  const lines = new Map(paths.map((path) => [path, 0]));
+const SEAM_MAX_BLOB_BYTES = 8 * 1024 * 1024;
+function gitCatFileBatch(root, candidate, paths, onBlob) {
   const batchable = paths.filter((path) => !/[\r\n]/u.test(path));
-  if (batchable.length === 0) return lines;
+  if (batchable.length === 0) return;
   const run = spawnSync("git", ["-C", root, "cat-file", "--batch"], { input: batchable.map((path) => `${candidate}:${path}\n`).join(""), shell: false, timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
-  if (run.status !== 0 || !Buffer.isBuffer(run.stdout)) return lines;
+  if (run.status !== 0 || !Buffer.isBuffer(run.stdout)) return;
   const out = run.stdout;
   let at = 0;
   for (const path of batchable) {
@@ -291,23 +302,28 @@ function pathLines(root, candidate, paths) {
     const header = text.split(" ");
     if (header.length !== 3) break;
     const size = Number(header[2]);
-    if (!Number.isSafeInteger(size) || at + size > out.length) break;
-    if (header[1] === "blob" && size > 0) {
-      let count = 0;
-      for (let index = at; index < at + size; index += 1) if (out[index] === 0x0a) count += 1;
-      lines.set(path, count + (out[at + size - 1] === 0x0a ? 0 : 1));
-    }
+    if (!Number.isSafeInteger(size) || size < 0 || at + size > out.length) break;
+    if (header[1] === "blob") onBlob(path, out, at, size);
     at += size + 1;
   }
-  return lines;
 }
 
 /**
- * C37-ENFORCE-SURGICAL-CRITIC-DELTA: on Round >= 2 delta reviews (`isDeltaCriticResult`), weigh files by
- * actual changed diff lines (`git diff --numstat`: added + deleted) instead of whole-blob candidate LOC so
- * small surgical fixes across 20-40 files stay 1 fast Delta Critic unless changed lines exceed 3,000.
+ * C33-FR3: the line count of each path at the candidate commit (one `git cat-file --batch`). A path that is gone at the candidate (a deletion), has a line break in its name or cannot be
+ * read weighs 0, so a repository Git cannot read falls back to the file-count bound alone.
  */
-export function diffChangedLines(root, base, candidate, paths) {
+function pathLines(root, candidate, paths) {
+  const lines = new Map(paths.map((path) => [path, 0]));
+  gitCatFileBatch(root, candidate, paths, (path, out, at, size) => {
+    if (size <= 0) return;
+    let count = 0;
+    for (let index = at; index < at + size; index += 1) if (out[index] === 0x0a) count += 1;
+    lines.set(path, count + (out[at + size - 1] === 0x0a ? 0 : 1));
+  });
+  return lines;
+}
+
+function diffChangedLinesOrNull(root, base, candidate, paths) {
   const lines = new Map(paths.map((path) => [path, 0]));
   if (paths.length === 0) return lines;
   const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", "-z", base, candidate], {
@@ -315,8 +331,9 @@ export function diffChangedLines(root, base, candidate, paths) {
     shell: false,
     timeout: 15_000,
     maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  if (run.status !== 0 || typeof run.stdout !== "string") return lines;
+  if (run.status !== 0 || typeof run.stdout !== "string") return null;
   for (const record of run.stdout.split("\0")) {
     if (record === "") continue;
     const parts = record.split("\t");
@@ -328,6 +345,14 @@ export function diffChangedLines(root, base, candidate, paths) {
     lines.set(path, (Number.isSafeInteger(added) ? added : 0) + (Number.isSafeInteger(deleted) ? deleted : 0));
   }
   return lines;
+}
+
+/**
+ * Weigh files by actual changed diff lines (`git diff --numstat`: added + deleted) instead of whole-blob candidate LOC so
+ * small surgical changes across many files stay within 1 Critic unless changed lines exceed 3,000.
+ */
+export function diffChangedLines(root, base, candidate, paths) {
+  return diffChangedLinesOrNull(root, base, candidate, paths) ?? new Map(paths.map((path) => [path, 0]));
 }
 
 /**
@@ -399,16 +424,16 @@ const SEAM_SUFFIXES = ["", ".mjs", ".js", ".cjs", ".ts", ".tsx", ".jsx", "/index
 const SEAM_MAX_READS = 400;
 function seamPaths(root, candidate, parts) {
   const owner = new Map(parts.flatMap((part) => part.paths.map((path) => [path, part.id])));
+  const sources = [...owner.keys()].filter((path) => SEAM_SOURCE.test(path)).sort().slice(0, SEAM_MAX_READS);
   const importedBy = new Map();
-  for (const file of [...owner.keys()].filter((path) => SEAM_SOURCE.test(path)).sort().slice(0, SEAM_MAX_READS)) {
-    const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${file}`], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
-    if (shown.status !== 0) continue;
-    for (const match of shown.stdout.matchAll(SEAM_SPECIFIER)) {
+  gitCatFileBatch(root, candidate, sources, (file, out, at, size) => {
+    if (size <= 0 || size > SEAM_MAX_BLOB_BYTES) return;
+    for (const match of out.toString("utf8", at, at + size).matchAll(SEAM_SPECIFIER)) {
       const target = posix.normalize(posix.join(posix.dirname(file), match[1]));
       const hit = SEAM_SUFFIXES.map((suffix) => `${target}${suffix}`).find((path) => owner.has(path));
       if (hit !== undefined && owner.get(hit) !== owner.get(file)) importedBy.set(hit, new Set([...(importedBy.get(hit) ?? []), owner.get(file)]));
     }
-  }
+  });
   return [...importedBy].sort((left, right) => right[1].size - left[1].size || (left[0] < right[0] ? -1 : 1)).slice(0, SPLIT_MAX_CHANGED_FILES).map(([path]) => path).sort();
 }
 
@@ -432,7 +457,7 @@ export function buildCriticSplit({ root, result }) {
   }
   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
-  const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
+  const lines = diffChangedLinesOrNull(root, base, candidate, reviewable) ?? pathLines(root, candidate, reviewable);
   const weigh = (items) => items.reduce((sum, path) => {
     const raw = lines.get(path) ?? 0;
     return sum + (isCriticCompactPath(path) ? Math.ceil(raw * CRITIC_DOC_LINE_WEIGHT) : raw);
@@ -673,6 +698,25 @@ export function splitChildUnusable(split, entryId, verdict) {
   } catch { return null; }
 }
 
+const SEAMS_DEDUP_LINE_MARGIN = 5;
+const specRefTokens = (specRef) => new Set(String(specRef ?? "").toUpperCase().match(/[A-Z0-9]+(?:[._:-][A-Z0-9]+)*/gu) ?? []);
+const lineCitations = (finding) => extractFindingCitations(finding).filter((cite) => cite.lineStart !== null);
+function seamsOverlapMatch(seamsFinding, keptRecord) {
+  const seamsTokens = specRefTokens(seamsFinding?.spec_ref);
+  if (seamsTokens.size === 0) return null;
+  const ownerTokens = specRefTokens(keptRecord.finding?.spec_ref);
+  if (![...seamsTokens].some((token) => ownerTokens.has(token))) return null;
+  const ownerCites = lineCitations(keptRecord.finding);
+  const matchedPaths = [];
+  for (const sc of lineCitations(seamsFinding)) {
+    const scEnd = sc.lineEnd ?? sc.lineStart;
+    if (ownerCites.some((oc) => oc.path === sc.path && sc.lineStart <= (oc.lineEnd ?? oc.lineStart) + SEAMS_DEDUP_LINE_MARGIN && oc.lineStart <= scEnd + SEAMS_DEDUP_LINE_MARGIN)) {
+      matchedPaths.push(sc.path);
+    }
+  }
+  return matchedPaths.length > 0 ? unique(matchedPaths) : null;
+}
+
 /**
  * The merge. Pure: `children` are `{ entryId, verdict }`. Refuses (typed code, repair in the message) a child for an entry the split does not have, two children for one entry
  * (a caller must never run a child twice and keep the better verdict), a missing child, a child that is not a valid verdict, whose scope marker is not its own entry, or whose
@@ -714,9 +758,10 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
     const reviewedById = new Map(reviewed.map((entry) => [entry.id, entry]));
     const seen = new Map();
-    const keptFindings = [];
+    const keptRecords = [];
     const crossScopeDeduplicated = [];
-    for (const entry of reviewed) {
+    const findingEntries = [...reviewed.filter((entry) => !isSeamsEntry(entry)), ...reviewed.filter(isSeamsEntry)];
+    for (const entry of findingEntries) {
       const verdict = byEntry.get(entry.id);
       const formProblem = childFormProblem(entry, verdict);
       if (formProblem !== null) return formProblem;
@@ -746,14 +791,34 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
             return childScopeProblem(split, entry, { ...verdict, findings: [finding] });
           }
         }
+        if (isSeamsEntry(entry)) {
+          let matchedRecord = null, matchedPaths = null;
+          for (const record of keptRecords) {
+            if (record.isSeams) continue;
+            const paths = seamsOverlapMatch(finding, record);
+            if (paths !== null) { matchedRecord = record; matchedPaths = paths; break; }
+          }
+          if (matchedRecord !== null) {
+            if (SEVERITY_RANK[finding.severity] < SEVERITY_RANK[matchedRecord.finding.severity]) {
+              matchedRecord.finding = { ...matchedRecord.finding, severity: finding.severity };
+            }
+            crossScopeDeduplicated.push({
+              entryId: entry.id,
+              ownerEntryIds: [matchedRecord.entryId],
+              paths: matchedPaths,
+              finding,
+            });
+            continue;
+          }
+        }
         const id = splitFindingId(finding);
         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
         seen.set(id, entry.id);
-        keptFindings.push(finding);
+        keptRecords.push({ entryId: entry.id, isSeams: isSeamsEntry(entry), finding });
       }
     }
     const ordered = reviewed.map((entry) => byEntry.get(entry.id));
-    const findings = keptFindings.map((finding, index) => ({ finding, index }))
+    const findings = keptRecords.map(({ finding }, index) => ({ finding, index }))
       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
     const open = unreviewedEntries.length > 0;
     // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.

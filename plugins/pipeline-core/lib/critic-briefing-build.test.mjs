@@ -880,3 +880,26 @@ test("C98-1: critic-protocol.md documents Antigravity T1 assurance/verdict rows 
   assert.match(protocol, /CR-01a/u);
   assert.match(protocol, /grades `consistent` rather than `not verifiable`/u);
 });
+
+test("C102-W4: Antigravity envelope emits contamination-free verdict-format row right after verdict: yes and preserves stamp", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const root = projectRoot("# Spec\n");
+  try {
+    const rendered = briefing(root, { runner: "antigravity" });
+    const lines = rendered.split("\n");
+    const verdictIdx = lines.indexOf("verdict: yes");
+    assert.ok(verdictIdx >= 0, "envelope carries verdict: yes");
+    assert.equal(
+      lines[verdictIdx + 1],
+      "verdict-format: fenced-json(findings,deliberately_not_flagged,trajectory_verdict,trajectory_evidence,briefing_violations,pass)",
+    );
+    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "zero CRITIC_DISPATCH_PROSE words");
+    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true }, "stamp valid after MODEL fill");
+    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: filled, transport: "antigravity" }).findings, []);
+    assert.equal(briefing(root, { runner: "claude" }).includes("verdict-format:"), false, "Claude body omits envelope row");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

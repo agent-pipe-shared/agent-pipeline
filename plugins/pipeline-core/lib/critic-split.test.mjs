@@ -968,3 +968,33 @@ test("C93-2B P1-6: CSM-CHILD-OUT-OF-SCOPE only rejects when none of evidence/loc
   assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [{ gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:12", spec_ref: "AC-1" }] }) }, { entryId: "b", verdict: cd1Verdict("b") }]).code, "CSM-CHILD-OUT-OF-SCOPE");
 });
 
+test("C102-W4 (1a): Full Round 1 uses diffChangedLines and falls back to pathLines only when git diff --numstat fails", () => {
+  const fx = rangeFixture(many(15, 300, "src/a"));
+  try {
+    const base = fx.result.candidate.commit; for (const p of Object.keys(fx.files)) writeFileSync(join(fx.root, p), `${lines(300)}export const patched = 1;\n`);
+    const fullResult = { ...fx.result, base: { commit: base }, candidate: { commit: commit(fx.root, "tiny-full-round-touch") } };
+    assert.equal(buildCriticSplit({ root: fx.root, result: fullResult }), null, "15 files with 15 diff lines stay 1 Critic on Full Round 1");
+    const blob = git(fx.root, ["rev-parse", `${base}:src/a/f00.mjs`]); rmSync(join(fx.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    assert.ok(buildCriticSplit({ root: fx.root, result: fullResult })?.entries.length >= 2, "numstat failure falls back to pathLines");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+test("C102-W4 (1b/1c): readPlan falls back to architecture/fitness-model.json and seamPaths skips >8MiB blobs in cat-file --batch", () => {
+  const root = mkdtempSync(join(tmpdir(), "critic-split-c102-plan-"));
+  try {
+    git(root, ["init", "-q"]); writeFileSync(join(root, "README.md"), "base\n"); const base = commit(root, "base");
+    mkdirSync(join(root, "architecture"), { recursive: true }); mkdirSync(join(root, "specs", "feat"), { recursive: true }); writeFileSync(join(root, "specs", "feat", "spec.md"), "# Spec\n");
+    writeFileSync(join(root, "architecture", "fitness-model.json"), JSON.stringify({ schema: "pipeline.fitness-model.v1", modules: [{ id: "alpha", ownedPaths: ["src/alpha/**"] }, { id: "beta", ownedPaths: ["src/beta/**"] }] }));
+    for (const mod of ["alpha", "beta"]) { mkdirSync(join(root, "src", mod), { recursive: true }); for (let i = 0; i < 10; i += 1) writeFileSync(join(root, "src", mod, `f${i}.mjs`), `${mod === "beta" && i === 0 ? 'import { l0 } from "../alpha/f0.mjs";\n' : ""}${lines(200)}`); }
+    writeFileSync(join(root, "src", "alpha", "huge.mjs"), `import "../beta/f1.mjs";\n// ${"x".repeat(8 * 1024 * 1024 + 64)}\n`);
+    const result = { status: "packet-ready", base: { commit: base }, candidate: { commit: commit(root, "candidate") }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } }, split = buildCriticSplit({ root, result });
+    assert.deepEqual(split?.plan, { status: "approved", path: "architecture/fitness-model.json" }); assert.equal(splitLib.admittedSplitCoverageProblem({ root, result, split }), null); assert.deepEqual(split.entries.find((e) => e.id === splitLib.SPLIT_SEAMS_ENTRY_ID)?.paths, ["src/alpha/f0.mjs"]);
+    writeFileSync(join(root, "architecture", "fitness-model.json"), JSON.stringify({ schema: "wrong.v1", modules: [{ id: "alpha", ownedPaths: ["src/alpha/**"] }] }));
+    assert.deepEqual(buildCriticSplit({ root, result: { ...result, candidate: { commit: commit(root, "bad-schema") } } })?.plan, { status: "none", path: null });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("C102-W4 (1d): mergeSplitVerdicts deduplicates seams findings on file:line (+-5) AND shared spec_ref token with severity upgrade", () => {
+  const split = { ...cd1Split(), entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("seams", ["src/a.mjs"])] }, f1 = { gap: "g1", risk: "r1", severity: "minor", evidence: "src/a.mjs:10", spec_ref: "AC-1" }, f2 = { gap: "g2", risk: "r2", severity: "major", evidence: "src/a.mjs:40", spec_ref: "AC-1" }, seamsFindings = [{ gap: "seam-dup", risk: "r1", severity: "major", evidence: "src/a.mjs:15", spec_ref: "AC-1, AC-2" }, { gap: "seam-far", risk: "r3", severity: "major", evidence: "src/a.mjs:25", spec_ref: "AC-1" }, { gap: "seam-ref", risk: "r4", severity: "minor", evidence: "src/a.mjs:41", spec_ref: "AC-2" }, { gap: "seam-file", risk: "r5", severity: "minor", evidence: "src/b.mjs:1", spec_ref: "AC-1" }];
+  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [f1, f2] }) }, { entryId: "b", verdict: cd1Verdict("b") }, { entryId: "seams", verdict: cd1Verdict("seams", { pass: false, findings: seamsFindings }) }]);
+  assert.equal(merged.ok, true, JSON.stringify(merged)); assert.equal(merged.verdict.findings.length, 5); assert.equal(f1.severity, "minor"); assert.equal(merged.verdict.findings.find((f) => f.evidence === "src/a.mjs:10")?.severity, "major"); assert.deepEqual(merged.crossScopeDeduplicated.map((d) => ({ entryId: d.entryId, ownerEntryIds: d.ownerEntryIds, paths: d.paths })), [{ entryId: "seams", ownerEntryIds: ["a"], paths: ["src/a.mjs"] }]); assert.match(merged.verdict.trajectory_evidence, /cross-scope deduplicated findings: entry seams \(src\/a\.mjs already reported by a\)/u);
+});
+

@@ -466,6 +466,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
       }
       lines.push(`assurance: ${FUNCTIONAL_EQUIVALENT_ASSURANCE}`);
       lines.push("verdict: yes");
+      lines.push("verdict-format: fenced-json(findings,deliberately_not_flagged,trajectory_verdict,trajectory_evidence,briefing_violations,pass)");
       if (backfill !== null) {
         lines.push("mode: range-gap-backfill");
         if (typeof backfill.headCommit === "string" && /^[a-f0-9]{40,64}$/u.test(backfill.headCommit)) {
