@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { parseArgs, validateRequest, buildAuditRecord } from "./po-guarded-push.mjs";
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "po-guarded-push.mjs");
 
 let passed = 0;
 let failed = 0;
@@ -105,6 +111,15 @@ const REASON = "8 pre-existing suites red on the branch base, verified identical
     "PP12 audit record tolerates unreadable/missing evidence as null, not a crash",
     record.overriddenEvidence.verifyExitCode === null && record.overriddenEvidence.securityExitCode === null,
     JSON.stringify(record),
+  );
+}
+
+for (const flag of ["--help", "-h"]) {
+  const res = spawnSync(process.execPath, [SCRIPT, flag], { encoding: "utf8", shell: false });
+  check(
+    `PP13 ${flag} prints CLI usage to stdout and exits 0`,
+    res.status === 0 && /Usage:[\s\S]*--branch[\s\S]*--reason/u.test(res.stdout) && res.stderr === "",
+    JSON.stringify({ status: res.status, stdout: res.stdout, stderr: res.stderr }),
   );
 }
 

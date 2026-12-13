@@ -2553,3 +2553,55 @@ test("C103-S4 (3): push-init --target emits pr-flow branchModel and prMergeComma
   }
 });
 
+test("C105-S2: precondition-unmet without --checkpoint includes --checkpoint hint when destination matches checkpointNamespace", () => {
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(
+      join(root, ".claude", "pipeline.yaml"),
+      [
+        "schema: pipeline.manifest.v0",
+        "gates:",
+        "  push:",
+        "    mode: blocking",
+        "    type: human",
+        "    approval: required",
+        "pushDestinationPolicy:",
+        "  schema: pipeline.push-destination-policy.v1",
+        "  checkpointNamespace: refs/heads/feat/",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const shared = {
+      rootDir: root,
+      by: "tester",
+      remote: "origin",
+      exists: () => false,
+      assessPushHookBackstop: () => ({ blocking: false, backed: true }),
+      assessPushGateSatisfiability: () => ({ ok: true, report: { satisfiable: true, checks: [] } }),
+      inspectArchitectureCurrency: () => ({ ok: true, applicable: false }),
+      inspectCriticCoverage: () => ({ records: [], totalCount: 0 }),
+      pushPrepareReport: () => ({
+        ok: true,
+        report: {
+          schema: "pipeline.push-prepare-report.v1",
+          ready: false,
+          checks: [{ id: "security-evidence", ok: false, message: "security evidence missing" }],
+        },
+      }),
+    };
+
+    const match = drivePushInit({ ...shared, destination: "refs/heads/feat/my-branch" });
+    assert.equal(match.outcome, "precondition-unmet");
+    assert.match(match.recovery?.summary ?? "", /--checkpoint/u);
+    assert.match(match.recovery?.summary ?? "", /refs\/heads\/feat\//u);
+
+    const nonMatch = drivePushInit({ ...shared, destination: "refs/heads/main" });
+    assert.equal(nonMatch.outcome, "precondition-unmet");
+    assert.doesNotMatch(nonMatch.recovery?.summary ?? "", /--checkpoint/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+

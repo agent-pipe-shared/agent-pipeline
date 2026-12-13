@@ -145,3 +145,12 @@ test("(viii) a message file outside scratch/ or already carrying provenance trai
   assert.equal(co.code, "CHECKPOINT-MESSAGE-CORRELATION");
   assert.equal(readFileSync(join(root, "docs/state.md"), "utf8"), "state 2\n");
 });
+
+test("(ix) --help and -h print CLI usage to stdout and exit 0", () => {
+  for (const flag of ["--help", "-h"]) {
+    const res = spawnSync(process.execPath, [SCRIPT, flag], { encoding: "utf8", shell: false });
+    assert.equal(res.status, 0, `${flag} exited ${res.status}: ${res.stderr}`);
+    assert.match(res.stdout, /Usage:[\s\S]*--repo-root[\s\S]*--message-file/u);
+    assert.equal(res.stderr, "");
+  }
+});

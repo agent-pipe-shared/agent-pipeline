@@ -109,7 +109,19 @@ export function runCheckpointCommit({ repoRoot, messageFile, dryRun = false } = 
   return { ok: true, receipt };
 }
 
-function main(argv) {
+export const CHECKPOINT_COMMIT_USAGE = [
+  "Usage:",
+  "  checkpoint-commit.mjs --repo-root <dir> --message-file scratch/<name>.txt [--dry-run]",
+  "  checkpoint-commit.mjs --help | -h",
+  "",
+  "Commits allowlisted checkpoint files with AI-Assisted: true and Checkpoint-Act: elephant trailers.",
+].join("\n");
+
+export function main(argv = process.argv.slice(2)) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(`${CHECKPOINT_COMMIT_USAGE}\n`);
+    return 0;
+  }
   const options = { repoRoot: ".", messageFile: undefined, dryRun: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--repo-root") options.repoRoot = argv[++i];

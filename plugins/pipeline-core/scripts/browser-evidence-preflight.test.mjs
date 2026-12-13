@@ -708,7 +708,147 @@ test("C102-W2: --smoke-dir falls back to headless system browser in one call whe
 });
 
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
+test("C105-S2: WSL Windows browser /mnt/<drive>/*.exe uses writable Windows NTFS temp profile and cleans up", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-wsl-profile-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><title>WSL</title><body>ok</body></html>");
+  try {
+    const created = [];
+    const removed = [];
+    let capturedArgs = null;
+    const res = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke.md" },
+      {
+        platform: "linux",
+        wslWinTempMount: "/mnt/c/Users/Test/AppData/Local/Temp",
+        existsSyncFn: (p) => p === "/mnt/c/Users/Test/AppData/Local/Temp",
+        accessSyncFn: () => {},
+        mkdirSyncFn: (p) => { created.push(p); },
+        rmSyncFn: (p) => { removed.push(p); },
+        randomHexFn: () => "a1b2c3d4",
+        detectSystemBrowserFn: () => ({
+          available: true,
+          kind: "chrome",
+          executable: "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+          command: "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe --headless --disable-gpu --dump-dom <url>",
+        }),
+        spawnFn: async (_cmd, args) => {
+          capturedArgs = args;
+          return { status: 0, error: null, stdout: "<html><title>WSL</title><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "passed");
+    const expectedMount = `/mnt/c/Users/Test/AppData/Local/Temp/pipeline-browser-profile-${process.pid}-a1b2c3d4`;
+    const expectedWin = `C:\\Users\\Test\\AppData\\Local\\Temp\\pipeline-browser-profile-${process.pid}-a1b2c3d4`;
+    assert.ok(created.includes(expectedMount), `expected mkdir on ${expectedMount}, got ${JSON.stringify(created)}`);
+    assert.ok(capturedArgs.includes(`--user-data-dir=${expectedWin}`), `expected Windows --user-data-dir=${expectedWin}, got ${JSON.stringify(capturedArgs)}`);
+    assert.ok(removed.includes(expectedMount), `expected cleanup of ${expectedMount}, got ${JSON.stringify(removed)}`);
+
+    const spawnCalls = [];
+    let fallbackArgs = null;
+    const probeRes = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "dist", entry: "index.html" },
+      {
+        platform: "linux",
+        env: {},
+        allowSystemBrowserFallback: true,
+        existsSyncFn: (p) => p === "/mnt/d/Users/Win/AppData/Local/Temp",
+        accessSyncFn: () => {},
+        mkdirSyncFn: (p) => { created.push(p); },
+        rmSyncFn: (p) => { removed.push(p); },
+        randomHexFn: () => "beef0001",
+        spawnSyncFn: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          if (cmd === "cmd.exe") return { status: 0, stdout: "D:\\Users\\Win\\AppData\\Local\\Temp\r\n", stderr: "" };
+          if (cmd === "wslpath") return { status: 0, stdout: "/mnt/d/Users/Win/AppData/Local/Temp\n", stderr: "" };
+          return { status: 1, stdout: "", stderr: "" };
+        },
+        detectSystemBrowserFn: () => ({
+          available: true,
+          kind: "edge",
+          executable: "/mnt/d/Program Files/Microsoft/Edge/Application/msedge.exe",
+          command: "msedge.exe",
+        }),
+        spawnFn: async (cmd, args) => {
+          if (cmd === process.execPath) return { status: 0, stdout: JSON.stringify({ state: "package-missing" }) };
+          fallbackArgs = args;
+          return { status: 0, error: null, stdout: "<html><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.equal(probeRes.status, "system-browser-fallback");
+    assert.ok(spawnCalls.some((c) => c.cmd === "wslpath" && c.opts?.stdio?.[0] === "ignore"), JSON.stringify(spawnCalls));
+    assert.ok(fallbackArgs.includes(`--user-data-dir=D:\\Users\\Win\\AppData\\Local\\Temp\\pipeline-browser-profile-${process.pid}-beef0001`), JSON.stringify(fallbackArgs));
+    assert.ok(removed.includes(`/mnt/d/Users/Win/AppData/Local/Temp/pipeline-browser-profile-${process.pid}-beef0001`));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C105-S2: WSL Windows browser omits --user-data-dir when no writable /mnt/<drive> temp exists, preserving Linux scratch behavior", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-wsl-nowrite-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><body>ok</body></html>");
+  try {
+    let wslArgs = null;
+    const res = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke.md" },
+      {
+        platform: "linux",
+        env: {},
+        wslWinTempMount: null,
+        detectSystemBrowserFn: () => ({
+          available: true,
+          kind: "chrome",
+          executable: "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+          command: "chrome.exe",
+        }),
+        spawnFn: async (_cmd, args) => {
+          wslArgs = args;
+          return { status: 0, error: null, stdout: "<html><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "passed");
+    assert.equal(wslArgs.some((a) => a.startsWith("--user-data-dir")), false, `must omit --user-data-dir when no writable mount exists: ${JSON.stringify(wslArgs)}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C105-S2: Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE) adds explicit diagnostic note to report and detail", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-exit21-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><body>ok</body></html>");
+  try {
+    const sysRes = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke-21.md" },
+      {
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "/fake/chrome", command: "/fake/chrome" }),
+        spawnFn: async () => ({ status: 21, error: null, stdout: "", stderr: "" }),
+      },
+    );
+    assert.equal(sysRes.status, "failed");
+    assert.equal(sysRes.exitCode, 1);
+    assert.match(sysRes.detail, /RESULT_CODE_PROFILE_IN_USE|profile lock/iu);
+    const md = readFileSync(join(root, "evidence/smoke-21.md"), "utf8");
+    assert.match(md, /Exit status:\s*21/u);
+    assert.match(md, /RESULT_CODE_PROFILE_IN_USE/u);
+
+    const probeRes = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "dist", entry: "index.html" },
+      {
+        allowSystemBrowserFallback: true,
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "/fake/chrome", command: "/fake/chrome" }),
+        spawnFn: async (cmd) => {
+          if (cmd === process.execPath) return { status: 0, stdout: JSON.stringify({ state: "package-missing" }) };
+          return { status: 21, error: null, stdout: "", stderr: "" };
+        },
+      },
+    );
+    assert.equal(probeRes.status, "failed");
+    assert.match(probeRes.detail, /RESULT_CODE_PROFILE_IN_USE|profile lock/iu);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

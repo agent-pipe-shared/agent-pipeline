@@ -78,12 +78,22 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 const FORBIDDEN_BRANCHES = new Set(["main", "master"]);
 const MIN_REASON_LENGTH = 20;
 
+export const USAGE = [
+  "Usage:",
+  "  po-guarded-push.mjs --branch <name> --reason <text>=20+chars [--remote <name>]",
+  "  po-guarded-push.mjs --help | -h",
+  "",
+  "Interactive PO-only pusher for branches with pre-existing base Verify/Security failures.",
+  "Refuses main/master and non-TTY stdin; appends an audit record to evidence/dirty-push-log.ndjson.",
+].join("\n");
+
 /** Pure argv parsing; no I/O. */
 export function parseArgs(argv) {
-  const args = { branch: null, remote: "origin", reason: null };
+  const args = { branch: null, remote: "origin", reason: null, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--branch") args.branch = argv[++i] ?? null;
+    if (token === "--help" || token === "-h") args.help = true;
+    else if (token === "--branch") args.branch = argv[++i] ?? null;
     else if (token === "--remote") args.remote = argv[++i] ?? "origin";
     else if (token === "--reason") args.reason = argv[++i] ?? null;
   }
@@ -144,6 +154,10 @@ async function confirm(question) {
 
 export async function run(argv = process.argv, env = process.env) {
   const args = parseArgs(argv.slice(2));
+  if (args.help) {
+    console.log(USAGE);
+    return 0;
+  }
   const repoRoot = env.CLAUDE_PROJECT_DIR || process.cwd();
 
   let currentBranch = null;

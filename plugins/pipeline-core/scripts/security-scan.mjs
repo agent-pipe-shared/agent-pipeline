@@ -716,9 +716,15 @@ export function deriveSummaryVerdict(evidence, { critical = false } = {}) {
   return "CLEAN";
 }
 
-function printSummary(evidence, critical = false, exceptions = null) {
+export function printSummary(evidence, critical = false, exceptions = null) {
   for (const s of evidence.scanners) {
     console.log(formatScannerLine(s));
+  }
+  for (const s of evidence.scanners) {
+    if (s.coverage?.status === "degraded" && Array.isArray(s.coverage.files) && s.coverage.files.length > 0) {
+      const shown = s.coverage.files.slice(0, 5);
+      console.log(`  ${s.tool}: ${s.coverage.files.length} files partially parsed (${shown.join(", ")}${s.coverage.files.length > 5 ? ", ..." : ""})`);
+    }
   }
   // Candidate 22 (CGR-10): which rules or rule sets really ran, for each scanner.
   console.log("Rules that ran:");

@@ -340,19 +340,22 @@ export function driveCheckpointPushInit({
  * driver nevertheless returns one closed, machine-readable recovery block so
  * a caller need not rediscover blockers one shell invocation at a time.
  */
-export function buildPreconditionRecovery({ root, by, remote, destination, base, candidate, recordRef, checks, actions = [] }) {
-  const blockers = checks.map(({ id, status, message, remedy }) => ({
-    id,
-    ...(typeof status === "string" ? { status } : {}),
-    ...(typeof message === "string" ? { message } : {}),
-    ...(typeof remedy === "string" ? { remedy } : {}),
-  }));
+function checkpointNamespaceHint(root, destination, load = loadManifest) {
+  try {
+    if (typeof destination !== "string" || destination === "") return null;
+    const m = load(root);
+    const p = classifyPushDestination({ manifestStatus: m?.status, policy: m?.manifest?.pushDestinationPolicy })?.policy;
+    return p?.ok && destination.startsWith(p.namespace) ? `Destination matches checkpointNamespace (${p.namespace}); for an intermediate feature-branch checkpoint push without final close evidence, pass --checkpoint.` : null;
+  } catch { return null; }
+}
+
+export function buildPreconditionRecovery({ root, by, remote, destination, base, candidate, recordRef, checks, actions = [], load = loadManifest }) {
+  const blockers = checks.map(({ id, status, message, remedy }) => ({ id, ...(typeof status === "string" ? { status } : {}), ...(typeof message === "string" ? { message } : {}), ...(typeof remedy === "string" ? { remedy } : {}) }));
+  const hint = checkpointNamespaceHint(root, destination, load);
   return {
-    schema: RECOVERY_SCHEMA,
-    status: "action-required",
-    summary: "Complete every listed remedy, then retry the exact push-init invocation below. The driver never executes a remedy or a human signature.",
-    blockers,
-    ...(actions.length === 0 ? {} : { actions }),
+    schema: RECOVERY_SCHEMA, status: "action-required",
+    summary: `Complete every listed remedy, then retry the exact push-init invocation below.${hint ? ` ${hint}` : ""} The driver never executes a remedy or a human signature.`,
+    blockers, ...(actions.length === 0 ? {} : { actions }),
     retryAction: {
       kind: "command",
       executable: process.execPath,

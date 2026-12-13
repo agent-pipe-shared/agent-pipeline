@@ -2597,6 +2597,45 @@ security:
   assertEqual("C88-B1: materializeCandidate refuses detached 2-remote candidate with remote-ambiguous", [detachedSnapshot.ok, detachedSnapshot.reason], [false, "remote-ambiguous"]);
 }
 
+// ---- C105-S2: printSummary names up to 5 partially parsed files alongside the count ----
+{
+  const captureSummary = (files) => {
+    const lines = [];
+    const origLog = console.log;
+    console.log = (...args) => lines.push(args.join(" "));
+    try {
+      if (typeof scanModule.printSummary !== "function") return null;
+      scanModule.printSummary({
+        exitCode: 0,
+        thresholds: { block_on: ["high", "critical"] },
+        scanners: [
+          {
+            tool: "semgrep",
+            status: "PASS",
+            classification: "success",
+            findingCount: 0,
+            coverage: { status: "degraded", reason: "partial-parsing", files },
+          },
+        ],
+      });
+    } finally {
+      console.log = origLog;
+    }
+    return lines.join("\n");
+  };
+
+  const oneOut = captureSummary(["tools/checks/foo.mjs"]);
+  assertTrue("C105-S2: printSummary is exported and names 1 partially parsed file", typeof oneOut === "string" && oneOut.includes("1 files partially parsed") && oneOut.includes("(tools/checks/foo.mjs)"), oneOut);
+
+  const manyFiles = ["a.mjs", "b.mjs", "c.mjs", "d.mjs", "e.mjs", "f.mjs", "g.mjs"];
+  const manyOut = captureSummary(manyFiles);
+  assertTrue(
+    "C105-S2: printSummary caps partially parsed files at 5 with ellipsis",
+    typeof manyOut === "string" && manyOut.includes("7 files partially parsed") && manyOut.includes("(a.mjs, b.mjs, c.mjs, d.mjs, e.mjs, ...)") && !manyOut.includes("f.mjs"),
+    manyOut,
+  );
+}
+
 // ---- Summary -------------------------------------------------------------------------------------
 try {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

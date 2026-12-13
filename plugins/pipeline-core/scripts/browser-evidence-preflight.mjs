@@ -13,6 +13,7 @@
  * into a successful browser-E2E claim.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFile, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -582,19 +583,66 @@ function spawnAsync(command, args, options = {}) {
   });
 }
 
-function createIsolatedScratchProfile(physicalRoot) {
+const winPathToWslMount = (winPath) => {
+  const m = /^([a-z]):[/\\](.*)$/iu.exec(String(winPath ?? "").trim());
+  if (!m) return null;
+  const rest = m[2].replaceAll("\\", "/").replace(/\/+$/u, "");
+  return rest ? `/mnt/${m[1].toLowerCase()}/${rest}` : `/mnt/${m[1].toLowerCase()}`;
+};
+const wslMountToWinPath = (mountPath) => {
+  const m = /^\/mnt\/([a-z])\/(.+)$/iu.exec(String(mountPath ?? ""));
+  return m ? `${m[1].toUpperCase()}:\\${m[2].replaceAll("/", "\\")}` : null;
+};
+
+function resolveWslWinTempMount(driveLetter, deps = {}) {
+  if (deps.wslWinTempMount === null) return null;
+  const { env = process.env, spawnSyncFn = spawnSync, existsSyncFn = existsSync, accessSyncFn = accessSync } = deps;
+  const candidates = [];
+  if (typeof deps.wslWinTempMount === "string" && deps.wslWinTempMount.trim() !== "") candidates.push(deps.wslWinTempMount.trim());
+  for (const key of ["TEMP", "TMP"]) { const p = winPathToWslMount(env?.[key]); if (p) candidates.push(p); }
+  const localAppData = winPathToWslMount(env?.LOCALAPPDATA);
+  if (localAppData) candidates.push(`${localAppData}/Temp`);
+  try {
+    const spawnOpts = { encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 3000 };
+    const winTempRes = spawnSyncFn("cmd.exe", ["/c", "echo", "%TEMP%"], spawnOpts);
+    const rawWin = winTempRes?.status === 0 ? String(winTempRes.stdout ?? "").trim() : "";
+    if (/^[a-z]:[/\\]/iu.test(rawWin)) {
+      const wslOut = String(spawnSyncFn("wslpath", ["-u", rawWin], spawnOpts)?.stdout ?? "").trim();
+      const resolved = /^\/mnt\/[a-z]\//iu.test(wslOut) ? wslOut : winPathToWslMount(rawWin);
+      if (resolved) candidates.push(resolved);
+    }
+  } catch {}
+  const drive = driveLetter.toLowerCase();
+  candidates.push(`/mnt/${drive}/Windows/Temp`, `/mnt/${drive}/Temp`);
+  for (const c of candidates) {
+    if (!/^\/mnt\/[a-z]\/.+$/iu.test(c)) continue;
+    try { if (existsSyncFn(c)) { accessSyncFn(c, constants.W_OK | constants.X_OK); return c; } } catch {}
+  }
+  return null;
+}
+
+function createIsolatedScratchProfile(physicalRoot, executable = null, deps = {}) {
+  const winExeMatch = (deps.platform ?? process.platform) === "linux" ? /^\/mnt\/([a-z])\/.*\.exe$/iu.exec(String(executable ?? "")) : null;
+  if (winExeMatch) {
+    const tempMount = resolveWslWinTempMount(winExeMatch[1], deps);
+    const hex = typeof deps.randomHexFn === "function" ? deps.randomHexFn() : randomBytes(4).toString("hex");
+    const abs = tempMount ? `${tempMount.replace(/\/+$/u, "")}/pipeline-browser-profile-${process.pid}-${hex}` : null;
+    const userDataDir = abs ? wslMountToWinPath(abs) : null;
+    if (!abs || !userDataDir) return { rel: null, abs: null, userDataDir: null, cleanup: () => {} };
+    try {
+      (deps.mkdirSyncFn ?? mkdirSync)(abs, { recursive: true });
+      const rmSyncFn = deps.rmSyncFn ?? rmSync;
+      return { rel: null, abs, userDataDir, cleanup: () => { try { rmSyncFn(abs, { recursive: true, force: true }); } catch {} } };
+    } catch { return { rel: null, abs: null, userDataDir: null, cleanup: () => {} }; }
+  }
   const scratchDir = join(physicalRoot, "scratch");
   const scratchExisted = existsSync(scratchDir);
   const rel = `scratch/browser-profile-${process.pid}`;
   const abs = join(physicalRoot, rel);
   mkdirSync(abs, { recursive: true });
   return {
-    rel,
-    abs,
-    cleanup: () => {
-      try { rmSync(abs, { recursive: true, force: true }); } catch {}
-      if (!scratchExisted) { try { rmdirSync(scratchDir); } catch {} }
-    },
+    rel, abs, userDataDir: rel,
+    cleanup: () => { try { rmSync(abs, { recursive: true, force: true }); } catch {} if (!scratchExisted) { try { rmdirSync(scratchDir); } catch {} } },
   };
 }
 
@@ -626,14 +674,15 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
       : null;
     if (!sys?.available) return preflight;
     const server = await startServerFn({ dir: dirCheck.physicalSmoke });
-    const profile = createIsolatedScratchProfile(dirCheck.physicalRoot);
+    const profile = createIsolatedScratchProfile(dirCheck.physicalRoot, sys.executable, deps);
     try {
       const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
+      const browserArgs = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", ...(profile.userDataDir ? [`--user-data-dir=${profile.userDataDir}`] : []), "--dump-dom", targetUrl];
       let res;
       try {
         res = await Promise.resolve(spawnRunner(
           sys.executable,
-          ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", `--user-data-dir=${profile.rel}`, "--dump-dom", targetUrl],
+          browserArgs,
           { cwd: dirCheck.physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
         ));
       } catch (error) {
@@ -664,7 +713,7 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
         caveat,
         detail: passed
           ? `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback rendered ${renderedDomBytes} bytes.`
-          : `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback failed (status=${res?.status ?? "error"}).`,
+          : `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback failed (status=${res?.status ?? "error"}).${res?.status === 21 ? " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict." : ""}`,
         exitCode: passed ? 0 : 1,
       });
     } finally {
@@ -798,15 +847,16 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
   }
   const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
   const server = await startServerFn({ dir: dirCheck.physicalSmoke });
-  const profile = createIsolatedScratchProfile(dirCheck.physicalRoot);
+  const profile = createIsolatedScratchProfile(dirCheck.physicalRoot, sys.executable, deps);
   try {
     const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
+    const browserArgs = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", ...(profile.userDataDir ? [`--user-data-dir=${profile.userDataDir}`] : []), "--dump-dom", targetUrl];
     const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
     let res;
     try {
       res = await Promise.resolve(spawnRunner(
         sys.executable,
-        ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", `--user-data-dir=${profile.rel}`, "--dump-dom", targetUrl],
+        browserArgs,
         { cwd: dirCheck.physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
       ));
     } catch (error) {
@@ -834,6 +884,7 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
       `- DOM bytes: ${domBytes}`,
       `- Title: ${title ?? "(none)"}`,
       ...(!passed ? [`- Exit status: ${res?.status ?? "error"}${res?.error?.code ? ` (${res.error.code})` : ""}`] : []),
+      ...(!passed && res?.status === 21 ? ["- Diagnostic: Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict (on WSL with Windows browsers, use a writable /mnt/<drive> NTFS temp profile)."] : []),
       ...(!passed && stderrExcerpt ? [`- Stderr excerpt: ${stderrExcerpt}`] : []),
       "",
       passed
@@ -844,7 +895,7 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
     writeFileSync(reportCheck.absolute, lines.join("\n"), "utf8");
     const detail = passed
       ? `System ${sys.kind} headless DOM smoke passed (${domBytes} bytes rendered) and wrote report to ${reportCheck.rel}.`
-      : `System ${sys.kind} headless DOM smoke failed (status=${res?.status ?? "error"}, domBytes=${domBytes}); report written to ${reportCheck.rel}.`;
+      : `System ${sys.kind} headless DOM smoke failed (status=${res?.status ?? "error"}, domBytes=${domBytes}); report written to ${reportCheck.rel}.${res?.status === 21 ? " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict." : ""}`;
     return Object.freeze({
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
       status: passed ? "passed" : "failed",
