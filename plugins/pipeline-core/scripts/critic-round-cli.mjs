@@ -37,7 +37,7 @@ const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "
 /** GF16-12: Complete, copyable usage examples for critic-round prepare (--auto and explicit flags). */
 export const CRITIC_ROUND_PREPARE_EXAMPLE = "node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --auto --model-id claude-sonnet-4-6";
 export const CRITIC_ROUND_HELP = `Usage:
-  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root <root> [--auto] [--spec <path>] [--base <ref>] [--candidate <full commit id>] --model-id <id> [--effort <effort>] [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--task-id <id>] [--evidence <path>]... [--delta [--delta-input <path>] [--commit] [--confirm-full-round]] [--label <name> -- <check command>]
+  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root <root> [--auto] [--spec <path>] [--base <ref>] [--candidate <full commit id>] --model-id <id> [--effort <effort>] [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--task-id <id>] [--evidence <path>]... [--allow-missing-verify] [--delta [--delta-input <path>] [--commit] [--confirm-full-round]] [--label <name> -- <check command>]
   node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
 
 --auto derives missing --spec, --base, --candidate, --task-id, existing Verify evidence paths, runner route defaults, and delta input shape from the active feature package.
@@ -421,7 +421,7 @@ const CLI_SINGLE_FLAGS = new Map([
   ["--label", "label"], ["--folder", "folder"], ["--message-file", "messageFile"],
 ]);
 const CLI_BOOL_FLAGS = new Map([
-  ["--auto", "auto"], ["--delta", "delta"], ["--commit", "commit"], ["--confirm-full-round", "confirmFullRound"],
+  ["--auto", "auto"], ["--delta", "delta"], ["--commit", "commit"], ["--confirm-full-round", "confirmFullRound"], ["--allow-missing-verify", "allowMissingVerify"],
   ["--allow-caller-authored-fallback", "allowCallerAuthoredFallback"], ["--stage", "stage"], ["--release", "release"],
 ]);
 

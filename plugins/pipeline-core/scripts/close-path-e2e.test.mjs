@@ -316,12 +316,15 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
       assert.ok(evidence.steps.some((s) => s.name === "baseline-security" && s.exitCode === 0), `${identity.runner}: baseline-security ran green`);
       assert.equal(verify.status, 0);
 
-      // 3 Critic on the FEATURE COURSE (critic-review skill, diagnostic evidence route): diagnostic evidence, its registration commit, the preflight,
+      // 3 Critic on the FEATURE COURSE (critic-review skill, diagnostic evidence route): full Verify evidence (critic mode), diagnostic evidence, its registration commit, the preflight,
       // admit, finalize (consume + identical readback), export, lineage registration. This is the round that can be carried across the close.
+      const criticVerifyPath = `specs/${FEATURE_ID}/evidence/critic-verify.json`;
+      step(log, `${identity.runner}: critic full verify`, process.execPath,
+        [script("verify-evidence-producer.mjs"), "--root", fx.root, "--mode", "critic", "--base", candidate, "--commit", candidate, "--out", criticVerifyPath], { cwd: fx.root });
       const diagnosticPath = `specs/${FEATURE_ID}/evidence/diagnostic.json`;
       step(log, `${identity.runner}: critic diagnostic evidence`, process.execPath,
         [script("critic-diagnostic-evidence.mjs"), "--root", fx.root, "--spec", SPEC, "--log", `specs/${FEATURE_ID}/evidence/targeted.log`, "--out", diagnosticPath,
-          "--candidate", candidate, "--guardrail", ".claude/pipeline.yaml", "--", process.execPath, "-e", "process.exit(0)"], { cwd: fx.root });
+          "--candidate", candidate, "--guardrail", ".claude/pipeline.yaml", "--full-verify", criticVerifyPath, "--", process.execPath, "-e", "process.exit(0)"], { cwd: fx.root });
       const diagnosticRegistered = json(step(log, `${identity.runner}: register diagnostic evidence`, process.execPath,
         [script("register-feature-package.mjs"), "--root", fx.root, "--add-diagnostic-evidence", diagnosticPath], { cwd: fx.root }));
       const registrationCommit = commitPaths("chore: register the Critic diagnostic evidence", diagnosticRegistered.commitPaths);
@@ -329,6 +332,7 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
         [script("critic-dispatch-preflight.mjs"), "--root", fx.root, "--base", base, "--candidate", candidate, "--spec", SPEC, "--guardrail", ".claude/pipeline.yaml",
           "--evidence", diagnosticPath, "--registration-commit", registrationCommit, "--task-id", taskId], { cwd: fx.root }));
       assert.equal(preflight.status, "packet-ready", JSON.stringify(preflight).slice(0, 600));
+      assert.equal(preflight.verifyEvidenceStatus, "candidate-verify-present", JSON.stringify(preflight).slice(0, 600));
       const finalizer = (verb, request) => {
         mkdirSync(join(fx.root, "scratch"), { recursive: true });
         writeJson(join(fx.root, "scratch", `${verb}-request.json`), request);

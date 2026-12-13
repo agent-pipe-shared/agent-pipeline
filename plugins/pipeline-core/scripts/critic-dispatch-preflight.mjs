@@ -22,7 +22,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
 import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, candidateBytes, candidateText, collectCandidateEvidence, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBackfillEvidenceCandidate, resolveBase, resolveVerifyEvidenceStatus, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, OID, assertFullVerifyBeforeCritic, candidateBytes, candidateText, collectCandidateEvidence, compare, currentArtifactScope, diagnosticCaptureCommand, evidenceRepairNames, fail, featureProfileFromState, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBackfillEvidenceCandidate, resolveBase, resolveVerifyEvidenceStatus, roundOneRangeGapRefusal, sha256, sourceFailureCodes, uniquePaths, validateRangeGapBackfill, verifyCaptureCommand } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { resolveMiniDirectTaskId } from "../lib/critic-packet-preflight-read.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, enumerateEvidenceArtifacts } from "../lib/critic-dispatch-preflight-cli-support.mjs";
@@ -736,6 +736,15 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   // admit re-runs the preflight over the range the CALLER gave; an effective full round reports the course genesis as its base instead.
   const requestBase = course?.fallbackFull === true ? course.courseBase : (result.base.commit ?? result.base.tree);
   const reviewer = result.dispatch.reviewerInput;
+  let projectState = null;
+  try {
+    const stateRel = resolveAuthorityArtifactPath("state", { rootDir: root })?.relPath;
+    if (typeof stateRel === "string") projectState = JSON.parse(readFileSync(resolve(root, stateRel), "utf8"));
+  } catch { projectState = null; }
+  const featureId = packageFeatureIdForSpec(root, result.candidate.commit, reviewer.specPath, isObject(input.courseContext) && typeof input.courseContext.featureId === "string" ? [input.courseContext.featureId] : []);
+  const profile = featureProfileFromState(projectState, { featureId, specPath: reviewer.specPath });
+  const verifyStatus = resolveVerifyEvidenceStatus({ evidence: result.evidence, courseAdmission: course, rangeGapBackfill: backfill, allowMissingVerify: input.allowMissingVerify === true });
+  assertFullVerifyBeforeCritic({ verifyStatus, courseAdmission: course, rangeGapBackfill: backfill, profile, featureId, candidateCommit: result.candidate.commit, allowMissingVerify: input.allowMissingVerify === true });
   let taskId = result.reviewAdmission?.taskId ?? null;
   let taskIdResolution = null;
   let found = reviewAdmissionTaskIds({ root, baseCommit: course?.fallbackFull === true ? course.courseBase : result.base.commit, candidateCommit: result.candidate.commit, given: taskId });
@@ -824,7 +833,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     ...(taskIdResolution === null ? {} : { taskIdResolution }), ...(promptLines === null ? {} : { criticDispatchPromptLines: promptLines }), ...(split === null ? {} : { split }),
     ...(!selection.highRisk ? {} : { criticHighRisk: { specPath: selection.signed.specPath, specSha256: selection.signed.specSha256, zones: selection.touched } }),
     criticSizing: { parts: sizingParts }, ...(reviewPaths === null ? {} : { criticReviewPaths: reviewPaths }),
-    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance, ...resolveVerifyEvidenceStatus({ evidence: result.evidence, courseAdmission: course }) };
+    recommendedAgentType: selection.highRisk ? "critic-high-risk" : "critic", agentTypeGuidance: selection.highRisk ? "Signed critical zone touched: dispatch critic-high-risk." : "No signed critical zone touched: dispatch critic (NEVER critic-high-risk; high-risk without a touched zone is refused DISPATCH-CRITIC-HIGH-RISK-NO-ZONE).", routeAssurance, ...verifyStatus };
 }
 
 export function parseCriticDispatchPreflightArgs(argv) {
@@ -834,6 +843,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--range-gap-backfill") { values.rangeGapBackfill = true; continue; }
+    if (flag === "--allow-missing-verify") { values.allowMissingVerify = true; continue; }
     const value = argv[index + 1];
     if (["--root", "--base", "--candidate", "--spec", "--guardrail", "--evidence", "--prior-critic", "--sweep-evidence", "--registration-commit", "--accepted-contract", "--criterion-locator", "--delta-request", "--correction-input-bindings", "--task-id", "--successor-of", "--critic-model", "--critic-effort"].includes(flag) && value === undefined) { problems.push(`${flag} requires a value.`); break; }
     if (flag === "--correction-input-bindings") values.correctionInputBindings = value;
@@ -856,10 +866,11 @@ export function parseCriticDispatchPreflightArgs(argv) {
       // C30F-G4B: the discarded predecessor of a registered successor whose manifest holds supersedes:null; a safe feature id, checked against the State by the admission.
       else if (flag === "--successor-of" && !PACKAGE_FEATURE_ID.test(value)) problems.push("--successor-of takes the feature id of the discarded predecessor.");
       else selectors[flag] = value;
-    } else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value, plus --range-gap-backfill${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
+    } else problems.push(`Unknown argument: ${flag}; the preflight takes --root, --base, --candidate, --spec, --guardrail, --evidence, --prior-critic, --sweep-evidence, --task-id, --registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of, --correction-input-bindings, --critic-model and --critic-effort, each with a value, plus --range-gap-backfill and --allow-missing-verify${flag === "--range" ? "; there is no --range: pass the exact range as --base <base commit> --candidate <candidate commit>" : ""}.`);
     index += 1;
   }
   if (problems.length > 0) fail("CDP-ARGUMENT", problems.join(" "), { usage: cdpUsageLine(argv.includes("--sweep-evidence")) });
+  if (values.allowMissingVerify === true && values.sweepEvidenceTaskId !== null) fail("CDP-ARGUMENT", "--allow-missing-verify cannot be mixed with --sweep-evidence.");
   if (values.rangeGapBackfill === true) {
     if (values.sweepEvidenceTaskId !== null) fail("CDP-ARGUMENT", "--range-gap-backfill cannot be mixed with --sweep-evidence.");
     if (Object.keys(selectors).length !== 0) fail("CDP-ARGUMENT", "--range-gap-backfill cannot be mixed with course selectors (--delta-request, --registration-commit, --accepted-contract, --criterion-locator, --successor-of).");
@@ -910,7 +921,7 @@ export function parseCriticDispatchPreflightArgs(argv) {
   return values;
 }
 
-const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>] [--critic-model <model> --critic-effort <effort>] [--range-gap-backfill]
+const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>] [--critic-model <model> --critic-effort <effort>] [--range-gap-backfill] [--allow-missing-verify]
        critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>
        critic-dispatch-preflight.mjs --help | -h
 

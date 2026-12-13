@@ -2102,3 +2102,51 @@ test("C87-W4: prepareCriticDispatch points CCA-REQUESTED-MODE and FPR-DELTA-NO-D
   assert.equal(aligned.status, "ready");
   assert.equal(aligned.warnings?.some((w) => w.code === "PREP-CANDIDATE-HEAD-DRIFT") ?? false, false);
 });
+
+test("C102-W3-CRITIC-VERIFY-GATE: prepare-dispatch parses and forwards --allow-missing-verify on critic and critic-round prepare and keeps it in commit-required rerun", () => {
+  const parsedCritic = parsePrepareDispatchArgv(["critic", "--root", ROOT, "--spec", "specs/f/spec.md", "--base", "1".repeat(40), "--candidate", CANDIDATE, "--allow-missing-verify"]);
+  assert.equal(parsedCritic.error, undefined);
+  assert.equal(parsedCritic.options.allowMissingVerify, true);
+
+  const parsedRound = parsePrepareDispatchArgv(["critic-round", "prepare", "--root", ROOT, "--spec", "specs/f/spec.md", "--base", "1".repeat(40), "--candidate", CANDIDATE, "--model-id", "claude-sonnet-4-6", "--effort", "high", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic", "--allow-missing-verify"]);
+  assert.equal(parsedRound.error, undefined);
+  assert.equal(parsedRound.options.allowMissingVerify, true);
+
+  const steps = stub({
+    "critic-diagnostic-evidence.mjs": ok({ status: "written" }),
+    "register-feature-package.mjs": ok({ status: "diagnostic-added", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/s1.json", "specs/f/evidence/s1.log"] }),
+    "commit-pipeline-owned.mjs": ok({ status: "refused", code: "CPO-NONE" }),
+    "git log": { status: 0, stdout: "", stderr: "" },
+    "critic-dispatch-preflight.mjs": ok({
+      status: "packet-ready",
+      base: { commit: "1".repeat(40), tree: "2".repeat(40) },
+      candidate: { commit: CANDIDATE, tree: "3".repeat(40) },
+      admitRequest: { packetId: "e".repeat(32), taskId: "T-allow", trigger: "T1", reviewerInput: {} },
+      dispatch: {
+        reviewerInput: {
+          baseCommit: "1".repeat(40), candidateCommit: CANDIDATE, rulesetSha: "4".repeat(40),
+          specPath: "specs/f/spec.md", governanceConstraintPaths: [], guardrailPaths: [], evidencePaths: ["specs/f/evidence/s1.json"],
+        },
+      },
+    }),
+    "git rev-list": { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" },
+    "git rev-parse": { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" },
+  });
+  const noFiles = { exists: () => false, mkdir: () => {}, writeFile: () => {}, readFile: () => "{}", readTemplate: () => TEMPLATE, env: { CLAUDECODE: "1" } };
+
+  const commitRequired = runPrepareDispatch(
+    ["critic-round", "prepare", "--root", ROOT, "--spec", "specs/f/spec.md", "--base", "1".repeat(40), "--candidate", CANDIDATE, "--model-id", "claude-sonnet-4-6", "--effort", "high", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic", "--allow-missing-verify", "--label", "s1", "--", "node", "--test", "x.test.mjs"],
+    { ...noFiles, runCommand: steps.runCommand },
+  );
+  assert.equal(commitRequired.status, "commit-required");
+  assert.ok(commitRequired.rerun.argv.includes("--allow-missing-verify"), "commit-required rerun must preserve --allow-missing-verify");
+
+  const ready = prepareCriticDispatch(
+    { root: ROOT, spec: "specs/f/spec.md", base: "1".repeat(40), candidate: CANDIDATE, evidence: ["specs/f/evidence/s1.json"], allowMissingVerify: true },
+    { ...noFiles, runCommand: steps.runCommand },
+  );
+  assert.equal(ready.status, "ready");
+  const preflightCall = steps.calls.find((call) => call.key === "critic-dispatch-preflight.mjs");
+  assert.ok(preflightCall, "critic-dispatch-preflight.mjs must be called");
+  assert.ok(preflightCall.argv.includes("--allow-missing-verify"), "prepareCriticDispatch must forward --allow-missing-verify to preflight");
+});

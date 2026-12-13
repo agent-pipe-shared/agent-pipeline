@@ -430,12 +430,58 @@ export function collectCandidateEvidence(paths, validatePath) {
   throw combined;
 }
 
-export function resolveVerifyEvidenceStatus({ evidence, courseAdmission = null }) {
-  const hasCandidateVerify = Array.isArray(evidence) && evidence.some((entry) => entry?.diagnostic?.kind === "verify-diagnostic");
+export function featureProfileFromState(state, { featureId = null, specPath = null } = {}) {
+  if (!isObject(state) || !isObject(state.planSubmission)) return null;
+  const profile = typeof state.planSubmission.profile === "string" ? state.planSubmission.profile.trim().toLowerCase() : "";
+  if (!["mini", "feature", "epic"].includes(profile)) return null;
+  const stateFeatureId = (typeof state.planSubmission.featureId === "string" && state.planSubmission.featureId !== "" ? state.planSubmission.featureId : null)
+    ?? (typeof state.activeFeature?.id === "string" && state.activeFeature.id !== "" ? state.activeFeature.id : null);
+  const stateSpecPath = typeof state.planSubmission.specPath === "string" && state.planSubmission.specPath !== "" ? state.planSubmission.specPath : null;
+  if (featureId !== null && stateFeatureId !== null && stateFeatureId !== featureId && (stateSpecPath === null || specPath === null || stateSpecPath !== specPath)) {
+    return null;
+  }
+  return profile;
+}
+
+export function resolveVerifyEvidenceStatus({ evidence, courseAdmission = null, rangeGapBackfill = null, allowMissingVerify = false }) {
+  const hasCandidateVerify = Array.isArray(evidence) && evidence.some((entry) =>
+    (entry?.diagnostic?.kind === "verify-diagnostic" && entry?.diagnostic?.status === "passed")
+    || (entry?.diagnostic?.kind === "critic-diagnostic" && entry?.diagnostic?.fullVerify === "passed"));
   const verifyEvidenceStatus = hasCandidateVerify ? "candidate-verify-present" : "diagnostic-only-full-verify-pending";
-  const isNonDeltaFullRound = courseAdmission === null || courseAdmission?.round === 1 || courseAdmission?.fallbackFull === true;
-  const verifyAdvisory = verifyEvidenceStatus === "diagnostic-only-full-verify-pending" && isNonDeltaFullRound
-    ? "Diagnostic-only evidence attached (Full Verify pending for this candidate). Run verify-evidence-producer.mjs --mode critic and pass its output with --evidence before the full Critic round so Critic and Verify do not contradict each other."
-    : undefined;
-  return { verifyEvidenceStatus, ...(verifyAdvisory === undefined ? {} : { verifyAdvisory }) };
+  const isNonDeltaFullRound = rangeGapBackfill === null && (courseAdmission === null || courseAdmission?.round === 1 || courseAdmission?.fallbackFull === true);
+  if (verifyEvidenceStatus === "diagnostic-only-full-verify-pending" && isNonDeltaFullRound) {
+    if (allowMissingVerify === true) {
+      return {
+        verifyEvidenceStatus,
+        verifyGateBypassed: true,
+        verifyAdvisory: "Bypassed Full Verify preflight gate with --allow-missing-verify (diagnostic-only evidence attached; Full Verify still pending for this candidate). Run verify-evidence-producer.mjs --mode critic before final close so Critic and Verify do not contradict each other.",
+      };
+    }
+    return {
+      verifyEvidenceStatus,
+      verifyAdvisory: "Diagnostic-only evidence attached (Full Verify pending for this candidate). Run verify-evidence-producer.mjs --mode critic and pass its output with --evidence before the full Critic round so Critic and Verify do not contradict each other.",
+    };
+  }
+  return { verifyEvidenceStatus };
+}
+
+export function assertFullVerifyBeforeCritic({ verifyStatus, courseAdmission = null, rangeGapBackfill = null, profile = null, featureId = null, candidateCommit = "", allowMissingVerify = false }) {
+  const isNonDeltaFullRound = rangeGapBackfill === null && (courseAdmission === null || courseAdmission?.round === 1 || courseAdmission?.fallbackFull === true);
+  if (allowMissingVerify === true || verifyStatus?.verifyEvidenceStatus === "candidate-verify-present" || (profile !== "feature" && profile !== "epic") || !isNonDeltaFullRound) {
+    return;
+  }
+  const verifyOut = evidenceRepairNames(featureId, candidateCommit)?.verifyOut ?? `evidence/critic-verify-${String(candidateCommit).slice(0, 12)}.json`;
+  const verifyCmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${candidateCommit} --commit ${candidateCommit} --out ${verifyOut}`;
+  const verifyEvidenceStatus = verifyStatus?.verifyEvidenceStatus ?? "diagnostic-only-full-verify-pending";
+  const reason = `Full Verify evidence is required before Critic Round 1 on "${profile}" profile (status: ${verifyEvidenceStatus}).`;
+  const repair = `Run ${verifyCmd}, then pass --evidence ${verifyOut} (or pass --full-verify ${verifyOut} to critic-diagnostic-evidence.mjs). Explicit bypass: pass --allow-missing-verify.`;
+  fail("CDP-VERIFY-EVIDENCE-REQUIRED", reason, {
+    reason,
+    repair,
+    profile,
+    candidateCommit,
+    verifyEvidenceStatus,
+    verifyOut,
+    allowMissingVerifyFlag: "--allow-missing-verify",
+  });
 }

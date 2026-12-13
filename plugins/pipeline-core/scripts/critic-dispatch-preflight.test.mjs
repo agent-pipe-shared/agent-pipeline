@@ -12,6 +12,7 @@ function test(name, run) { completionCases.push({id: "CDPF" + String(completionC
 
 import { CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, criticDispatchPreflightRefusalLine, enumerateEvidenceArtifacts, preflightCriticDispatch, parseCriticDispatchPreflightArgs } from "./critic-dispatch-preflight.mjs";
 import * as preflightModule from "./critic-dispatch-preflight.mjs";
+import * as cdpSupport from "../lib/critic-dispatch-preflight-cli-support.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -4012,6 +4013,188 @@ test("C102-W1 (Claude M1 + Codex P1 #1): batch evidence validation collects all 
 
     const criticAgent = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
     assert.match(criticAgent, /consolidate.*same root invariant/iu);
+
+    // C102-W3-CRITIC-VERIFY-GATE: hard preflight gate CDP-VERIFY-EVIDENCE-REQUIRED on feature/epic R1 + --allow-missing-verify bypass.
+    // (a) feature profile R1 diagnostic-only refused CDP-VERIFY-EVIDENCE-REQUIRED (library + CLI) while preflightCriticDispatch stays untouched.
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      planSubmission: { schema: "pipeline.plan-submission.v2", profile: "feature", specPath: "specs/spec.md" },
+    }));
+    assert.equal(preflightCriticDispatch(input(fx, { evidencePaths: [diagPath] })).status, "packet-ready");
+    let gateErr = null;
+    assert.throws(
+      () => preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [diagPath] }), { env: {} }),
+      (error) => { gateErr = error; return error instanceof CriticDispatchPreflightError; },
+    );
+    assert.equal(gateErr.code, "CDP-VERIFY-EVIDENCE-REQUIRED");
+    assert.equal(gateErr.details.profile, "feature");
+    assert.equal(gateErr.details.candidateCommit, fx.candidate);
+    assert.equal(gateErr.details.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+    assert.equal(gateErr.details.allowMissingVerifyFlag, "--allow-missing-verify");
+    assert.match(gateErr.details.repair, /verify-evidence-producer\.mjs --root <root> --mode critic/u);
+    assert.match(gateErr.details.repair, /--allow-missing-verify/u);
+    const cliGateRefusal = spawnSync(process.execPath, [
+      fileURLToPath(new URL("./critic-dispatch-preflight.mjs", import.meta.url)),
+      "--root", fx.root, "--base", fx.base, "--candidate", fx.candidate, "--spec", "specs/spec.md", "--evidence", diagPath,
+    ], { encoding: "utf8" });
+    assert.equal(cliGateRefusal.status, 1);
+    const cliGatePayload = JSON.parse(cliGateRefusal.stderr.trim());
+    assert.equal(cliGatePayload.code, "CDP-VERIFY-EVIDENCE-REQUIRED");
+    assert.equal(cliGatePayload.profile, "feature");
+    assert.equal(cliGatePayload.allowMissingVerifyFlag, "--allow-missing-verify");
+    assert.match(cliGatePayload.repair, /verify-evidence-producer\.mjs/u);
+
+    // (b) epic profile R1 diagnostic-only refused CDP-VERIFY-EVIDENCE-REQUIRED.
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      planSubmission: { schema: "pipeline.plan-submission.v2", profile: "epic", specPath: "specs/spec.md" },
+    }));
+    cdpRefusal(() => preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [diagPath] }), { env: {} }), "CDP-VERIFY-EVIDENCE-REQUIRED");
+
+    // (c) feature profile R1 with passing verify-evidence.v0 admitted candidate-verify-present.
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      planSubmission: { schema: "pipeline.plan-submission.v2", profile: "feature", specPath: "specs/spec.md" },
+    }));
+    const featWithVerify = preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx), { env: {} });
+    assert.equal(featWithVerify.status, "packet-ready");
+    assert.equal(featWithVerify.verifyEvidenceStatus, "candidate-verify-present");
+    assert.equal(featWithVerify.verifyAdvisory, undefined);
+
+    // (d) feature profile R1 with critic-diagnostic carrying validated fullVerify.status === 'passed' admitted candidate-verify-present.
+    const fullVerifyPath = "evidence/full-verify.json";
+    const fullVerifyBytes = `${JSON.stringify(verifyValue(fx.candidate, fx.tree))}\n`;
+    writeFileSync(join(fx.root, fullVerifyPath), fullVerifyBytes);
+    const diagWithFullPath = "evidence/diag-with-full.json";
+    writeFileSync(join(fx.root, diagWithFullPath), `${JSON.stringify({
+      ...diagDoc,
+      fullVerify: { status: "passed", evidence: { path: fullVerifyPath, sha256: sha256(Buffer.from(fullVerifyBytes, "utf8")) } },
+      pending: [],
+    }, null, 2)}\n`);
+    const featWithDiagFull = preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [diagWithFullPath] }), { env: {} });
+    assert.equal(featWithDiagFull.status, "packet-ready");
+    assert.equal(featWithDiagFull.verifyEvidenceStatus, "candidate-verify-present");
+    assert.equal(featWithDiagFull.verifyAdvisory, undefined);
+
+    // (e) feature profile R1 with failing verify-evidence.v0 (exitCode: 1) refused CDP-VERIFY-EVIDENCE-REQUIRED.
+    const failedVerifyPath = "evidence/verify-failed.json";
+    writeFileSync(join(fx.root, failedVerifyPath), `${JSON.stringify(verifyValue(fx.candidate, fx.tree, 1))}\n`);
+    cdpRefusal(() => preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [failedVerifyPath] }), { env: {} }), "CDP-VERIFY-EVIDENCE-REQUIRED");
+
+    // (f) feature profile R1 diagnostic-only with --allow-missing-verify admitted with verifyGateBypassed: true + verifyAdvisory.
+    const cliBypass = spawnSync(process.execPath, [
+      fileURLToPath(new URL("./critic-dispatch-preflight.mjs", import.meta.url)),
+      "--root", fx.root, "--base", fx.base, "--candidate", fx.candidate, "--spec", "specs/spec.md", "--evidence", diagPath, "--allow-missing-verify",
+    ], { encoding: "utf8" });
+    assert.equal(cliBypass.status, 0, cliBypass.stderr);
+    const cliBypassPayload = JSON.parse(cliBypass.stdout.trim());
+    assert.equal(cliBypassPayload.status, "packet-ready");
+    assert.equal(cliBypassPayload.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+    assert.equal(cliBypassPayload.verifyGateBypassed, true);
+    assert.match(cliBypassPayload.verifyAdvisory, /Bypassed Full Verify preflight gate with --allow-missing-verify/u);
+
+    // (g) mini profile R1 diagnostic-only without --allow-missing-verify admitted with verifyAdvisory and verifyGateBypassed: undefined.
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      planSubmission: { schema: "pipeline.plan-submission.v2", profile: "mini", specPath: "specs/spec.md" },
+    }));
+    const miniDiagOnly = preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, { evidencePaths: [diagPath] }), { env: {} });
+    assert.equal(miniDiagOnly.status, "packet-ready");
+    assert.equal(miniDiagOnly.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+    assert.equal(miniDiagOnly.verifyGateBypassed, undefined);
+    assert.match(miniDiagOnly.verifyAdvisory, /verify-evidence-producer\.mjs --mode critic/u);
+
+    // (j) --sweep-evidence + --allow-missing-verify refused CDP-ARGUMENT.
+    cdpRefusal(() => parseCriticDispatchPreflightArgs(["--root", fx.root, "--sweep-evidence", "TASK-1", "--allow-missing-verify"]), "CDP-ARGUMENT");
+
+    // (h), (i), (k) Round 2 delta, --range-gap-backfill, and cross-feature state isolation on a feature package.
+    const courseFx = parentLineageFixture({ afterRound: 2 });
+    try {
+      // (h) feature profile Round 2+ delta (courseAdmission.round === 3, fallbackFull: false) diagnostic-only admitted without blocker.
+      writeFileSync(join(courseFx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+        schema: "pipeline.state.v0",
+        activeFeature: { id: courseFx.featureId, planPath: `specs/${courseFx.featureId}/prd.md`, phase: "implementation" },
+        planSubmission: { schema: "pipeline.plan-submission.v2", featureId: courseFx.featureId, profile: "feature", specPath: courseFx.specPath },
+      }));
+      const c3 = courseFx.correct("fix3");
+      const d3 = parentRegisterDiagnostic(courseFx.root, courseFx.featureId, c3, "r3");
+      const q3 = parentDeltaRequest(courseFx.root, ["fix-r3"]);
+      const r3Delta = preflightModule.preflightCriticDispatchWithAdmitRequest({
+        root: courseFx.root, base: courseFx.c2, candidate: c3, specPath: courseFx.specPath, guardrailPaths: [], evidencePaths: [d3.diagnosticPath],
+        priorCriticEvidencePath: null, correctionInputBindings: parentBindings(courseFx.root, courseFx.c2, c3),
+        courseContext: { featureId: courseFx.featureId, registrationCommit: q3.registration, acceptedReference: null, criterionLocator: null, deltaRequestPath: q3.added.deltaRequestPath },
+      }, { env: {} });
+      assert.equal(r3Delta.status, "packet-ready");
+      assert.equal(r3Delta.coordinatorOnly.courseAdmission.round, 3);
+      assert.equal(r3Delta.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+      assert.equal(r3Delta.verifyGateBypassed, undefined);
+
+      // (k) cross-feature state (planSubmission.featureId !== featureId) does not leak another feature's profile.
+      writeFileSync(join(courseFx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+        schema: "pipeline.state.v0",
+        activeFeature: { id: "other-feature", planPath: "specs/other-feature/prd.md", phase: "implementation" },
+        planSubmission: { schema: "pipeline.plan-submission.v2", featureId: "other-feature", profile: "feature", specPath: "specs/other-feature/spec.md" },
+      }));
+      const leaked = cdpSupport.featureProfileFromState(JSON.parse(readFileSync(join(courseFx.root, ".claude", "pipeline-state.json"), "utf8")), {
+        featureId: courseFx.featureId, specPath: courseFx.specPath,
+      });
+      assert.equal(leaked, null);
+    } finally { rmSync(courseFx.root, { recursive: true, force: true }); }
+
+    // (i) feature profile with --range-gap-backfill exempt from blocker even with diagnostic-only evidence.
+    const bfRoot = mkdtempSync(join(tmpdir(), "cdp-bf-verify-gate-"));
+    try {
+      const bfFeat = "bf-gate", bfPrefix = `specs/${bfFeat}`, bfSpec = `${bfPrefix}/spec.md`, bfManifest = `${bfPrefix}/lifecycle.json`, bfUnit = `${bfPrefix}/design/critic-review-unit.json`;
+      git(bfRoot, ["init", "-q", "-b", "main"]);
+      mkdirSync(join(bfRoot, ".claude"), { recursive: true });
+      mkdirSync(join(bfRoot, "governance", "guidelines"), { recursive: true });
+      mkdirSync(join(bfRoot, "governance", "policies"), { recursive: true });
+      writeFileSync(join(bfRoot, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+      writeFileSync(join(bfRoot, "governance", "guidelines", "review.md"), "Review changed code.\n");
+      writeFileSync(join(bfRoot, "governance", "policies", "checklist.md"), "- verify\n");
+      writeFileSync(join(bfRoot, ".gitignore"), "/evidence/\n/scratch/\n");
+      commit(bfRoot, "init");
+      mkdirSync(join(bfRoot, "src"), { recursive: true });
+      writeFileSync(join(bfRoot, "src", "anchor.mjs"), "export const anchor = 0;\n");
+      const bfBase = commit(bfRoot, "anchor");
+      mkdirSync(join(bfRoot, bfPrefix, "design"), { recursive: true });
+      mkdirSync(join(bfRoot, bfPrefix, "evidence"), { recursive: true });
+      writeFileSync(join(bfRoot, bfSpec), "# BF\nAC-1: bf\n");
+      writeFileSync(join(bfRoot, bfUnit), JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "BF", specPath: bfSpec, logicalWorkIds: ["s1", "s2"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: git(bfRoot, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
+      const bfTopo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
+        const p = `${bfPrefix}/${rel}`;
+        writeFileSync(join(bfRoot, p), `${klass}\n`);
+        return { class: klass, path: p, sha256: sha256(readFileSync(join(bfRoot, p))), authority, mutability, retention };
+      });
+      writeFileSync(join(bfRoot, bfManifest), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: bfFeat, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
+        { class: "spec", path: bfSpec, sha256: sha256(readFileSync(join(bfRoot, bfSpec))), authority: true, mutability: "mutable", retention: "active" },
+        { class: "design", path: bfUnit, sha256: sha256(readFileSync(join(bfRoot, bfUnit))), authority: false, mutability: "immutable", retention: "retain" },
+        ...bfTopo,
+      ] }));
+      const bfGenesis = commit(bfRoot, "genesis");
+      writeFileSync(join(bfRoot, "src", "main.mjs"), "export const main = 1;\n");
+      const bfCand = commit(bfRoot, "main");
+      const dMain = parentRegisterDiagnostic(bfRoot, bfFeat, bfCand, "r1");
+      const r1 = parentRound(bfRoot, { featureId: bfFeat, taskId: "BF-TASK-1", packetId: "cd".repeat(16), base: bfGenesis, candidate: bfCand, registrationCommit: dMain.registration, deltaRequestPath: null, diagnosticPath: dMain.diagnosticPath, verdict: PARENT_PASS });
+      parentWrittenLineage(bfRoot, "cd".repeat(16), r1);
+      parentCommitPaths(bfRoot, r1.lineage.commitPaths, "commit r1 lineage");
+      writeFileSync(join(bfRoot, ".claude", "pipeline-state.json"), JSON.stringify({
+        schema: "pipeline.state.v0",
+        activeFeature: { id: bfFeat, planPath: `specs/${bfFeat}/prd.md`, phase: "implementation" },
+        planSubmission: { schema: "pipeline.plan-submission.v2", featureId: bfFeat, profile: "feature", specPath: bfSpec },
+      }));
+      const headNow = git(bfRoot, ["rev-parse", "HEAD"]);
+      const bfDiagPath = `${bfPrefix}/evidence/diag-head.json`;
+      const bfLogPath = `${bfPrefix}/evidence/diag-head.log`;
+      const produced = produceCriticDiagnostic({ root: bfRoot, candidate: headNow, specPath: bfSpec, guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: bfLogPath });
+      writeFileSync(join(bfRoot, bfDiagPath), JSON.stringify(produced));
+      const bfReady = preflightModule.preflightCriticDispatchWithAdmitRequest({
+        root: bfRoot, base: bfBase, candidate: bfGenesis, specPath: bfSpec, guardrailPaths: [], evidencePaths: [bfDiagPath], priorCriticEvidencePath: null, rangeGapBackfill: true,
+      }, { env: {} });
+      assert.equal(bfReady.status, "packet-ready");
+      assert.equal(bfReady.verifyEvidenceStatus, "diagnostic-only-full-verify-pending");
+      assert.equal(bfReady.verifyGateBypassed, undefined);
+    } finally { rmSync(bfRoot, { recursive: true, force: true }); }
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 

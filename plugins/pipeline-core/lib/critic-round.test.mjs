@@ -1367,3 +1367,29 @@ test("C99-B2 deriveFeatureRoundOneBase returns prdCommit before pre-lifecycle.js
     assert.equal(ccs.deriveFeatureRoundOneBase({ rootDir: fx.root, featureId: fid, candidate: candCommit }), prdCommit);
   } finally { cleanup(fx); }
 });
+
+test("C102-W3-CRITIC-VERIFY-GATE: critic-round-cli parses --allow-missing-verify and forwards it to prepareCriticDispatch", async () => {
+  const { runCriticRoundCli, CRITIC_ROUND_HELP } = await import("../scripts/critic-round-cli.mjs");
+  assert.match(CRITIC_ROUND_HELP, /--allow-missing-verify/u);
+  const seen = [];
+  const res = runCriticRoundCli(
+    ["prepare", "--root", ".", "--spec", "specs/f/spec.md", "--base", "1".repeat(40), "--candidate", "2".repeat(40), "--model-id", "claude-sonnet-4-6", "--effort", "high", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic", "--allow-missing-verify"],
+    { env: { CLAUDECODE: "1" } },
+    {
+      usageRepair: () => "usage",
+      stopped: (verb, step, stop, code) => ({ status: "stopped", verb, step, stop: { code, ...stop } }),
+      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+      lastJson: () => null,
+      criticArgv: () => ["critic"],
+      prepareCriticDispatch: (options) => {
+        seen.push(options);
+        return { status: "stopped", stop: { code: "E2E-CAPTURED-ALLOW-MISSING" } };
+      },
+      prepareCriticFill: () => ({ status: "stopped", stop: { code: "UNUSED" } }),
+      SELF: "critic-round-cli.mjs",
+    },
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].allowMissingVerify, true);
+  assert.equal(res.result.stop.code, "E2E-CAPTURED-ALLOW-MISSING");
+});
