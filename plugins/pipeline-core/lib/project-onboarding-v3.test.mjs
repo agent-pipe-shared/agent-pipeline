@@ -4332,7 +4332,9 @@ test("the real legacy V0 frontdoor drives migration plan and exact activation be
     writeFileSync(join(path, "pipeline.user.yaml"), yaml(v0Source()));
 
     const result = driveOnboardingInit({ rootDir: path, runner: "codex", run: runDriverStep });
-    assert.equal(result.outcome, "ready", JSON.stringify(result));
+    assert.equal(result.outcome, "external-operator", JSON.stringify(result));
+    assert.equal(result.externalOperator?.code, "MIGRATION-GATE-FILE-COMMIT-REQUIRED", JSON.stringify(result));
+    assert.ok(Array.isArray(result.externalOperator?.uncommittedGateFiles) && result.externalOperator.uncommittedGateFiles.includes("pipeline.user.yaml"), JSON.stringify(result));
     assert.equal(result.stepsExecuted, 4);
     assert.deepEqual(result.steps.map((step) => step.argv), [
       [ONBOARDING_SCRIPT, "inspect", "--root", path, "--runner", "codex"],
@@ -4340,7 +4342,19 @@ test("the real legacy V0 frontdoor drives migration plan and exact activation be
       [MIGRATION_SCRIPT, "apply", "--root", path, "--activate"],
       [ONBOARDING_SCRIPT, "inspect", "--root", path, "--runner", "codex"],
     ]);
-    assert.equal(result.final.status, "ready");
+    assert.equal(result.final?.status, "ready");
+
+    // Simulate the external PO commit prescribed by externalOperator (hook-safe, no --no-verify).
+    const commitGit = (args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+      cwd: path,
+      encoding: "utf8",
+      shell: false,
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, LC_ALL: "C" },
+    });
+    const staged = commitGit(["add", "--", "pipeline.user.yaml"]);
+    assert.equal(staged.status, 0, staged.stderr);
+    const committed = commitGit(["commit", "-q", "-m", "chore(pipeline): commit runner-profile v3 migration", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)", "--", "pipeline.user.yaml"]);
+    assert.equal(committed.status, 0, committed.stderr);
 
     // The migrated authority is truly at rest: a fresh frontdoor inspection
     // remains ready and the real migration planner itself has no reverse

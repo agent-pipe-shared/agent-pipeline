@@ -526,6 +526,19 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
   let lastAnchorOutput = null;
   let executedSinceAnchor = false;
   let completedMigrationActivation = false;
+  const completedPostReadyRepairs = new Set();
+  const clearAnchorOnFirstPostReadyRepair = (stepArgv) => {
+    if (typeof stepArgv[0] === "string"
+      && /(?:^|[\\/])po-gate-profile-repair\.mjs$/u.test(stepArgv[0])
+      && stepArgv[1] === "apply"
+      && stepArgv.includes("--activate")) {
+      const key = canonicalJson(stepArgv);
+      if (!completedPostReadyRepairs.has(key)) {
+        completedPostReadyRepairs.add(key);
+        lastAnchorOutput = null;
+      }
+    }
+  };
   // Retain the public action that led to a child failure.  Without this, an
   // agent only receives a generic spawn error when (for example) a newly
   // stamped Codex script permission is missing, even though the preceding
@@ -568,6 +581,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
         // still an error.
         steps[steps.length - 1].faultCode = null;
         steps[steps.length - 1].outputKind = "plain-success";
+        clearAnchorOnFirstPostReadyRepair(argv);
         executable = "node";
         argv = buildInspectArgv(root, runner);
         isAnchorStep = true;
@@ -646,6 +660,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
       }
     } else {
       executedSinceAnchor = true;
+      clearAnchorOnFirstPostReadyRepair(argv);
       completedMigrationActivation ||= typeof argv[0] === "string"
         && /(?:^|[\\/])runner-profile-migration-v3\.mjs$/u.test(argv[0])
         && argv[1] === "apply"

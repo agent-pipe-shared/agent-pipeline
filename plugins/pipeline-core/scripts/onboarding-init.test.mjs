@@ -3291,3 +3291,81 @@ test("C100-2 (AC-264): driveOnboardingInit stops with MIGRATION-GATE-FILE-COMMIT
     }
   }
 });
+
+test("C102-W2: successful po-gate-profile-repair apply --activate clears the prior ready anchor once so post-repair inspect proceeds, while a repeated identical repair still fails closed with no-progress", () => {
+  const stateScript = "/plugin/pipeline-state.mjs";
+  const repairScript = "/plugin/po-gate-profile-repair.mjs";
+  const planSha = "a".repeat(64);
+  const root = gitFreshRoot();
+  try {
+    // (a) Single po-gate-profile-repair apply --activate clears the ready anchor once and proceeds to draft collect-input.
+    let stateCalls = 0;
+    let repairCalls = 0;
+    const repairArgv = [repairScript, "apply", "--root", root, "--plan-sha256", planSha, "--activate"];
+    const readyAnchorPayload = {
+      schema: "pipeline.project-onboarding.v4",
+      status: "ready",
+      nextAction: { kind: "command", executable: "node", argv: [stateScript, "inspect"] },
+    };
+    const runPass = (_executable, argv) => {
+      if (argv[1] === "inspect" && argv[0] === PROJECT_ONBOARDING_SCRIPT_PATH) {
+        return respond(readyAnchorPayload);
+      }
+      if (argv[0] === stateScript && argv[1] === "inspect") {
+        stateCalls += 1;
+        if (stateCalls === 1) {
+          return respond({
+            schema: "pipeline.state.inspect.v1",
+            status: "draft",
+            nextAction: { kind: "command", executable: "node", argv: repairArgv, mutation: true },
+          });
+        }
+        return respond({
+          schema: "pipeline.state.inspect.v1",
+          status: "draft",
+          nextAction: { kind: "collect-input", input: { name: "goal" } },
+        });
+      }
+      if (argv[0] === repairScript && argv[1] === "apply") {
+        repairCalls += 1;
+        return respond({ schema: "pipeline.po-gate-profile-repair-apply.v1", status: "applied", nextAction: null });
+      }
+      throw new Error(`unexpected step argv: ${JSON.stringify(argv)}`);
+    };
+    const result = driveOnboardingInit({ rootDir: root, runner: "codex", run: runPass, probeRoute: () => ({ ok: true }) });
+    assert.equal(result.outcome, "collect-input", JSON.stringify(result));
+    assert.equal(result.final?.status, "draft");
+    assert.equal(result.collectInput?.input?.name, "goal");
+    assert.equal(result.stepsExecuted, 5);
+    assert.equal(repairCalls, 1);
+
+    // (b) If the identical po-gate-profile-repair apply --activate argv repeats without changing inspect output, fail closed with no-progress.
+    let repeatStateCalls = 0;
+    let repeatRepairCalls = 0;
+    const runRepeat = (_executable, argv) => {
+      if (argv[1] === "inspect" && argv[0] === PROJECT_ONBOARDING_SCRIPT_PATH) {
+        return respond(readyAnchorPayload);
+      }
+      if (argv[0] === stateScript && argv[1] === "inspect") {
+        repeatStateCalls += 1;
+        return respond({
+          schema: "pipeline.state.inspect.v1",
+          status: "draft",
+          diagnostic: `profile-receipt-stale-pass-${repeatStateCalls}`,
+          nextAction: { kind: "command", executable: "node", argv: repairArgv, mutation: true },
+        });
+      }
+      if (argv[0] === repairScript && argv[1] === "apply") {
+        repeatRepairCalls += 1;
+        return respond({ schema: "pipeline.po-gate-profile-repair-apply.v1", status: "applied", nextAction: null });
+      }
+      throw new Error(`unexpected repeat step argv: ${JSON.stringify(argv)}`);
+    };
+    const repeatResult = driveOnboardingInit({ rootDir: root, runner: "codex", run: runRepeat, probeRoute: () => ({ ok: true }) });
+    assert.equal(repeatResult.outcome, "no-progress", JSON.stringify(repeatResult));
+    assert.equal(repeatResult.stepsExecuted, 7);
+    assert.equal(repeatRepairCalls, 2);
+  } finally {
+    dispose(root);
+  }
+});
