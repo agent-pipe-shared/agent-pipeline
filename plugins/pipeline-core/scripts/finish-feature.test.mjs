@@ -6920,3 +6920,126 @@ test("C104-S1: enrichPrFlowPushTarget emits pr-flow prMergeCommand with dynamic 
     rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test("C105-S1 (1,2): addenda auto-commit carries GIT-03 trailers, pushEvidenceAuto unavailable updates next hint, compactOneShotResult hoists testList/signaturePurpose, and binderEvidenceOf isolates by featureId", async () => {
+  const { binderEvidenceOf, compactOneShotResult } = await import("./finish-feature-support.mjs");
+
+  // 1a: autoCommit of derived Critic addenda includes GIT-03 trailers
+  const fAdd = oneShotFixture({ addendaWritten: true, handover: true });
+  try {
+    const addendaRunner = (exe, argv) => {
+      const out = fAdd.runner(exe, argv);
+      if (argv[0]?.endsWith("close-coordinator.mjs") && argv[1] === "critic-addenda") {
+        try {
+          const parsed = JSON.parse(out.stdout);
+          if (parsed?.status === "written") {
+            mkdirSync(join(fAdd.root, "specs/feature-abc/evidence"), { recursive: true });
+            writeFileSync(join(fAdd.root, "specs/feature-abc/evidence/critic-addendum-r1.json"), "{}\n");
+            fAdd.addendaCommitted();
+          }
+        } catch { /* ignore */ }
+      }
+      return out;
+    };
+    const res = oneShotClose({ ...fAdd.input, autoCommit: true }, { runCommand: addendaRunner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.ok(res.stages.includes("critic-addenda-auto-committed"), JSON.stringify(res.stages));
+    const logOut = fAdd.git("log", "--format=%B===END===");
+    const addendaCommit = logOut.split("===END===").find((msg) => msg.includes("bind the Critic course"));
+    assert.ok(addendaCommit, "expected addenda commit in git log");
+    assert.match(addendaCommit, /^AI-Assisted: true$/mu);
+    assert.match(addendaCommit, /^Dispatch: stage-0 \(elephant\)$/mu);
+  } finally {
+    rmSync(fAdd.root, { recursive: true, force: true });
+  }
+
+  // 1b: pushEvidenceAuto unavailable does not emit misleading committed/run-pushEvidence next hint
+  const fUnavail = oneShotFixture({ handover: true });
+  try {
+    const wrappedRunner = (exe, argv) => {
+      if (argv[0]?.endsWith("verify-evidence-producer.mjs") && argv.includes("--mode") && argv[argv.indexOf("--mode") + 1] === "release") {
+        return { status: 2, stdout: "", stderr: "release verify failed in fixture" };
+      }
+      return fUnavail.runner(exe, argv);
+    };
+    const res = oneShotClose({ ...fUnavail.input, autoCommit: true }, { runCommand: wrappedRunner });
+    assert.equal(res.status, "closed-local", JSON.stringify(res));
+    assert.equal(res.pushEvidenceAuto?.status, "unavailable");
+    assert.ok(typeof res.next === "string" && !res.next.startsWith("The evidence follow-up is committed."), `unexpected next: ${res.next}`);
+    assert.match(res.next, /release verify failed in fixture/u);
+    assert.match(res.next, /pushEvidence\.command/u);
+    assert.match(res.next, /push-init/u);
+  } finally {
+    rmSync(fUnavail.root, { recursive: true, force: true });
+  }
+
+  // 2a: compactOneShotResult hoists testList and signaturePurpose immediately after stop/poNow
+  const withPoNow = compactOneShotResult({
+    schema: "pipeline.one-shot-close.v1",
+    status: "stopped",
+    stage: "acceptance",
+    stop: { code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", reason: "needs sign", repair: "rep" },
+    stages: Array.from({ length: 20 }, (_, i) => `stage-${i}`),
+    awaitSignature: { proofPath: "scratch/p.json", poNow: "Sign now", signAndWaitPair: "pair" },
+    signaturePurpose: { kind: "feature-acceptance-push", text: "Approves acceptance and push." },
+    testList: ["1. Run app", "2. Check flow"],
+    message: "m".repeat(500),
+  });
+  const keys1 = Object.keys(withPoNow);
+  assert.ok(keys1.indexOf("poNow") > keys1.indexOf("stop") && keys1.indexOf("poNow") < keys1.indexOf("stages"));
+  assert.ok(keys1.indexOf("testList") > keys1.indexOf("poNow") && keys1.indexOf("testList") < keys1.indexOf("stages"));
+  assert.ok(keys1.indexOf("signaturePurpose") > keys1.indexOf("testList") && keys1.indexOf("signaturePurpose") < keys1.indexOf("stages"));
+
+  const withoutPoNow = compactOneShotResult({
+    schema: "pipeline.one-shot-close.v1",
+    status: "stopped",
+    stage: "result-bootstrap",
+    stop: { code: "ONESHOT-RESULT-BOOTSTRAP-NEEDS-PO", reason: "needs sign", repair: "rep" },
+    stages: ["result-bootstrap"],
+    signaturePurpose: { kind: "feature-package-reconcile", text: "Approves reconcile." },
+    message: "long message",
+  });
+  const keys2 = Object.keys(withoutPoNow);
+  assert.ok(keys2.indexOf("signaturePurpose") > keys2.indexOf("stop") && keys2.indexOf("signaturePurpose") < keys2.indexOf("stages"));
+
+  // 1c + 2b: binderEvidenceOf scopes addenda to featureId while staying backward-compatible without opts
+  const isoRoot = realpathSync(mkdtempSync(join(tmpdir(), "c105-binder-iso-")));
+  try {
+    const iGit = (...args) => execFileSync("git", ["-C", isoRoot, ...args], { encoding: "utf8" }).trim();
+    const iRunner = (cmd, args) => spawnSync(cmd, args, { cwd: isoRoot, encoding: "utf8" });
+    iGit("init", "-q", "-b", "main");
+    iGit("config", "user.name", "Test");
+    iGit("config", "user.email", "test@example.invalid");
+    mkdirSync(join(isoRoot, ".claude"), { recursive: true });
+    mkdirSync(join(isoRoot, "specs/feat-a/evidence/critic", "1".repeat(32)), { recursive: true });
+    writeFileSync(join(isoRoot, "specs/feat-a/spec.md"), "# feat-a\n");
+    iGit("add", "-A");
+    iGit("commit", "-q", "-m", "feat-a work");
+    const c1 = iGit("rev-parse", "HEAD");
+    writeFileSync(join(isoRoot, ".claude/pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [{ id: "feat-a", forCommit: c1 }], activeFeature: { id: "feat-b" } }));
+    mkdirSync(join(isoRoot, "specs/feat-b/evidence/critic", "2".repeat(32)), { recursive: true });
+    writeFileSync(join(isoRoot, "specs/feat-b/spec.md"), "# feat-b\n");
+    iGit("add", "-A");
+    iGit("commit", "-q", "-m", "feat-b work");
+    const c2 = iGit("rev-parse", "HEAD");
+    mkdirSync(join(isoRoot, "evidence"), { recursive: true });
+    writeFileSync(join(isoRoot, "evidence/dispatch-critic-addendum-OLD.json"), JSON.stringify({ criticPacketId: "1".repeat(32), candidateCommit: c1 }));
+    writeFileSync(join(isoRoot, "evidence/dispatch-critic-addendum-BY-FEAT.json"), JSON.stringify({ featureId: "feat-b", candidateCommit: c1 }));
+    writeFileSync(join(isoRoot, "evidence/dispatch-critic-addendum-BY-PKT.json"), JSON.stringify({ criticPacketId: "2".repeat(32) }));
+    writeFileSync(join(isoRoot, "evidence/dispatch-critic-addendum-BY-CMT.json"), JSON.stringify({ candidateCommit: c2 }));
+    assert.equal(binderEvidenceOf(isoRoot).criticAddendumPaths.length, 4, "no opts keeps backward compatibility");
+    assert.deepEqual(binderEvidenceOf(isoRoot, { featureId: "feat-b", runner: iRunner }).criticAddendumPaths, [
+      "evidence/dispatch-critic-addendum-BY-CMT.json",
+      "evidence/dispatch-critic-addendum-BY-FEAT.json",
+      "evidence/dispatch-critic-addendum-BY-PKT.json",
+    ]);
+    writeFileSync(join(isoRoot, ".claude/pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [{ id: "feat-a", forCommit: c1 }, { id: "feat-b", forCommit: c2 }], activeFeature: { id: "feat-c" } }));
+    mkdirSync(join(isoRoot, "specs/feat-c"), { recursive: true });
+    writeFileSync(join(isoRoot, "specs/feat-c/spec.md"), "# feat-c mini\n");
+    iGit("add", "specs/feat-c/spec.md");
+    iGit("commit", "-q", "-m", "feat-c mini work");
+    assert.equal(binderEvidenceOf(isoRoot, { featureId: "feat-c", runner: iRunner }).criticAddendumPaths, undefined, "feature with zero addenda must not inherit prior feature addenda");
+  } finally {
+    rmSync(isoRoot, { recursive: true, force: true });
+  }
+});

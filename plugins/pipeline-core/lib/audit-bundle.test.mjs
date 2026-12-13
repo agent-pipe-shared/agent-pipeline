@@ -1792,3 +1792,71 @@ test("C102-W2 (3,9): readableIndexSection falls back to sibling receipt.json tim
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C105-S1 (4): readableIndexSection extracts ## Verdict heading, looks up sibling receipt via sourcePath, and summarizes approval-request records with expiresAt/decidedAt fallback", async () => {
+  const mod = await import("./audit-bundle.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ab-c105-s1-"));
+  try {
+    const pkt1 = "a".repeat(32), pkt2 = "b".repeat(32);
+    const repoDir = join(root, "repo"), bundleDir = join(root, "bundle");
+    mkdirSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt1}`), { recursive: true });
+    mkdirSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt2}`), { recursive: true });
+    mkdirSync(join(bundleDir, "artifacts"), { recursive: true });
+
+    // Case 1: Markdown uses `## Verdict\n\nPASS` heading; timestamp & reviewPass come from sourcePath sibling receipt.json
+    writeFileSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt1}/report.md`), "# Critic Review\n\n## Verdict\n\nPASS\n");
+    writeFileSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt1}/receipt.json`), JSON.stringify({
+      schema: "pipeline.session-critic-receipt.v1",
+      reviewPass: true,
+      consumedAt: "2026-12-12T08:00:00.000Z",
+    }));
+    writeFileSync(join(bundleDir, "artifacts/001-critic-report"), "# Critic Review\n\n## Verdict\n\nPASS\n");
+
+    // Case 2: Markdown has no verdict line; receipt.json via sourcePath provides reviewPass: false + recordedAt
+    writeFileSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt2}/report.md`), "# Critic Review\n\nFindings remain open.\n");
+    writeFileSync(join(repoDir, `specs/feat-x/evidence/critic/${pkt2}/receipt.json`), JSON.stringify({
+      schema: "pipeline.session-critic-receipt.v1",
+      reviewPass: false,
+      recordedAt: "2026-12-12T09:00:00.000Z",
+    }));
+    writeFileSync(join(bundleDir, "artifacts/002-critic-report"), "# Critic Review\n\nFindings remain open.\n");
+
+    // Case 3: approval-request without status/verdict extracts action kind / schema summary and decidedAt / subject.decidedAt / expiresAt
+    writeFileSync(join(bundleDir, "artifacts/003-approval-request"), JSON.stringify({
+      schema: "pipeline.critical-action-approval-request.v1",
+      action: { kind: "push", decidedAt: "2026-12-12T10:00:00.000Z" },
+      expiresAt: "2026-12-13T10:00:00.000Z",
+    }));
+    writeFileSync(join(bundleDir, "artifacts/004-approval-request"), JSON.stringify({
+      schema: "pipeline.feature-acceptance-request.v1",
+      subject: { decidedAt: "2026-12-12T11:00:00.000Z" },
+    }));
+    writeFileSync(join(bundleDir, "artifacts/005-approval-request"), JSON.stringify({
+      schema: "pipeline.critical-action-approval-request.v1",
+      decision: "approve",
+      expiresAt: "2026-12-13T12:00:00.000Z",
+    }));
+
+    const section = mod.readableIndexSection({
+      artifacts: [
+        { path: "artifacts/001-critic-report", sourcePath: `specs/feat-x/evidence/critic/${pkt1}/report.md` },
+        { path: "artifacts/002-critic-report", sourcePath: `specs/feat-x/evidence/critic/${pkt2}/report.md` },
+      ],
+      evidence: {
+        items: [
+          { item: `critic-report:${pkt1}`, status: "carried", bundlePath: "artifacts/001-critic-report" },
+          { item: `critic-report:${pkt2}`, status: "carried", bundlePath: "artifacts/002-critic-report" },
+          { item: "approval-request:push-1", status: "carried", bundlePath: "artifacts/003-approval-request" },
+          { item: "approval-request:acceptance-1", status: "carried", bundlePath: "artifacts/004-approval-request" },
+          { item: "approval-request:push-2", status: "carried", bundlePath: "artifacts/005-approval-request" },
+        ],
+      },
+    }, bundleDir, repoDir);
+
+    assert.match(section, new RegExp(`\\| Critic round report \\| Critic \\| pass \\| 2026-12-12T08:00:00\\.000Z \\| - \\| \`critic-report:${pkt1}\` \\|`, "u"));
+    assert.match(section, new RegExp(`\\| Critic round report \\| Critic \\| fail \\| 2026-12-12T09:00:00\\.000Z \\| - \\| \`critic-report:${pkt2}\` \\|`, "u"));
+    assert.match(section, /\| Raw approval request \| PO \(signer\) \| push \| 2026-12-12T10:00:00\.000Z \| - \| `approval-request:push-1` \|/u);
+    assert.match(section, /\| Raw approval request \| PO \(signer\) \| feature-acceptance-request \| 2026-12-12T11:00:00\.000Z \| - \| `approval-request:acceptance-1` \|/u);
+    assert.match(section, /\| Raw approval request \| PO \(signer\) \| approve \| 2026-12-13T12:00:00\.000Z \| - \| `approval-request:push-2` \|/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

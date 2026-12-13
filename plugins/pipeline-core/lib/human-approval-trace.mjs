@@ -78,10 +78,90 @@ function readTraceState(root) {
   return {};
 }
 
+function gitRun(root, args) {
+  const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 10000, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+  return out.status === 0 ? out.stdout.trim() : null;
+}
+
 function gitCandidate(root) {
-  const run = (args) => { const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 10000, shell: false }); return out.status === 0 ? out.stdout.trim() : null; };
-  const commit = run(["rev-parse", "HEAD"]); const tree = run(["rev-parse", "HEAD^{tree}"]);
+  const commit = gitRun(root, ["rev-parse", "HEAD"]); const tree = gitRun(root, ["rev-parse", "HEAD^{tree}"]);
   return commit && tree ? { commit, tree } : null;
+}
+
+function overrideScopeBoundary({ root, tracked, audited }) {
+  const closed = Array.isArray(tracked?.closedFeatures) ? tracked.closedFeatures.filter(object) : [];
+  const currentId = typeof tracked?.activeFeature?.id === "string" && tracked.activeFeature.id !== "" ? tracked.activeFeature.id : null;
+  const priorClosed = currentId !== null ? closed.filter((entry) => entry.id !== currentId)
+    : closed.filter((entry) => (entry.forCommit ?? entry.candidate?.commit ?? entry.commit) !== audited.commit);
+  if (priorClosed.length === 0) return null;
+  let priorCommit = null;
+  for (let i = priorClosed.length - 1; i >= 0 && priorCommit === null; i -= 1) {
+    const entry = priorClosed[i]; const candidates = [];
+    if (typeof entry.id === "string" && /^[a-z][a-z0-9-]{2,63}$/u.test(entry.id)) {
+      const lc = readJson(join(root, "specs", entry.id, "lifecycle.json"));
+      if (typeof lc?.candidate?.commit === "string") candidates.push(lc.candidate.commit);
+    }
+    for (const v of [entry.forCommit, entry.candidate?.commit, entry.commit]) if (typeof v === "string") candidates.push(v);
+    for (const c of candidates) {
+      if (!/^[a-f0-9]{40}$/u.test(c) || c === audited.commit) continue;
+      if (gitRun(root, ["cat-file", "-t", c]) === "commit" && gitRun(root, ["merge-base", "--is-ancestor", c, audited.commit]) !== null) { priorCommit = c; break; }
+    }
+  }
+  const priorClosedAtMs = priorClosed.reduce((max, entry) => {
+    const ms = typeof entry.closedAt === "string" ? Date.parse(entry.closedAt) : NaN;
+    return Number.isFinite(ms) && ms > max ? ms : max;
+  }, NaN);
+  let closingStartMs = [tracked?.planSubmission?.submittedAt, tracked?.activeFeature?.startedAt, tracked?.continuity?.createdAt]
+    .map((v) => (typeof v === "string" ? Date.parse(v) : NaN)).find((ms) => Number.isFinite(ms)) ?? NaN;
+  if (!Number.isFinite(closingStartMs) && currentId !== null && priorCommit !== null) {
+    const iso = gitRun(root, ["log", "--first-parent", "--reverse", "--format=%cI", `${priorCommit}..${audited.commit}`, "--", `specs/${currentId}`])?.split(/\r?\n/u).find(Boolean);
+    const ms = iso ? Date.parse(iso) : NaN;
+    if (Number.isFinite(ms)) closingStartMs = ms;
+  }
+  return { root, priorCommit, priorClosedAtMs, closingStartMs };
+}
+
+function isPriorClosedOverride(capability, boundary) {
+  if (boundary === null) return false;
+  const capCommit = typeof capability.signedCandidate?.commit === "string" && /^[a-f0-9]{40}$/u.test(capability.signedCandidate.commit) ? capability.signedCandidate.commit : null;
+  const capAuthMs = typeof capability.authorizedAt === "string" ? Date.parse(capability.authorizedAt) : NaN;
+  if (capCommit !== null && boundary.priorCommit !== null) {
+    if (capCommit !== boundary.priorCommit && gitRun(boundary.root, ["merge-base", "--is-ancestor", capCommit, boundary.priorCommit]) !== null) return true;
+    if (capCommit === boundary.priorCommit) {
+      if (Number.isFinite(boundary.closingStartMs)) return !Number.isFinite(capAuthMs) || capAuthMs < boundary.closingStartMs;
+      if (Number.isFinite(boundary.priorClosedAtMs)) return !Number.isFinite(capAuthMs) || capAuthMs <= boundary.priorClosedAtMs;
+      return true;
+    }
+  }
+  if (Number.isFinite(capAuthMs)) {
+    if (Number.isFinite(boundary.closingStartMs) && capAuthMs < boundary.closingStartMs) return true;
+    if (!Number.isFinite(boundary.closingStartMs) && Number.isFinite(boundary.priorClosedAtMs) && capAuthMs <= boundary.priorClosedAtMs) return true;
+  }
+  return false;
+}
+
+function overrideSummaryFields(capability) {
+  const relPath = (value) => {
+    const raw = typeof value === "string" ? value : (object(value) && typeof value.path === "string" ? value.path : null);
+    if (raw === null) return null;
+    const norm = raw.replace(/\\/gu, "/").replace(/^\.\//u, "").trim();
+    if (norm === "" || norm.startsWith("/") || /^[A-Za-z]:/u.test(norm) || norm.split("/").includes("..")) return null;
+    return norm.slice(0, 256);
+  };
+  const pathCandidates = [
+    ...(Array.isArray(capability.targetPaths) ? capability.targetPaths : []),
+    ...(Array.isArray(capability.eligiblePaths) ? capability.eligiblePaths : []),
+    ...(Array.isArray(capability.selection?.targetPaths) ? capability.selection.targetPaths : []),
+    ...(Array.isArray(capability.nativeTargets) ? capability.nativeTargets : []),
+  ].map(relPath).filter((v) => v !== null);
+  const targetPaths = [...new Set(pathCandidates)].slice(0, 16);
+  const ruleCandidates = [
+    ...(Array.isArray(capability.ruleIds) ? capability.ruleIds : []),
+    ...(Array.isArray(capability.selection?.ruleIds) ? capability.selection.ruleIds : []),
+    ...(Array.isArray(capability.denials) ? capability.denials.map((d) => d?.reason ?? d?.ruleId ?? d?.guard) : []),
+  ].filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim().slice(0, 128));
+  const ruleIds = [...new Set(ruleCandidates)].slice(0, 16);
+  return { ...(targetPaths.length > 0 ? { targetPaths } : {}), ...(ruleIds.length > 0 ? { ruleIds } : {}) };
 }
 
 function storeEnvelopes(common, kind) {
@@ -211,10 +291,11 @@ export function traceHumanApprovals({ repositoryRoot, candidate, state, machineP
     const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities"); let names = [];
     try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort().slice(0, MAX_RECORDS); } catch { names = []; }
     const retained = readRetainedOverrideProofs(common);
+    const overrideBoundary = overrideScopeBoundary({ root, tracked, audited });
     for (const name of names) {
       const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode;
-      if (!object(capability) || typeof mode !== "string") continue;
-      const row = { ...baseRow({ kind: "human-guard-override", source: `override-capability:${name}`, approval: { approvedAt: capability.authorizedAt }, mode }), forCommit: capability.signedCandidate?.commit ?? null };
+      if (!object(capability) || typeof mode !== "string" || isPriorClosedOverride(capability, overrideBoundary)) continue;
+      const row = { ...baseRow({ kind: "human-guard-override", source: `override-capability:${name}`, approval: { approvedAt: capability.authorizedAt }, mode }), forCommit: capability.signedCandidate?.commit ?? null, ...overrideSummaryFields(capability) };
       const proof = retained.get(capability.planSha256);
       if (mode === "chat-attributed-unattested") rows.push({ ...row, verdict: "attribution-only" });
       else if (proof === undefined) rows.push({ ...row, break: "PROOF-NOT-RETAINED-IN-CAPABILITY" });

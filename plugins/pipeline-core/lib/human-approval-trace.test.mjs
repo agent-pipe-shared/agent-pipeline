@@ -219,3 +219,51 @@ test("the trace only reads: the private store is byte-identical afterwards", () 
   const listing = () => git(repo.root, "status", "--porcelain", "--ignored") + readdirSync(join(repo.common, "agent-pipeline", "critical-approvals", "consumed")).join();
   const before = listing(); trace(repo); assert.equal(listing(), before);
 });
+
+test("C105-S1 (5): traceHumanApprovals excludes prior-closed-feature override capabilities and includes bounded repo-relative targetPaths and ruleIds", () => {
+  const key = keypair();
+  const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
+  const c1 = repo.candidate;
+
+  // Seed override capability during prior feature feat-1
+  const oldPlan = "1".repeat(64);
+  seedOverride(repo, { key, planSha256: oldPlan, retained: false });
+  const capDir = join(repo.common, "agent-pipeline", "human-guard-overrides", "capabilities");
+  const oldCap = JSON.parse(readFileSync(join(capDir, `${oldPlan}.json`), "utf8"));
+  writeFileSync(join(capDir, `${oldPlan}.json`), JSON.stringify({ ...oldCap, authorizedAt: "2026-11-01T09:00:00.000Z" }));
+
+  // Advance repo to feat-2 commit C2
+  writeFileSync(join(repo.root, "specs/demo/feat-2.md"), "# feat-2\n");
+  git(repo.root, "add", "specs/demo/feat-2.md");
+  git(repo.root, "commit", "-q", "-m", "feat-2 work");
+  const c2 = { commit: git(repo.root, "rev-parse", "HEAD"), tree: git(repo.root, "rev-parse", "HEAD^{tree}") };
+
+  // Seed override capability for feat-2 with targetPaths (including an unsafe absolute path that must be dropped) and ruleIds
+  const newPlan = "2".repeat(64);
+  const repoForC2 = { ...repo, candidate: c2 };
+  seedOverride(repoForC2, { key, planSha256: newPlan });
+  const newCap = JSON.parse(readFileSync(join(capDir, `${newPlan}.json`), "utf8"));
+  writeFileSync(join(capDir, `${newPlan}.json`), JSON.stringify({
+    ...newCap,
+    authorizedAt: "2026-11-05T11:00:00.000Z",
+    targetPaths: ["src/app.mjs", "/private/local/secret.txt"],
+    ruleIds: ["GUARD-DEVPLAN-SHELL"],
+  }));
+
+  const result = traceHumanApprovals({
+    repositoryRoot: repo.root,
+    candidate: c2,
+    state: {
+      activeFeature: { id: "feat-2" },
+      planSubmission: { submittedAt: "2026-11-05T10:00:00.000Z" },
+      closedFeatures: [{ id: "feat-1", forCommit: c1.commit, closedAt: "2026-11-01T10:00:00.000Z" }],
+      planApproval: { poGateAuthority: { planSha256: PLAN_SHA, specSha256: SPEC_SHA } },
+    },
+  });
+
+  const overrideRows = result.rows.filter((entry) => entry.kind === "human-guard-override");
+  assert.equal(overrideRows.length, 1, `expected only feat-2 override, got ${JSON.stringify(overrideRows)}`);
+  assert.equal(overrideRows[0].source, `override-capability:${newPlan}.json`);
+  assert.deepEqual(overrideRows[0].targetPaths, ["src/app.mjs"]);
+  assert.deepEqual(overrideRows[0].ruleIds, ["GUARD-DEVPLAN-SHELL"]);
+});

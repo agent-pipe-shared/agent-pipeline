@@ -77,11 +77,12 @@ const INDEX_KINDS = Object.freeze({
 });
 const proofPhase = (kind) => (kind === "plan-approval" || kind === "mini-plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
 const proofFingerprint = (proof) => (exact(proof, PROOF_FIELDS) && typeof proof.publicKey === "string" ? digest(Buffer.from(proof.publicKey, "utf8")).slice(0, 16) : null);
-const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt", "recordedAt", "evaluatedAt", "reviewedAt", "signedAt", "writtenAt", "issuedAt", "updatedAt", "verifiedAt", "completedAt", "submittedAt", "timestamp", "at"];
+const INDEX_TIME_KEYS = ["finishedAt", "generatedAt", "createdAt", "approvedAt", "startedAt", "recordedAt", "consumedAt", "evaluatedAt", "reviewedAt", "signedAt", "writtenAt", "issuedAt", "updatedAt", "verifiedAt", "completedAt", "submittedAt", "decidedAt", "timestamp", "at"];
 function extractIndexTime(record) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return INDEX_NOT_RECORDED;
-  for (const pool of [record, record.metadata, record.approval, record.submission, record.action]) {
-    if (pool !== null && typeof pool === "object" && !Array.isArray(pool)) { const hit = INDEX_TIME_KEYS.map((key) => pool[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value)); if (hit !== undefined) return hit; }
+  const pools = [record, record.metadata, record.approval, record.submission, record.action, record.subject].filter((p) => p !== null && typeof p === "object" && !Array.isArray(p));
+  for (const keys of [INDEX_TIME_KEYS, ["expiresAt"]]) {
+    for (const pool of pools) { const hit = keys.map((key) => pool[key]).find((value) => typeof value === "string" && INDEX_TIME.test(value)); if (hit !== undefined) return hit; }
   }
   if (Array.isArray(record.capabilities)) {
     const times = record.capabilities.flatMap((c) => [c?.coverage?.dataAge?.snapshotAt, c?.generatedAt, c?.finishedAt, c?.timestamp]).filter((v) => typeof v === "string" && INDEX_TIME.test(v));
@@ -106,25 +107,41 @@ function indexRecordFacts(base, record) {
     ?? (Array.isArray(record.changes) ? `${record.changes.length} change(s)` : null)
     ?? (Array.isArray(record.components) ? `${record.components.length} component(s)` : null)
     ?? (Array.isArray(record.approvals) ? `${record.approvals.length} approval(s)` : null)
-    ?? (base === "critic-addendum" && typeof record.criticPacketId === "string" ? "bound" : null) ?? INDEX_NOT_RECORDED;
+    ?? (base === "critic-addendum" && typeof record.criticPacketId === "string" ? "bound" : null)
+    ?? (base === "approval-request" ? (token(record.kind) ?? token(record.action?.kind) ?? token(record.decision) ?? (typeof record.schema === "string" ? token(record.schema.replace(/^pipeline\./u, "").replace(/\.v\d+$/u, "")) : null) ?? "requested") : null)
+    ?? INDEX_NOT_RECORDED;
   return { result, time: extractIndexTime(record) };
 }
 const CRITIC_MD_VERDICT = /^(?:[-*]\s*)?(?:\*\*)?(?:overall\s+)?verdict(?:\s*[:=]\s*\*\*|\*\*\s*[:=]|[:=])\s*[`*]*(?:([A-Za-z][A-Za-z0-9._-]{0,31}))[`*]*(?:\s*$|\s*[|(—–])/imu;
+const CRITIC_MD_HEADING_VERDICT = /^#{1,6}\s*(?:overall\s+)?verdict\s*\r?\n(?:\s*\r?\n)*\s*(?:[-*]\s*)?[`*]*([A-Za-z][A-Za-z0-9._-]{0,31})[`*]*(?:\s*$|\s*[|(—–.])/imu;
 const CRITIC_MD_TIME = /([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z)/u;
-function criticReportFacts(output, bundlePath) {
+function criticReportFacts(output, bundlePath, entry = null, rootDir = null, manifest = null) {
   try {
     const full = join(output, bundlePath); const stat = lstatSync(full);
     if (!stat.isFile() || stat.isSymbolicLink()) return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED };
     const text = readFileSync(full, "utf8").slice(0, 65536);
-    const verdict = CRITIC_MD_VERDICT.exec(text)?.[1]?.toLowerCase() ?? null;
+    let verdict = (CRITIC_MD_VERDICT.exec(text)?.[1] ?? CRITIC_MD_HEADING_VERDICT.exec(text)?.[1] ?? null)?.toLowerCase() ?? null;
     let time = CRITIC_MD_TIME.exec(text)?.[1] ?? null;
-    if (time === null || !INDEX_TIME.test(time)) {
-      for (const s of ["result.json", "receipt.json"]) { try { const t = extractIndexTime(parseStrictJson(readFileSync(join(full, "..", s)))); if (INDEX_TIME.test(t)) { time = t; break; } } catch { /* absent */ } }
+    const src = entry?.sourcePath ?? manifest?.artifacts?.find((a) => a?.path === bundlePath)?.sourcePath ?? null;
+    const srcDir = typeof src === "string" && src.includes("/") ? src.slice(0, src.lastIndexOf("/")) : null;
+    const readSibling = (s) => {
+      for (const p of [join(full, "..", s), ...(srcDir && typeof rootDir === "string" && rootDir !== "" ? [(() => { try { return rootPath(rootDir, `${srcDir}/${s}`, "AB-PATH"); } catch { return null; } })()].filter(Boolean) : [])]) {
+        try { const st = lstatSync(p); if (st.isFile() && !st.isSymbolicLink()) return parseStrictJson(readFileSync(p)); } catch { /* absent */ }
+      }
+      const carried = srcDir ? manifest?.artifacts?.find((a) => a?.sourcePath === `${srcDir}/${s}`) : null;
+      if (carried?.path) { try { return parseStrictJson(readFileSync(join(output, carried.path))); } catch { /* absent */ } }
+      return null;
+    };
+    for (const s of ["result.json", "receipt.json"]) {
+      const sib = readSibling(s); if (!sib || typeof sib !== "object" || Array.isArray(sib)) continue;
+      if (verdict === null) verdict = typeof sib.reviewPass === "boolean" ? (sib.reviewPass ? "pass" : "fail") : typeof sib.pass === "boolean" ? (sib.pass ? "pass" : "fail") : null;
+      if (time === null || !INDEX_TIME.test(time)) { const t = extractIndexTime(sib); if (INDEX_TIME.test(t)) time = t; }
+      if (verdict !== null && time !== null && INDEX_TIME.test(time)) break;
     }
     return { result: verdict !== null && INDEX_TOKEN.test(verdict) ? verdict : INDEX_NOT_RECORDED, time: time !== null && INDEX_TIME.test(time) ? time : INDEX_NOT_RECORDED };
   } catch { return { result: INDEX_NOT_RECORDED, time: INDEX_NOT_RECORDED }; }
 }
-export function readableIndexSection(manifest, output) {
+export function readableIndexSection(manifest, output, rootDir = null) {
   if (typeof output !== "string") return "";
   const carriedJson = (path) => { try { return parseStrictJson(readFileSync(join(output, path))); } catch { return null; } };
   const rows = [];
@@ -133,7 +150,7 @@ export function readableIndexSection(manifest, output) {
     const suffixed = base === "approval-proofs" && suffix !== null ? `Signed approval proof (${suffix})` : suffix === "verdict" ? "Security verdict" : kind[0];
     const phase = base === "approval-proofs" && suffix !== null ? proofPhase(suffix) : kind[2];
     if (entry.status === "gap") { rows.push({ phase, what: suffixed, who: INDEX_NOT_RECORDED, result: `gap (${entry.code})`, time: INDEX_NOT_RECORDED, fingerprint: INDEX_NOT_RECORDED, item: entry.item }); continue; }
-    const record = carriedJson(entry.bundlePath); const facts = base === "critic-report" && record === null ? criticReportFacts(output, entry.bundlePath) : indexRecordFacts(base, record); const fingerprint = proofFingerprint(record);
+    const record = carriedJson(entry.bundlePath); const facts = base === "critic-report" && record === null ? criticReportFacts(output, entry.bundlePath, entry, rootDir, manifest) : indexRecordFacts(base, record); const fingerprint = proofFingerprint(record);
     rows.push({ phase, what: suffixed, who: kind[1], result: `${facts.result}${entry.code ? ` (${entry.code})` : ""}`, time: facts.time, fingerprint: base === "approval-proofs" && suffix !== null ? fingerprint ?? INDEX_NOT_RECORDED : "-", item: entry.item });
   }
   for (const entry of manifest.proofs ?? []) {
@@ -151,10 +168,7 @@ export function readableIndexSection(manifest, output) {
   const sorted = rows.map((row, order) => ({ row, order })).sort((a, b) => INDEX_PHASES.indexOf(a.row.phase) - INDEX_PHASES.indexOf(b.row.phase) || (timeKey(a.row) < timeKey(b.row) ? -1 : timeKey(a.row) > timeKey(b.row) ? 1 : 0) || a.order - b.order).map(({ row }) => row);
   return `\n## Index\n\nOne row per evidence item and signed proof of this bundle, in phase order (design, implementation, Verify, Critic, acceptance, push), then by time. What an item is and who produced it follow from its kind; the result and the time are read from the carried record, never from free text, and a field the record lacks shows \`${INDEX_NOT_RECORDED}\`. The key fingerprint is the first 16 hex characters of the SHA-256 of the proof's public key. A gap row names the typed code of the absence. This index is a reading aid; the manifest and the digests above are what is verified.\n\n| What it is | Produced by | Result | Time | Key fingerprint | Item |\n| --- | --- | --- | --- | --- | --- |\n${sorted.map((row) => `| ${row.what} | ${row.who} | ${row.result} | ${row.time} | ${row.fingerprint} | \`${row.item}\` |`).join("\n")}\n`;
 }
-// C75 AD (Claude 070_15 V3, closest accepted criterion AC-264): the Test-first table, one row per dispatch of the carried dispatch projection: RED evidence yes or no, the digest the projection carries for the RED file and, for `no`, the reason
-// the dispatch record gives. The reason is read from the raw record the build staged in the git-ignored local-raw/ (the projection keeps no notes) and is a CLOSED token, never the note's text: a declared `no-RED reason: <words>` (cut to letters, digits and a few
-// separators, refused when it holds a host path) or the record's own `testFirstBriefed: no`. A `no` without either says `no RED and no reason recorded` and is a named open item (a report-only finding on the build receipt and in the README, never a gate).
-// Printed prose only, built from bytes the bundle already holds; no manifest field. A bundle without a projection, or with no dispatch in it, gets no section.
+// C75 AD (AC-264): Test-first table from dispatch projection + local-raw/ reason tokens; no manifest field.
 const TEST_FIRST_NO_REASON = "no RED and no reason recorded"; const NO_RED_REASON = /\bno[- ]RED(?: reason)?\s*:\s*([^\n]{1,200})/u; const TASK_ID = /^[A-Za-z0-9._-]+$/u;
 function testFirstReason(output, taskId) {
   let record; try { record = parseStrictJson(readFileSync(join(output, "local-raw", `dispatch-record-${taskId}.json`))); } catch { return null; }
@@ -201,7 +215,7 @@ function auditorSummarySection(manifest, commitSplit) {
   const proofSummary = proofs.length > 0 ? proofs.join(", ") : hasMiniRecord ? "mini-plan-approval record carried (check proofs/follow-up.json)" : "none in base bundle (check proofs/follow-up.json)";
   return `\n## Auditor executive summary\n\n- **Bundle ID:** \`${manifest.bundleId}\`\n- **Candidate commit:** \`${manifest.candidate.commit}\`\n- **Copied artifacts:** ${manifest.artifacts.length} file(s)\n- **Carried evidence items:** ${carried.length > 0 ? carried.join(", ") : "none"}\n- **Open evidence gaps:** ${gaps.length > 0 ? gaps.join(", ") : "none"}\n- **Signed approval proofs:** ${proofSummary}\n- **Tracked evidence index:** ${idx}\n- **Commit split:** ${split}\n`;
 }
-function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output, extraReadmeSection = "") {
+function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output, extraReadmeSection = "", rootDir = null) {
   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
   const where = String(outputPath).replace(/\/+$/u, "");
   const artifactLines = manifest.artifacts.map((artifact) => `- \`${artifact.path}\` (source: \`${artifact.sourcePath}\`, SHA-256: \`${artifact.sha256}\`)`).join("\n");
@@ -218,7 +232,7 @@ ${auditorSummarySection(manifest, commitSplit)}
 ## Artifacts
 
 ${artifactLines}
-${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}${typeof extraReadmeSection === "string" ? extraReadmeSection : ""}
+${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output, rootDir)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}${typeof extraReadmeSection === "string" ? extraReadmeSection : ""}
 ## Offline verification
 
 Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
@@ -256,11 +270,9 @@ function sanitizeExportEvidence(exportEvidence) {
   if (hasReceipt && !receiptShape(exportEvidence.receipt)) fail("AB-EXPORT-RECEIPT");
   return Object.freeze({ ...(hasProfile ? { profileDigest: canonicalSha256(exportEvidence.profile) } : {}), ...(hasReceipt ? { receipt: Object.freeze({ ...exportEvidence.receipt }) } : {}) });
 }
-// Q3: the optional top-level keys a plan or manifest may carry, each validated when present. The absent case keeps the
-// exact key list it always had, so old bundles and plans stay byte-identical and verifiable.
+// Q3: optional top-level keys validated when present; absent keeps existing bytes.
 const OPTIONAL_KEYS = ["exportMetadata", "evidence", "proofs", "evidenceIndex"];
-// C21E: the index an auditor needs lived in private storage or in a hand-written scratch file, so it never reached the push. The bundle now lists the feature's
-// tracked evidence from the candidate's own Git tree: path and Git blob only, nothing that the same commit does not already publish.
+// C21E: tracked feature evidence index (path + Git blob only).
 const EVIDENCE_INDEX_SCHEMA = "pipeline.audit-bundle-evidence-index.v1"; const EVIDENCE_INDEX_MAX = 2048;
 const INDEX_PATH = /^[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/u; const INDEX_LINE = /^[0-9]{6} blob ([a-f0-9]{40}|[a-f0-9]{64})\t(.+)$/u;
 const INDEX_GROUPS = ["critic-reviews", "dispatch-records", "verify-records", "other"];
@@ -286,9 +298,7 @@ function evidenceIndexSection(manifest) {
     .map(([group, listed]) => `### ${group}\n\n${listed.map((entry) => `- \`${entry.path}\` (Git blob: \`${entry.blob}\`)`).join("\n")}\n`).join("\n");
   return `\n## Evidence index\n\nGit-tracked files only under \`specs/<feature>/\` (including \`specs/<feature>/evidence/\`) from the candidate tree; carried Close-Verify, Security, and Critic evidence is listed in the bundle's \`## Index\` above (e.g. \`evidence/verify-record.json\`). Each listed file stays in the repository and is bound by its Git blob, so \`git cat-file -p <blob>\` in a clone shows the exact bytes.${omitted > 0 ? ` ${omitted} tracked path(s) could not be listed and were omitted.` : ""}\n\n${groups}`;
 }
-// P3 (C20D-P3-ONE-SHOT-CLOSE): the signed approval proof envelopes that authorized the feature live in the private approval store, outside the
-// repository. The bundle copies the PUBLIC proof objects (schema, signed digest, key reference, public key, signature; never a private key) into
-// proofs/ and binds each by file digest and by the signed intent digest; the offline verifier re-checks the bytes, the intent and the Ed25519 signature.
+// P3: public proof envelopes carried in proofs/ and re-checked offline by digest + Ed25519 signature.
 const PROOF_FIELDS = ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"]; const PROOF_KIND = /^[a-z-]{1,40}$/u; const PROOF_PATH = /^proofs\/[0-9]{3}-[a-z-]{1,40}\.json$/u;
 function proofSignatureHolds(proof) {
   try { return cryptoVerify(null, Buffer.from(proof.intentSha256, "utf8"), proof.publicKey, Buffer.from(proof.signatureBase64, "base64")) === true; } catch { return false; }
@@ -326,10 +336,7 @@ function proofFindings(root, entries) {
   }
   return findings;
 }
-// C20E-AP (AC-108): the push approval signs the commit that CARRIES the bundle and the release approval comes later still, so their public proofs reach
-// the bundle in ONE follow-up: new files under proofs/ plus this list. manifest.json and README.md are never rewritten (the bundle is create-only), so the
-// manifest-level verification above is unchanged; the list binds the follow-up to the bundle's candidate and to the approved commit, and the verifier
-// re-checks every listed file by bytes, signed intent and Ed25519 signature. A chat-mode approval is an attribution record (kind, mode, time), never a proof.
+// C20E-AP (AC-108): post-close push/release proofs and final Verify/Security records enter proofs/follow-up*.json without rewriting manifest.json or README.md.
 export const AUDIT_BUNDLE_FOLLOWUP_PATH = "proofs/follow-up.json"; export const AUDIT_BUNDLE_FOLLOWUP_SCHEMA = "pipeline.audit-bundle-followup.v1";
 export const auditBundleProofBytes = (proof) => proofBytes(proof);
 const FOLLOWUP_KEYS = ["schema", "candidate", "approvedCommit", "proofs", "attributions"]; const ATTRIBUTION_MODE = /^[a-z-]{1,64}$/u;
@@ -374,9 +381,7 @@ function gateChangesRecordHolds(record) {
 }
 /** The item code of a carried gate-change list: null when every proof is a signature or a structural fact, GATE-CHANGE-LABELLED when one carries a label. */
 const gateChangesCode = (record) => (record.changes.some((change) => typeof change.proof.label === "string" && change.proof.label !== "") ? "GATE-CHANGE-LABELLED" : null);
-// C28: the projection the close writes (lib/durable-evidence.mjs `projectCloseDispatches`). The verifier re-checks it offline: every carried text hashes to the digest it names, nothing is a gap with a text,
-// and no absolute host path or private key is anywhere in the file, so a producer that skipped the redaction is found even when the artifact digest is consistent with the manifest.
-// C28e (Codex test run, PO 2026-11-13): a close now writes `digest-only` (no text, the source digest only); bundles with carried or redacted texts still verify.
+// C28/C28e: redacted/digest-only dispatch projection checked offline for digests and private paths.
 const DISPATCH_PROJECTION_SCHEMA = "pipeline.close-dispatch-projection.v1"; const BRIEFING_STATUSES = new Set(["carried", "redacted", "gap", "digest-only"]);
 export const LOCAL_RAW_DISPATCH_SCHEMA = "pipeline.audit-bundle-local-raw.v1";
 const LOCAL_RAW_DIR = "local-raw";
@@ -488,12 +493,7 @@ function readEvidenceFile(root, path) {
 }
 function jsonOrNull(bytes) { try { return parseStrictJson(bytes); } catch { return null; } }
 const sameCandidate = (value, candidate) => value !== null && typeof value === "object" && value.commit === candidate.commit && value.tree === candidate.tree;
-/**
- * Q3: carry, by path and digest, the evidence an auditor needs to follow every human approval back to the human: the
- * human-approval trace report (which embeds each detached proof), any explicitly referenced detached proof files, the
- * release-mode Verify record and the security scan, each bound to the audited candidate. An item that is missing or
- * bound to another candidate is a typed gap in the manifest, never silently skipped. Nothing here signs or approves.
- */
+/** Q3: carry candidate-bound approval trace, detached proofs, Verify record and security scan; missing or mismatched items become typed gaps. */
 function collectEvidence(root, candidate, evidence, firstIndex, featureId = null) {
   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
   const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps", "criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths", "approvalRequestPaths"]);
@@ -675,11 +675,7 @@ function resolveAuthoritativeResultOverride(root, manifest, authoritativeResult)
   return { stubPath: results[0].path, path: authoritativeResult.path, sha256: authoritativeResult.sha256 };
 }
 
-/**
- * `candidate` (optional) is the commit and tree the caller is auditing: when given it must equal the feature package's
- * candidate exactly, so a bundle is never labelled with the parent of the commit it was asked to audit (Q3).
- * `evidence` (optional) carries the approval trace, detached proofs, release Verify record and security scan; see `collectEvidence`.
- */
+/** Optional candidate must equal the package candidate; evidence carries trace, proofs, Verify and security scan. */
 export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVersion, packs, exportEvidence, candidate, evidence, proofs, evidenceIndex, authoritativeResult } = {}) {
   const root = resolve(repositoryRoot ?? ""); if (!BUNDLE_ID.test(bundleId ?? "")) fail("AB-BUNDLE-ID");
   if (evidenceIndex !== undefined && !evidenceIndexShape(evidenceIndex)) fail("AB-EVIDENCE-INDEX", "The evidence index is not a list of tracked paths and Git blobs.");
@@ -730,7 +726,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
   await copyLocalRawDispatchEvidence(root, output, plan);
-  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output, extraReadmeSection), "utf8");
+  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output, extraReadmeSection, root), "utf8");
   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
   // C75 W: the run audit manifest (the end of this file) is a file beside manifest.json, never a key of it, so the bundle manifest, the README and the receipt of the close keep their bytes.
@@ -754,8 +750,7 @@ export function verifyAuditBundleSync({ bundleRoot } = {}) {
   return Object.freeze({ schema: "pipeline.audit-bundle-verification.v1", status: findings.length ? "invalid" : "verified", candidate: manifest.candidate ?? null, findings: Object.freeze(findings) });
 }
 function manifestKeys(manifest, hasReadme) { return ["schema", "bundleId", "candidate", "effectivePolicySha256", "artifacts", ...optionalKeys(manifest), ...(hasReadme ? ["readmeSha256"] : [])]; }
-// Q3: every carried evidence item must name an artifact the manifest lists, and the carried trace report must be bound to
-// the manifest's own candidate -- a bundle cannot present another commit's trace as its evidence.
+// Q3: carried evidence items must reference manifest artifacts and match the manifest candidate.
 function evidenceFindings(root, manifest) {
   const findings = []; const listed = new Set(Array.isArray(manifest.artifacts) ? manifest.artifacts.filter((entry) => entry !== null && typeof entry === "object").map((entry) => entry.path) : []);
   for (const item of manifest.evidence.items) {
@@ -834,10 +829,7 @@ export async function verifyAuditBundleSignature({ bundleRoot, verify } = {}) {
   return Object.freeze({ schema: "pipeline.audit-bundle-signature-verification.v1", status: provider.verified ? "verified" : "invalid", assurance: provider.verified ? "cryptographic-binding-only" : "none", manifestSha256: record.manifestSha256, signerKeyId: record.signerKeyId });
 }
 
-// ---- C75 W (closest accepted criterion AC-264; Codex greenfield report P1): the versioned, data-minimised audit manifest of one feature run. --------------------------------------------------------------------
-// It lives here, not in a sibling module: this file is a guard-maintenance-window kernel path and the kernel's import closure may only grow by kernel paths. The export to an evidence store and the readback are in
-// lib/run-audit-manifest.mjs, which re-exports this API. The manifest is a pure function of explicit inputs (no clock, no host path, no user name, no transcript or prompt text): the bundle plan and the optional run facts
-// a caller read from the usage ledger (`runSummaryOfAudit(...).run`, never a second transcript reader). Every accepted fact is closed by a pattern below, so nothing free-form can enter. A figure nobody supplied is `null` with a typed reason.
+// C75 W (AC-264): versioned, data-minimised run audit manifest (lives here to preserve kernel import closure; re-exported by lib/run-audit-manifest.mjs).
 export const RUN_AUDIT_MANIFEST_SCHEMA = "pipeline.run-audit-manifest.v1"; export const RUN_AUDIT_MANIFEST_FILE = "run-audit-manifest.json";
 export const RUN_AUDIT_PHASES = Object.freeze(["Setup", "Design/Plan", "Implementation", "Verify", "Review", "Close"]);
 const RAM_KINDS = ["plan-approval", "verify", "security", "critic", "acceptance", "push"]; const RAM_ROLES = ["elephant", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"]; const RAM_TOKENS = ["input", "cacheRead", "cacheWrite", "output"];
@@ -900,10 +892,7 @@ const RAM_BASE_KEYS = ["schema", "featureId", "candidate", "runner", "runnerReas
 const ramKeys = (value) => (ramObject(value) ? [...RAM_BASE_KEYS, ...["revision", "publication"].filter((key) => Object.hasOwn(value, key))] : RAM_BASE_KEYS);
 const ramPublicationOk = (value) => exact(value, ["commit", "status", "recordedAt"]) && OID.test(value.commit ?? "") && value.status === "confirmed" && typeof value.recordedAt === "string" && RAM_TIME.test(value.recordedAt);
 const ramReceiptOk = (entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && typeof entry.path === "string" && RAM_PATH.test(entry.path) && typeof entry.sha256 === "string" && SHA.test(entry.sha256);
-/**
- * C75 AD (PO tile 2026-12-03, A8): the next revision of a run manifest after the push. The first build's facts stay; `receipts` are added by path (a path the manifest already lists is replaced), `publication` is the push fact
- * `{ commit, status: "confirmed", recordedAt }` (dropped when it does not hold), `revision` the counter from 2, and the self-digest is recomputed. Null when the result would not validate: it never returns what its own verifier rejects.
- */
+/** C75 AD (A8): build revision >= 2 of a run audit manifest with updated receipts/publication and recomputed digest. */
 export function reviseRunAuditManifest(manifest, { revision, receipts = [], publication = null } = {}) {
   if (!ramObject(manifest) || !Number.isSafeInteger(revision) || revision < 2) return null;
   const { manifestSha256: _digest, revision: _revision, publication: _publication, receipts: listed, ...rest } = manifest;
@@ -911,10 +900,7 @@ export function reviseRunAuditManifest(manifest, { revision, receipts = [], publ
   const value = ramWithDigest({ ...rest, revision, ...(ramPublicationOk(publication) ? { publication: { commit: publication.commit, status: publication.status, recordedAt: publication.recordedAt } } : {}), receipts: [...merged.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) });
   return validateRunAuditManifest(value).ok ? value : null;
 }
-/**
- * The manifest of one run. `receipts`: [{ kind, path, sha256 }]; `dispatches`: [{ taskId, agentType, model }]; `criticRounds`: [packet id]; `runFacts`: { runner, phases: { <phase>: { start, end, netAgentMs } }, ledger: <usage-ledger run> }.
- * It never returns a manifest its own verifier rejects: when the one built from the facts does not validate, the facts are dropped and the reasons say so (`run-facts-refused`).
- */
+/** Build one run audit manifest; drops malformed runFacts with reason `run-facts-refused` instead of returning an invalid manifest. */
 export function buildRunAuditManifest({ featureId, candidate, receipts = [], dispatches = [], criticRounds = [], runFacts = null, pluginVersion = null } = {}) {
   const input = { featureId, candidate, receipts, dispatches, criticRounds, pluginVersion }; const full = ramWithDigest(ramAssemble(input, runFacts, false));
   return runFacts === null || validateRunAuditManifest(full).ok ? full : ramWithDigest(ramAssemble(input, null, true));

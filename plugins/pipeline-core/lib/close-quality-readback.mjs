@@ -284,6 +284,12 @@ export function criticMinorsClearingStop({ profile = null, packet, standing, res
   };
 }
 
+function isHistorylessGreenfieldUnavailable(o) {
+  if (o === null || typeof o !== "object" || o.outcome !== "unavailable") return false;
+  if (o.classId === 10 && o.propertyId === "calibrated-friction-thresholds" && Array.isArray(o.evidence?.required) && o.evidence.required.includes("measured-calibration")) return true;
+  return o.classId === 9 && o.propertyId === "profile-drift" && o.evidence?.source === "approved-design-package";
+}
+
 export function readArchitectureFitnessGaps({ state = null, featureId = null } = {}) {
   const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
   const entries = history.filter((entry) => {
@@ -292,7 +298,7 @@ export function readArchitectureFitnessGaps({ state = null, featureId = null } =
   });
   if (entries.length === 0) return { open: [], hasBlockingGap: false };
   const latest = entries[entries.length - 1]?.body ?? entries[entries.length - 1];
-  const open = latest.fitnessProjection.outcomes.filter((o) => o !== null && typeof o === "object" && o.outcome !== "pass" && o.outcome !== "not-applicable");
+  const open = latest.fitnessProjection.outcomes.filter((o) => o !== null && typeof o === "object" && o.outcome !== "pass" && o.outcome !== "not-applicable" && !isHistorylessGreenfieldUnavailable(o));
   return { open, hasBlockingGap: open.some((o) => o.outcome === "finding" || o.outcome === "unverified") };
 }
 
@@ -530,9 +536,11 @@ function extractBrowserUnavailableReason(text, isJson = false) {
       if (typeof raw === "string" && raw.trim() !== "") return sanitizeQualityCell(raw, "Status: UNAVAILABLE").slice(0, 200);
     } catch { /* fall back */ }
   }
-  const labeled = /^\s*(?:-\s*)?(?:Detail|Reason|Error|Cause|NOT\s+EXECUTED)\s*:\s*(.+)$/imu.exec(text)?.[1];
+  const labeled = /^\s*(?:-\s*)?(?:Detail|Reason|Error|Cause|Stderr\s+excerpt|NOT\s+EXECUTED)\s*:\s*(.+)$/imu.exec(text)?.[1]
+    ?? /^\s*(?:-\s*)?(Exit\s+status\s*:\s*.+)$/imu.exec(text)?.[1]
+    ?? /^\s*(?:-\s*)?Browser\s+check\s*:\s*(not\s+executed\b.*)$/imu.exec(text)?.[1];
   if (typeof labeled === "string" && labeled.trim() !== "") return sanitizeQualityCell(labeled, "Status: UNAVAILABLE").slice(0, 200);
-  const firstLine = String(text).split(/\r?\n/u).map((l) => l.trim()).find((l) => l !== "" && !l.startsWith("#") && !/^(?:-\s*)?(?:status|browser check|result|feature|preflight\s+schema|preflight\s+code|required\s+evidence|selected\s+fallback\s+evidence)\s*:/iu.test(l));
+  const firstLine = String(text).split(/\r?\n/u).map((l) => l.trim()).find((l) => l !== "" && !l.startsWith("#") && !/^(?:-\s*)?(?:status|browser\s+check|result|feature|preflight\s+schema|preflight\s+code|required\s+evidence|selected\s+fallback\s+evidence|browser\s+kind|smoke\s+dir|entry|dom\s+bytes|title|report\s+path)\s*:/iu.test(l));
   return sanitizeQualityCell(firstLine ?? "Status: UNAVAILABLE", "Status: UNAVAILABLE").slice(0, 200);
 }
 

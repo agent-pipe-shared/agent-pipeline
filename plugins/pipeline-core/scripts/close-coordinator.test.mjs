@@ -1941,3 +1941,86 @@ test("C99-B2 (c) architecture-impact enum lists match across close-coordinator, 
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C105-S1 (3): extractBrowserUnavailableReason avoids Browser kind chrome on failed smoke report, and readArchitectureFitnessGaps filters historyless greenfield Class 9/10 unavailable", async () => {
+  const { readArchitectureFitnessGaps, writeTrackedCloseEvidenceSnapshot } = await import("../lib/close-quality-readback.mjs");
+
+  // 3a: failed system-browser smoke report surfaces concrete error reason, never "Browser kind: chrome"
+  const fx1 = c897Repo({ profile: "feature" });
+  try {
+    b22Put(fx1.root, "specs/feat-a/evidence/browser-smoke-report.md", [
+      "# System Browser Smoke Report",
+      "",
+      "Status: FAILED",
+      "",
+      "- Browser kind: chrome",
+      "- Smoke dir: src",
+      "- Entry: index.html",
+      "- DOM bytes: 0",
+      "- Title: (none)",
+      "- Exit status: 1",
+      "- Stderr excerpt: Failed to launch headless browser",
+      "",
+      "Browser check: not executed (system-browser smoke failed).",
+    ].join("\n"));
+    writeTrackedCloseEvidenceSnapshot({ root: fx1.root, featureId: "feat-a", state: JSON.parse(readFileSync(join(fx1.root, ".claude/pipeline-state.json"), "utf8")) });
+    const snap1 = JSON.parse(readFileSync(join(fx1.root, "specs/feat-a/evidence/close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap1.sandboxVerifierStatus, "not-executed");
+    assert.doesNotMatch(snap1.sandboxVerifierReason, /Browser kind/iu);
+    assert.match(snap1.sandboxVerifierReason, /Failed to launch headless browser/u);
+
+    // Without Stderr excerpt, Exit status / not executed is surfaced instead of Browser kind
+    b22Put(fx1.root, "specs/feat-a/evidence/browser-smoke-report.md", [
+      "# System Browser Smoke Report",
+      "Status: FAILED",
+      "- Browser kind: chrome",
+      "- Smoke dir: src",
+      "- Entry: index.html",
+      "- DOM bytes: 0",
+      "- Title: (none)",
+      "- Report path: specs/feat-a/evidence/browser-smoke-report.md",
+      "- Exit status: 127",
+      "Browser check: not executed (system-browser smoke failed).",
+    ].join("\n"));
+    writeTrackedCloseEvidenceSnapshot({ root: fx1.root, featureId: "feat-a", state: JSON.parse(readFileSync(join(fx1.root, ".claude/pipeline-state.json"), "utf8")) });
+    const snap2 = JSON.parse(readFileSync(join(fx1.root, "specs/feat-a/evidence/close-quality-snapshot.json"), "utf8"));
+    assert.doesNotMatch(snap2.sandboxVerifierReason, /Browser kind|Smoke dir|Entry|DOM bytes|Title|Report path/iu);
+    assert.match(snap2.sandboxVerifierReason, /127|not executed/iu);
+
+    // Metadata bullets alone fall back to Status: UNAVAILABLE rather than Browser kind
+    b22Put(fx1.root, "specs/feat-a/evidence/browser-smoke-report.md", [
+      "# System Browser Smoke Report",
+      "Status: UNAVAILABLE",
+      "- Browser kind: chrome",
+      "- Report path: specs/feat-a/evidence/browser-smoke-report.md",
+    ].join("\n"));
+    writeTrackedCloseEvidenceSnapshot({ root: fx1.root, featureId: "feat-a", state: JSON.parse(readFileSync(join(fx1.root, ".claude/pipeline-state.json"), "utf8")) });
+    const snap3 = JSON.parse(readFileSync(join(fx1.root, "specs/feat-a/evidence/close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap3.sandboxVerifierReason, "Status: UNAVAILABLE");
+  } finally { rmSync(fx1.root, { recursive: true, force: true }); }
+
+  // 3b: readArchitectureFitnessGaps excludes historyless greenfield Class 9 & 10 unavailable while keeping real gaps
+  const state = {
+    rigorHistory: [{
+      body: {
+        featureId: "feat-gf",
+        fitnessProjection: {
+          outcomes: [
+            { classId: 1, propertyId: "module-identity-ownership", outcome: "pass" },
+            { classId: 3, propertyId: "boundary-check", outcome: "finding" },
+            { classId: 5, propertyId: "navigation-currency", outcome: "unavailable" },
+            { classId: 9, propertyId: "profile-drift", outcome: "unavailable", evidence: { source: "approved-design-package" } },
+            { classId: 10, propertyId: "calibrated-friction-thresholds", outcome: "unavailable", evidence: { status: "unavailable", required: ["measured-calibration", "explicit-threshold-promotion"] } },
+            { classId: 10, propertyId: "calibrated-friction-thresholds", outcome: "unavailable", evidence: { telemetryUnavailable: true, reason: "ledger-missing" } },
+          ],
+        },
+      },
+    }],
+  };
+  const gaps = readArchitectureFitnessGaps({ state, featureId: "feat-gf" });
+  assert.equal(gaps.open.length, 3, JSON.stringify(gaps.open));
+  assert.equal(gaps.hasBlockingGap, true);
+  assert.equal(gaps.open.some((o) => o.classId === 9), false);
+  assert.equal(gaps.open.some((o) => o.classId === 10 && o.evidence?.telemetryUnavailable === true), true);
+  assert.equal(gaps.open.some((o) => o.classId === 5 && o.outcome === "unavailable"), true);
+});

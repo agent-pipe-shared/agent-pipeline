@@ -18,6 +18,7 @@ import { awaitSignatureFields, readSignatureWaitMode } from "../lib/signed-proof
 import { isPipelineTransientRunFile, browserVerifyGapStop, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 export { autoCommitCloseOutputs, autoCommitCloseOutputsDetailed, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 import { architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
+import { featureRangeBase } from "../lib/close-commit-split.mjs";
 import { securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
@@ -487,12 +488,13 @@ export function ensureSbomFilesPresent({ root, sbom }) {
 }
 
 /** C80: write SBOM files and (when Critic is not skipped) audit-request.json for one-shot close. */
-export function writeOneShotSbomAndAudit({ root, evidenceDir, manifest, coreVersion, sbom, criticVerifyLifecycle, criticReports, releasedRoundsPath, dispatchProjectionPath, gateChangesRecordPath, auditRequestPath, miniLowRiskSkip, stages }) {
+export function writeOneShotSbomAndAudit({ root, featureId = null, runner = null, evidenceDir, manifest, coreVersion, sbom, criticVerifyLifecycle, criticReports, releasedRoundsPath, dispatchProjectionPath, gateChangesRecordPath, auditRequestPath, miniLowRiskSkip, stages }) {
   stages.push("sbom");
   ensureSbomFilesPresent({ root, sbom });
   if (!miniLowRiskSkip) {
     stages.push("audit-request");
-    writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath: sbom.recordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root) } });
+    const scopedFeature = featureId ?? (/^specs\/([^/]+)\/lifecycle\.json$/u.exec(String(manifest ?? ""))?.[1] ?? null);
+    writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath: sbom.recordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root, { featureId: scopedFeature, runner }) } });
   }
 }
 
@@ -625,9 +627,43 @@ export function ignoredLockfileWarningsOf(rootDir) {
   } catch { return []; }
 }
 
-// C72 W1-F1 (B28): the records that bind the acceptance and that the audit bundle did not carry: the Critic addenda, the push-side Verify result and the mirrored approval references, each named only when it exists.
-export function binderEvidenceOf(root) {
-  const addenda = (() => { try { return readdirSync(resolve(root, "evidence")).filter((name) => /^dispatch-critic-addendum-[A-Za-z0-9._-]+\.json$/u.test(name)).sort().map((name) => `evidence/${name}`); } catch { return []; } })();
+function featurePacketSet(root, featureId) {
+  const packets = new Set();
+  try { for (const n of readdirSync(resolve(root, `specs/${featureId}/evidence/critic`))) if (/^[a-f0-9]{32}$/u.test(n)) packets.add(n); } catch {}
+  try { for (const m of readFileSync(resolve(root, `specs/${featureId}/lifecycle.json`), "utf8").matchAll(/\/critic\/([a-f0-9]{32})(?:\/|"|$)/gu)) packets.add(m[1]); } catch {}
+  return packets;
+}
+function featureCommitSet(root, featureId, runner) {
+  if (typeof runner !== "function") return null;
+  const git = (args) => runner("git", args);
+  const range = featureRangeBase({ rootDir: root, featureId, runGit: git });
+  if (range.status !== "found") return new Set();
+  const headOut = git(["rev-parse", "HEAD"]); const head = headOut?.status === 0 ? String(headOut.stdout ?? "").trim() : null;
+  const prior = /^[a-f0-9]{40}$/u.test(head ?? "") ? resolvePriorClosedLowerBound({ root, featureId, featureBase: head, gitRead: git }) : null;
+  let lower = range.base;
+  if (prior !== null && (range.base === null || git(["merge-base", "--is-ancestor", range.base, prior])?.status === 0)) lower = prior;
+  const rev = git(["rev-list", lower === null ? "HEAD" : `${lower}..HEAD`]);
+  return rev?.status === 0 ? new Set(String(rev.stdout ?? "").split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) : new Set();
+}
+function addendumBelongsToFeature(root, relPath, featureId, packetSet, commitSet, hasPrior) {
+  let parsed = null; try { parsed = JSON.parse(readFileSync(resolve(root, relPath), "utf8")); } catch { return false; }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  if (typeof parsed.featureId === "string" && parsed.featureId !== "") return parsed.featureId === featureId;
+  const pkt = typeof parsed.criticPacketId === "string" && /^[a-f0-9]{32}$/u.test(parsed.criticPacketId) ? parsed.criticPacketId : null;
+  if (pkt !== null && packetSet.has(pkt)) return true;
+  if (pkt !== null && packetSet.size > 0) return false;
+  const commit = typeof parsed.candidateCommit === "string" && /^[a-f0-9]{40}$/u.test(parsed.candidateCommit) ? parsed.candidateCommit : null;
+  if (commit !== null && commitSet !== null) return commitSet.has(commit);
+  return pkt === null && commit === null && !hasPrior;
+}
+// C72 W1-F1 (B28): the records that bind the acceptance (Critic addenda scoped to featureId when given, push-side Verify, mirrored approvals).
+export function binderEvidenceOf(root, opts = {}) {
+  let addenda = (() => { try { return readdirSync(resolve(root, "evidence")).filter((name) => /^dispatch-critic-addendum-[A-Za-z0-9._-]+\.json$/u.test(name)).sort().map((name) => `evidence/${name}`); } catch { return []; } })();
+  if (typeof opts?.featureId === "string" && opts.featureId !== "" && addenda.length > 0) {
+    const packets = featurePacketSet(root, opts.featureId); const commits = featureCommitSet(root, opts.featureId, opts.runner ?? null);
+    let hasPrior = false; try { const st = readFeatureState(root); hasPrior = Array.isArray(st?.closedFeatures) && st.closedFeatures.some((e) => e?.id !== opts.featureId); } catch {}
+    addenda = addenda.filter((relPath) => addendumBelongsToFeature(root, relPath, opts.featureId, packets, commits, hasPrior));
+  }
   const verifyLatest = (() => { try { return lstatSync(resolve(root, "evidence/verify-latest.json")).isFile(); } catch { return false; } })();
   const approvals = durableApprovalReferences(root);
   return { ...(addenda.length === 0 ? {} : { criticAddendumPaths: addenda }), ...(verifyLatest ? { verifyLatestPath: "evidence/verify-latest.json" } : {}), ...(approvals.length === 0 ? {} : { approvalRecordPaths: approvals }) };
@@ -663,10 +699,20 @@ export function compactOneShotResult(result) {
   // C73 S3-A (Claude greenfield 2026-11-30, measured: the first stdout of the acceptance stop was 10 KB long and the host cut it after poCommand, so awaitSignature.poNow, three keys further down, never reached the agent, which then
   // dug in the details file): the sentence the agent hands the PO is a top-level key right after `stop`, and its two copies inside awaitSignature (poNow, signAndWaitPair) stay in the details file only.
   let shaped = out;
-  if (typeof out.awaitSignature?.poNow === "string") {
-    const { poNow, signAndWaitPair: _pair, ...awaitRest } = out.awaitSignature;
-    const entries = Object.entries(out).map(([key, value]) => [key, key === "awaitSignature" ? { ...awaitRest, poNowOn: "the top-level poNow key" } : value]);
-    entries.splice(Math.max(0, entries.findIndex(([key]) => key === "stop")) + 1, 0, ["poNow", poNow]);
+  const hasPoNow = typeof out.awaitSignature?.poNow === "string";
+  const hasTestList = Object.hasOwn(out, "testList") && out.testList !== undefined;
+  const hasSigPurpose = Object.hasOwn(out, "signaturePurpose") && out.signaturePurpose !== undefined;
+  if (hasPoNow || hasTestList || hasSigPurpose) {
+    const hoisted = [];
+    let entries = Object.entries(out).filter(([key]) => key !== "testList" && key !== "signaturePurpose");
+    if (hasPoNow) {
+      const { poNow, signAndWaitPair: _pair, ...awaitRest } = out.awaitSignature;
+      entries = entries.map(([key, value]) => [key, key === "awaitSignature" ? { ...awaitRest, poNowOn: "the top-level poNow key" } : value]);
+      hoisted.push(["poNow", poNow]);
+    }
+    if (hasTestList) hoisted.push(["testList", out.testList]);
+    if (hasSigPurpose) hoisted.push(["signaturePurpose", out.signaturePurpose]);
+    entries.splice(Math.max(0, entries.findIndex(([key]) => key === "stop")) + 1, 0, ...hoisted);
     shaped = Object.fromEntries(entries);
   }
   return { ...shaped, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
@@ -857,72 +903,32 @@ export const ALSO_PENDING_ELIGIBLE_CODES = new Set([
 ]);
 
 /** Read-only check of concurrent one-shot close preconditions so early stops surface remaining blockers together. */
-export function collectAlsoPendingCloseChecks({
-  root,
-  state = null,
-  featureId = null,
-  runner = null,
-  openChecks = null,
-  browserOpen = null,
-  planFn = null,
-  headTree = null,
-  excludeCode = null,
-  criticPacketMissing = false,
-} = {}) {
+export function collectAlsoPendingCloseChecks({ root, state = null, featureId = null, runner = null, openChecks = null, browserOpen = null, planFn = null, headTree = null, excludeCode = null, criticPacketMissing = false } = {}) {
   const pending = [];
-  const add = (code, what) => {
-    if (code !== excludeCode && !pending.some((entry) => entry.code === code)) {
-      pending.push(Object.freeze({ code, what }));
-    }
-  };
-  if (criticPacketMissing === true) {
-    add("ONESHOT-CRITIC-PACKET-MISSING", "complete the Critic review or pass --critic-packet-id <packet-id>");
-  }
+  const add = (code, what) => { if (code !== excludeCode && !pending.some((entry) => entry.code === code)) pending.push(Object.freeze({ code, what })); };
+  if (criticPacketMissing === true) add("ONESHOT-CRITIC-PACKET-MISSING", "complete the Critic review or pass --critic-packet-id <packet-id>");
   const resolvedHeadTree = typeof headTree === "function" ? headTree() : headTree;
   if (typeof planFn === "function") {
-    let plan = null;
-    try { plan = planFn(root); } catch { plan = null; }
-    if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
-      add("ONESHOT-SECURITY-CAPABILITY-MISSING", `enable or configure ${plan.missing.length} required security capability scanner(s)`);
-    }
+    let plan = null; try { plan = planFn(root); } catch { plan = null; }
+    if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) add("ONESHOT-SECURITY-CAPABILITY-MISSING", `enable or configure ${plan.missing.length} required security capability scanner(s)`);
   }
   if (typeof root === "string" && root !== "") {
-    let candidateTree = null;
-    try { candidateTree = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
+    let candidateTree = null; try { candidateTree = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
     if (candidateTree !== null && resolvedHeadTree !== null && candidateTree === resolvedHeadTree) {
-      try {
-        const verdict = securityTriageVerdict({ projectDir: root });
-        if (verdict?.verdict === "PASS-PENDING-TRIAGE") {
-          add("ONESHOT-SECURITY-TRIAGE-PENDING", `record triage receipt(s) for ${verdict.items?.length ?? "open"} medium/high security finding(s)`);
-        }
-      } catch { /* ignore unreadable triage verdict */ }
+      try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict?.verdict === "PASS-PENDING-TRIAGE") add("ONESHOT-SECURITY-TRIAGE-PENDING", `record triage receipt(s) for ${verdict.items?.length ?? "open"} medium/high security finding(s)`); } catch {}
     }
   }
   const readmeGate = readmeSkeletonCloseGate({ root, state, rerun: "" });
-  if (readmeGate !== null) {
-    add(readmeGate.code, "fill the required sections of README.md (How to start, How to test) and commit README.md");
-  }
+  if (readmeGate !== null) add(readmeGate.code, "fill the required sections of README.md (How to start, How to test) and commit README.md");
   if (typeof featureId === "string" && featureId !== "" && typeof runner === "function") {
     const resolvedBrowserOpen = typeof browserOpen === "function" ? browserOpen() : (browserOpen ?? {});
     const browserStop = browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen: resolvedBrowserOpen, rerunCommand: "" });
-    if (browserStop !== null) {
-      add(browserStop.code, "provide a browser-verifier report or declare an explicit browser/device --open-check");
-    }
+    if (browserStop !== null) add(browserStop.code, "provide a browser-verifier report or declare an explicit browser/device --open-check");
   }
   if (state !== null && typeof state === "object" && typeof featureId === "string" && featureId !== "") {
     const fitnessGaps = readArchitectureFitnessGaps({ state, featureId });
-    const fitnessStop = architectureFitnessCloseStop({
-      profile: state.planSubmission?.profile ?? null,
-      root,
-      specPath: state.planSubmission?.specPath ?? null,
-      featureId,
-      fitnessGaps,
-      openChecks,
-      rerunCommand: "",
-    });
-    if (fitnessStop !== null) {
-      add(fitnessStop.code, "resolve blocking architecture fitness gaps or declare --open-check");
-    }
+    const fitnessStop = architectureFitnessCloseStop({ profile: state.planSubmission?.profile ?? null, root, specPath: state.planSubmission?.specPath ?? null, featureId, fitnessGaps, openChecks, rerunCommand: "" });
+    if (fitnessStop !== null) add(fitnessStop.code, "resolve blocking architecture fitness gaps or declare --open-check");
   }
   return Object.freeze(pending);
 }
@@ -933,13 +939,7 @@ export function withAlsoPendingStop({ stage, code, reason, repair, extra = {} },
   const alsoPending = collectAlsoPendingCloseChecks({ ...checkOpts, excludeCode: code });
   if (alsoPending.length === 0) return { stage, code, reason, repair, extra };
   const summary = `Also pending before close completes: ${alsoPending.map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`;
-  return {
-    stage,
-    code,
-    reason,
-    repair: `${repair}\n${summary}`,
-    extra: { ...extra, alsoPending },
-  };
+  return { stage, code, reason, repair: `${repair}\n${summary}`, extra: { ...extra, alsoPending } };
 }
 
 export const TELEMETRY_COSTS_SEED = [
