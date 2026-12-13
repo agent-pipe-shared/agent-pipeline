@@ -64,6 +64,8 @@ const PACKAGE_CLASSES = new Set(["feature-package-generated", "feature-evidence"
 const OPEN_MINOR_ITEM = /^backlog\/items\/[^/]*-open-minor-[^/]+\.md$/u;
 const LINEAGE_FILE = /^specs\/[^/]+\/evidence\/critic-lineage-[^/]+$/u;
 const HANDOVER_PATH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u;
+const TELEMETRY_COSTS_PATH = "telemetry/costs.md";
+const MINI_CRITIC_DISPOSITIONS = new Set(["skipped-mini-low-risk", "waived-by-po-mini"]);
 
 function defaultGit(root) {
   return (args) => {
@@ -140,6 +142,17 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
     const manifestHolds = (() => {
       try { const manifest = JSON.parse(text(run(["cat-file", "blob", `${deliveryTip}:audit-bundles/${featureId}/${acceptedCommit}/manifest.json`]))); return manifest?.bundleId === featureId && manifest?.candidate?.commit === acceptedCommit; } catch { return false; }
     })();
+    const miniReadmePath = `audit-bundles/${featureId}/${acceptedCommit}/README.md`;
+    const miniSummaryReadmeHolds = (path, tip) => {
+      if (path !== miniReadmePath) return false;
+      if (run(["cat-file", "-e", `${tip}:audit-bundles/${featureId}/${acceptedCommit}/manifest.json`]).status === 0) return false;
+      const readme = run(["cat-file", "blob", `${tip}:${miniReadmePath}`]);
+      if (readme.status !== 0) return false;
+      const lines = new Set(text(readme).split(/\r?\n/u));
+      if (!lines.has(`# Mini Close Summary: ${featureId}`) || !lines.has(`- Feature ID: \`${featureId}\``)
+        || !lines.has("- Profile: `mini`") || !lines.has(`- Candidate commit: \`${acceptedCommit}\``)) return false;
+      return [...MINI_CRITIC_DISPOSITIONS].some((disposition) => lines.has(`- Critic disposition: \`${disposition}\``));
+    };
     // The acceptance record (C70 U): admitted only when it is the record the close wrote and it binds A and the signed intent; null admits it, a refusal ends the decision.
     const recordRefusal = (path, commit) => {
       const blobAt = (rev) => { const read = run(["cat-file", "blob", `${rev}:${path}`]); return read.status === 0 ? Buffer.from(read.stdout) : null; };
@@ -178,6 +191,17 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
           const before = status === "A" ? Buffer.alloc(0) : Buffer.from(run(["cat-file", "blob", `${parent}:${path}`]).stdout);
           const after = Buffer.from(run(["cat-file", "blob", `${commit}:${path}`]).stdout);
           if (!isGitleaksIgnoreAppend(before, after, (candidate) => isEvidenceIgnorePath(candidate, [featureId]))) return refusal("GITLEAKS-IGNORE-NOT-EVIDENCE", "the .gitleaksignore change is not an append of entries for this feature's evidence", [path]);
+        } else if (path === TELEMETRY_COSTS_PATH) {
+          if (status === "M") {
+            const beforeRes = run(["cat-file", "blob", `${parent}:${path}`]);
+            const afterRes = run(["cat-file", "blob", `${commit}:${path}`]);
+            if (beforeRes.status !== 0 || afterRes.status !== 0) return refusal("UNREADABLE", "the telemetry/costs.md change cannot be read", [path]);
+            const before = Buffer.from(beforeRes.stdout);
+            const after = Buffer.from(afterRes.stdout);
+            if (after.length < before.length || !after.subarray(0, before.length).equals(before)) {
+              return refusal("PATH-NOT-CLOSE-OWN", "the telemetry/costs.md change is not append-only", [path]);
+            }
+          }
         } else if (own.acceptancePaths.has(path)) {
           const refused = recordRefusal(path, commit);
           if (refused !== null) return refused;
@@ -190,7 +214,9 @@ export function authorizeAcceptedCandidateFollowUp({ root, featureId, acceptedCo
           exports.get(dir).files.push(exportMatch[2]);
         } else if (bundle !== null) {
           if (bundle[1] !== featureId) return outside();
-          if (bundle[2] !== acceptedCommit || !manifestHolds) return refusal("BUNDLE-NOT-ACCEPTED-CANDIDATE", "the audit bundle is not one whose manifest names this feature and the accepted candidate", [path]);
+          if (bundle[2] !== acceptedCommit || (!manifestHolds && !miniSummaryReadmeHolds(path, deliveryTip))) {
+            return refusal("BUNDLE-NOT-ACCEPTED-CANDIDATE", "the audit bundle is not one whose manifest names this feature and the accepted candidate", [path]);
+          }
         } else if (path.startsWith(`specs/${featureId}/`) && administrationDocumentationClassOf(path, { featureIds: [featureId] }) !== null && packageClasses.some((entry) => entry.matches(path))) {
           lineage ||= LINEAGE_FILE.test(path);
         } else return outside();

@@ -349,3 +349,81 @@ test("C93-W2-3B GAP-8b: closedHandoverLines renders recorded push line when priv
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C102-W1 (Codex P1 #4): criteria text cap is 600 chars with word-boundary ellipsis helper", async () => {
+  const { createHash } = await import("node:crypto");
+  const mod = await import("./close-acceptance-record.mjs");
+  assert.equal(mod.MAX_CRITERION_TEXT_CHARS, 600);
+  assert.equal(typeof mod.boundedCriterionText, "function");
+
+  const text350 = "Verify that the end-to-end feature workflow handles multi-step acceptance criteria accurately without mid-word truncation across long sentences. ".repeat(3).trim().slice(0, 350);
+  assert.equal(mod.boundedCriterionText(text350), text350);
+
+  const long700 = Array.from({ length: 100 }, (_, i) => `word${String(i).padStart(2, "0")}`).join(" ");
+  assert.ok(long700.length > 600);
+  const bounded = mod.boundedCriterionText(long700);
+  assert.ok(bounded.length <= 600, `bounded length ${bounded.length} <= 600`);
+  assert.ok(bounded.endsWith("…"));
+  // Must not chop mid-word: the word immediately before '…' must be a full wordXX token
+  assert.match(bounded, /\bword\d{2}…$/u);
+
+  const singleWord700 = "x".repeat(700);
+  const boundedSingle = mod.boundedCriterionText(singleWord700);
+  assert.equal(boundedSingle.length, 600);
+  assert.equal(boundedSingle, `${"x".repeat(599)}…`);
+  assert.equal(mod.boundedCriterionText("   \n\t  ", "AC-1"), "AC-1");
+
+  const boundaryExact = `${"a".repeat(595)} end extra`;
+  assert.equal(mod.boundedCriterionText(boundaryExact), `${"a".repeat(595)} end…`);
+
+  const sha = "a".repeat(64);
+  const req350 = mod.createMergedAcceptanceRequest({
+    featureId: "feat-cap",
+    candidate: { commit: "b".repeat(40), tree: "c".repeat(40) },
+    planSha256: sha,
+    specSha256: sha,
+    remote: "origin",
+    destination: "refs/heads/main",
+    threatModel: { path: "project/push-threat-model.md", sha256: sha },
+    expiresAt: "2026-12-31T23:59:59.000Z",
+    language: "en",
+    acceptance: {
+      openChecks: [STANDING_OPEN_CHECK],
+      verified: "verify passed",
+      start: { path: "README.md", sha256: createHash("sha256").update("start").digest("hex") },
+      criteria: {
+        specSha256: sha,
+        ids: ["AC-1"],
+        rows: [{ id: "AC-1", text: text350 }],
+      },
+    },
+  });
+  assert.ok(req350 !== null, "350-char criterion text must be accepted");
+  assert.equal(req350.subject.acceptance.criteria.rows[0].text, text350);
+  const described = mod.describeMergedAcceptanceRequest(req350, req350.intentSha256);
+  assert.equal(described?.resolved, true);
+  assert.ok(described.lines.some((line) => line.includes(text350)));
+
+  const req601 = mod.createMergedAcceptanceRequest({
+    featureId: "feat-cap",
+    candidate: { commit: "b".repeat(40), tree: "c".repeat(40) },
+    planSha256: sha,
+    specSha256: sha,
+    remote: "origin",
+    destination: "refs/heads/main",
+    threatModel: { path: "project/push-threat-model.md", sha256: sha },
+    expiresAt: "2026-12-31T23:59:59.000Z",
+    language: "en",
+    acceptance: {
+      openChecks: [STANDING_OPEN_CHECK],
+      verified: "verify passed",
+      start: { path: "README.md", sha256: createHash("sha256").update("start").digest("hex") },
+      criteria: {
+        specSha256: sha,
+        ids: ["AC-1"],
+        rows: [{ id: "AC-1", text: "z".repeat(601) }],
+      },
+    },
+  });
+  assert.equal(req601, null, "601-char criterion text must be refused");
+});

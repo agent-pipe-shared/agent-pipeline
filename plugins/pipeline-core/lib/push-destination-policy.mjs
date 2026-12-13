@@ -98,16 +98,23 @@ export function validCheckpointIntent(value) {
  * Answers `{ status: "configured", remote, destination, command, probes }` or `{ status: "unconfigured", reason, remotes }`; never throws.
  * It lives in this import-free module because push-init.mjs is a never-liftable kernel file (guard-maintenance-window-kernel-closure GMWKC01): the close messages re-export it.
  */
-export function readPushTargetFacts({ root, rawGit, by = null }) {
+export function readPushTargetFacts({ root, rawGit, by = null, fallbackTarget = null }) {
   try {
     const remotes = String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
     const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
     if (typeof branch !== "string" || branch === "") return { status: "unconfigured", reason: "HEAD is not on a branch, so no push destination is configured", remotes };
     const upstream = rawGit(["config", "--get", `branch.${branch}.remote`]);
-    const remote = typeof upstream === "string" && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null;
+    const hasFallback = fallbackTarget !== null && typeof fallbackTarget === "object"
+      && isSafePushRemote(fallbackTarget.remote) && remotes.includes(fallbackTarget.remote)
+      && isSafeBranchRef(fallbackTarget.destination);
+    const remote = typeof upstream === "string" && remotes.includes(upstream)
+      ? upstream
+      : hasFallback ? fallbackTarget.remote : remotes.length === 1 ? remotes[0] : null;
     if (remote === null) return { status: "unconfigured", reason: remotes.length === 0 ? "no remote is configured" : "several remotes and no upstream configured for the branch: name the remote", remotes };
     const merge = rawGit(["config", "--get", `branch.${branch}.merge`]);
-    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream ? merge : `refs/heads/${branch}`;
+    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream
+      ? merge
+      : hasFallback && remote === fallbackTarget.remote ? fallbackTarget.destination : `refs/heads/${branch}`;
     return { status: "configured", remote, destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${remote} --destination ${destination}`, probes: "none: read from the repository's own git configuration" };
   } catch { return { status: "unconfigured", reason: "the git configuration could not be read", remotes: [] }; }
 }

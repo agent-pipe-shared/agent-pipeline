@@ -676,6 +676,36 @@ try {
     assert.equal(authorizeAuditProofFollowUp({ projectDir: ctx.root, anchorDir: ctx.root, commit: head, remote: "origin", destination: DEST_MAIN }).code, "AUDIT-FOLLOWUP-PARENT-NOT-PUBLISHED");
   });
 
+  check("MG13 (C102-W1) merged acceptance+push authorizes mini close delivery tip carrying README.md without manifest.json", () => {
+    for (const disposition of ["skipped-mini-low-risk", "waived-by-po-mini"]) {
+      const ctx = mergedRepo({ closePaths: {} });
+      const readmePath = `audit-bundles/${MF}/${ctx.A}/README.md`;
+      putFile(ctx.root, readmePath, [
+        `# Mini Close Summary: ${MF}`,
+        "",
+        `- Feature ID: \`${MF}\``,
+        "- Profile: `mini`",
+        `- Candidate commit: \`${ctx.A}\``,
+        `- Critic disposition: \`${disposition}\``,
+        "",
+      ].join("\n"));
+      const tip = commitAll(ctx.root, "mini close without manifest");
+      const tipTree = mergedGit(ctx.root, "rev-parse", "HEAD^{tree}");
+      writeFinal(ctx.root, tip);
+      const record = mergedRecord(ctx, { deliveryTip: tip });
+      const res = mergedCall(ctx, record, { candidate: { commit: tip, tree: tipTree } });
+      assert.equal(res.authorized, true, JSON.stringify(res));
+      assert.equal(res.code, "PUSH-PROOF-VERIFIED");
+    }
+    const extraCtx = mergedRepo({ closePaths: {} });
+    putFile(extraCtx.root, `audit-bundles/${MF}/${extraCtx.A}/README.md`, `# Mini Close Summary: ${MF}\n- Feature ID: \`${MF}\`\n- Profile: \`mini\`\n- Candidate commit: \`${extraCtx.A}\`\n- Critic disposition: \`skipped-mini-low-risk\`\n`);
+    putFile(extraCtx.root, `audit-bundles/${MF}/${extraCtx.A}/extra.json`, "{}\n");
+    const extraTip = commitAll(extraCtx.root, "mini close with unapproved extra file");
+    const extraTree = mergedGit(extraCtx.root, "rev-parse", "HEAD^{tree}");
+    writeFinal(extraCtx.root, extraTip);
+    refusedWith(mergedCall(extraCtx, mergedRecord(extraCtx, { deliveryTip: extraTip }), { candidate: { commit: extraTip, tree: extraTree } }), "ACCEPTED-FOLLOWUP-BUNDLE-NOT-ACCEPTED-CANDIDATE");
+  });
+
   process.stdout.write(`\n${checks}/${checks} critical-action authorization checks passed\n`);
 } finally {
   for (const root of roots) rmSync(root, { recursive: true, force: true });

@@ -234,3 +234,42 @@ test("the registered acceptance path of the lifecycle is admitted only inside th
   const lifecycle = { [`specs/${F}/lifecycle.json`]: JSON.stringify({ feature: { id: F }, artifacts: [{ class: "acceptance", path: "src/app.mjs" }] }) };
   refuses("PATH-NOT-CLOSE-OWN", ask(recordAt("src/app.mjs", (c) => acceptanceText(c, { before: "export const a = 1;\n" })), undefined, lifecycle), ["src/app.mjs"]);
 });
+
+const miniReadme = (featureId, commit, disposition = "skipped-mini-low-risk") => [
+  `# Mini Close Summary: ${featureId}`,
+  "",
+  `- Feature ID: \`${featureId}\``,
+  "- Profile: `mini`",
+  `- Candidate commit: \`${commit}\``,
+  `- Critic disposition: \`${disposition}\``,
+  "- Architecture impact: `no-architecture-impact`",
+  "",
+].join("\n");
+
+test("C102-W1 (C101-F): admits lightweight mini audit bundle README without manifest.json and refuses tampered or extra files", () => {
+  for (const disposition of ["skipped-mini-low-risk", "waived-by-po-mini"]) {
+    const res = ask((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, c.A, disposition) } }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+  let aOid = "";
+  const askTrack = (fn) => ask((c) => { aOid = c.A; return fn(c); });
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme("other-feat", c.A) } })), [`audit-bundles/${F}/${aOid}/README.md`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, "b".repeat(40)) } })), [`audit-bundles/${F}/${aOid}/README.md`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, c.A).replace("- Profile: `mini`\n", "") } })), [`audit-bundles/${F}/${aOid}/README.md`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, c.A, "reviewed") } })), [`audit-bundles/${F}/${aOid}/README.md`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, c.A), [`audit-bundles/${F}/${c.A}/extra.json`]: "{}\n" } })), [`audit-bundles/${F}/${aOid}/extra.json`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", askTrack((c) => c.commit({ put: { [`audit-bundles/${F}/${c.A}/README.md`]: miniReadme(F, c.A), [`audit-bundles/${F}/${c.A}/manifest.json`]: "{}\n" } })), [`audit-bundles/${F}/${aOid}/README.md`]);
+  refuses("BUNDLE-NOT-ACCEPTED-CANDIDATE", ask((c) => c.commit({ put: { [`audit-bundles/${F}/${"b".repeat(40)}/README.md`]: miniReadme(F, "b".repeat(40)) } })), [`audit-bundles/${F}/${"b".repeat(40)}/README.md`]);
+  refuses("PATH-NOT-CLOSE-OWN", askTrack((c) => c.commit({ put: { [`audit-bundles/feat-two/${c.A}/README.md`]: miniReadme("feat-two", c.A) } })), [`audit-bundles/feat-two/${aOid}/README.md`]);
+});
+
+test("C102-W1: admits append-only telemetry/costs.md and refuses non-append modification or private keys", () => {
+  const header = "| session | cost |\n| --- | --- |\n";
+  const row1 = "| s1 | 0.10 |\n";
+  const row2 = "| s2 | 0.20 |\n";
+  assert.equal(ask(one({ "telemetry/costs.md": header + row1 })).ok, true);
+  assert.equal(ask(one({ "telemetry/costs.md": header + row1 + row2 }), undefined, { "telemetry/costs.md": header + row1 }).ok, true);
+  refuses("PATH-NOT-CLOSE-OWN", ask(one({ "telemetry/costs.md": header + "| s1 | 9.99 |\n" }), undefined, { "telemetry/costs.md": header + row1 }), ["telemetry/costs.md"]);
+  refuses("PATH-NOT-CLOSE-OWN", ask(one({ "telemetry/costs.md": header }), undefined, { "telemetry/costs.md": header + row1 }), ["telemetry/costs.md"]);
+  refuses("PRIVATE-KEY", ask(one({ "telemetry/costs.md": `${header}-----BEGIN OPENSSH PRIVATE KEY-----\n` })), ["telemetry/costs.md"]);
+});

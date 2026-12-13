@@ -106,6 +106,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -117,7 +118,7 @@ import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } 
 import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs";
 import { checkpointApprovalMode, checkCheckpointPushApproval, classifyCheckpointPorcelain } from "../lib/checkpoint-push-approval.mjs";
 import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
-import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+import { resolveCriticalApprovalCommonDir, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { boundedCopySafeCommand, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
@@ -924,6 +925,26 @@ export function formatPushInitStdout(payload, { root, ready, fullOutput = false,
   return compact;
 }
 
+function readPublicationReadbackFallbackTarget(root) {
+  try {
+    const common = resolveCriticalApprovalCommonDir(root);
+    if (common === null) return null;
+    const file = join(common, "agent-pipeline", "publication-readback", "records.jsonl");
+    if (!existsSync(file)) return null;
+    let lastDigest = null;
+    let latest = null;
+    for (const line of readFileSync(file, "utf8").split("\n").filter(Boolean)) {
+      const record = JSON.parse(line);
+      if (record?.schema !== "pipeline.publication-readback.v1" || record.previousSha256 !== lastDigest) return null;
+      latest = record;
+      lastDigest = createHash("sha256").update(line).digest("hex");
+    }
+    return latest?.status === "confirmed" && typeof latest.remote === "string" && typeof latest.destination === "string"
+      ? { remote: latest.remote, destination: latest.destination }
+      : null;
+  } catch { return null; }
+}
+
 export function main(args = process.argv.slice(2), {
   write = process.stdout.write.bind(process.stdout),
   writeError = process.stderr.write.bind(process.stderr),
@@ -942,7 +963,7 @@ export function main(args = process.argv.slice(2), {
     const root = realpathSync(resolve(options.root));
     // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
     const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
-    const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null });
+    const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null, fallbackTarget: readPublicationReadbackFallbackTarget(root) });
     write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
     return answer.status === "configured" ? 0 : 1;
   }

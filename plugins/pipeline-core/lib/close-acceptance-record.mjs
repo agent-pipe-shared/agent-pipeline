@@ -318,6 +318,17 @@ export const MERGED_ACCEPTANCE_REQUEST_SCHEMA = "pipeline.feature-acceptance-pus
 export const MERGED_ACCEPTANCE_PURPOSE = Object.freeze({ en: "Signing means: I tested this result and accept it, and it may be pushed.", de: "Mit der Signatur erkläre ich: Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden." });
 export const MERGED_FOLLOW_UP_RULE = "close-own-paths.v1";
 export const MERGED_EXPIRY_MS = 12 * 3_600_000;
+export const MAX_CRITERION_TEXT_CHARS = 600;
+export function boundedCriterionText(raw, fallback = "") {
+  const normalized = String(raw ?? "").replace(/\s+/gu, " ").trim();
+  if (normalized === "") return fallback;
+  if (normalized.length <= MAX_CRITERION_TEXT_CHARS) return normalized;
+  const maxBody = MAX_CRITERION_TEXT_CHARS - 1;
+  const slice = normalized.slice(0, maxBody);
+  if (/\s/u.test(normalized[maxBody])) return `${slice.replace(/\s+$/u, "")}…`;
+  const lastSpace = slice.lastIndexOf(" ");
+  return `${(lastSpace > 0 ? slice.slice(0, lastSpace).replace(/\s+$/u, "") : slice)}…`;
+}
 const MERGED_KEYS = ["schema", "intentSha256", "approvalIntent", "candidate", "action", "subject", "language"];
 const REMOTE_NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u; // never a leading dash: a remote name is an argument of `git push`
 const DESTINATION_REF = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
@@ -333,7 +344,7 @@ function builtAcceptance(featureId, language, input) {
   if (!validOpenChecks(openChecks) || !validNote(startedNote) || !oneLine(verified, 240) || !boundDigest(start)) return null;
   if (!exact(criteria, ["specSha256", "ids", "rows"]) || !SHA.test(criteria.specSha256) || !Array.isArray(criteria.ids) || criteria.ids.length < 1 || criteria.ids.length > 30
     || new Set(criteria.ids).size !== criteria.ids.length || !criteria.ids.every((id) => typeof id === "string" && CRITERION_ID.test(id))
-    || !Array.isArray(criteria.rows) || criteria.rows.length !== criteria.ids.length || !criteria.rows.every((row, index) => exact(row, ["id", "text"]) && row.id === criteria.ids[index] && oneLine(row.text, 200))) return null;
+    || !Array.isArray(criteria.rows) || criteria.rows.length !== criteria.ids.length || !criteria.rows.every((row, index) => exact(row, ["id", "text"]) && row.id === criteria.ids[index] && oneLine(row.text, MAX_CRITERION_TEXT_CHARS))) return null;
   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) return null;
   // The language of the card is signed with it: a request whose display language was switched after it was written no longer re-derives.
   return { featureId, language, openChecks: [...openChecks], startedNote, verified, criteria: { specSha256: criteria.specSha256, ids: [...criteria.ids], rows: criteria.rows.map((row) => ({ id: row.id, text: row.text })) }, start: { path: start.path, sha256: start.sha256 },

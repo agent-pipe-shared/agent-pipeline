@@ -2110,6 +2110,51 @@ test("C74 W4b F:127: --target answers the push target from the repository's own 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C102-W1: push-init --target falls back to confirmed publication-readback.jsonl when branch.main.merge is unset, while explicit branch.main.merge wins", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-target-readback-")));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", "https://example.invalid/x.git");
+    const prbDir = join(root, ".git", "agent-pipeline", "publication-readback");
+    mkdirSync(prbDir, { recursive: true });
+    const rec = {
+      schema: "pipeline.publication-readback.v1",
+      previousSha256: null,
+      status: "confirmed",
+      remote: "origin",
+      destination: "refs/heads/custom-branch",
+      head: "a".repeat(40),
+    };
+    const prbPath = join(prbDir, "records.jsonl");
+    writeFileSync(prbPath, `${JSON.stringify(rec)}\n`);
+
+    const out = [];
+    const code = main(["--target", "--root", root, "--by", "APS"], { write: (text) => out.push(text) });
+    assert.equal(code, 0);
+    const answer = JSON.parse(out.join(""));
+    assert.equal(answer.status, "configured");
+    assert.equal(answer.remote, "origin");
+    assert.equal(answer.destination, "refs/heads/custom-branch");
+
+    // Explicit branch.main.merge still wins over publication-readback fallback
+    git("config", "branch.main.remote", "origin");
+    git("config", "branch.main.merge", "refs/heads/main");
+    const explicitOut = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => explicitOut.push(text) }), 0);
+    assert.equal(JSON.parse(explicitOut.join("")).destination, "refs/heads/main");
+
+    // Broken hash chain in records.jsonl is ignored safely
+    git("config", "--unset", "branch.main.remote");
+    git("config", "--unset", "branch.main.merge");
+    const brokenRec = { ...rec, previousSha256: "f".repeat(64) };
+    writeFileSync(prbPath, `${JSON.stringify(brokenRec)}\n`);
+    const brokenOut = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => brokenOut.push(text) }), 0);
+    assert.equal(JSON.parse(brokenOut.join("")).destination, "refs/heads/main");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("C77-GF16-10B: push-init CLI compacts stdout > 4 KB to scratch/push-init-details.json while preserving status, code, ready, signing commands, and nextAction; --full-output prints full JSON", () => {
   const root = mkdtempSync(join(SCRATCH, "push-init-compact-"));
   try {
