@@ -908,6 +908,18 @@ export function auditCurrentSessionId(runner, env = process.env) {
   return host.ok ? host.sessionId : null;
 }
 
+/** Z.97: when `audit --session <id>` fails for the live session id, point explicitly to `audit-current` without changing `status`/`reason`. */
+export function auditLiveSessionUnavailableRepair(result, { runner, sessionId, current, rootDir } = {}) {
+  if (!result || result.status !== "unavailable") return result;
+  if (typeof sessionId !== "string" || sessionId === "" || current === null || sessionId !== current) return result;
+  if (result.reason !== "requested-session-unavailable" && result.reason !== "no-prior-project-matching-transcript" && result.reason !== "no-project-matching-transcript") return result;
+  const rootArg = typeof rootDir === "string" && rootDir !== "" ? rootDir : "<repo>";
+  return {
+    ...result,
+    repair: `this session id is your active live session; run audit-current --root ${rootArg} --runner ${runner} --metadata-consent approved instead of audit`,
+  };
+}
+
 /** Antigravity brain transcripts emit USER_INPUT / PLANNER_RESPONSE steps instead of legacy turn.started / turn.completed. */
 export function antigravityTurnMode(records) {
   if (!Array.isArray(records)) return "legacy";

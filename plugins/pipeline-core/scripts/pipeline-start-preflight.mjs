@@ -908,7 +908,7 @@ async function runEntry(write, argv = process.argv.slice(2)) {
     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
     ...(agyStartHint === undefined ? {} : { agyStartHint }),
     ...(isCritic ? {} : {
-      nodeSandbox: observeNodeSandboxProbe(),
+      nodeSandbox: observeNodeSandboxProbe({ rootDir: process.cwd() }),
       // D210: the host skill-catalog readback (the only writer of the sealed private record); absent outside an active governed repository.
       hostSkillCatalog: observeHostSkillCatalogReadback(),
       // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.

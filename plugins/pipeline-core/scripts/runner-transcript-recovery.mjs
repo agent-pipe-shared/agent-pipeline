@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
 import { countingFacts } from "../lib/usage-counting-rule.mjs";
 import { antigravityBrainRoots, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
-import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, antigravityStepToolCallCount, antigravityTurnMode, candidateMetadata, claimedSessionConflict, codexUsage, isAntigravityTurnEnd, isAntigravityTurnStart, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseCodexSpawnOutput, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditLiveSessionUnavailableRepair, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, antigravityStepToolCallCount, antigravityTurnMode, candidateMetadata, claimedSessionConflict, codexUsage, isAntigravityTurnEnd, isAntigravityTurnStart, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseCodexSpawnOutput, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
@@ -783,7 +783,7 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
     };
   }
   const taken = agy === null ? snapshotSession(runner, sessionId, scoped) : snapshotAntigravityConversation(sessionId, agy.conversations);
-  if (taken.unavailable) return taken.unavailable;
+  if (taken.unavailable) return auditLiveSessionUnavailableRepair(taken.unavailable, { runner, sessionId, current, rootDir: options.rootDir });
   const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
   const segments = taken.snapshots.map((snapshot) => {
     const { records } = parseJsonLinesCounted(snapshot.bytes);

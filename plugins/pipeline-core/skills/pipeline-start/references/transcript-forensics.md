@@ -81,8 +81,8 @@ The one sanctioned read-only route (C73 S7), for the current runner and THIS pro
 
 **A raw `read` pages; page it, do not read the transcript by hand (C73 S7b, CX15).** A session whose raw text fits in 256 KiB (262144 bytes of stdout) is printed as before. A larger one prints its
 first page as the JSON window shape plus `nextFromLine` (the 1-based line the next page starts at), `nextCommand` (the exact command for the next page, which the guard already admits: run it
-as printed, one call per page), `childSessionIds` (the sessions of this project that name it as their parent, ids only, at most 25) and `childSessionCount` (the total). One record longer than the
-bound cannot be cut: its page is printed whole with `lineExceedsBound: true`. Follow `nextCommand` until it is `null` (the last page); never open the transcript file by another route to get around the bound.
+as printed, one call per page), `childSessionIds` (the sessions of this project that name it as their parent, ids only, at most 25) and `childSessionCount` (the total). A single JSONL record longer than the
+page `windowBytes` cannot be split: that record is replaced by a bounded `pipeline_oversized_line_omitted` JSONL marker (carrying `lineNumber`, `byteLength`, `sha256`, and `reason`) and the page sets `oversizedLinesOmitted: 1`, keeping every page within the 256 KiB bound. Follow `nextCommand` until it is `null` (the last page); never open the transcript file by another route to get around the bound.
 
 ## Standard categories to check every time
 

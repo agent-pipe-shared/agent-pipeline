@@ -10,11 +10,47 @@ import * as state from "./pipeline-state-authority-core.mjs";
 import * as windowsAuthority from "./windows-owned-authority-backend.mjs";
 import * as domainTransitionOwner from "./session-authority-domain-owner.mjs";
 import { parseStrictJson as parseDomainTransitionJson } from "./governance-event.mjs";
-import { ID, LOCK_PATH, ROOT, SESSION_AUTHORITY_LIMITS, acquireRegistryLock, association, boundary, boundaryBrands, boundaryContext, boundaryPorts, cataloguePath, definitions, digest, equal, exact, fail, freeze, generation, hash, id, isWin, legacyControlContext, memberPath, memberships, nativeLockRemove, nativeSourceRead, operation, owned, participant, projection, publish, readRaw, readRecord, readRef, ref, refreshCertificates, repoDigest, repository, safePath, saveProducer, sha, sourceFacts, stage, stateRead, syncDirectory } from "./session-authority-registry-part-1.mjs";
-import { advanceOwnedSessionAuthorityMember, inspectSourceOwnedSessionAuthorityMember, memberFor, releaseSessionAuthorityMember, reserveSessionAuthorityMember, retiredRegistryAdmission, retiredRegistryDescriptorGuard, retiredRegistryObservation, retiredRegistryScopes, selectPort, stateIncidenceNamespaces, stateWriteEntries, stateWriteRefreshTickets } from "./session-authority-registry-part-2.mjs";
+import { ID, LOCK_PATH, ROOT, SESSION_AUTHORITY_LIMITS, acquireRegistryLock, association, boundary, boundaryBrands, boundaryContext, boundaryPorts, cataloguePath, definitions, digest, equal, exact, fail, freeze, generation, hash, id, isWin, legacyControlContext, memberPath, memberships, nativeLockRemove, nativeSourceRead, operation, owned, participant, projection, publish, readRaw, readRecord, readRef, ref, refreshCertificates, releaseSessionAuthorityLock as rawReleaseSessionAuthorityLock, repoDigest, repository, safePath, saveProducer, sessionAuthorityRefusalRepair as rawSessionAuthorityRefusalRepair, sha, sourceFacts, stage, stateRead, syncDirectory, withSessionAuthorityBoundary as rawWithSessionAuthorityBoundary } from "./session-authority-registry-part-1.mjs";
+import { advanceOwnedSessionAuthorityMember, healSessionAuthorityDrift as rawHealSessionAuthorityDrift, inspectSourceOwnedSessionAuthorityMember, memberFor, migrateSourceUpdatedSessionAuthorityRegistry as rawMigrateSourceUpdatedSessionAuthorityRegistry, moveSessionAuthorityRegistryAside as rawMoveSessionAuthorityRegistryAside, pruneSettledSessionAuthorityMembers as rawPruneSettledSessionAuthorityMembers, releaseSessionAuthorityMember, reserveSessionAuthorityMember, retireSettledSessionAuthorityMembers as rawRetireSettledSessionAuthorityMembers, retiredRegistryAdmission, retiredRegistryDescriptorGuard, retiredRegistryObservation, retiredRegistryScopes, selectPort, stateIncidenceNamespaces, stateWriteEntries, stateWriteRefreshTickets } from "./session-authority-registry-part-2.mjs";
 
-export { SESSION_AUTHORITY_EVENT_STAGES, SESSION_AUTHORITY_LIMITS, SESSION_AUTHORITY_LOCK_WAIT_MS, SESSION_AUTHORITY_RETIRED_LOCKS_KEPT, SESSION_AUTHORITY_SETTLED_MEMBERS_KEPT, captureSessionAuthorityPublications, createSessionAuthorityMethodStageObserver, inspectSessionAuthorityLock, installedSourceSha256, isActiveSourceOwnedSessionAuthorityBoundary, judgeSessionAuthorityLockOwner, readSessionAuthorityGeneration, readSessionAuthorityPublications, registryLockRepairText, releaseSessionAuthorityLock, sessionAuthorityLockOwner, sessionAuthorityRefusalRepair, setSessionAuthorityRegistryTestSeam, statListedRegistryEntry, syncRegistryDirectory, withSessionAuthorityBoundary, withSessionAuthorityMethodStages } from "./session-authority-registry-part-1.mjs";
-export { executeSourceOwnedSessionAuthorityPlanning, healSessionAuthorityDrift, initializeSessionAuthorityRegistry, inspectSessionAuthorityRegistryRead, inspectSourceOwnedNativeDispatchPendingRecord, inspectSourceOwnedSessionAuthorityMember, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityStateRefresh, migrateSourceUpdatedSessionAuthorityRegistry, moveSessionAuthorityRegistryAside, pruneSettledSessionAuthorityMembers, readSessionAuthoritySnapshot, recoverAbandonedSessionAuthorityMember, recoverSessionAuthorityMember, registerSessionAuthorityTarget, releaseLostSessionAuthorityMember, releaseSessionAuthorityMember, reserveSessionAuthorityMember, retireSettledSessionAuthorityMembers, withSessionAuthorityReadScope } from "./session-authority-registry-part-2.mjs";
+export { SESSION_AUTHORITY_EVENT_STAGES, SESSION_AUTHORITY_LIMITS, SESSION_AUTHORITY_LOCK_WAIT_MS, SESSION_AUTHORITY_RETIRED_LOCKS_KEPT, SESSION_AUTHORITY_SETTLED_MEMBERS_KEPT, captureSessionAuthorityPublications, createSessionAuthorityMethodStageObserver, inspectSessionAuthorityLock, installedSourceSha256, isActiveSourceOwnedSessionAuthorityBoundary, judgeSessionAuthorityLockOwner, readSessionAuthorityGeneration, readSessionAuthorityPublications, registryLockRepairText, sessionAuthorityLockOwner, setSessionAuthorityRegistryTestSeam, statListedRegistryEntry, syncRegistryDirectory, withSessionAuthorityMethodStages } from "./session-authority-registry-part-1.mjs";
+export { executeSourceOwnedSessionAuthorityPlanning, initializeSessionAuthorityRegistry, inspectSessionAuthorityRegistryRead, inspectSourceOwnedNativeDispatchPendingRecord, inspectSourceOwnedSessionAuthorityMember, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityStateRefresh, readSessionAuthoritySnapshot, recoverAbandonedSessionAuthorityMember, recoverSessionAuthorityMember, registerSessionAuthorityTarget, releaseLostSessionAuthorityMember, releaseSessionAuthorityMember, reserveSessionAuthorityMember, withSessionAuthorityReadScope } from "./session-authority-registry-part-2.mjs";
+
+const SANDBOX_LOCK_ERRNOS = new Set(["EPERM", "EROFS", "EACCES"]);
+const LOCK_CREATE_SANDBOX_PATTERN = /^registry-lock-create-failed:\s*(EPERM|EROFS|EACCES)\b/u;
+const lockMountRepairText = (errno) => `${errno} on .git/agent-pipeline/session-authority/ indicates a read-only sandbox mount, not a repository defect; rerun this exact command with host/unsandboxed permissions`;
+function attachLockSandboxRepair(error) {
+  if (!error || typeof error !== "object") return error;
+  if (error.code === "SDC-AUTHORITY-UNAVAILABLE") {
+    const match = LOCK_CREATE_SANDBOX_PATTERN.exec(String(error.reason ?? ""));
+    if (match && typeof error.repair !== "string") error.repair = lockMountRepairText(match[1]);
+    return error;
+  }
+  if (typeof error.code === "string" && SANDBOX_LOCK_ERRNOS.has(error.code) && error.name !== "SessionAuthorityError") {
+    const reason = `registry-lock-create-failed: ${error.code} (no lock is held; read-only sandbox mount on .git/agent-pipeline/session-authority/)`;
+    const wrapped = new Error(reason, { cause: error });
+    wrapped.name = "SessionAuthorityError";
+    wrapped.code = "SDC-AUTHORITY-UNAVAILABLE";
+    wrapped.reason = reason;
+    wrapped.repair = lockMountRepairText(error.code);
+    return wrapped;
+  }
+  return error;
+}
+export function sessionAuthorityRefusalRepair(code, reason, root) {
+  if (code === "SDC-AUTHORITY-UNAVAILABLE") {
+    const match = LOCK_CREATE_SANDBOX_PATTERN.exec(String(reason ?? ""));
+    if (match) return lockMountRepairText(match[1]);
+  }
+  return rawSessionAuthorityRefusalRepair(code, reason, root);
+}
+export function withSessionAuthorityBoundary(input, callback) { try { return rawWithSessionAuthorityBoundary(input, callback); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function releaseSessionAuthorityLock(input) { try { return rawReleaseSessionAuthorityLock(input); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function healSessionAuthorityDrift(input) { try { return rawHealSessionAuthorityDrift(input); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function migrateSourceUpdatedSessionAuthorityRegistry(input) { try { return rawMigrateSourceUpdatedSessionAuthorityRegistry(input); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function moveSessionAuthorityRegistryAside(input) { try { return rawMoveSessionAuthorityRegistryAside(input); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function pruneSettledSessionAuthorityMembers(input, keep) { try { return rawPruneSettledSessionAuthorityMembers(input, keep); } catch (error) { throw attachLockSandboxRepair(error); } }
+export function retireSettledSessionAuthorityMembers(input) { try { return rawRetireSettledSessionAuthorityMembers(input); } catch (error) { throw attachLockSandboxRepair(error); } }
 
 function stateImage(image) {
   exact(image,['sha256','size','identity','semanticSha256'],'state-image');
@@ -294,7 +330,9 @@ export function executeSourceOwnedLegacySessionAuthorityOperation(input,operatio
     if(!equal(nested.repo,repo)||!equal(readRaw(repo,`${ROOT}/registry.lock`).ref,nested.lock))fail('SDC-LOCK-HELD','legacy-nested-lock');
     return run();
   }
-  const lockPath=LOCK_PATH,{abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-legacy-lock.v2','legacy-registry-lock-held');
+  let abs, nativeLock;
+  const lockPath=LOCK_PATH;
+  try{({abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-legacy-lock.v2','legacy-registry-lock-held'));}catch(error){throw attachLockSandboxRepair(error);}
   const lock=readRaw(repo,lockPath).ref;
   try{return legacyControlContext.run({repo,lock,custody,...(isWin()?{nativeWitnesses:new Map([[abs,nativeLock.nativeFacts]])}:{})},run);}finally{
     if(!equal(readRaw(repo,lockPath).ref,lock))fail('SDC-LOCK-HELD','legacy-lock-ownership-changed');

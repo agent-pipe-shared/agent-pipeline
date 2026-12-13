@@ -23,7 +23,7 @@ import { createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, parse, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -1071,14 +1071,21 @@ test("C75 AJ push-init prints --audit-store in the readback command when a store
 
 // C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the store of the machine plane is printed when no store is passed. Written before the change.
 test("C75 AK2 push-init prints the machine-plane audit store in the readback command, an explicit store wins, an invalid setting prints none", async () => {
-  const root = freshFixtureRoot(); const store = join(tmpdir(), "ak2-push-init-plane-store"); const home = realpathSync(mkdtempSync(join(tmpdir(), "ak2-push-init-home-")));
+  const outsideAuditStore = (name) => {
+    const candidate = join(tmpdir(), name);
+    for (let probe = candidate; ; probe = dirname(probe)) {
+      if (existsSync(join(probe, ".git"))) return join(parse(candidate).root, name);
+      if (dirname(probe) === probe) return candidate;
+    }
+  };
+  const root = freshFixtureRoot(); const store = outsideAuditStore("ak2-push-init-plane-store"); const home = realpathSync(mkdtempSync(join(tmpdir(), "ak2-push-init-home-")));
   const plane = (auditStore) => { mkdirSync(join(home, ".agent-pipeline"), { recursive: true }); writeFileSync(join(home, ".agent-pipeline", "machine.json"), `${JSON.stringify({ schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-03T00:00:00.000Z", auditStore })}\n`); };
   const saved = process.env.PIPELINE_AUDIT_STORE; delete process.env.PIPELINE_AUDIT_STORE;
   try {
     const drive = (extra = {}) => drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), machinePlaneDeps: { homedirFn: () => home }, ...extra });
     assert.equal(drive().readback.argv.includes("--audit-store"), false, "no setting: the command is unchanged");
     plane(store); assert.deepEqual(drive().readback.argv.slice(-2), ["--audit-store", store]);
-    const other = join(tmpdir(), "ak2-push-init-flag-store"); assert.deepEqual(drive({ auditStore: other }).readback.argv.slice(-2), ["--audit-store", other], "the explicit option wins");
+    const other = outsideAuditStore("ak2-push-init-flag-store"); assert.deepEqual(drive({ auditStore: other }).readback.argv.slice(-2), ["--audit-store", other], "the explicit option wins");
     plane("relative/store"); assert.equal(drive().readback.argv.includes("--audit-store"), false, "an invalid setting is never printed");
   } finally { if (saved !== undefined) process.env.PIPELINE_AUDIT_STORE = saved; rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });

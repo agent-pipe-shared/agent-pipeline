@@ -106,7 +106,6 @@
     "plugins/pipeline-core/lib/pipeline-owned-files.mjs": 1,
     "plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs": 3,
     "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs": 5,
-    "plugins/pipeline-core/lib/plan-handoff-readiness.mjs": 1,
     "plugins/pipeline-core/lib/po-key-directory.mjs": 1,
     "plugins/pipeline-core/lib/project-authority.mjs": 3,
     "plugins/pipeline-core/lib/provenance-local-builder.mjs": 2,

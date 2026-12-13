@@ -16,8 +16,12 @@
 // about which questions were asked as well as about the answer.
 
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { isSanctionedLifecycleCommand } from "../hooks/guard-lifecycle-ready.mjs";
 import { ProjectOnboardingReadyError } from "../lib/project-onboarding-ready-gate.mjs";
@@ -217,4 +221,29 @@ test("FLAPP1-R1 (e): the session inspect command the preflight names is one the 
   assert.equal(result.nextAction.argv.includes("session"), true);
   assert.equal(isSanctionedLifecycleCommand(commandText(result.nextAction), resolve(CWD)), true,
     commandText(result.nextAction));
+});
+
+test("C102-W2 (Codex P0 #2): preflight entry passes rootDir to observeNodeSandboxProbe so gitSpawnable and gitControlWritable are populated", () => {
+  const root = mkdtempSync(join(tmpdir(), "preflight-sandbox-root-"));
+  const home = mkdtempSync(join(tmpdir(), "preflight-sandbox-home-"));
+  try {
+    assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
+    const script = fileURLToPath(new URL("./pipeline-start-preflight.mjs", import.meta.url));
+    const run = spawnSync(process.execPath, [script, "--role", "goldfish"], {
+      cwd: root,
+      env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home },
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    const stdoutLines = run.stdout.split("\n").filter((line) => line !== "");
+    assert.equal(stdoutLines.length, 1, `expected single JSON stdout line, got stderr=${run.stderr}`);
+    const envelope = JSON.parse(stdoutLines[0]);
+    assert.equal(typeof envelope.nodeSandbox?.gitSpawnable, "boolean", `gitSpawnable missing: ${JSON.stringify(envelope.nodeSandbox)}`);
+    assert.equal(envelope.nodeSandbox.gitSpawnable, true);
+    assert.equal(typeof envelope.nodeSandbox?.gitControlWritable, "boolean", `gitControlWritable missing: ${JSON.stringify(envelope.nodeSandbox)}`);
+    assert.equal(envelope.nodeSandbox.gitControlWritable, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
 });

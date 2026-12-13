@@ -1226,3 +1226,31 @@ test("C102-W1 (Codex P1 #4): Codex child rollout in a sibling git worktree or su
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
+test("C102-W2 (Codex Z.97): audit with --session matching the live session returns an explicit audit-current repair hint when unavailable", () => {
+  withExportFixture(({ project, codexHome, claudeHome }) => {
+    const liveCodexId = "codex-live-current";
+    const codexEnv = { CODEX_HOME: codexHome, CODEX_SESSION_ID: liveCodexId, CODEX_THREAD_ID: liveCodexId };
+    codexSegment(codexHome, "rollout-2026-09-01T10-00-00-prior.jsonl", { cwd: project, sessionId: "codex-prior-only", metaTimestamp: stamp("10:00:00"), records: [] });
+    const codexResult = auditRun(["--root", project, "--runner", "codex", "--session", liveCodexId], codexEnv);
+    assert.equal(codexResult.status, "unavailable");
+    assert.equal(codexResult.reason, "requested-session-unavailable");
+    assert.equal(typeof codexResult.repair, "string", JSON.stringify(codexResult));
+    assert.match(codexResult.repair, /audit-current --root .* --runner codex --metadata-consent approved/u);
+    assert.equal(codexResult.repair.includes(project), true);
+
+    const otherCodex = auditRun(["--root", project, "--runner", "codex", "--session", "codex-nobody"], codexEnv);
+    assert.equal(otherCodex.status, "unavailable");
+    assert.equal(otherCodex.reason, "requested-session-unavailable");
+    assert.equal(otherCodex.repair, undefined);
+
+    const liveClaudeId = "claude-live-current";
+    const claudeEnv = { CLAUDE_CONFIG_DIR: claudeHome, CLAUDE_CODE_SESSION_ID: liveClaudeId };
+    claudeSegment(claudeHome, project, "prior.jsonl", [claudeUser("claude-prior-only", project, stamp("09:00:00"))]);
+    const claudeResult = auditRun(["--root", project, "--runner", "claude", "--session", liveClaudeId], claudeEnv);
+    assert.equal(claudeResult.status, "unavailable");
+    assert.equal(claudeResult.reason, "requested-session-unavailable");
+    assert.equal(typeof claudeResult.repair, "string", JSON.stringify(claudeResult));
+    assert.match(claudeResult.repair, /audit-current --root .* --runner claude --metadata-consent approved/u);
+  });
+});
+
