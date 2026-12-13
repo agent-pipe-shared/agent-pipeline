@@ -1366,7 +1366,7 @@ test("C97-2 (e & f & g): chat-mode mini enter-implementation, non-mini/input ref
     const prep = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: chatInputRel, deps, runSubcommand: runPipelineState });
     assert.equal(prep.ok, true, JSON.stringify(prep));
     assert.equal(prep.payload.approvalMode, "chat");
-    assert.match(prep.payload.approveCommand, /approve-plan --by <PO> --enter-implementation/u);
+    assert.match(prep.payload.approveCommand, /approve-plan --by "Coordinator" --enter-implementation/u);
     commit("docs(spec): commit chat-mini spec and prd");
 
     // Non-mini refusal + --verify-command without --enter-implementation refusal (without mutating State)
@@ -1814,4 +1814,144 @@ test("C101-G: submit-plan --profile mini auto-inserts missing <!-- po-language -
       assert.equal(readFileSync(join(dir2, conflictPlan), "utf8"), conflictPrd, "contradicting language marker must never be overwritten");
     } finally { rmSync(dir2, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C102-W2: enter-implementation auto-registers feature package, registerFeaturePackage reports profile/criticDispositionNote, mergeAdditiveModules smart-assigns tests, compact PRD parses cleanly, and approveCommand pre-fills by", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { parseArchitectureDesign } = await import("./architecture-design.mjs");
+
+  // (a) & (e) auto-register during enter-implementation + pre-filled --by in chat mode
+  const { dir, commit, deps } = seedExpressMiniRepo("c102-autoreg", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+  try {
+    const inputRel = "scratch/c102-auto-input.json";
+    writeJson(join(dir, inputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "auto-reg-mini",
+      title: "Auto-register mini feature",
+      problem: "Verify enter-implementation auto-registers lifecycle.json and result.md into nextCommit.",
+      paths: ["src/auto.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN auto runs, THE SYSTEM SHALL succeed.", evidence: "tests/app.test.mjs" }],
+    });
+    const prep = express.runPrepareMiniPlan({ dir, by: "PO Alice", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prep.ok, true, JSON.stringify(prep));
+    assert.match(prep.payload.approveCommand, /approve-plan --by "PO Alice" --enter-implementation/u);
+    commit("docs(spec): commit auto-reg-mini spec and prd");
+
+    const entered = captureState(() => runPipelineState(["approve-plan", "--by", "PO Alice", "--enter-implementation"], deps));
+    assert.equal(entered.code, 0, entered.out);
+    const enterLine = entered.out.split("\n").find((l) => l.startsWith('{"schema":"pipeline.enter-implementation.v1"'));
+    assert.ok(enterLine, entered.out);
+    const enterReceipt = JSON.parse(enterLine);
+    assert.equal(existsSync(join(dir, "specs/auto-reg-mini/lifecycle.json")), true);
+    assert.equal(existsSync(join(dir, "specs/auto-reg-mini/result.md")), true);
+    assert.equal(enterReceipt.nextCommit.paths.includes("specs/auto-reg-mini/lifecycle.json"), true);
+    assert.equal(enterReceipt.nextCommit.paths.includes("specs/auto-reg-mini/result.md"), true);
+
+    // Also verify enter-implementation itself registers lifecycle.json & result.md when materialize-architecture did not run
+    rmSync(join(dir, "specs/auto-reg-mini/lifecycle.json"));
+    rmSync(join(dir, "specs/auto-reg-mini/result.md"));
+    const reEntered = captureState(() => runPipelineState(["enter-implementation"], deps));
+    assert.equal(reEntered.code, 0, reEntered.out);
+    const reReceipt = JSON.parse(reEntered.out.trim().split("\n").pop());
+    assert.equal(reReceipt.steps.some((s) => s.step === "register-feature-package" && s.status === "done"), true, JSON.stringify(reReceipt.steps));
+    assert.equal(existsSync(join(dir, "specs/auto-reg-mini/lifecycle.json")), true);
+    assert.equal(existsSync(join(dir, "specs/auto-reg-mini/result.md")), true);
+    assert.equal(reReceipt.nextCommit.paths.includes("specs/auto-reg-mini/lifecycle.json"), true);
+    assert.equal(reReceipt.nextCommit.paths.includes("specs/auto-reg-mini/result.md"), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // (b) registerFeaturePackage reports profile and mini criticDispositionNote
+  const miniRepo = makeGovernedRepo("c102-fpr-mini", { profile: "mini" });
+  try {
+    writeText(join(miniRepo.dir, "specs/mini-feat/acceptance.md"), "# Acceptance\n");
+    mkdirSync(join(miniRepo.dir, "evidence"), { recursive: true });
+    const reg = registerFeaturePackage({ root: miniRepo.dir, state: miniRepo.state, readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }) });
+    assert.equal(reg.status, "registered", JSON.stringify(reg));
+    assert.equal(reg.profile, "mini");
+    assert.match(reg.criticDispositionNote ?? "", /skipped-mini-low-risk/u);
+  } finally { rmSync(miniRepo.dir, { recursive: true, force: true }); }
+
+  // (c) smart unambiguous test-file ownership + actionable defaultModuleId hint when ambiguous
+  const { architectureDesignTargets } = await import("./architecture-design.mjs");
+  const multiDir = mkdtempSync(join(tmpdir(), "c102-multi-mod-"));
+  try {
+    const appMod = {
+      id: "app", responsibility: "App core", nonResponsibilities: ["CLI"],
+      ownedPaths: ["src/**"], publicContracts: ["src/index.mjs"],
+      allowedDependencies: [], authorityEffects: [],
+      verificationEntryPoints: ["unit-tests/app.test.mjs"], adrReferences: [],
+    };
+    const cliMod = {
+      id: "cli", responsibility: "CLI layer", nonResponsibilities: ["Core"],
+      ownedPaths: ["cli/**"], publicContracts: ["cli/run.mjs"],
+      allowedDependencies: ["app"], authorityEffects: [],
+      verificationEntryPoints: ["cli-tests/cli.test.mjs"], adrReferences: [],
+    };
+    const multiDesign = parseArchitectureDesign(`\`\`\`pipeline-architecture-design\n${JSON.stringify({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["src/", "cli/", "unit-tests/", "cli-tests/", "architecture/", "specs/"], rationale: "Multi-module test" },
+      modules: [appMod, cliMod],
+      implementationSurface: ["src/index.mjs", "cli/run.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "adopted-multi", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { decision: "bounded" } },
+    })}\n\`\`\``);
+    for (const t of architectureDesignTargets(multiDesign)) writeText(join(multiDir, t.path), t.bytes);
+    writeJson(join(multiDir, "architecture/adoption-state.json"), { schema: "pipeline.adoption-state.v1", state: "approved-scoped", scope: ["src/", "cli/", "unit-tests/", "cli-tests/", "architecture/", "specs/"] });
+
+    // Case c1: unowned test file assigned via single non-test path module ownership
+    const byNonTest = express.deriveMiniArchitectureDesign({
+      rootDir: multiDir, featureId: "smart-test-1", planPath: "specs/smart-test-1/prd_smart-test-1.md",
+      paths: ["cli/new-cmd.mjs"], tests: ["shared-tests/new-cmd.test.mjs"], architecture: {}, state: null,
+    });
+    assert.equal(byNonTest.ok, true, JSON.stringify(byNonTest));
+    const cliMod1 = byNonTest.design.modules.find((m) => m.id === "cli");
+    assert.equal(cliMod1.ownedPaths.includes("shared-tests/new-cmd.test.mjs"), true);
+    assert.equal(cliMod1.verificationEntryPoints.includes("shared-tests/new-cmd.test.mjs"), true);
+
+    // Case c2: unowned test file sharing top-level test directory with exactly one module
+    const byTestDir = express.deriveMiniArchitectureDesign({
+      rootDir: multiDir, featureId: "smart-test-2", planPath: "specs/smart-test-2/prd_smart-test-2.md",
+      paths: ["src/widget.mjs", "cli/helper.mjs"], tests: ["unit-tests/extra.test.mjs"], architecture: {}, state: null,
+    });
+    assert.equal(byTestDir.ok, true, JSON.stringify(byTestDir));
+    const appMod2 = byTestDir.design.modules.find((m) => m.id === "app");
+    assert.equal(appMod2.ownedPaths.includes("unit-tests/extra.test.mjs"), true);
+
+    // Case c3: genuinely ambiguous path includes actionable defaultModuleId snippet + candidate ownedPaths
+    const ambig = express.deriveMiniArchitectureDesign({
+      rootDir: multiDir, featureId: "ambig-hint", planPath: "specs/ambig-hint/prd_ambig-hint.md",
+      paths: ["other/thing.mjs"], tests: ["unit-tests/app.test.mjs"], architecture: {}, state: null,
+    });
+    assert.equal(ambig.ok, false);
+    assert.equal(ambig.code, "MINI-PLAN-AMBIGUOUS-MODULE-OWNERSHIP");
+    assert.match(ambig.message, /"architecture":\s*\{\s*"defaultModuleId":\s*"app"\s*\}/u);
+    assert.match(ambig.message, /src\/\*\*/u);
+    assert.match(ambig.message, /cli\/\*\*/u);
+
+    // (d) compact PRD formatting: substantially shorter than pretty-printed JSON and parseable by parseArchitectureDesign
+    const manyModules = Array.from({ length: 6 }, (_, i) => ({
+      id: `mod-${i}`, responsibility: `Module ${i}`, nonResponsibilities: ["Other"],
+      ownedPaths: [`src/m${i}/**`], publicContracts: [`src/m${i}/index.mjs`],
+      allowedDependencies: [], authorityEffects: [], verificationEntryPoints: [`tests/m${i}.test.mjs`], adrReferences: [],
+    }));
+    const design = {
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["specs/compact/prd_compact.md", "specs/", "architecture/", "src/"], rationale: "Compact render check" },
+      modules: manyModules,
+      implementationSurface: ["src/m0/index.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "mini-greenfield", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { decision: "bounded" } },
+    };
+    const prdCompact = express.renderMiniPrdMarkdown({
+      input: { title: "Compact PRD", problem: "Shrink multi-module PRD.", paths: ["src/m0/index.mjs"] },
+      specSha256: "a".repeat(64),
+      design,
+    });
+    const parsedCompact = parseArchitectureDesign(prdCompact);
+    assert.equal(parsedCompact.modules.length, 6);
+    const expandedLineCount = JSON.stringify(design, null, 2).split("\n").length;
+    const compactBlockLines = prdCompact.split("```pipeline-architecture-design\n")[1].split("\n```")[0].split("\n").length;
+    assert.ok(compactBlockLines < expandedLineCount / 2, `expected compact lines (${compactBlockLines}) < half of expanded (${expandedLineCount})`);
+  } finally { rmSync(multiDir, { recursive: true, force: true }); }
 });

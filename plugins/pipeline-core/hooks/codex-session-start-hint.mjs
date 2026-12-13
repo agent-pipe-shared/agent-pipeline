@@ -202,7 +202,7 @@ export function sessionStartDecision(projectDir = process.cwd(), exists = exists
       "Relay its textByLanguage entry for the user's language (consentQuestion.text when that language has no entry) verbatim in one message, then end that turn and wait.",
       "Before an explicit affirmative answer, run only that preflight: do not execute its nextAction, inspect or plan onboarding, initialize Git, or change project files. This holds only while the question is open (asked, not yet answered).",
       "After consent, execute the returned nextAction; the one yes covers the steps the question names, and the remaining onboarding questions arrive together as one batch.",
-      "A decline ends the Pipeline's say in this folder: record it once with the preflight's declineRecordAction (the user's words in --quote), then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again.",
+      "A decline ends the Pipeline's say in this folder: you MUST immediately execute the preflight's declineRecordAction (the user's words in --quote; works in both Git and non-Git folders via the host store) before performing any native work, so follow-up sessions never re-ask; then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again.",
       "Reply in the user's language.",
     ].join(" "),
   };

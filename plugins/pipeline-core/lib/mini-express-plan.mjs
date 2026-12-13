@@ -20,6 +20,7 @@ import { inspectPlanDeliveryHandoff } from "./plan-handoff-readiness.mjs";
 import { PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER, PO_GATE_PRD_LANGUAGE_MARKER } from "./po-gate-authority-read.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "./push-threat-model-gate.mjs";
 import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "./stage0-commit-footprint.mjs";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { writerCommitSteps } from "./writer-commit-capability.mjs";
 import { parseYaml } from "./yaml-lite.mjs";
 
@@ -215,13 +216,31 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
       if (nonDoc.length === 1) target = nonDoc[0];
       else if (modules.length === 1) target = modules[0];
     }
+    if (!target && !architecture.defaultModuleId && unowned.every((p) => TEST_FILE_RE.test(p))) {
+      const nonTestPaths = paths.filter((p) => !p.startsWith("specs/") && !TEST_FILE_RE.test(p));
+      const owners = nonTestPaths.map((p) => resolveModuleForPath(p, modules));
+      if (nonTestPaths.length > 0 && owners.every((o) => o !== null)) {
+        const uniqueOwners = unique(owners);
+        if (uniqueOwners.length === 1) target = uniqueOwners[0];
+      }
+      if (!target) {
+        const topDirs = unique(unowned.map((p) => { const idx = p.indexOf("/"); return idx > 0 ? p.slice(0, idx) : null; }));
+        if (topDirs.every((d) => d !== null)) {
+          const matches = modules.filter((m) => topDirs.every((d) =>
+            [...(m.verificationEntryPoints ?? []), ...(m.ownedPaths ?? [])].some((e) => e === d || e.startsWith(`${d}/`))));
+          if (matches.length === 1) target = matches[0];
+        }
+      }
+    }
     if (!target) {
+      const firstNonDoc = modules.find((m) => m.kind !== "documentation")?.id ?? modules[0]?.id ?? "app";
+      const summary = modules.map((m) => `${m.id}: [${(m.ownedPaths ?? []).join(", ")}]`).join("; ");
       return {
         ok: false,
         code: "MINI-PLAN-AMBIGUOUS-MODULE-OWNERSHIP",
         unownedPaths: unowned,
         existingModules: modules.map((m) => m.id),
-        message: `cannot assign unowned path(s) [${unowned.join(", ")}] across modules [${modules.map((m) => m.id).join(", ")}]; set architecture.defaultModuleId or extendModules/addModules`,
+        message: `cannot assign unowned path(s) [${unowned.join(", ")}] across modules (${summary}); add "architecture": { "defaultModuleId": "${firstNonDoc}" } or use extendModules/addModules`,
       };
     }
     for (const p of unowned) {
@@ -443,6 +462,16 @@ export function renderMiniSpecMarkdown(input) {
   ].join("\n");
 }
 
+function formatCompactArchitectureDesign(design) {
+  const entries = Object.entries(design).map(([k, v]) => {
+    if (k === "modules" && Array.isArray(v)) {
+      return v.length === 0 ? '  "modules": []' : `  "modules": [\n${v.map((m) => `    ${JSON.stringify(m)}`).join(",\n")}\n  ]`;
+    }
+    return `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+  });
+  return `{\n${entries.join(",\n")}\n}`;
+}
+
 /** Renders a compliant digest-bound `specs/<featureId>/prd_<featureId>.md` document. */
 export function renderMiniPrdMarkdown({ input, specSha256, language = "en", design = null }) {
   const lines = [
@@ -451,7 +480,7 @@ export function renderMiniPrdMarkdown({ input, specSha256, language = "en", desi
     "## Problem", "", input.problem.trim(), "",
     "## Implementation surface", "", ...input.paths.map((p) => `- \`${p}\``), "",
   ];
-  if (design !== null) lines.push("```pipeline-architecture-design", JSON.stringify(design, null, 2), "```", "");
+  if (design !== null) lines.push("```pipeline-architecture-design", formatCompactArchitectureDesign(design), "```", "");
   return lines.join("\n");
 }
 
@@ -602,7 +631,7 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
     approveCommand = `node ${pipelineStateScript} approve-plan --mini-plan-approval-request ${requestPath} --enter-implementation`;
     nextStep = "Hand signCommand to the PO to produce proofPath, then run approveCommand.";
   } else {
-    approveCommand = `node ${pipelineStateScript} approve-plan --by <PO> --enter-implementation`;
+    approveCommand = `node ${pipelineStateScript} approve-plan --by ${JSON.stringify(by)} --enter-implementation`;
     nextStep = "Obtain PO chat confirmation for the presented PRD/Spec, then run approveCommand with the PO's name.";
   }
 
@@ -640,4 +669,30 @@ export function buildEnterImplementationCommitPlan(dirtyPaths) {
     ? { paths: calibrationPaths, message: calMsg, dispatch: "stage-0 (elephant)", steps: writerCommitSteps(calibrationPaths, calMsg, "stage-0 (elephant)") }
     : null;
   return { nextCommit, calibrationCommit };
+}
+
+/** Auto-registers `specs/<featureId>/lifecycle.json` during `enter-implementation` when absent (fail-open for synthetic fixtures). */
+export function autoRegisterPackageIfMissing({ dir, featureId, spawn = spawnSyncClosed } = {}) {
+  if (typeof featureId !== "string" || featureId.trim() === "") {
+    return { step: "register-feature-package", status: "skipped", reason: "missing-feature-id" };
+  }
+  const manifestRel = join("specs", featureId, "lifecycle.json");
+  if (existsSync(join(dir, manifestRel))) {
+    return { step: "register-feature-package", status: "skipped", reason: "already-present" };
+  }
+  const regScript = fileURLToPath(new URL("../scripts/register-feature-package.mjs", import.meta.url));
+  let res;
+  try {
+    res = spawn(process.execPath, [regScript, "--root", dir], {
+      cwd: dir, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
+    });
+  } catch (error) {
+    return { step: "register-feature-package", status: "skipped", reason: error?.code ?? "spawn-error" };
+  }
+  if (res?.status === 0 && existsSync(join(dir, manifestRel))) {
+    return { step: "register-feature-package", status: "done" };
+  }
+  let code = null;
+  try { code = JSON.parse(String(res?.stdout ?? "").trim())?.code ?? null; } catch { code = null; }
+  return { step: "register-feature-package", status: "skipped", reason: code ?? `exit-${res?.status ?? "error"}` };
 }

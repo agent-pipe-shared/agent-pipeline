@@ -9,7 +9,7 @@ import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
 import { inspectArchitectureDesign } from "../lib/architecture-design.mjs";
-import { buildEnterImplementationCommitPlan, runPrepareMiniPlan } from "../lib/mini-express-plan.mjs";
+import { autoRegisterPackageIfMissing, buildEnterImplementationCommitPlan, runPrepareMiniPlan } from "../lib/mini-express-plan.mjs";
 import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
 import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
 import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
@@ -962,6 +962,7 @@ export function handleStateVerb_39(sCtx) {
   } else {
     steps.push({ step: "materialize-push-threat-model", status: "skipped", reason: "already-present" });
   }
+  steps.push(autoRegisterPackageIfMissing({ dir, featureId: base.activeFeature.id }));
   let nextCommit = null, calibrationCommit = null;
   const gitStat = spawnSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
   if (gitStat.status === 0 && typeof gitStat.stdout === "string") {

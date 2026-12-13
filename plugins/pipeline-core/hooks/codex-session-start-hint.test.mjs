@@ -500,5 +500,19 @@ cases.push({ id: "SSH010", name: "after the printed decline command ran, the Cla
     rmSync(home, { recursive: true, force: true });
   }
 } });
+cases.push({ id: "SSH011", name: "C102-W2: decline persistence hint requires immediate declineRecordAction in Git and non-Git folders", run: () => {
+  const unenrolledDir = mkdtempSync(join(tmpdir(), "codex-session-start-optout-"));
+  try {
+    const init = spawnSync("git", ["init", "-q"], { cwd: unenrolledDir, encoding: "utf8", shell: false });
+    assert.equal(init.status, 0, init.stderr);
+    const decision = sessionStartDecision(unenrolledDir);
+    assert.equal(decision.governed, false);
+    assert.match(decision.context, /immediately execute.*declineRecordAction/u);
+    assert.match(decision.context, /both Git and non-Git folders/u);
+    assert.match(decision.context, /follow-up sessions never re-ask/u);
+  } finally {
+    rmSync(unenrolledDir, { recursive: true, force: true });
+  }
+} });
 afterTests(() => rmSync(root, { recursive: true, force: true }));
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });

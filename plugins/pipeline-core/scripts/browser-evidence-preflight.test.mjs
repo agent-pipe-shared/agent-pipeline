@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
@@ -582,8 +582,114 @@ test("C101-G: preflightBrowserEvidence adds wrapperCommand when systemBrowserFal
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C102-W2: systemBrowserCommand and runSystemBrowserSmoke isolate profiles in scratch/browser-profile-* (no /tmp)", async () => {
+  const found = detectSystemBrowser({
+    env: { PATH: "/custom/bin" },
+    platform: "linux",
+    existsSyncFn: (candidate) => candidate === "/custom/bin/chromium",
+  });
+  assert.match(found.command, /--user-data-dir=scratch\/browser-profile/u);
+
+  const root = mkdtempSync(join(tmpdir(), "bep-scratch-profile-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><body>ok</body></html>");
+  try {
+    let capturedArgs = null;
+    let profileSeenDuringRun = false;
+    const res = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke.md" },
+      {
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "/fake/chrome", command: "/fake/chrome --headless --disable-gpu --user-data-dir=scratch/browser-profile --dump-dom <url>" }),
+        spawnFn: async (_cmd, args) => {
+          capturedArgs = args;
+          const dirFlag = args.find((a) => a.startsWith("--user-data-dir="));
+          if (dirFlag) {
+            const rel = dirFlag.slice("--user-data-dir=".length);
+            profileSeenDuringRun = rel.startsWith("scratch/browser-profile-") && existsSync(join(root, rel));
+          }
+          return { status: 0, error: null, stdout: "<html><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "passed");
+    assert.ok(capturedArgs.some((a) => /^--user-data-dir=scratch\/browser-profile-\d+$/u.test(a)), JSON.stringify(capturedArgs));
+    assert.equal(profileSeenDuringRun, true, "scratch/browser-profile-<pid> must exist during run");
+    const dirFlag = capturedArgs.find((a) => a.startsWith("--user-data-dir="));
+    const rel = dirFlag.slice("--user-data-dir=".length);
+    assert.equal(existsSync(join(root, rel)), false, "scratch/browser-profile-<pid> must be cleaned up after run");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C102-W2: on non-WSL Linux, Snap Chromium is skipped when /run/user/<uid> is unwritable or missing", () => {
+  const skipped = detectSystemBrowser({
+    env: { PATH: "/snap/bin:/usr/bin" },
+    platform: "linux",
+    isWsl: false,
+    existsSyncFn: (c) => c === "/snap/bin/chromium" || c === "/usr/bin/google-chrome",
+    accessSyncFn: () => { throw new Error("EROFS"); },
+    getuidFn: () => 1000,
+  });
+  assert.equal(skipped.available, true);
+  assert.equal(skipped.executable, "/usr/bin/google-chrome");
+  assert.ok(Array.isArray(skipped.snapSkipped) && skipped.snapSkipped.includes("/snap/bin/chromium"));
+  assert.match(skipped.note ?? "", /\/run\/user/u);
+
+  const snapOnlyUnwritable = detectSystemBrowser({
+    env: { PATH: "/snap/bin" },
+    platform: "linux",
+    isWsl: false,
+    existsSyncFn: (c) => c === "/snap/bin/chromium",
+    accessSyncFn: () => { throw new Error("ENOENT"); },
+    getuidFn: () => 1000,
+  });
+  assert.equal(snapOnlyUnwritable.available, false);
+  assert.ok(Array.isArray(snapOnlyUnwritable.snapSkipped) && snapOnlyUnwritable.snapSkipped.includes("/snap/bin/chromium"));
+
+  const writableAllowed = detectSystemBrowser({
+    env: { PATH: "/snap/bin" },
+    platform: "linux",
+    isWsl: false,
+    existsSyncFn: (c) => c === "/snap/bin/chromium",
+    accessSyncFn: () => {},
+    getuidFn: () => 1000,
+  });
+  assert.equal(writableAllowed.available, true);
+  assert.equal(writableAllowed.executable, "/snap/bin/chromium");
+});
+
+test("C102-W2: --smoke-dir falls back to headless system browser in one call when Playwright is unavailable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-smoke-fallback-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><head><title>Fallback App</title></head><body><h1>Hello</h1></body></html>");
+  try {
+    let capturedProfileArg = null;
+    const res = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "dist", entry: "index.html" },
+      {
+        allowSystemBrowserFallback: true,
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "/fake/chrome", command: "/fake/chrome --headless --disable-gpu --user-data-dir=scratch/browser-profile --dump-dom <url>" }),
+        spawnFn: async (cmd, args) => {
+          if (cmd === process.execPath) return { status: 0, stdout: JSON.stringify({ state: "package-missing" }) };
+          capturedProfileArg = args.find((a) => a.startsWith("--user-data-dir="));
+          const url = args.at(-1);
+          const fetched = await fetch(url);
+          assert.equal(fetched.status, 200);
+          return { status: 0, error: null, stdout: await fetched.text(), stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "system-browser-fallback");
+    assert.equal(res.fallbackUsed, true);
+    assert.ok(typeof res.renderedDomBytes === "number" && res.renderedDomBytes > 0);
+    assert.equal(res.caveat, "static rendered DOM inspection only; Playwright interactivity unavailable");
+    assert.equal(res.exitCode, 0);
+    assert.match(capturedProfileArg ?? "", /^--user-data-dir=scratch\/browser-profile-\d+$/u);
+    assert.equal(existsSync(join(root, capturedProfileArg.slice("--user-data-dir=".length))), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 23) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

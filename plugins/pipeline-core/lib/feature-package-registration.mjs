@@ -261,6 +261,10 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
     schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "registered", manifestPath, envelopePath,
     manifestSha256: digest(bytes), readerCode: reread?.code ?? null,
     rigor: rigor.rigor, rigorSource: rigor.source,
+    profile: state.planSubmission?.profile ?? null,
+    ...(state.planSubmission?.profile === "mini" ? {
+      criticDispositionNote: "mini profile evaluates low-risk Critic skip eligibility separately at close (skipped-mini-low-risk vs Critic-required); package rigor reflects the inherited/mapped floor",
+    } : {}),
     generated: generatedEntries,
     found: entries.filter((entry) => !entry.generated && (entry.class === "acceptance" || entry.class === "result" || entry.class === "design")).map(summary),
     reviewUnit,

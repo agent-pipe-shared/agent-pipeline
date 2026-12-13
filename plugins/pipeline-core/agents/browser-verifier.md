@@ -24,13 +24,14 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
 ## What you do
 
 1. **Detect the browser first.** Run `node <plugin-root>/scripts/browser-evidence-preflight.mjs` (read-only; it installs and downloads nothing).
-   - If Playwright is unavailable (`BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE` or Chromium missing) **and** `systemBrowserFallback.available` is `true` in the preflight JSON, use the reported system Chromium/Chrome/Edge binary headlessly (for example `<executable> --headless --disable-gpu --dump-dom <url>` against a local loopback server or `file://` entry) for rendered DOM inspection, and record clearly in the report that it ran via the **system-browser headless fallback** (static/rendered DOM inspection, not full Playwright E2E interactivity).
+   - If Playwright is unavailable (`BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE` or Chromium missing), do **not** retry Playwright multiple times or write `scratch/*.mjs` probes. When `systemBrowserFallback.available` is `true` in the preflight JSON, `--smoke-dir` automatically executes the system-browser headless fallback in one call and returns `status: "system-browser-fallback"` with `renderedDomBytes` and `caveat`. Record clearly in the report that it ran via the **system-browser headless fallback** (`static rendered DOM inspection only; Playwright interactivity unavailable`).
+   - If invoking a system browser directly, always pass `--user-data-dir=scratch/browser-profile-<pid>` (never `/tmp`, which causes `GUARD-CROSS-REPO-MUTATION` on cleanup) and remove that temporary `scratch/browser-profile-*` directory afterwards.
    - A runner or machine with neither Playwright nor a usable system browser (`systemBrowserFallback.available` is `false` and launch fails) is a **typed unavailable** result: write the report
      with the line `Browser check: UNAVAILABLE (<the preflight state>)` and stop. Never describe an unavailable check as passed, and never fall
      back to reading the HTML source and calling that a browser check.
-2. **Open the product** headless using the built-in read-only smoke probe: run
+2. **Open the product** headless using the built-in single-call read-only smoke probe: run
    `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> [--entry <file>] [--viewports 390x844,1024x768]`
-   (read-only; no inline `node -e` and no `scratch/*.mjs` write needed — it starts a bounded loopback static server and stops it automatically).
+   (read-only; no inline `node -e` and no `scratch/*.mjs` write needed — it starts a bounded loopback static server, runs Playwright or the single-shot system-browser fallback under `scratch/browser-profile-<pid>`, and cleans up automatically).
    If the product ships its own Playwright/browser suite or uses `file://`, read the entry path from the briefing; do not start a server the product
    does not ship, and do not install anything.
 3. **Check, from the Spec's own text:**
