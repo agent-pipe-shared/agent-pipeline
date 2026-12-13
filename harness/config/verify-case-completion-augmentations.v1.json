@@ -730,7 +730,8 @@
           "CDPF155",
           "CDPF156",
           "CDPF157",
-          "CDPF158"
+          "CDPF158",
+          "CDPF159"
         ],
         "maxBytes": 65536
       }
@@ -4117,7 +4118,10 @@
           "RC20C020",
           "RC20C021",
           "RC20C022",
-          "RC20C023"
+          "RC20C023",
+          "RC20C024",
+          "RC20C025",
+          "RC20C026"
         ],
         "maxBytes": 65536
       },
@@ -4277,7 +4281,8 @@
           "SSH007",
           "SSH008",
           "SSH009",
-          "SSH010"
+          "SSH010",
+          "SSH011"
         ],
         "maxBytes": 65536
       },
@@ -4352,6 +4357,28 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "52d96cf3058878a0ee425cefa8709d4ada51a708a122bc5da55c60f2b5b36fa6"
+    },
+    {
+      "name": "model-role-host-observations-tests",
+      "file": "plugins/pipeline-core/lib/model-role-host-observations.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "MRO01",
+          "MRO02",
+          "MRO03",
+          "MRO04",
+          "MRO05",
+          "MRO06",
+          "MRO07",
+          "MRO08",
+          "MRO09",
+          "MRO10",
+          "MRO11"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "e7deeb2e49e2bb7ee3976919e7eea24ff78e51b160fd0113315b415a1d1d7e2e"
     }
   ]
 }
