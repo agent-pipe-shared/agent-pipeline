@@ -331,6 +331,7 @@
 | pipeline.design-course-phase-telemetry-is-not-recorded | closed | defect | pipeline | none | 2026-10-19 | — | — |
 | pipeline.design-course-run-v2-refuses-its-own-documented-routes | closed | defect | pipeline | alfred | 2026-10-04 | — | — |
 | pipeline.design-course-telemetry-is-deferred | open | workflow-improvement | pipeline | none | 2026-10-16 | — | — |
+| pipeline.design-draft-checkpoint-push-in-signature-mode | open | requirement | pipeline | none | 2026-12-13 | — | — |
 | pipeline.design-generator-repeats-large-source-material | open | workflow-improvement | pipeline | none | 2026-09-27 | — | — |
 | pipeline.design-package-parent-metadata-false-drift | open | defect | pipeline | none | 2026-09-29 | — | — |
 | pipeline.design-phase-prd-and-spec-are-frozen-by-their-own-continuity-binding | closed | defect | pipeline | alfred | 2026-08-28 | — | — |
@@ -1112,7 +1113,7 @@
 
 ## Counts
 
-- open: 175
+- open: 176
 - in_progress: 0
 - closed: 914
 - rejected: 3

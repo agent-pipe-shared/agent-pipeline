@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "e7a4dc4ed5b2ee6cf3908193a8b3d61aa038b468eac471ef07de24a98e60a0ab"
+    "transitionHead": "c200a3f7191d381edcfdbede4c8456ee9327cd34a33155b3438b774768e252c3"
   },
   "counts": {
-    "open": 175,
+    "open": 176,
     "in_progress": 0,
     "closed": 914,
     "rejected": 3,
@@ -4341,6 +4341,16 @@
       "owner": "pipeline",
       "created": "2026-10-16",
       "source": "PO decision 2026-10-16 #2 on pipeline.greenfield-design-course-cost-and-proportionality (AC-160)",
+      "deferred": true,
+      "sprint": "none"
+    },
+    {
+      "id": "pipeline.design-draft-checkpoint-push-in-signature-mode",
+      "status": "open",
+      "type": "requirement",
+      "owner": "pipeline",
+      "created": "2026-12-13",
+      "source": "PO decision of 2026-12-13 (Candidate 103 discussion): allow an explicit, bounded design-draft checkpoint push workflow for teams that want to back up or share work-in-progress PRD/Spec/ADR drafts on a feature branch before plan approval, targeted for v0.7.1",
       "deferred": true,
       "sprint": "none"
     },
