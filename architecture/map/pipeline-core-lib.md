@@ -165,6 +165,13 @@ publicContracts:
   - plugins/pipeline-core/lib/checkpoint-push-approval.mjs
   - plugins/pipeline-core/lib/critical-human-proof-policy.mjs
   - plugins/pipeline-core/lib/mini-express-plan.mjs
+  - plugins/pipeline-core/lib/pr-merge-core.mjs
+  - plugins/pipeline-core/lib/critical-action-approval-card.mjs
+  - plugins/pipeline-core/lib/critical-action-authorization.mjs
+  - plugins/pipeline-core/lib/copy-safe-command.mjs
+  - plugins/pipeline-core/lib/publication-readback-core.mjs
+  - plugins/pipeline-core/lib/publication-review-requirement.mjs
+  - plugins/pipeline-core/lib/security-remote-identity.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
@@ -290,6 +297,7 @@ Entry points declared by C75:
 - `grammar-denials-core.mjs`: the admitted grammar text and its compact card, read by the guard, the briefing builders and the start preflight (C75 AF).
 - `guard-command-grammar-core.mjs`, `protected-test-paths.mjs`: the PowerShell cmdlet classifier and the shell write-target extraction the guard lanes share, including the State path lane (C75 AA).
 - `checkpoint-push-approval.mjs`, `critical-human-proof-policy.mjs`: the shared feature-checkpoint approval mode/verification and critical human-proof waiver contract read by `guard-push.mjs`, `push-prepare.mjs` and `push-init.mjs` (C78b).
+- `pr-merge-core.mjs`, `critical-action-approval-card.mjs`, `critical-action-authorization.mjs`, `copy-safe-command.mjs`, `publication-readback-core.mjs`, `publication-review-requirement.mjs`, `security-remote-identity.mjs`: shared PR-merge authorization, critical-action approval card/authorization, copy-safe rendering, readback, review-requirement, and remote-identity contracts imported by push and PR-merge scripts (ADR-0131, C103).
 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)

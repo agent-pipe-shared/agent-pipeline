@@ -1043,6 +1043,8 @@ Candidate 86 closes two leaf kernel-closure modules (GMWKC01): `plugins/pipeline
 
 Candidate 99 closes two further leaf kernel-closure modules introduced in Candidate 97 (GMWKC01/GMWKC03): `plugins/pipeline-core/lib/architecture-design-followup.mjs` (imported by `lib/architecture-design.mjs` and `lib/mini-express-plan.mjs` for follow-up additive architecture design verification) and `plugins/pipeline-core/lib/mini-express-plan.mjs` (imported by `scripts/pipeline-state-c34-16.mjs` for ADR-0130 mini express plan submission and approval). Both import only Node built-ins and existing kernel modules, so no maintenance window can alter mini express plan submission or follow-up architecture design materialization.
 
+Candidate 103 closes one leaf kernel-closure module introduced for ADR-0131 (GMWKC01/GMWKC03): `plugins/pipeline-core/lib/pr-merge-core.mjs` (imported by `lib/critical-action-approval-card.mjs`, `lib/critical-action-authorization.mjs`, `scripts/po-human-approval.mjs`, `scripts/pipeline-state-c34-15.mjs`, and `scripts/push-prepare-cli-support.mjs` for signed `pr-flow` PR-merge binding, request construction, readiness classification, and atomic merge argv builders). It imports only Node built-ins and existing kernel modules (`lib/po-approval-proof.mjs`, `lib/project-authority.mjs`, `lib/security-remote-identity.mjs`), so no maintenance window can alter PR-merge authorization or binding validation.
+
 ## Threats and controls
 
 | Threat | Control |
