@@ -136,50 +136,32 @@ export function sanctionedDriverArgs(args, root) {
   return mode === "new" ? existingKey === "none" : existingKey !== "none";
 }
 
-/**
- * NVA-V4-PUSHDRIVER: push-init.mjs's own exact argv surface (`parseArgs()` in
- * scripts/push-init.mjs) and nothing wider than it -- `--root <root>` required and pinned to
- * the observed root (same discipline as sanctionedDriverArgs() above), `--by`/`--remote`/
- * `--destination` required, `--base` optional. Validators mirror the target script's OWN
- * argv handling exactly rather than being invented here: `--destination` matches push-
- * prepare.mjs's `DESTINATION_RE` (`^refs\/heads\/[A-Za-z0-9._/-]{1,200}$`), `--remote`
- * matches its `REMOTE_RE` (`^[A-Za-z0-9._-]{1,80}$`) -- push-init.mjs forwards both
- * unchanged into `pushPrepareReport()`, so a value this guard admitted but that script would
- * refuse could never actually happen. `--by` and `--base` accept any non-empty, non-flag
- * string: `--by` is free-form attribution text (push-prepare.mjs itself does not further
- * constrain it beyond non-blank), and `--base` is any git revision expression check-doc-
- * reconciliation.mjs's own `--base <ref>` accepts (a branch name, a SHA, `HEAD~N`, a tag --
- * never just hex, so this deliberately does NOT reuse isHexDigest).
- */
+/** NVA-V4-PUSHDRIVER / ADR-0131: push-init.mjs exact closed argv surface (`parseArgs()` in scripts/push-init.mjs). */
 export function sanctionedPushInitArgs(args, root) {
   const isDestinationValue = (value) => typeof value === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(value);
+  const isBranchRefValue = (value) => isDestinationValue(value) && !value.includes("..") && !value.endsWith("/") && !value.includes("//");
   const isRemoteValue = (value) => typeof value === "string" && /^[A-Za-z0-9._-]{1,80}$/u.test(value);
   const nonEmptyNotFlagValue = (value) => typeof value === "string" && value.trim() !== "" && !value.startsWith("--");
-  // C74 W5 (F:127): `--target --root <root> [--by <name>]` is the read-only form that answers the push target from the repository's own configuration; nothing else combines with it.
   if (args.includes("--target")) return matchFlagSpec(args, { required: { "--target": true }, requiredValue: { "--root": (value) => value === root }, optionalValue: { "--by": nonEmptyNotFlagValue } });
   const matched = matchFlagSpec(args, {
-    requiredValue: {
-      "--root": (value) => value === root,
-      "--by": nonEmptyNotFlagValue,
-      "--remote": isRemoteValue,
-      "--destination": isDestinationValue,
-    },
-    optional: { "--checkpoint": true },
+    requiredValue: { "--root": (value) => value === root, "--by": nonEmptyNotFlagValue, "--remote": isRemoteValue, "--destination": isDestinationValue },
+    optional: { "--checkpoint": true, "--pr-merge": true },
     optionalValue: {
       "--base": nonEmptyNotFlagValue,
       "--candidate": nonEmptyNotFlagValue,
       "--record-ref": nonEmptyNotFlagValue,
-      // C28 (onboarding questions): the push transport answer, asked once and remembered locally. The kind is the script's closed set; the
-      // reference is a key path or a helper name, one line of printable characters, never a flag, and no shell metacharacter or quote.
+      "--pr-base": isBranchRefValue,
+      "--merge-method": (value) => ["merge", "squash", "rebase"].includes(value),
+      "--delete-remote-branch": (value) => value === "true" || value === "false",
       "--transport-kind": (value) => ["ssh-key", "credential-helper", "configured-default"].includes(value),
       "--transport-reference": (value) => nonEmptyNotFlagValue(value) && value.length <= 300 && /^[A-Za-z0-9._\/~:@+=,-][A-Za-z0-9._\/~:@+=, -]*$/u.test(value),
     },
   });
-  // push-init.mjs usage: [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]]. Its parseArgs() accepts each flag, and
-  // buildPushInitArgv() emits all of them; the two modes never combine, so the guard admits no mix either.
-  if (!matched || (args.includes("--checkpoint") && ["--base", "--candidate", "--record-ref"].some((flag) => args.includes(flag)))) return false;
-  // The transport answer is one pair or nothing, as the script's own parseArgs() requires: a reference needs a kind other than
-  // configured-default, and configured-default takes no reference.
+  if (!matched || (args.includes("--checkpoint") && ["--base", "--candidate", "--record-ref", "--pr-merge", "--pr-base", "--merge-method", "--delete-remote-branch"].some((flag) => args.includes(flag)))) return false;
+  const hasPrMerge = args.includes("--pr-merge") || args.includes("--pr-base");
+  if (["--merge-method", "--delete-remote-branch"].some((flag) => args.includes(flag)) && !hasPrMerge) return false;
+  const prBaseIdx = args.indexOf("--pr-base");
+  if (hasPrMerge && (prBaseIdx === -1 ? "refs/heads/main" : args[prBaseIdx + 1]) === args[args.indexOf("--destination") + 1]) return false;
   const kindIndex = args.indexOf("--transport-kind");
   const hasReference = args.includes("--transport-reference");
   if (kindIndex === -1) return !hasReference;
@@ -596,25 +578,24 @@ export function sanctionedPipelineStateArgs(args, root) {
     });
   }
   if (args[0] === "approve-push") {
-    // ADR-0076's committed global chat choice already permits attribution by
-    // the agent. Classify only this existing writer's closed argv; the writer
-    // still owns candidate, destination and approval-record validation.
-    if (!matchFlagSpec(args.slice(1), {
+    // ADR-0076 / ADR-0131: committed global chat push approval closed argv (+ optional PR-merge flags).
+    const rest = args.slice(1);
+    const isRef = (v) => typeof v === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(v) && !v.includes("..") && !v.endsWith("/") && !v.includes("//");
+    const hasPrBase = rest.includes("--pr-base");
+    if (!hasPrBase && (rest.includes("--merge-method") || rest.includes("--delete-remote-branch"))) return false;
+    if (!matchFlagSpec(rest, {
       requiredValue: {
         "--by": (value) => validBy(value) && !value.startsWith("--"),
-        "--remote": (value) => typeof value === "string" && !value.startsWith("--")
-          && /^[A-Za-z0-9._-]{1,80}$/u.test(value),
+        "--remote": (value) => typeof value === "string" && !value.startsWith("--") && /^[A-Za-z0-9._-]{1,80}$/u.test(value),
         "--destination": (value) => typeof value === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(value),
       },
+      optionalValue: { "--pr-base": isRef, "--merge-method": (v) => ["merge", "squash", "rebase"].includes(v), "--delete-remote-branch": (v) => v === "true" || v === "false" },
     })) return false;
+    if (hasPrBase && rest[rest.indexOf("--pr-base") + 1] === rest[rest.indexOf("--destination") + 1]) return false;
     try {
       const approval = readHumanApprovalMode(root, { legacyKind: "push" });
-      return approval?.mode === "chat"
-        && approval?.scope === "global"
-        && approval?.source === USER_SOURCE_PATH;
-    } catch {
-      return false;
-    }
+      return approval?.mode === "chat" && approval?.scope === "global" && approval?.source === USER_SOURCE_PATH;
+    } catch { return false; }
   }
   // AC-207 (PO decision 2026-10-16 #10 A): the continuity writer verbs in the exact grammar
   // `<verb> --expected-revision <absent|int> --request-file scratch/<name>.json --lock-token <token>`,

@@ -648,4 +648,6 @@ export const KERNEL_PATHS_B = Object.freeze([
   // C97/C99 GMWKC01 kernel-closure repair: leaf modules imported by kernel-listed architecture-design.mjs and pipeline-state-c34-16.mjs.
   "plugins/pipeline-core/lib/architecture-design-followup.mjs",
   "plugins/pipeline-core/lib/mini-express-plan.mjs",
+  // C103 GMWKC01 kernel-closure repair: ADR-0131 PR-merge authorization leaf imported by critical-action-approval-card, critical-action-authorization, po-human-approval, pipeline-state-c34-15, and push-prepare-cli-support.
+  "plugins/pipeline-core/lib/pr-merge-core.mjs",
 ]);

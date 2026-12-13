@@ -14810,3 +14810,69 @@ test("C92-B4 and C92-C1: wc admits safe in-root globs while refusing outside glo
     rmSync(projRoot, { recursive: true, force: true });
   }
 });
+
+test("C103 (ADR-0131): pr-merge-executor, push-init --pr-merge, and chat approve-push --pr-base admission and refusals", async () => {
+  const { PR_MERGE_EXECUTOR_SCRIPT, PUSH_INIT_SCRIPT, PIPELINE_STATE_SCRIPT } = await import("../lib/guard/constants.mjs");
+  const projRoot = root();
+  const hex64 = "a".repeat(64);
+  const oid40 = "b".repeat(40);
+  const git = (...args) => {
+    const res = spawnSync("git", args, { cwd: projRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    assert.equal(res.status, 0, res.stderr);
+  };
+  try {
+    // 1. pr-merge-executor --help and -h admitted in ready and not-ready states; extra args refused.
+    for (const flag of ["--help", "-h"]) {
+      assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" ${flag}`, projRoot), true, flag);
+      assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" ${flag}`, projRoot, { notReady: true }), true, `notReady ${flag}`);
+    }
+    assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" --help --root "${projRoot}"`, projRoot), false);
+
+    // 2. pr-merge-executor prepare admitted anytime; bad flags / self-target / cross-root refused.
+    const prepBase = `node "${PR_MERGE_EXECUTOR_SCRIPT}" prepare --root "${projRoot}" --pr 42 --remote origin --head-ref refs/heads/feat/x --base-ref refs/heads/main --merge-method squash`;
+    assert.equal(isSanctionedLifecycleCommand(prepBase, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${prepBase} --delete-remote-branch true --expires-at 2026-12-20T12:00:00.000Z`, projRoot, { notReady: true }), true);
+    assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" prepare --root "${projRoot}" --pr 42 --remote origin --head-ref refs/heads/main --base-ref refs/heads/main --merge-method merge`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${prepBase} --expires-at not-iso`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${prepBase} --candidate ${oid40}`, projRoot), false);
+
+    // 3. pr-merge-executor execute admitted only when ready; standalone request/proof paired & scratch-contained.
+    const execBase = `node "${PR_MERGE_EXECUTOR_SCRIPT}" execute --root "${projRoot}" --pr 42 --remote origin --head-ref refs/heads/feat/x --base-ref refs/heads/main --merge-method merge --delete-remote-branch true`;
+    assert.equal(isSanctionedLifecycleCommand(execBase, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(execBase, projRoot, { notReady: true }), false);
+    assert.equal(isSanctionedLifecycleCommand(`${execBase} --candidate ${oid40} --request scratch/pr-merge-request-${hex64}.json --proof scratch/pr-merge-proof-${hex64}.json`, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${execBase} --request "${join(projRoot, `scratch/pr-merge-request-${hex64}.json`)}" --proof "${join(projRoot, `scratch/pr-merge-proof-${hex64}.json`)}"`, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${execBase} --request scratch/pr-merge-request-${hex64}.json`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${execBase} --request ../escape.json --proof scratch/pr-merge-proof-${hex64}.json`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" execute --root "${projRoot}" --pr 0 --remote origin --head-ref refs/heads/feat/x --base-ref refs/heads/main --merge-method merge`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`node "${PR_MERGE_EXECUTOR_SCRIPT}" execute --root "${projRoot}" --pr 42 --remote origin --head-ref refs/heads/feat/x --base-ref refs/heads/main --merge-method fast-forward`, projRoot), false);
+
+    // 4. push-init --pr-merge admission & refusals.
+    const pushBase = `node "${PUSH_INIT_SCRIPT}" --root "${projRoot}" --by po --remote origin --destination refs/heads/feat/x`;
+    assert.equal(isSanctionedLifecycleCommand(`${pushBase} --pr-merge`, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${pushBase} --pr-merge --pr-base refs/heads/main --merge-method squash --delete-remote-branch true`, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${pushBase} --checkpoint --pr-merge`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${pushBase} --merge-method squash`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`node "${PUSH_INIT_SCRIPT}" --root "${projRoot}" --by po --remote origin --destination refs/heads/main --pr-merge`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${pushBase} --pr-merge --pr-base refs/heads/feat/x`, projRoot), false);
+
+    // 5. pipeline-state approve-push with --pr-base in committed global chat mode vs signature mode.
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("config", "commit.gpgsign", "false");
+    writeFileSync(join(projRoot, "pipeline.user.yaml"), 'schema: "pipeline.user.v1"\ngates:\n  human_approval: chat\n  push_approval: chat\n');
+    git("add", "pipeline.user.yaml");
+    git("commit", "-q", "-m", "chat policy");
+    const approveChat = `node "${PIPELINE_STATE_SCRIPT}" approve-push --by po --remote origin --destination refs/heads/feat/x`;
+    assert.equal(isSanctionedLifecycleCommand(`${approveChat} --pr-base refs/heads/main --merge-method rebase --delete-remote-branch false`, projRoot), true);
+    assert.equal(isSanctionedLifecycleCommand(`${approveChat} --merge-method merge`, projRoot), false);
+    assert.equal(isSanctionedLifecycleCommand(`${approveChat} --pr-base refs/heads/feat/x`, projRoot), false);
+    writeFileSync(join(projRoot, "pipeline.user.yaml"), 'schema: "pipeline.user.v1"\ngates:\n  human_approval: signature\n  push_approval: signature\n');
+    git("add", "pipeline.user.yaml");
+    git("commit", "-q", "-m", "signature policy");
+    assert.equal(isSanctionedLifecycleCommand(`${approveChat} --pr-base refs/heads/main`, projRoot), false);
+  } finally {
+    rmSync(projRoot, { recursive: true, force: true });
+  }
+});

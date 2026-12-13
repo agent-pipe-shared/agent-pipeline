@@ -241,7 +241,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["governance-scope-win32-acl-tests","plugins/pipeline-core/lib/governance-scope-win32-acl.test.mjs","top-level-assertions",7],
     ["guard-devplan-design-approval-v7-tests","plugins/pipeline-core/hooks/guard-devplan-design-approval-v7.test.mjs","top-level-assertions",18],
     ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",275], // cand. 84 (C84-W3B): 271->275; before: cand. 36 (QG-04: extension only, measured with the unchanged classifier): 260->271; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 200->260; before: cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
-    ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",80], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 71->80; before: C68B (QG-04: extension only, measured with the unchanged classifier): 57->71, outgrown by the C67 T35 web-fetch carrier cases (596efc2a6) and the C68 integration base ec6ca4754; before: C67C S2 (QG-04: extension only, measured): 42->57, outgrown in C66/C67; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
+    ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",80],
+    ["guard-push-gh-read-search-tests","plugins/pipeline-core/hooks/guard-push-gh-read-search.test.mjs","top-level-assertions",34], // C103 (QG-04: extension only, measured with the unchanged classifier): new suite // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 71->80; before: C68B (QG-04: extension only, measured with the unchanged classifier): 57->71, outgrown by the C67 T35 web-fetch carrier cases (596efc2a6) and the C68 integration base ec6ca4754; before: C67C S2 (QG-04: extension only, measured): 42->57, outgrown in C66/C67; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
     // cand. 21 (QG-04, restated): guard-grep-max-count-read-tests gained the C21 context-flag case (two node:test cases), so the classifier no longer reports it `node-test-single`.
     ["hardened-private-directory-install-tests","plugins/pipeline-core/lib/hardened-private-directory.install.test.mjs","top-level-assertions",6],
     ["human-guard-override-disjoint-tests","plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs","top-level-assertions",58], // W7-R7 (QG-04): 57->58, the restated HGOD005/HGOD011 (c206f3370) assert the denial-drift code; classifier unchanged
@@ -270,7 +271,9 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["pipeline-state-approve-push-chat-catalogue-repair-tests","plugins/pipeline-core/scripts/pipeline-state-approve-push-chat-catalogue-repair.test.mjs","node-test-single",13],
     ["pipeline-state-calibration-recovery-tests","plugins/pipeline-core/scripts/pipeline-state-calibration-recovery.test.mjs","top-level-assertions",69],
     ["plan-reopen-current-action-tests","harness/scripts/plan-reopen-current-action.test.mjs","top-level-assertions",27],
-    ["po-human-approval-signing-handoff-tests","plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs","top-level-assertions",27], // C67C S2 (QG-04: extension only, measured): 23->27
+    ["po-human-approval-signing-handoff-tests","plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs","top-level-assertions",27],
+    ["pr-merge-core-tests","plugins/pipeline-core/lib/pr-merge-core.test.mjs","top-level-assertions",131], // C103 (QG-04: extension only, measured with the unchanged classifier): new suite
+    ["pr-merge-executor-tests","plugins/pipeline-core/scripts/pr-merge-executor.test.mjs","top-level-assertions",99], // C103 (QG-04: extension only, measured with the unchanged classifier): new suite // C67C S2 (QG-04: extension only, measured): 23->27
     ["project-onboarding-foreign-residue-tests","plugins/pipeline-core/lib/project-onboarding-foreign-residue.test.mjs","top-level-assertions",13],
     ["project-onboarding-foreign-residue-unit-tests","plugins/pipeline-core/lib/project-onboarding-foreign-residue-unit.test.mjs","top-level-assertions",15],
     ["project-onboarding-temp-root-tests","plugins/pipeline-core/lib/project-onboarding-temp-root.test.mjs","top-level-assertions",20],
@@ -325,7 +328,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
   assert.equal(result.vulnerableCount, baselineVulnerableCount + newlyCounted.length - convertedSinceR8.length);
   assert.equal(classified.length, result.vulnerableCount,
     "all classified Verify registrations must have a completion-registry row");
-  assert.equal(result.registryCount, 397); // C74 W8 (QG-04: extension only): 395 -> 397, the legacy-process-only row critical-action-authorization-tests is replaced by the three topic rows critical-action-authorization-{push,deploy-residual,closed-feature}-tests (83 cases kept exactly once); before: C73 FB (QG-04: extension only): 393 -> 395, the required rows c73-guard-follow-ups-tests and native-goldfish-host-parallel-stops-tests; before: cand. 19i w240 (QG-04: extension only): 389 -> 391, the two new required rows of w236 and w237; cand. 19j w244: 391 -> 392, the new required row of w242; cand. 20b: 392 -> 393, the legacy-process-only row close-path-e2e-tests of candidate 20 step 54
+  assert.equal(result.registryCount, 400); // C103 (QG-04: extension only): 397 -> 400 (+3 new required rows: guard-push-gh-read-search-tests, pr-merge-core-tests, pr-merge-executor-tests); // C74 W8 (QG-04: extension only): 395 -> 397, the legacy-process-only row critical-action-authorization-tests is replaced by the three topic rows critical-action-authorization-{push,deploy-residual,closed-feature}-tests (83 cases kept exactly once); before: C73 FB (QG-04: extension only): 393 -> 395, the required rows c73-guard-follow-ups-tests and native-goldfish-host-parallel-stops-tests; before: cand. 19i w240 (QG-04: extension only): 389 -> 391, the two new required rows of w236 and w237; cand. 19j w244: 391 -> 392, the new required row of w242; cand. 20b: 392 -> 393, the legacy-process-only row close-path-e2e-tests of candidate 20 step 54
   // Restated 2026-10-22 (QG-04, own commit): the R5 identity set (284, digest below) is unchanged. Suites registered
   // after R5 are excluded by name, and the R5 members that have since adopted the full completion protocol (no longer
   // classified vulnerable; each is asserted `required` below) are re-added from their registry rows, so the digest
@@ -423,7 +426,10 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     "publication-review-requirement-tests",
     "windows-authority-readiness-tests",
     "verify-case-completion-augmentation-policy-tests",
-    "verify-run-record-tests"
+    "verify-run-record-tests",
+    "guard-push-gh-read-search-tests",
+    "pr-merge-core-tests",
+    "pr-merge-executor-tests"
   ]);
   // Restated 2026-10-28 (QG-04): antigravity-topology-refresh-host-tests adopted the completion protocol and no longer classifies vulnerable;
   // re-added from its registry row like the two before it, so the R5 set (284) and its digest stay unchanged.
@@ -464,6 +470,9 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     "pin-denial-names-a-diagnosis-it-refuses-tests",
     "pin-windows-authority-ancestors-above-repository-are-human-controlled-tests",
     "session-authority-repair-tests", // C72b R1: converted to the completion protocol
+    "guard-push-gh-read-search-tests",
+    "pr-merge-core-tests",
+    "pr-merge-executor-tests",
   ]) assert.equal(registry.entries.find((entry) => entry.name === name)?.disposition, "required", name);
 });
 

@@ -905,3 +905,43 @@ export function isReadOnlyArchitectureBoundaryCheckCommand(command, root, option
   const invocation = resolveSanctionedScriptInvocation(command, root, options);
   return invocation !== null && isReadOnlyArchitectureBoundaryCheckInvocation(invocation, root, options);
 }
+const PR_MERGE_EXEC_REF_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+const PR_MERGE_EXEC_REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+const PR_MERGE_EXEC_OID_RE = /^[a-f0-9]{40,64}$/u;
+const PR_MERGE_EXEC_REQ_RE = /^scratch\/pr-merge-request-[a-f0-9]{64}\.json$/u;
+const PR_MERGE_EXEC_PROOF_RE = /^scratch\/pr-merge-proof-[a-f0-9]{64}\.json$/u;
+const isPrMergeBranchRef = (v) => typeof v === "string" && PR_MERGE_EXEC_REF_RE.test(v) && !v.includes("..") && !v.endsWith("/") && !v.includes("//");
+const isStrictUtcIso = (v) => typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString() === v;
+
+/** ADR-0131 (C103): closed argv admission for `pr-merge-executor.mjs` (`prepare` anytime; `execute` ready-only). */
+export function sanctionedPrMergeExecutorArgs(args, root, options = {}) {
+  const sub = args[0];
+  if (sub !== "prepare" && sub !== "execute") return false;
+  if (sub === "execute" && options.notReady === true) return false;
+  const valued = sub === "prepare"
+    ? ["--root", "--pr", "--remote", "--head-ref", "--base-ref", "--merge-method", "--delete-remote-branch", "--expires-at"]
+    : ["--root", "--pr", "--remote", "--head-ref", "--base-ref", "--merge-method", "--delete-remote-branch", "--candidate", "--request", "--proof", "--audit-store"];
+  const flags = readFlagsStrict(args, 1, { valued, switches: [] });
+  if (flags === null) return false;
+  const { values } = flags;
+  if (values.get("--root") !== root) return false;
+  const prRaw = values.get("--pr") ?? "";
+  if (!/^[1-9][0-9]{0,9}$/u.test(prRaw) || !Number.isSafeInteger(Number(prRaw))) return false;
+  if (!PR_MERGE_EXEC_REMOTE_RE.test(values.get("--remote") ?? "")) return false;
+  const headRef = values.get("--head-ref"), baseRef = values.get("--base-ref");
+  if (!isPrMergeBranchRef(headRef) || !isPrMergeBranchRef(baseRef) || headRef === baseRef) return false;
+  if (!["merge", "squash", "rebase"].includes(values.get("--merge-method"))) return false;
+  if (values.has("--delete-remote-branch") && !["true", "false"].includes(values.get("--delete-remote-branch"))) return false;
+  if (sub === "prepare") {
+    return !values.has("--expires-at") || isStrictUtcIso(values.get("--expires-at"));
+  }
+  if (values.has("--candidate") && !PR_MERGE_EXEC_OID_RE.test(values.get("--candidate"))) return false;
+  if (values.has("--request") !== values.has("--proof")) return false;
+  if (values.has("--request")) {
+    const spelling = { platform: options.platform ?? process.platform, lstatFn: options.lstatFn };
+    const toRel = (v) => (typeof v === "string" && v.startsWith("scratch/") ? v : relativeUnderRoot(v, root, spelling));
+    if (!PR_MERGE_EXEC_REQ_RE.test(toRel(values.get("--request")) ?? "") || !PR_MERGE_EXEC_PROOF_RE.test(toRel(values.get("--proof")) ?? "")) return false;
+  }
+  if (values.has("--audit-store") && !sanctionedAuditBundleRunStoreArgs(["export", "--root", root, "--to", values.get("--audit-store")], root)) return false;
+  return true;
+}

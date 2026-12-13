@@ -907,6 +907,11 @@
       "disposition": "required"
     },
     {
+      "name": "guard-push-gh-read-search-tests",
+      "path": "plugins/pipeline-core/hooks/guard-push-gh-read-search.test.mjs",
+      "disposition": "required"
+    },
+    {
       "name": "guard-testpath-tests",
       "path": "plugins/pipeline-core/hooks/guard-testpath.test.mjs",
       "disposition": "required"
@@ -1533,6 +1538,16 @@
       "path": "harness/scripts/check-pr-contributor-gates.test.mjs",
       "disposition": "legacy-process-only",
       "reason": "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md"
+    },
+    {
+      "name": "pr-merge-core-tests",
+      "path": "plugins/pipeline-core/lib/pr-merge-core.test.mjs",
+      "disposition": "required"
+    },
+    {
+      "name": "pr-merge-executor-tests",
+      "path": "plugins/pipeline-core/scripts/pr-merge-executor.test.mjs",
+      "disposition": "required"
     },
     {
       "name": "print-verify-failures-tests",

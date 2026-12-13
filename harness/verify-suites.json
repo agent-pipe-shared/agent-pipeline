@@ -5521,6 +5521,82 @@
       "file": "plugins/pipeline-core/lib/slim-mini-profile.test.mjs",
       "invariantPinned": "Slim mini profile routing, readiness, and workflow gates follow the closed V3 contract without widening epic or feature gates (C80, AC-264)",
       "nonOverlapNote": "Unique cases: slim mini profile behavior; runner-profiles-v3 suites pin schema validation of all profiles"
+    },
+    {
+      "name": "guard-push-gh-read-search-tests",
+      "file": "plugins/pipeline-core/hooks/guard-push-gh-read-search.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "GPRS01",
+          "GPRS02",
+          "GPRS03",
+          "GPRS04",
+          "GPRS05",
+          "GPRS06",
+          "GPRS07",
+          "GPRS08"
+        ],
+        "maxBytes": 65536
+      },
+      "invariantPinned": "Read-only rg/grep searches mentioning gh pr tokens are admitted while compound refused gh commands and non-push DELIVERY-* HGO routing stay fail-closed (ADR-0131 side-finding, AC-264)",
+      "nonOverlapNote": "Unique cases: gh read-search exemption and non-push DELIVERY-* HGO recovery routing; guard-push-read-search pins git push search tokens"
+    },
+    {
+      "name": "pr-merge-core-tests",
+      "file": "plugins/pipeline-core/lib/pr-merge-core.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "PMC01",
+          "PMC02",
+          "PMC03",
+          "PMC04",
+          "PMC05",
+          "PMC06",
+          "PMC07",
+          "PMC08",
+          "PMC09",
+          "PMC10",
+          "PMC11",
+          "PMC12",
+          "PMC13",
+          "PMC14",
+          "PMC15",
+          "PMC16"
+        ],
+        "maxBytes": 65536
+      },
+      "invariantPinned": "ADR-0131 PR-merge binding, request creation, readiness classification, atomic merge argv, remote-only delete argv, approval card disclosure, and PR-merge readback contracts (C103, AC-264)",
+      "nonOverlapNote": "Pure library and authorization/readback contract cases; pr-merge-executor-tests covers full CLI prepare/execute lifecycle"
+    },
+    {
+      "name": "pr-merge-executor-tests",
+      "file": "plugins/pipeline-core/scripts/pr-merge-executor.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "PME01",
+          "PME02",
+          "PME03",
+          "PME04",
+          "PME05",
+          "PME06",
+          "PME07",
+          "PME08",
+          "PME09",
+          "PME10",
+          "PME11",
+          "PME12",
+          "PME13",
+          "PME14",
+          "PME15",
+          "PME16"
+        ],
+        "maxBytes": 65536
+      },
+      "invariantPinned": "ADR-0131 closed GitHub PR-merge executor enforces publication gates, combined/standalone authorization, single-use replay consumption, atomic --match-head-commit merge, remote-only branch delete, and readback (C103, AC-264)",
+      "nonOverlapNote": "Executor CLI prepare/execute lifecycle cases; pr-merge-core-tests pins leaf validation and disclosure helpers"
     }
   ]
 }
