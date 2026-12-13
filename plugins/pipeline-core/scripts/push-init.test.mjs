@@ -2422,3 +2422,117 @@ test("C78b-P0-2b: real repo checkpoint signature flow tolerates single dirty sta
   }
 });
 
+test("C103-S4 (1): push-init parseArgs and buildPushInitArgv handle PR-merge flags and enforce refusals", () => {
+  const legacy = parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/a"]);
+  assert.equal(legacy.error, undefined);
+  assert.equal(legacy.prMerge, undefined);
+
+  const parsed = parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/a", "--pr-merge", "--merge-method", "squash", "--delete-remote-branch", "true"]);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.prMerge, true);
+  assert.equal(parsed.prBase, "refs/heads/main");
+  assert.equal(parsed.mergeMethod, "squash");
+  assert.equal(parsed.deleteRemoteBranch, true);
+
+  assert.ok(parseArgs(["--target", "--root", "/x", "--pr-merge"]).error);
+  assert.ok(parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/a", "--checkpoint", "--pr-merge"]).error);
+  assert.match(parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/main", "--pr-merge"]).error, /PR-MERGE-SELF-TARGET/u);
+  assert.ok(parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/a", "--pr-merge", "--merge-method", "invalid"]).error);
+  assert.ok(parseArgs(["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/a", "--pr-merge", "--delete-remote-branch", "maybe"]).error);
+
+  const withoutPrMerge = buildPushInitArgv({ root: "/x", by: "t", remote: "origin", destination: "refs/heads/feat/a" });
+  assert.equal(withoutPrMerge.includes("--pr-merge"), false);
+  const withPrMerge = buildPushInitArgv({
+    root: "/x", by: "t", remote: "origin", destination: "refs/heads/feat/a",
+    prMerge: true, prBase: "refs/heads/main", mergeMethod: "squash", deleteRemoteBranch: true,
+  });
+  assert.deepEqual(withPrMerge.slice(-7), ["--pr-merge", "--pr-base", "refs/heads/main", "--merge-method", "squash", "--delete-remote-branch", "true"]);
+});
+
+test("C103-S4 (2): drivePushInit forwards PR-merge flags, includes prMerge/prMergeFollowOn in chat-ready & signature-required, and preserves prMerge in compact stdout", async () => {
+  const { formatPushInitStdout } = await import("./push-init.mjs");
+  const root = freshFixtureRoot();
+  const prMerge = { schema: "pipeline.pr-merge-binding.v1", baseRef: "refs/heads/main", mergeMethod: "squash", deleteRemoteBranch: true, repositoryFingerprint: "a".repeat(64) };
+  const prMergeFollowOn = { prCreate: "gh pr create --base main --head feat/a", prMergeExecute: "node pr-merge-executor.mjs execute" };
+  const stub = (mode) => {
+    let seenArgv = null;
+    const fn = (argv) => {
+      seenArgv = argv;
+      return {
+        ok: true,
+        report: {
+          schema: "pipeline.push-prepare-report.v1",
+          ready: true,
+          humanApproval: mode,
+          subjectSha256: "b".repeat(64),
+          signaturePurpose: { kind: "push-pr-merge", lines: ["Purpose: push+merge"] },
+          prMerge,
+        },
+        lines: {
+          authorize: ["node po-human-approval.mjs authorize-critical"],
+          approvePush: ["node pipeline-state.mjs approve-push --pr-base refs/heads/main"],
+          gitPush: "git push origin HEAD:refs/heads/feat/a",
+          prMergeFollowOn,
+        },
+      };
+    };
+    return { fn, getArgv: () => seenArgv };
+  };
+  const shared = {
+    rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/feat/a",
+    prMerge: true, prBase: "refs/heads/main", mergeMethod: "squash", deleteRemoteBranch: true,
+    exists: () => false,
+    assessPushHookBackstop: () => ({ blocking: false, backed: true }),
+    assessPushGateSatisfiability: () => ({ ok: true, report: { satisfiable: true, checks: [] } }),
+    inspectArchitectureCurrency: () => ({ ok: true, applicable: false }),
+    inspectCriticCoverage: () => ({ records: [], totalCount: 0 }),
+  };
+
+  const sigStub = stub("signature");
+  const sigRes = drivePushInit({ ...shared, pushPrepareReport: sigStub.fn });
+  assert.equal(sigRes.outcome, "signature-required");
+  assert.deepEqual(sigStub.getArgv().slice(-6), ["--pr-base", "refs/heads/main", "--merge-method", "squash", "--delete-remote-branch", "true"]);
+  assert.deepEqual(sigRes.prMerge, prMerge);
+  assert.deepEqual(sigRes.followOn.prMergeFollowOn, prMergeFollowOn);
+
+  const compactSig = formatPushInitStdout(sigRes, { root, ready: true, thresholdBytes: 64 });
+  assert.deepEqual(compactSig.prMerge, prMerge);
+  assert.deepEqual(compactSig.followOn.prMergeFollowOn, prMergeFollowOn);
+
+  const chatStub = stub("chat");
+  const chatRes = drivePushInit({ ...shared, pushPrepareReport: chatStub.fn });
+  assert.equal(chatRes.outcome, "chat-ready");
+  assert.deepEqual(chatRes.prMerge, prMerge);
+  assert.deepEqual(chatRes.prMergeFollowOn, prMergeFollowOn);
+});
+
+test("C103-S4 (3): push-init --target emits pr-flow branchModel and prMergeCommand when calibrated for pr-flow on a non-main branch", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-target-prflow-")));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "feat/prflow");
+    git("remote", "add", "origin", "https://example.invalid/x.git");
+    git("config", "branch.feat/prflow.remote", "origin");
+    git("config", "branch.feat/prflow.merge", "refs/heads/feat/prflow");
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ branchModel: "pr-flow" }));
+
+    const out = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => out.push(text) }), 0);
+    const answer = JSON.parse(out.join(""));
+    assert.equal(answer.branchModel, "pr-flow");
+    assert.equal(answer.prMergeCommand, `${answer.command} --pr-merge --pr-base refs/heads/main --merge-method merge --delete-remote-branch true`);
+
+    // On refs/heads/main, no prMergeCommand is emitted
+    git("checkout", "-q", "-b", "main");
+    git("config", "branch.main.remote", "origin");
+    git("config", "branch.main.merge", "refs/heads/main");
+    const mainOut = [];
+    assert.equal(main(["--target", "--root", root, "--by", "APS"], { write: (text) => mainOut.push(text) }), 0);
+    const mainAnswer = JSON.parse(mainOut.join(""));
+    assert.equal(mainAnswer.prMergeCommand, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+

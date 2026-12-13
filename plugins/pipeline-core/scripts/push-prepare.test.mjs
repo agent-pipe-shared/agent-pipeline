@@ -3174,3 +3174,153 @@ test("C102-W5: pushPrepareReport honors gates.signature_wait auto (default) and 
     rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test("C103-S4 (1): parseArgs PR-merge flags, defaults, refusals, and legacy shape preservation", () => {
+  const legacy = parseArgs(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/feat/x"]);
+  assert.deepEqual(legacy, { by: "tester", remote: "origin", destination: "refs/heads/feat/x" });
+  assert.deepEqual(pushSupport.buildPrMergePrepareFlags(legacy), []);
+
+  const defaulted = parseArgs(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/feat/x", "--pr-merge"]);
+  assert.deepEqual(defaulted, {
+    by: "tester",
+    remote: "origin",
+    destination: "refs/heads/feat/x",
+    prMerge: true,
+    prBase: "refs/heads/main",
+    mergeMethod: "merge",
+    deleteRemoteBranch: false,
+  });
+  assert.deepEqual(pushSupport.buildPrMergePrepareFlags(defaulted), [
+    "--pr-base", "refs/heads/main",
+    "--merge-method", "merge",
+    "--delete-remote-branch", "false",
+  ]);
+
+  const custom = parseArgs([
+    "--by", "tester", "--remote", "origin", "--destination", "refs/heads/feat/x",
+    "--pr-base", "refs/heads/release", "--merge-method", "squash", "--delete-remote-branch", "true",
+  ]);
+  assert.deepEqual(custom, {
+    by: "tester",
+    remote: "origin",
+    destination: "refs/heads/feat/x",
+    prMerge: true,
+    prBase: "refs/heads/release",
+    mergeMethod: "squash",
+    deleteRemoteBranch: true,
+  });
+
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--checkpoint", "--pr-merge"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--checkpoint", "--pr-base", "refs/heads/main"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--merge-method", "squash"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--delete-remote-branch", "true"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--pr-merge", "--merge-method", "fast-forward"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--pr-merge", "--delete-remote-branch", "yes"]).error);
+  assert.ok(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/feat/x", "--pr-merge", "--pr-base", "main"]).error);
+  assert.match(parseArgs(["--by", "t", "--remote", "origin", "--destination", "refs/heads/main", "--pr-merge", "--pr-base", "refs/heads/main"]).error, /PR-MERGE-SELF-TARGET/u);
+});
+
+test("C103-S4 (2): pushPrepareReport with --pr-merge wires subjectFile, PUSH_PR_MERGE_PURPOSE_KIND, approve-push flags, and prMergeFollowOn", () => {
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-pr-merge-sig-"));
+  try {
+    const subjectSha = "b".repeat(64);
+    const prMerge = {
+      schema: "pipeline.pr-merge-binding.v1",
+      baseRef: "refs/heads/main",
+      mergeMethod: "squash",
+      deleteRemoteBranch: true,
+      repositoryFingerprint: "c".repeat(64),
+    };
+    const subjectObj = {
+      sourceCommit: HEAD,
+      remote: "origin",
+      destination: "refs/heads/feat/x",
+      threatModel: { path: "project/push-threat-model.md", sha256: "d".repeat(64) },
+      prMerge,
+    };
+    let seenSubjectArgv = null;
+    let seenSubjectFile = null;
+    const res = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/feat/x", "--pr-merge", "--merge-method", "squash", "--delete-remote-branch", "true"],
+      readyDeps({
+        dir: repoDir,
+        pipelineStateRun: (argv) => {
+          seenSubjectArgv = argv;
+          console.log(JSON.stringify({ schema: "pipeline.push-subject-preview.v1", subject: subjectObj, subjectSha256: subjectSha }));
+          return 0;
+        },
+        authorizeCriticalPushCommand: ({ repoRoot, featureId, plan, spec, subjectSha256, expiresAt, subjectFile }) => {
+          seenSubjectFile = subjectFile;
+          return {
+            executable: "node",
+            argv: [
+              "/plugin-root/scripts/po-human-approval.mjs", "authorize-critical",
+              "--repo-root", repoRoot, "--feature-id", featureId,
+              "--plan", plan, "--spec", spec, "--kind", "push",
+              ...(subjectFile ? ["--subject", subjectFile] : []),
+              "--subject-sha256", subjectSha256, "--expires-at", expiresAt,
+            ],
+          };
+        },
+      }),
+    );
+    assert.equal(res.report.ready, true);
+    assert.deepEqual(seenSubjectArgv.slice(-6), ["--pr-base", "refs/heads/main", "--merge-method", "squash", "--delete-remote-branch", "true"]);
+    assert.equal(seenSubjectFile, `scratch/push-pr-merge-subject-${subjectSha.slice(0, 16)}.json`);
+    assert.deepEqual(JSON.parse(readFileSync(join(repoDir, seenSubjectFile), "utf8")), subjectObj);
+    assert.equal(res.report.signaturePurpose.kind, "push-pr-merge");
+    assert.deepEqual(res.report.prMerge, prMerge);
+    const unwrapPosix = (s) => s.replace(/'\r?\nCMD=\$\{CMD\}'/gu, "");
+    const approveJoined = unwrapPosix(res.lines.approvePush.join("\n"));
+    assert.match(approveJoined, /--pr-base[\s\S]*refs\/heads\/main[\s\S]*--merge-method[\s\S]*squash[\s\S]*--delete-remote-branch[\s\S]*true/u);
+    assert.match(unwrapPosix(res.lines.prMergeFollowOn.prCreate), /gh pr create --base main --head feat\/x/u);
+    assert.match(unwrapPosix(res.lines.prMergeFollowOn.prMergeExecute), /pr-merge-executor\.mjs[\s\S]*execute[\s\S]*--head-ref[\s\S]*refs\/heads\/feat\/x[\s\S]*--base-ref[\s\S]*refs\/heads\/main[\s\S]*--merge-method[\s\S]*squash[\s\S]*--delete-remote-branch[\s\S]*true/u);
+
+    let stderrOut = "";
+    printReport(res, { write: () => {}, writeError: (t) => { stderrOut += t; } });
+    assert.equal(stderrOut.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, stderrOut);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("C103-S4 (4): Waiter v2 auto guidance instructs visible signature-detected acknowledgement line before next tool call", async () => {
+  const { CODEX_WAIT_ROUTE, pushPrepareWaitGuidance, awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
+  const codexAuto = CODEX_WAIT_ROUTE(570, "auto");
+  assert.match(codexAuto, /proof-present[\s\S]*Signature detected/u);
+  const guideAuto = pushPrepareWaitGuidance({ mode: "auto", proofPath: "scratch/critical-push-proof-0123456789ab.json", seconds: 570 });
+  assert.match(guideAuto.stderrLines.join("\n"), /Signature detected/u);
+  assert.match(guideAuto.hint, /Signature detected/u);
+  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", seconds: 570, signatureWaitMode: "auto" });
+  assert.match(fields.afterSigning, /Signature detected/u);
+});
+
+test("C103-S4 (3): pushPrepareReport in chat mode with --pr-merge binds report.prMerge, approve-push flags, and prMergeFollowOn", () => {
+  const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-pr-merge-chat-"));
+  try {
+    const bound = {
+      schema: "pipeline.pr-merge-binding.v1",
+      baseRef: "refs/heads/main",
+      mergeMethod: "rebase",
+      deleteRemoteBranch: false,
+      repositoryFingerprint: "e".repeat(64),
+    };
+    const res = pushPrepareReport(
+      ["--by", "tester", "--remote", "origin", "--destination", "refs/heads/feat/chat", "--pr-merge", "--merge-method", "rebase"],
+      readyDeps({
+        dir: repoDir,
+        readHumanApprovalMode: () => ({ mode: "chat", scope: "global" }),
+        resolvePrMergeBindingForPush: () => ({ ok: true, prMerge: bound }),
+      }),
+    );
+    assert.equal(res.report.ready, true);
+    assert.deepEqual(res.report.prMerge, bound);
+    const unwrapPosix = (s) => s.replace(/'\r?\nCMD=\$\{CMD\}'/gu, "");
+    const approveJoined = unwrapPosix(res.lines.approvePush.join("\n"));
+    assert.match(approveJoined, /--pr-base[\s\S]*refs\/heads\/main[\s\S]*--merge-method[\s\S]*rebase[\s\S]*--delete-remote-branch[\s\S]*false/u);
+    assert.match(unwrapPosix(res.lines.prMergeFollowOn.prCreate), /gh pr create --base main --head feat\/chat/u);
+    assert.match(unwrapPosix(res.lines.prMergeFollowOn.prMergeExecute), /pr-merge-executor\.mjs[\s\S]*execute[\s\S]*--merge-method[\s\S]*rebase/u);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});

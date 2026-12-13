@@ -136,6 +136,7 @@ import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir }
 import { buildLateVerifyRecoveryAction, readState } from "./pipeline-state.mjs";
 import { assessPushHookBackstop as realAssessPushHookBackstop } from "./check-clone-provisioning.mjs";
 import { criticCoverageAdvisory, listUncoveredCriticRecords } from "./dispatch-record-write.mjs";
+import { buildPrMergeCliArgs, buildPrMergePrepareFlags, prMergeResultFields, validatePushInitPrMergeArgs, withPrFlowTargetHint } from "./push-prepare-cli-support.mjs";
 
 export const SCHEMA = "pipeline.push-init.v1";
 export const RECOVERY_SCHEMA = "pipeline.push-init-recovery.v1";
@@ -167,11 +168,13 @@ export function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--checkpoint") {
       output.checkpoint = true;
+    } else if (arg === "--pr-merge") {
+      output.prMerge = true;
     } else if (arg === "--target") {
       output.target = true;
     } else if (arg === "--full-output") {
       output.fullOutput = true;
-    } else if (["--root", "--by", "--remote", "--destination", "--base", "--candidate", "--record-ref"].includes(arg)) {
+    } else if (["--root", "--by", "--remote", "--destination", "--base", "--candidate", "--record-ref", "--pr-base", "--merge-method", "--delete-remote-branch"].includes(arg)) {
       const value = argv[index + 1];
       if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${arg} requires a value` };
       output[arg.slice(2)] = value;
@@ -188,6 +191,8 @@ export function parseArgs(argv) {
     }
   }
   if (output.help) return output;
+  const prErr = validatePushInitPrMergeArgs(output);
+  if (prErr) return { error: prErr };
   // C74 W4b (F:127): --target answers the push target from the repository's own configuration; it needs the root, and the remote and destination are what it names.
   if (output.target === true) return typeof output.root === "string" && output.root !== "" ? output : { error: "--root is required" };
   // C28-ONBOARDING-QUESTIONS: the transport answer is one pair or nothing (configured-default takes no reference).
@@ -211,13 +216,13 @@ export function parseArgs(argv) {
  * feeds the guard's real admission function a REAL emitted argv rather than a hand-typed
  * copy that could silently drift from what this file's own `parseArgs()` actually accepts.
  */
-export function buildPushInitArgv({ root, by, remote, destination, base = null, candidate = null, recordRef = null, checkpoint = false }) {
+export function buildPushInitArgv({ root, by, remote, destination, base = null, candidate = null, recordRef = null, checkpoint = false, prMerge = false, prBase = null, mergeMethod = null, deleteRemoteBranch = null }) {
   const argv = ["--root", root, "--by", by, "--remote", remote, "--destination", destination];
   if (base !== null) argv.push("--base", base);
   if (candidate !== null) argv.push("--candidate", candidate);
   if (recordRef !== null) argv.push("--record-ref", recordRef);
   if (checkpoint) argv.push("--checkpoint");
-  return argv;
+  return [...argv, ...buildPrMergeCliArgs({ prMerge, prBase, mergeMethod, deleteRemoteBranch })];
 }
 
 function gitText(root, args, run) {
@@ -655,7 +660,7 @@ export function drivePushInit(options = {}) {
  * reason `deps.exists` is threaded through push-prepare.mjs itself.
  */
 function drivePushInitCore({
-  rootDir, by, remote, destination, base = null, candidate = null, recordRef = null, checkpoint = false,
+  rootDir, by, remote, destination, base = null, candidate = null, recordRef = null, checkpoint = false, prMerge = false, prBase = null, mergeMethod = null, deleteRemoteBranch = null,
   run = spawnSync,
   exists = existsSync,
   assessPushGateSatisfiability = realAssessPushGateSatisfiability,
@@ -802,7 +807,7 @@ function drivePushInitCore({
   }
 
   // Layer 2 (full report) -- push-prepare.mjs, in-process.
-  const prepareArgv = ["--by", by, "--remote", remote, "--destination", destination];
+  const prepareArgv = ["--by", by, "--remote", remote, "--destination", destination, ...buildPrMergePrepareFlags({ prMerge, prBase, mergeMethod, deleteRemoteBranch })];
   const prepareOptions = failedChecks.length > 0 ? { foldPendingApprovalWrite: false } : {};
   const prepare = pushPrepareReport(prepareArgv, { dir: root, ...prepareDeps }, prepareOptions);
   steps.push({ id: "push-prepare", inProcess: true, ok: prepare.ok });
@@ -834,6 +839,7 @@ function drivePushInitCore({
       outcome: "chat-ready", humanApproval: prepare.report.humanApproval, steps, ...noticeFields,
       approvePushLines: prepare.lines.approvePush,
       gitPushLine: prepare.lines.gitPush,
+      ...prMergeResultFields(prepare),
     };
   }
 
@@ -863,6 +869,7 @@ function buildSignatureRequiredFields(prepare) {
     // C72 W2-E (B10): waiting for the PO's signature is this step's expected state, never a failure; the process exit stays 0.
     status: "awaiting-signature",
     subjectSha256: prepare.report.subjectSha256,
+    ...(prepare.report.prMerge ? { prMerge: prepare.report.prMerge } : {}),
     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
@@ -880,6 +887,7 @@ function buildSignatureRequiredFields(prepare) {
         + "produced and consumed. This driver stops at the signature and does not run either of these.",
       approvePushLines: prepare.lines.approvePush,
       gitPushLine: prepare.lines.gitPush,
+      ...(prepare.lines.prMergeFollowOn ? { prMergeFollowOn: prepare.lines.prMergeFollowOn } : {}),
     },
   };
 }
@@ -913,7 +921,7 @@ export function formatPushInitStdout(payload, { root, ready, fullOutput = false,
     ...(payload.code === undefined ? {} : { code: payload.code }),
     ...(payload.nextAction === undefined ? {} : { nextAction: payload.nextAction }),
   };
-  for (const key of ["by", "remote", "destination", "humanApproval", "subjectSha256", "signatureCommand", "awaitSignature", "humanGate", "gitPushLine", "approvePushLines", "pushAction", "mergedFollowUp", "verifiedCommit", "headCommit", "followOn", "readback", "error", "criticCoverageAdvisory", "notices", "runbook"]) {
+  for (const key of ["by", "remote", "destination", "humanApproval", "subjectSha256", "prMerge", "prMergeFollowOn", "signatureCommand", "awaitSignature", "humanGate", "gitPushLine", "approvePushLines", "pushAction", "mergedFollowUp", "verifiedCommit", "headCommit", "followOn", "readback", "error", "criticCoverageAdvisory", "notices", "runbook"]) {
     if (payload[key] !== undefined) compact[key] = payload[key];
   }
   if (Array.isArray(payload.checks)) {
@@ -963,13 +971,14 @@ export function main(args = process.argv.slice(2), {
     const root = realpathSync(resolve(options.root));
     // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
     const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
-    const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null, fallbackTarget: readPublicationReadbackFallbackTarget(root) });
+    const answer = withPrFlowTargetHint(root, readPushTargetFacts({ root, rawGit, by: options.by ?? null, fallbackTarget: readPublicationReadbackFallbackTarget(root) }));
     write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
     return answer.status === "configured" ? 0 : 1;
   }
   const result = drive({
     rootDir: options.root, by: options.by, remote: options.remote, destination: options.destination,
     base: options.base ?? null, candidate: options.candidate ?? null, recordRef: options["record-ref"] ?? null, checkpoint: options.checkpoint === true,
+    prMerge: options.prMerge === true, prBase: options.prBase ?? null, mergeMethod: options.mergeMethod ?? null, deleteRemoteBranch: options.deleteRemoteBranch ?? null,
     transport: options.transport ?? null,
   });
   const ready = ["chat-ready", "signature-required", "checkpoint-ready", "deliver-verified-candidate", "merged-ready"].includes(result.outcome);

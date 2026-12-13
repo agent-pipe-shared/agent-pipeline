@@ -155,7 +155,7 @@ export const CODEX_WAIT_ROUTE = (seconds = PROOF_WAIT_DEFAULT_SECONDS, mode = DE
     return "On Codex (as on every runner), hand poNow verbatim with both POSIX and PowerShell commands in your final visible message, then end your turn and wait for the PO's chat reply; never launch any background or blocking foreground proof-wait command.";
   }
   const yieldMs = (Number(seconds) + 30) * 1000;
-  return `On Codex (exec_command has no background mode), emit poNow verbatim in assistant commentary FIRST so the PO sees the signing command before the wait blocks, then run waitAction as ONE foreground exec_command with yield_time_ms >= ${yieldMs} (or poll its session with write_stdin until the output holds status proof-present or awaiting-signature); the turn never ends while a proof is awaited.`;
+  return `On Codex (exec_command has no background mode), emit poNow verbatim in assistant commentary FIRST so the PO sees the signing command before the wait blocks, then run waitAction as ONE foreground exec_command with yield_time_ms >= ${yieldMs} (or poll its session with write_stdin until the output holds status proof-present or awaiting-signature); when status is "proof-present", emit one short visible status line to the PO (e.g. "Signature detected — verifying proof and continuing.") before starting the next tool call. The turn never ends while a proof is awaited.`;
 };
 export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
@@ -359,7 +359,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
         `On Antigravity, start waitAction via run_command with WaitMsBeforeAsync: 500 FIRST, then hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it.`,
         `${CODEX_WAIT_ROUTE(seconds, "auto")} Hand poNow ${cmdInstruction}.`,
         `One timeout window (${PROOF_WAIT_MAX_WINDOWS} window of ${seconds}s): ${PROOF_WAIT_GIVE_UP}`,
-        `Never ask the PO to paste back the proof file (nothing to paste back); once proof-present arrives at ${proofPath}, then read the next step from the same inspect readback.${subjectNote}`,
+        `Never ask the PO to paste back the proof file (nothing to paste back); once proof-present arrives at ${proofPath}, emit one short visible status line to the PO ("Signature detected — verifying proof and continuing.") before starting the next tool call, then read the next step from the same inspect readback.${subjectNote}`,
       ].join(" ");
   return { proofPath, signatureWaitMode: waitMode, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, ...(compactSignCommand === null ? {} : { compactSignCommand }), reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose, env, compactSignCommand, signatureWaitMode: waitMode }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning };
 }
@@ -386,9 +386,11 @@ export function pushPrepareWaitGuidance({ mode = DEFAULT_SIGNATURE_WAIT_MODE, pr
       "then hand the PO poNow verbatim as your final visible message.",
       "On Codex, emit poNow verbatim first, then run waitAction as one",
       `foreground exec_command (${seconds}s window). Nothing to paste back;`,
-      "once proof-present arrives, run approve-push.",
+      "once proof-present arrives, emit one short visible status line",
+      '("Signature detected — verifying proof and continuing.") and',
+      "run approve-push.",
     ],
-    hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim as your final visible message after starting waitAction (Claude Code run_in_background: true; Antigravity run_command with WaitMsBeforeAsync: 500), or on Codex emit awaitSignature.poNow verbatim in assistant commentary first then run waitAction as one foreground exec_command (yield_time_ms >= ${yieldMs}; ${seconds}s window). Never ask the PO to paste back the proof file (nothing to paste back). Once proof-present arrives at ${targetProof}, continue with approve-push. ${PROOF_WAIT_GIVE_UP}`,
+    hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim as your final visible message after starting waitAction (Claude Code run_in_background: true; Antigravity run_command with WaitMsBeforeAsync: 500), or on Codex emit awaitSignature.poNow verbatim in assistant commentary first then run waitAction as one foreground exec_command (yield_time_ms >= ${yieldMs}; ${seconds}s window). Never ask the PO to paste back the proof file (nothing to paste back). Once proof-present arrives at ${targetProof}, emit one short visible status line to the PO ("Signature detected — verifying proof and continuing.") before running approve-push. ${PROOF_WAIT_GIVE_UP}`,
   };
 }
 

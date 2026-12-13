@@ -34,9 +34,9 @@ import { criticalActionAuthority } from "../lib/critical-action-authorization-re
 import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
-import { wrapSignaturePurposeLines } from "../lib/critical-action-approval-card.mjs";
+import { PUSH_PR_MERGE_PURPOSE_KIND, wrapSignaturePurposeLines } from "../lib/critical-action-approval-card.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
-import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkIncompleteFeatureClose, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, sealedMiniCloseStatus, threatModelRiskAcceptanceNotice } from "./push-prepare-cli-support.mjs";
+import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, applyChatPrMerge, buildPrMergeFollowOn, buildPrMergePrepareFlags, checkEvidenceFreshness, checkIncompleteFeatureClose, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, sealedMiniCloseStatus, threatModelRiskAcceptanceNotice, writePrMergeSubjectFile } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
@@ -367,7 +367,7 @@ export function checkCriticalProofModeConflict(dir, deps = {}) {
  * verifies against"). Calls the exported `run()` in-process and captures its
  * `console.log` output rather than reimplementing `criticalActionSubjectSha256`.
  */
-export function preparePushSubject({ dir, by, remote, destination }, deps = {}) {
+export function preparePushSubject({ dir, by, remote, destination, prMergeFlags = [] }, deps = {}) {
   const runFn = deps.pipelineStateRun ?? pipelineStateRun;
   let captured = "";
   let capturedErr = "";
@@ -377,7 +377,7 @@ export function preparePushSubject({ dir, by, remote, destination }, deps = {}) 
   console.error = (message) => { capturedErr += `${message}\n`; };
   let exitCode;
   try {
-    exitCode = runFn(["prepare-push-subject", "--by", by, "--remote", remote, "--destination", destination], { dir });
+    exitCode = runFn(["prepare-push-subject", "--by", by, "--remote", remote, "--destination", destination, ...prMergeFlags], { dir });
   } finally {
     console.log = originalLog;
     console.error = originalError;
@@ -662,7 +662,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const dir = deps.dir ?? projectDir();
   const parsed = parseArgs(argv);
   if (parsed.error) return { ok: false, error: parsed.error };
-  const { by, remote, destination } = parsed;
+  const { by, remote, destination } = parsed; const prMergeFlags = buildPrMergePrepareFlags(parsed);
   const slim = (options.profile ?? (parsed.checkpoint ? "feature-checkpoint" : "default")) === "feature-checkpoint";
   const readHumanApproval = deps.readHumanApprovalMode ?? readHumanApprovalMode;
   const humanApproval = readHumanApproval(dir, { legacyKind: "push" });
@@ -804,12 +804,13 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     : null;
 
   if (chatMode) {
+    if (prMergeFlags.length > 0 && !applyChatPrMerge(dir, parsed, report, deps)) return { ok: true, report, lines: null };
     const approveCommand = renderHumanCopySafeCommand({
       label: "agent approve-push",
       executable: process.execPath,
       argv: [
         PIPELINE_STATE_SCRIPT_PATH, "approve-push",
-        "--by", by, "--remote", remote, "--destination", destination,
+        "--by", by, "--remote", remote, "--destination", destination, ...prMergeFlags,
       ],
     });
     const gitPushCommand = renderHumanCopySafeCommand({
@@ -825,19 +826,20 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
         approvePush: approveCommand.text.split("\n"),
         gitPush: gitPushCommand.text,
         ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
+        ...(prMergeFlags.length > 0 ? { prMergeFollowOn: buildPrMergeFollowOn({ dir, remote, destination, ...parsed, renderCommand: renderHumanCopySafeCommand }) } : {}),
       }),
     };
   }
 
   // C70 X: a HEAD that the recorded merged approval admits has its signature already; no subject is prepared and no second ceremony is shown (never for the checkpoint profile).
-  const mergedAdmitted = slim ? null : (deps.mergedFollowUpAdmission ?? mergedFollowUpAdmission)(dir, { headCommit, remote, destination }, deps);
+  const mergedAdmitted = slim || prMergeFlags.length > 0 ? null : (deps.mergedFollowUpAdmission ?? mergedFollowUpAdmission)(dir, { headCommit, remote, destination }, deps);
   if (mergedAdmitted !== null) {
     report.mergedFollowUp = mergedAdmitted;
     const mergedPush = renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv: ["push", remote, `HEAD:${destination}`] });
     return { ok: true, report, lines: { authorize: [], approvePush: [], gitPush: mergedPush.text } };
   }
 
-  const subject = preparePushSubject({ dir, by, remote, destination }, deps);
+  const subject = preparePushSubject({ dir, by, remote, destination, prMergeFlags }, deps);
   if (!subject.ok) {
     report.ready = false;
     // A18-M2: the refusal for a missing push threat model carries a typed code; name the same remedy checkPushThreatModel names.
@@ -854,6 +856,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     return { ok: true, report, lines: null };
   }
   const subjectSha256 = subject.value.subjectSha256;
+  const subjectFile = prMergeFlags.length > 0 ? writePrMergeSubjectFile(dir, subject.value.subject, subjectSha256) : null;
 
   const feature = resolveFeatureContext(dir, deps);
   if (!feature.ok) {
@@ -876,7 +879,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const authorizeBuilder = deps.authorizeCriticalPushCommand ?? authorizeCriticalPushCommand;
   const authorize = authorizeBuilder({
     repoRoot: dir, directory: null, featureId: feature.featureId, plan: feature.planPath, spec: feature.specPath,
-    subjectSha256, expiresAt,
+    subjectSha256, expiresAt, ...(subjectFile === null ? {} : { subjectFile }),
   });
   const authorizeCommand = renderHumanStep({
     label: "human authorize-critical",
@@ -888,7 +891,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   const approveArgv = [
     PIPELINE_STATE_SCRIPT_PATH, "approve-push",
     "--by", by, "--remote", remote, "--destination", destination,
-    "--proof-request", artifacts.request, "--proof-authority", artifacts.authority, "--proof", artifacts.proof,
+    "--proof-request", artifacts.request, "--proof-authority", artifacts.authority, "--proof", artifacts.proof, ...prMergeFlags,
   ];
   // approve-push compares the three proof paths byte-for-byte with the mirror paths (pipeline-state.mjs localMirrorScratchArtifacts): printed exactly as built, never reshaped.
   const approveCommand = renderHumanCopySafeCommand({
@@ -902,9 +905,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     argv: slim ? ["-C", dir, "push", remote, `${sourceRef}:${destination}`] : ["push", remote, `HEAD:${destination}`],
   });
 
-  const signaturePurpose = signaturePurposeForRepo(dir, "push");
-  report.subjectSha256 = subjectSha256;
-  report.signaturePurpose = signaturePurpose;
+  const signaturePurpose = prMergeFlags.length > 0 ? signaturePurposeForRepo(dir, PUSH_PR_MERGE_PURPOSE_KIND) : signaturePurposeForRepo(dir, "push");
+  report.subjectSha256 = subjectSha256; report.signaturePurpose = signaturePurpose;
+  if (prMergeFlags.length > 0 && subject.value.subject?.prMerge) report.prMerge = subject.value.subject.prMerge;
   // G20-30 / G20-76: bind awaitSignature to the prepared scratch proof and subject.
   const proofRelative = relative(dir, artifacts.proof).split(sep).join("/");
   const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand, expiresAt }) : null;
@@ -927,6 +930,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       approvePush: approveCommand.text.split("\n"),
       gitPush: gitPushCommand.text,
       ...(afterPushFollowUpCommand ? { afterPushFollowUp: afterPushFollowUpCommand.text } : {}),
+      ...(prMergeFlags.length > 0 ? { prMergeFollowOn: buildPrMergeFollowOn({ dir, remote, destination, ...parsed, renderCommand: renderHumanCopySafeCommand }) } : {}),
       signAndWait: awaitFields === null ? null : [
         awaitFields.signatureWaitMode === "off"
           ? "Signing command (hand verbatim to the PO, then stop your turn):"
@@ -953,6 +957,7 @@ export function printReport(result, io = {}) {
     writeError(`${result.lines.approvePush.join("\n")}\n\n`);
     writeError(`${result.lines.gitPush}\n`);
     if (result.lines.afterPushFollowUp) writeError(`\n${result.lines.afterPushFollowUp}\n`);
+    if (result.lines.prMergeFollowOn) writeError(`\n${result.lines.prMergeFollowOn.prCreate}\n\n${result.lines.prMergeFollowOn.prMergeExecute}\n`);
     if (result.lines.signAndWait) writeError(`\n${result.lines.signAndWait}\n`);
     if (result.lines.profileNote) writeError(`${result.lines.profileNote}\n`);
   }

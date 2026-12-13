@@ -2,7 +2,7 @@
 
 Load this when a session reaches, explains, or is about to discuss the push
 gate. Everything here is about the moment a **human** has to act; the session hands over `poNow` verbatim once (distinct ACCEPTANCE / GUARD OVERRIDE / PUSH / PLAN banner plus POSIX and PowerShell commands, nothing to paste back). Under Signature Waiter v2 (`gates.signature_wait: auto`, default), Claude Code (`run_in_background: true`) and Antigravity (`run_command` with `WaitMsBeforeAsync: 500`) start `proof-wait.mjs` in the background first and emit `poNow` as their final visible message, while Codex emits `poNow` verbatim in commentary first and then runs `proof-wait.mjs` as one foreground `exec_command`; setting `gates.signature_wait: off` in `pipeline.user.yaml` or `PIPELINE_SIGNATURE_WAIT=off` opts out to chat-reply mode (emit `poNow` in the final visible message, stop without launching `proof-wait.mjs`, and wait for the PO's chat reply).
-Once proof arrives (or the PO replies in chat in `off` mode), verify the proof directly (or via `inspect`). Validity defaults to 3h (merged acceptance+push 12h), local time then UTC, with renewal guidance; a new commit voids the prepared approval.
+Once proof arrives (or the PO replies in chat in `off` mode), emit one short visible status line to the PO (e.g. `"Signature detected — verifying proof and continuing."`) before starting the next tool call, and verify the proof directly (or via `inspect`). Validity defaults to 3h (merged acceptance+push 12h), local time then UTC, with renewal guidance; a new commit voids the prepared approval.
 
 > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
 > In `signature` mode the human's part is now **one command, the word
@@ -56,6 +56,37 @@ the signature and never executes it**: once every precondition is green it
 prints the exact `authorize-critical` command below, already filled in, for
 the human to run — the driver itself cannot sign it, approve it, or clear
 any gate.
+
+## `pr-flow` PR merge ([ADR-0131](../../../../../docs/adr/0131-pr-flow-signed-pr-merge-executor.md))
+
+When `project/pipeline.json` sets `branchModel: "pr-flow"`, `push-init.mjs --target`
+emits an additive `prMergeCommand` hint for feature branches. Two PO-authorized
+routes merge the pull request without raw `gh pr merge` (which stays refused by
+`guard-push`) and without any local checkout switch:
+
+1. **Combined 1-signature Push + PR-Merge route (no fourth signature):**
+   Pass `--pr-merge [--pr-base refs/heads/main] [--merge-method merge|squash|rebase] [--delete-remote-branch true|false]`
+   to `push-init.mjs` (or `push-prepare.mjs`). `authorize-critical` receives
+   `--subject scratch/push-pr-merge-subject-<sha16>.json` and discloses the PR base ref,
+   merge method, remote-branch deletion flag, repository fingerprint, and that no local
+   checkout switch occurs. Once the PO signs and `proof-wait.mjs` returns `status: "proof-present"`,
+   emit one short visible status line (e.g. `"Signature detected — verifying proof and continuing."`)
+   before running the next tool call, then run in sequence:
+   `pipeline-state.mjs approve-push ... --pr-base <base> --merge-method <method> --delete-remote-branch <bool>`
+   -> `git push ...` -> `gh pr create --base <base-short> --head <head-short>` ->
+   `node "${PIPELINE_PLUGIN_ROOT}/scripts/pr-merge-executor.mjs" execute --root <repo> --pr <PR_NUMBER> --remote <remote> --head-ref <head-ref> --base-ref <base-ref> --merge-method <method> --delete-remote-branch <true|false>`.
+2. **Standalone PR-Merge route (for already-pushed PRs):**
+   Run `node "${PIPELINE_PLUGIN_ROOT}/scripts/pr-merge-executor.mjs" prepare ...` to write
+   `scratch/pr-merge-request-<intentSha256>.json`, have the PO run
+   `po-human-approval.mjs sign-intent --repo-root <repo> --request <file>` once, emit the
+   visible post-wait acknowledgement line when proof arrives, and run
+   `pr-merge-executor.mjs execute ... --pr-merge-request <file> --pr-merge-proof <proof>`
+   (single-use proof; replay is refused with `PR-MERGE-PROOF-REPLAY`).
+3. **Remote-only branch deletion:**
+   When `--delete-remote-branch true` is bound, `pr-merge-executor.mjs` never runs
+   `gh pr merge --delete-branch` and never runs `git checkout` / `git switch` / `git pull`;
+   it deletes only the remote branch via `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`,
+   preserving local working trees and open editor/IDE file locks.
 
 ## Who prepares, who signs (every runner)
 

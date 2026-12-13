@@ -2,9 +2,11 @@
 // Guard module "push-prepare-cli-support" (layer 0), split out of push-prepare.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PR_MERGE_METHODS, readProjectBranchModel, resolvePrMergeBindingForPush } from "../lib/pr-merge-core.mjs";
+import { commandText } from "../lib/signed-proof-wait.mjs";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE } from "../lib/project-authority.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
@@ -22,6 +24,136 @@ export { hasSealedMiniLowRiskClose, sealedMiniCloseStatus } from "../lib/publica
 export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
 
 export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+export const PR_MERGE_EXECUTOR_SCRIPT_PATH = fileURLToPath(new URL("./pr-merge-executor.mjs", import.meta.url));
+
+const stripHeads = (ref) => (typeof ref === "string" && ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref);
+const isValidBranchRef = (value) => DESTINATION_RE.test(value ?? "") && !value.includes("..") && !value.endsWith("/") && !value.includes("//");
+
+export function normalizePrMergeArgs({ prMerge = false, prBase = undefined, mergeMethod = undefined, deleteRemoteBranch = undefined } = {}, { destination = null, checkpoint = false, target = false } = {}) {
+  const hasAny = prMerge === true || prBase !== undefined || mergeMethod !== undefined || deleteRemoteBranch !== undefined;
+  if (!hasAny) return { enabled: false };
+  if (target) return { error: "--pr-merge/--pr-base/--merge-method/--delete-remote-branch cannot be combined with --target" };
+  if (checkpoint) return { error: "--pr-merge/--pr-base/--merge-method/--delete-remote-branch cannot be combined with --checkpoint" };
+  if (!prMerge && prBase === undefined) return { error: "--merge-method and --delete-remote-branch require --pr-merge or --pr-base" };
+  const resolvedBase = prBase ?? "refs/heads/main";
+  if (!isValidBranchRef(resolvedBase)) return { error: "--pr-base must be a full refs/heads/<branch> ref." };
+  if (typeof destination === "string" && destination !== "" && resolvedBase === destination) {
+    return { error: "PR-MERGE-SELF-TARGET: --pr-base and --destination must not be identical" };
+  }
+  const resolvedMethod = mergeMethod ?? "merge";
+  if (!PR_MERGE_METHODS.includes(resolvedMethod)) {
+    return { error: `--merge-method must be one of: ${PR_MERGE_METHODS.join(", ")}.` };
+  }
+  let resolvedDelete = false;
+  if (deleteRemoteBranch !== undefined) {
+    if (deleteRemoteBranch === true || deleteRemoteBranch === "true") resolvedDelete = true;
+    else if (deleteRemoteBranch === false || deleteRemoteBranch === "false") resolvedDelete = false;
+    else return { error: '--delete-remote-branch must be "true" or "false".' };
+  }
+  return { enabled: true, prMerge: true, prBase: resolvedBase, mergeMethod: resolvedMethod, deleteRemoteBranch: resolvedDelete };
+}
+
+export function validatePushInitPrMergeArgs(output) {
+  const check = normalizePrMergeArgs({
+    prMerge: output.prMerge === true,
+    prBase: output["pr-base"],
+    mergeMethod: output["merge-method"],
+    deleteRemoteBranch: output["delete-remote-branch"],
+  }, { destination: output.destination, checkpoint: output.checkpoint === true, target: output.target === true });
+  if (check.error) return check.error;
+  if (check.enabled) {
+    output.prMerge = true;
+    output.prBase = check.prBase;
+    output.mergeMethod = check.mergeMethod;
+    output.deleteRemoteBranch = check.deleteRemoteBranch;
+  }
+  return null;
+}
+
+export function buildPrMergePrepareFlags(parsed) {
+  if (!parsed?.prMerge && typeof parsed?.prBase !== "string") return [];
+  return [
+    "--pr-base", parsed.prBase ?? "refs/heads/main",
+    "--merge-method", parsed.mergeMethod ?? "merge",
+    "--delete-remote-branch", String(Boolean(parsed.deleteRemoteBranch)),
+  ];
+}
+
+export function buildPrMergeCliArgs({ prMerge = false, prBase = null, mergeMethod = null, deleteRemoteBranch = null } = {}) {
+  const argv = [];
+  if (prMerge) argv.push("--pr-merge");
+  if (prBase !== null) argv.push("--pr-base", prBase);
+  if (mergeMethod !== null) argv.push("--merge-method", mergeMethod);
+  if (deleteRemoteBranch !== null && deleteRemoteBranch !== undefined) argv.push("--delete-remote-branch", String(deleteRemoteBranch));
+  return argv;
+}
+
+export function writePrMergeSubjectFile(dir, subject, subjectSha256) {
+  const relPath = `scratch/push-pr-merge-subject-${String(subjectSha256).slice(0, 16)}.json`;
+  mkdirSync(join(dir, "scratch"), { recursive: true });
+  writeFileSync(join(dir, relPath), `${JSON.stringify({ ...(subject ?? {}) }, null, 2)}\n`, "utf8");
+  return relPath;
+}
+
+export function buildPrMergeFollowOn({ dir, remote, destination, prBase, mergeMethod, deleteRemoteBranch, renderCommand }) {
+  const render = renderCommand ?? (({ label, executable, argv }) => ({ text: `Step: ${label}\nPOSIX:\n${commandText({ executable, argv }, "linux")}\nPowerShell:\n${commandText({ executable, argv }, "win32")}` }));
+  const prCreate = render({
+    label: "agent pr create",
+    executable: "gh",
+    argv: ["pr", "create", "--base", stripHeads(prBase), "--head", stripHeads(destination)],
+  }).text;
+  const prMergeExecute = render({
+    label: "agent pr merge",
+    executable: process.execPath,
+    argv: [
+      PR_MERGE_EXECUTOR_SCRIPT_PATH, "execute",
+      "--root", dir,
+      "--pr", "<PR_NUMBER>",
+      "--remote", remote,
+      "--head-ref", destination,
+      "--base-ref", prBase,
+      "--merge-method", mergeMethod,
+      "--delete-remote-branch", String(Boolean(deleteRemoteBranch)),
+    ],
+  }).text;
+  return { prCreate, prMergeExecute };
+}
+
+export function withPrFlowTargetHint(root, answer) {
+  if (answer?.status !== "configured" || answer.destination === "refs/heads/main") return answer;
+  if (readProjectBranchModel(root) !== "pr-flow") return answer;
+  return {
+    ...answer,
+    branchModel: "pr-flow",
+    prMergeCommand: `${answer.command} --pr-merge --pr-base refs/heads/main --merge-method merge --delete-remote-branch true`,
+  };
+}
+
+export function applyChatPrMerge(dir, parsed, report, deps = {}) {
+  const resolveFn = deps.resolvePrMergeBindingForPush ?? resolvePrMergeBindingForPush;
+  const resolved = resolveFn({
+    dir,
+    remote: parsed.remote,
+    destination: parsed.destination,
+    prBase: parsed.prBase,
+    mergeMethod: parsed.mergeMethod,
+    deleteRemoteBranch: String(Boolean(parsed.deleteRemoteBranch)),
+  });
+  if (!resolved.ok) {
+    report.ready = false;
+    report.checks.push({ id: "pr-merge-binding", ok: false, code: resolved.code, message: resolved.message });
+    return false;
+  }
+  report.prMerge = resolved.prMerge;
+  return true;
+}
+
+export function prMergeResultFields(prepare) {
+  return {
+    ...(prepare.report?.prMerge ? { prMerge: prepare.report.prMerge } : {}),
+    ...(prepare.lines?.prMergeFollowOn ? { prMergeFollowOn: prepare.lines.prMergeFollowOn } : {}),
+  };
+}
 
 export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
 
@@ -107,11 +239,17 @@ export function parseArgs(argv) {
   if (argv.includes("--close")) return { error: "push-prepare.mjs --close takes no other flag: run it alone, after the signed push." };
   const values = {};
   let checkpoint = false;
+  let prMerge = false;
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
-    // `--checkpoint` is the one value-less flag (slim feature-checkpoint profile).
+    // `--checkpoint` and `--pr-merge` are value-less flags.
     if (flag === "--checkpoint") {
       checkpoint = true;
+      index -= 1;
+      continue;
+    }
+    if (flag === "--pr-merge") {
+      prMerge = true;
       index -= 1;
       continue;
     }
@@ -124,8 +262,21 @@ export function parseArgs(argv) {
   if (typeof values.by !== "string" || values.by.trim() === "") return { error: `${USAGE}\n--by is required and must be non-empty.` };
   if (!REMOTE_RE.test(values.remote ?? "")) return { error: `${USAGE}\n--remote must be a safe remote name.` };
   if (!DESTINATION_RE.test(values.destination ?? "")) return { error: `${USAGE}\n--destination must be a full refs/heads/<branch> ref.` };
+  const prMergeCheck = normalizePrMergeArgs({
+    prMerge,
+    prBase: values["pr-base"],
+    mergeMethod: values["merge-method"],
+    deleteRemoteBranch: values["delete-remote-branch"],
+  }, { destination: values.destination, checkpoint });
+  if (prMergeCheck.error) return { error: `${USAGE}\n${prMergeCheck.error}` };
   const parsed = { by: values.by, remote: values.remote, destination: values.destination };
   if (checkpoint) parsed.checkpoint = true;
+  if (prMergeCheck.enabled) {
+    parsed.prMerge = true;
+    parsed.prBase = prMergeCheck.prBase;
+    parsed.mergeMethod = prMergeCheck.mergeMethod;
+    parsed.deleteRemoteBranch = prMergeCheck.deleteRemoteBranch;
+  }
   return parsed;
 }
 
