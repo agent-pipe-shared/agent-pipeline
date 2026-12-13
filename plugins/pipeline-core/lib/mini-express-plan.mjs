@@ -219,13 +219,12 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
       if (nonDoc.length === 1) target = nonDoc[0];
       else if (modules.length === 1) target = modules[0];
     }
+    let perPathTargets = null;
     if (!target && !architecture.defaultModuleId && unowned.every((p) => TEST_FILE_RE.test(p))) {
       const nonTestPaths = paths.filter((p) => !p.startsWith("specs/") && !TEST_FILE_RE.test(p));
       const owners = nonTestPaths.map((p) => resolveModuleForPath(p, modules));
-      if (nonTestPaths.length > 0 && owners.every((o) => o !== null)) {
-        const uniqueOwners = unique(owners);
-        if (uniqueOwners.length === 1) target = uniqueOwners[0];
-      }
+      const uniqueOwners = nonTestPaths.length > 0 && owners.every((o) => o !== null) ? unique(owners) : [];
+      if (uniqueOwners.length === 1) target = uniqueOwners[0];
       if (!target) {
         const topDirs = unique(unowned.map((p) => { const idx = p.indexOf("/"); return idx > 0 ? p.slice(0, idx) : null; }));
         if (topDirs.every((d) => d !== null)) {
@@ -234,8 +233,17 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
           if (matches.length === 1) target = matches[0];
         }
       }
+      if (!target && uniqueOwners.length >= 2) {
+        perPathTargets = unowned.map((p) => {
+          const stem = (p.split("/").pop() ?? p).replace(TEST_FILE_RE, "").toLowerCase();
+          const exact = uniqueOwners.filter((m) => m.id === stem);
+          if (exact.length === 1) return [p, exact[0]];
+          const seg = uniqueOwners.filter((m) => stem.split(/[-_.]/u).includes(m.id));
+          return [p, seg.length === 1 ? seg[0] : uniqueOwners[0]];
+        });
+      }
     }
-    if (!target) {
+    if (!target && perPathTargets === null) {
       const firstNonDoc = modules.find((m) => m.kind !== "documentation")?.id ?? modules[0]?.id ?? "app";
       const summary = modules.map((m) => `${m.id}: [${(m.ownedPaths ?? []).join(", ")}]`).join("; ");
       return {
@@ -246,10 +254,10 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
         message: `cannot assign unowned path(s) [${unowned.join(", ")}] across modules (${summary}); add "architecture": { "defaultModuleId": "${firstNonDoc}" } or use extendModules/addModules`,
       };
     }
-    for (const p of unowned) {
-      if (!target.ownedPaths.includes(p)) target.ownedPaths.push(p);
-      if (TEST_FILE_RE.test(p) && !target.verificationEntryPoints.includes(p)) {
-        target.verificationEntryPoints.push(p);
+    for (const [p, dest] of perPathTargets ?? unowned.map((p) => [p, target])) {
+      if (!dest.ownedPaths.includes(p)) dest.ownedPaths.push(p);
+      if (TEST_FILE_RE.test(p) && !dest.verificationEntryPoints.includes(p)) {
+        dest.verificationEntryPoints.push(p);
       }
     }
   }

@@ -935,7 +935,45 @@ test("AHC46 C89-6: commitAdmittedAgyReturn and commitAdmittedNativeGoldfishRetur
   }
 });
 
-assert.equal(cases.length, 46,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+test("AHC47 C105-S3B: transient untracked repo-root capability probes are excluded in baseline and assessment while tampered, symlinked, or claimed probes fail closed", () => {
+  const probeName = `.pipeline-capability-${"a".repeat(36)}.tmp`;
+  const renamedName = `.pipeline-capability-${"b".repeat(36)}.renamed`;
+  fixture((context) => {
+    writeFileSync(join(context.root, probeName), "capability-probe");
+    const baseline = capture(context);
+    assert.equal(baseline.untracked.some((entry) => entry.path === probeName), false, "valid probe excluded from baseline");
+    rmSync(join(context.root, probeName));
+    writeFileSync(join(context.root, renamedName), "");
+    writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+    const okRes = assessAgyHostCommit({ baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes));
+  });
+  fixture((context) => {
+    const baseline = capture(context);
+    writeFileSync(join(context.root, probeName), "tampered-payload");
+    writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+    const badContent = assessAgyHostCommit({ baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
+    assert.equal(badContent.ok, false);
+    assert.equal(badContent.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  });
+  fixture((context) => {
+    const baseline = capture(context);
+    symlinkSync("src/one.mjs", join(context.root, probeName));
+    writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+    const badLink = assessAgyHostCommit({ baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
+    assert.equal(badLink.ok, false);
+    assert.equal(badLink.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  });
+  fixture((context) => {
+    const baseline = capture(context);
+    writeFileSync(join(context.root, probeName), "capability-probe");
+    const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: [probeName] }, allowedPaths: ["src/one.mjs"] });
+    assert.equal(claimed.ok, false);
+    assert.equal(claimed.code, "AGY-HOST-COMMIT-CONSENT-PATH");
+  });
+});
+
+assert.equal(cases.length, 47,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

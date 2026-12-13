@@ -263,7 +263,7 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
     // C66 WP-8 (S6 A): with a feature package the refusal opens with the runnable capture command, the --out path already under specs/<feature>/evidence/.
     const names = evidenceRepairNames(packageFeatureIdForSpec(realRoot, candidateCommit, spec, isObject(courseContext) && typeof courseContext.featureId === "string" ? [courseContext.featureId] : []), candidateCommit);
     const oneCommand = names === null ? "" : `Run this one command: ${verifyCaptureCommand(names, candidateCommit, baseCommit)} (then pass its --out file with --evidence). `;
-    const reason = `${oneCommand}No --evidence was given. Produce evidence for the exact candidate ${candidateCommit}, then pass it with --evidence <file> (repeatable): either a Verify evidence of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base <base> --commit ${candidateCommit} --out <evidence file>) or a Critic diagnostic evidence (node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, see its --help). Security evidence is not admitted here. Produce it while HEAD is the candidate (or only evidence-only commits follow it) and the tree is clean.`;
+    const reason = `${oneCommand}No --evidence was given. Produce evidence for the exact candidate ${candidateCommit}, then pass it with --evidence <file> (repeatable): either a Verify evidence of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base <base> --commit ${candidateCommit} --out <evidence file>; for Round 1 full Verify use --base ${candidateCommit} --commit ${candidateCommit}, matching CDI-FULL-VERIFY) or a Critic diagnostic evidence (node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, see its --help). Or run the one-command entry: node \${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --auto --model-id <model>. Security evidence is not admitted here. Produce it while HEAD is the candidate (or only evidence-only commits follow it) and the tree is clean.`;
     // C29 A2 (test round 28d): each refusal of the Critic preparation revealed only the next prerequisite. The first refusal an agent meets
     // now lists the later ones in their fixed order, as push-init lists its unmet checks; the code, the stage and the field set of a
     // project without a map or a feature package are unchanged.
@@ -638,7 +638,7 @@ function evidenceRequiredPrerequisites(root, candidateCommit, specPath, courseCo
     let packaged = false;
     if (featureId !== null) { try { packaged = JSON.parse(candidateText(root, candidateCommit, `specs/${featureId}/lifecycle.json`)) !== null; } catch { packaged = false; } }
     if (checks.length === 0 && !packaged) return [];
-    checks.push({ id: "candidate-evidence", ok: false, status: "missing", code: "CDP-EVIDENCE-REQUIRED", remedy: `produce evidence for ${candidateCommit} while HEAD is that commit (or only evidence-only commits follow it) and the tree is clean, and pass it with --evidence <file> (see reason)` });
+    checks.push({ id: "candidate-evidence", ok: false, status: "missing", code: "CDP-EVIDENCE-REQUIRED", remedy: `produce evidence for ${candidateCommit} while HEAD is that commit (or only evidence-only commits follow it) and the tree is clean, and pass it with --evidence <file> (Round 1 full Verify uses --base ${candidateCommit} --commit ${candidateCommit}, matching CDI-FULL-VERIFY; see reason)` });
     if (packaged) {
       const evidenceDir = `specs/${featureId}/evidence/`;
       checks.push(
@@ -649,7 +649,7 @@ function evidenceRequiredPrerequisites(root, candidateCommit, specPath, courseCo
         { id: "registration-commit", ok: null, status: "unchecked", code: "CDP-ARGUMENT",
           remedy: "rerun this preflight with --evidence <file> and --registration-commit <full 40-hex id of that evidence-only commit>" },
         { id: "one-command-route", ok: null, status: "unchecked", code: null,
-          remedy: `node \${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs critic --root <root> --spec ${specPath} --base <ref> --candidate ${candidateCommit} --label <name> -- <check command> runs the diagnostic evidence, its registration and this preflight for you and stops once for the evidence-only commit (prepare-dispatch.mjs --help)` });
+          remedy: `node \${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --auto --model-id <model> (primary one-command entry), or node \${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs critic --root <root> --spec ${specPath} --base <ref> --candidate ${candidateCommit} --label <name> -- <check command> runs the diagnostic evidence, its registration and this preflight for you and stops once for the evidence-only commit (prepare-dispatch.mjs --help)` });
     }
     return checks.map((check, index) => ({ order: index + 1, ...check }));
   } catch {

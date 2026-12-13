@@ -4,7 +4,7 @@ description: "Independent, diff-scoped Critic review of one finished piece of wo
 disable-model-invocation: false
 argument-hint: "<spec-path> <fixed-candidate-diff-range> [guardrail-path ...] [evidence:<path> ...] [sha:<ruleset-sha>] [project:<name>] [verdict:yes|no] [assurance:runner-native:<evidence>|functional-equivalent-read-only]"
 context: fork
-agent: critic
+agent: pipeline-core:critic
 ---
 
 # critic-review — independent review run (standard stage)

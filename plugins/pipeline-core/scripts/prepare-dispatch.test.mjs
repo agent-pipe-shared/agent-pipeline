@@ -2151,3 +2151,62 @@ test("C102-W3-CRITIC-VERIFY-GATE: prepare-dispatch parses and forwards --allow-m
   assert.ok(preflightCall, "critic-dispatch-preflight.mjs must be called");
   assert.ok(preflightCall.argv.includes("--allow-missing-verify"), "prepareCriticDispatch must forward --allow-missing-verify to preflight");
 });
+
+test("C105-S3B: critic-round prepare fills unfilled taskId deterministically, emits close-before-correction reminder, preflight clarifies Round 1 full Verify, and SKILL/happy-path align", async () => {
+  const memory = memoryFs();
+  const placeholderPreflight = () => ({
+    ...kPreflight(),
+    admitRequest: { ...kPreflight().admitRequest, taskId: K_PLACEHOLDER("taskId") },
+  });
+  const steps = stub({
+    "critic-dispatch-preflight.mjs": () => ok(placeholderPreflight()),
+    "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }),
+    "git rev-list": { status: 0, stdout: `${HEAD}\n`, stderr: "" },
+    "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" },
+  });
+  const admitted = [];
+  const res = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE], {
+    exists: memory.exists, mkdir: memory.mkdir, writeFile: memory.writeFile, rename: memory.rename, readFile: memory.readFile,
+    env: K_ENV.claude, runCommand: steps.runCommand, admitCli: (argv) => { admitted.push(argv); return { exitCode: 0, output: { status: "admitted" } }; },
+  });
+  assert.equal(res.status, "ready", JSON.stringify(res));
+  assert.equal(admitted.length, 1);
+  const req = JSON.parse(memory.at(K_REQUEST));
+  assert.equal(req.taskId, `critic-r-${PACKET.slice(0, 8)}`);
+  assert.match(res.next.note, /Finalize with close and commit the returned lineage paths BEFORE making any correction commit \(prevents CCA-TRANSPORT-SOURCE-DRIFT\)\./u);
+
+  const skill = readFileSync(fileURLToPath(new URL("../skills/critic-review/SKILL.md", import.meta.url)), "utf8");
+  assert.match(skill, /^agent: pipeline-core:critic$/mu);
+
+  const happyPath = readFileSync(fileURLToPath(new URL("../skills/pipeline-start/references/happy-path.md", import.meta.url)), "utf8");
+  const criticSec = happyPath.slice(happyPath.indexOf("## 3. Critic"), happyPath.indexOf("## 4."));
+  assert.match(criticSec, /prepare-dispatch\.mjs critic-round prepare --root <root> --auto --model-id <id>/u);
+  assert.match(criticSec, /critic-round close.*BEFORE any correction commit/isu);
+
+  const { preflightCriticDispatch } = await import("./critic-dispatch-preflight.mjs");
+  const fxRoot = mkdtempSync(join(tmpdir(), "cdp-round1-hint-"));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", fxRoot, ...args], { encoding: "utf8" });
+    git("init", "-q");
+    git("config", "user.name", "T");
+    git("config", "user.email", "t@example.invalid");
+    mkdirSync(join(fxRoot, "specs/pkg"), { recursive: true });
+    writeFileSync(join(fxRoot, "specs/pkg/spec.md"), "# Spec\n");
+    writeFileSync(join(fxRoot, "specs/pkg/lifecycle.json"), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "pkg", rigor: 1 }, state: "approved", artifacts: [] }));
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD").stdout.trim();
+    mkdirSync(join(fxRoot, "src"), { recursive: true });
+    writeFileSync(join(fxRoot, "src/a.mjs"), "export const a = 1;\n");
+    git("add", "-A");
+    git("commit", "-qm", "cand");
+    const cand = git("rev-parse", "HEAD").stdout.trim();
+    assert.throws(
+      () => preflightCriticDispatch({ root: fxRoot, base, candidate: cand, specPath: "specs/pkg/spec.md", guardrailPaths: [], evidencePaths: [] }),
+      (err) => err.code === "CDP-EVIDENCE-REQUIRED"
+        && /--base [0-9a-f]{40} --commit [0-9a-f]{40}/u.test(err.details.reason)
+        && /critic-round prepare --root <root> --auto --model-id <model>/u.test(err.details.reason)
+        && err.details.checks.some((c) => c.id === "one-command-route" && /critic-round prepare --root <root> --auto --model-id <model>/u.test(c.remedy)),
+    );
+  } finally { rmSync(fxRoot, { recursive: true, force: true }); }
+});

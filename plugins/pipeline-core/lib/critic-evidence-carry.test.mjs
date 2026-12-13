@@ -860,3 +860,26 @@ test("C87-W4: criticAddendumOnlyCommit admits nested evidence .md/.json and sanc
   bad("executable script under specs evidence", (b) => b.write(`specs/${featureId}/evidence/hack.mjs`, "console.log(1)\n"));
   bad("spec.md change riding along", (b) => b.write(`specs/${featureId}/spec.md`, "# Spec\n"));
 });
+
+test("C105-S3B: telemetry/costs.md and specs/<feature>/acceptance.md + tracked-close.json belong to feature-package-generated without weakening any VETO", (t) => {
+  assert.equal(administrationDocumentationClassOf("telemetry/costs.md"), "feature-package-generated");
+  assert.equal(administrationDocumentationClassOf("specs/f/acceptance.md"), "feature-package-generated");
+  assert.equal(administrationDocumentationClassOf("specs/f/tracked-close.json"), "feature-package-generated");
+  assert.equal(isAdministrationDocumentationPath("telemetry/other.md"), false);
+  assert.equal(isAdministrationDocumentationPath("specs/other/acceptance.md", { featureIds: ["f"] }), false);
+  assert.equal(isAdministrationDocumentationPath("specs/other/tracked-close.json", { featureIds: ["f"] }), false);
+  for (const vetoed of ["docs/adr/0001-x.md", "docs/contracts/api.md", `specs/f/evidence/critic/${"a".repeat(32)}/report.md`, "evidence/dispatch-critic-addendum-t1.json"]) {
+    assert.equal(isAdministrationDocumentationPath(vetoed), false, vetoed);
+  }
+  const r = repo(t);
+  r.write("src/app.js", "export const x = 1;\n");
+  const reviewed = r.commit("reviewed");
+  r.write("telemetry/costs.md", "| f | cost |\n");
+  r.write("specs/f/acceptance.md", "# Acceptance\n");
+  r.write("specs/f/tracked-close.json", "{}\n");
+  r.write("specs/f/lifecycle.json", "{}\n");
+  r.write("docs/state.md", "# State\n");
+  const closed = r.commit("close");
+  const decision = decide(r, reviewed, closed, { featureIds: ["f"] });
+  assert.equal(decision.carried, true, JSON.stringify(decision));
+});

@@ -49,7 +49,7 @@ export const ADMINISTRATION_DOCUMENTATION_CLASSES = Object.freeze([
   Object.freeze({ id: "documentation-markdown", matches: (path) => /^docs\/(?:[^/]+\/)*[^/]+\.md$/u.test(path) }),
   Object.freeze({ id: "readme", matches: (path) => /^(?:docs|backlog|specs\/[^/]+|audit-bundles\/[^/]+)\/(?:[^/]+\/)*README(?:\.(?:md|txt))?$/u.test(path) }),
   Object.freeze({ id: "backlog", matches: (path) => /^backlog\/.+$/u.test(path) }),
-  Object.freeze({ id: "feature-package-generated", matches: (path) => /^specs\/[^/]+\/(?:lifecycle\.json|result\.md)$/u.test(path) }),
+  Object.freeze({ id: "feature-package-generated", matches: (path) => /^specs\/[^/]+\/(?:lifecycle\.json|result\.md|acceptance\.md|tracked-close\.json)$/u.test(path) || path === "telemetry/costs.md" }),
   Object.freeze({ id: "feature-evidence", matches: (path) => /^specs\/[^/]+\/evidence\/.+$/u.test(path) }),
   Object.freeze({ id: "audit-bundle", matches: (path) => /^audit-bundles\/[^/]+\/.+$/u.test(path) }),
 ]);

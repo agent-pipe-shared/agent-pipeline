@@ -1927,6 +1927,18 @@ test("C102-W2: enter-implementation auto-registers feature package, registerFeat
     const appMod2 = byTestDir.design.modules.find((m) => m.id === "app");
     assert.equal(appMod2.ownedPaths.includes("unit-tests/extra.test.mjs"), true);
 
+    // Case c2b: cross-module nonTestPaths all owned (>=2 modules) with unowned test files assigns by stem match or first uniqueOwner
+    const crossStem = express.deriveMiniArchitectureDesign({
+      rootDir: multiDir, featureId: "cross-test-1", planPath: "specs/cross-test-1/prd_cross-test-1.md",
+      paths: ["src/widget.mjs", "cli/helper.mjs"], tests: ["cross-tests/cli.test.mjs", "cross-tests/integration.test.mjs"], architecture: {}, state: null,
+    });
+    assert.equal(crossStem.ok, true, JSON.stringify(crossStem));
+    const appCross = crossStem.design.modules.find((m) => m.id === "app");
+    const cliCross = crossStem.design.modules.find((m) => m.id === "cli");
+    assert.equal(cliCross.verificationEntryPoints.includes("cross-tests/cli.test.mjs"), true);
+    assert.equal(appCross.verificationEntryPoints.includes("cross-tests/integration.test.mjs"), true);
+    assert.equal(appCross.verificationEntryPoints.includes("cross-tests/cli.test.mjs"), false);
+
     // Case c3: genuinely ambiguous path includes actionable defaultModuleId snippet + candidate ownedPaths
     const ambig = express.deriveMiniArchitectureDesign({
       rootDir: multiDir, featureId: "ambig-hint", planPath: "specs/ambig-hint/prd_ambig-hint.md",

@@ -271,7 +271,8 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
   setIfOpen(request, "sessionId", sessionId);
-  if (typeof options.autoTaskId === "string" && options.autoTaskId !== "") setIfOpen(request, "taskId", options.autoTaskId);
+  const resolvedTaskId = [options.autoTaskId, options.taskId, `critic-r-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && candidate !== "");
+  setIfOpen(request, "taskId", resolvedTaskId);
   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
   setIfOpen(request, "event", null);
   // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.
@@ -301,7 +302,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
     next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
       close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
-      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close` } });
+      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close. Finalize with close and commit the returned lineage paths BEFORE making any correction commit (prevents CCA-TRANSPORT-SOURCE-DRIFT).` } });
 }
 
 const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,

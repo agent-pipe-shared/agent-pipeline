@@ -90,7 +90,8 @@ export function criticCloseCommit(root, commit, featureId, readReceipt = readCon
       // adds or changes one stays a correction and the next round must cover it.
       if (isSpecAddendumPath(path)) return false;
       const inside = path.startsWith(specs) || path.startsWith(bundles);
-      if (!(inside || CLOSE_DOC_PATH.test(path) || CLOSE_STATE_FILES.has(path))) return false;
+      const isTelemetryCosts = path === "telemetry/costs.md" && (meta[3] === "A" || meta[3] === "M");
+      if (!(inside || CLOSE_DOC_PATH.test(path) || CLOSE_STATE_FILES.has(path) || isTelemetryCosts)) return false;
       if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return false;
       if (meta[3] !== "D" && meta[2] !== "100644") return false;
       if (meta[3] === "M" && meta[1] !== "100644") return false;
@@ -753,6 +754,7 @@ function carryProof(root,commit,featureId,from,fromTree,to){
  * so a source file, a lookalike file name the classifier does not list, or a manifest whose core a correction commit also changed is behaviour and keeps today's strict rule.
  * Any doubt (a merge, an unreadable range or feature) exempts nothing. Nothing is stored: `changedPaths` stays the full list the Critic sees; only the invariant key requirement goes.
  */
+const RED_EVIDENCE_PATH=/^evidence\/[A-Za-z0-9._-]+-red-evidence\.txt$/u;
 export function splitCriticDeltaChangedPaths({repoRoot,featureId,baseCommit,candidateCommit,changedPaths}){
  const strict={behaviourPaths:Array.isArray(changedPaths)?[...changedPaths]:[],evidencePaths:[]};
  try{
@@ -760,11 +762,19 @@ export function splitCriticDeltaChangedPaths({repoRoot,featureId,baseCommit,cand
   const root=realpathSync(repoRoot),evidence=new Set(),behaviour=new Set();
   for(const commit of range(root,baseCommit,candidateCommit)){
    const parents=gitBytes(root,['rev-list','--parents','-n','1',commit],'CCA-RANGE-READ').toString('utf8').trim().split(/\s+/u);if(parents.length!==2)return strict;
-   const names=gitBytes(root,['diff','--name-only','-z','--no-renames',parents[1],commit,'--'],'CCA-RANGE-READ').toString('utf8').split('\0').filter(Boolean);
+   const fields=gitBytes(root,['diff','--raw','-z','--no-renames',parents[1],commit,'--'],'CCA-RANGE-READ').toString('utf8').split('\0').filter(Boolean);
+   if(fields.length%2!==0)return strict;
+   const entries=[];
+   for(let i=0;i<fields.length;i+=2){
+    const meta=/^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])$/u.exec(fields[i]);if(!meta)return strict;
+    entries.push({oldMode:meta[1],newMode:meta[2],status:meta[3],path:fields[i+1]});
+   }
+   const names=entries.map(e=>e.path);
    // The course's registration rule accepts any registered path; for the key exemption it is confined to the manifest and the feature's own evidence directory.
    const own=name=>name===`specs/${featureId}/lifecycle.json`||name.startsWith(`specs/${featureId}/evidence/`);
    const only=classifyEvidenceOnlyCommit({repoRoot:root,featureId,commit,profile:EVIDENCE_ONLY_PROFILES.followers})!==null||(names.every(own)&&(()=>{try{return evidenceCommitV2(root,commit,featureId);}catch{return false;}})());
-   for(const name of names)(only?evidence:behaviour).add(name);
+   const regularRed=e=>RED_EVIDENCE_PATH.test(e.path)&&(e.status==='D'?e.oldMode==='100644':(e.status==='A'||e.status==='M')&&e.newMode==='100644'&&(e.status!=='M'||e.oldMode==='100644'));
+   for(const entry of entries)((only||regularRed(entry))?evidence:behaviour).add(entry.path);
   }
   const evidencePaths=changedPaths.filter(path=>evidence.has(path)&&!behaviour.has(path));
   return {behaviourPaths:changedPaths.filter(path=>!evidencePaths.includes(path)),evidencePaths};

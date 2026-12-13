@@ -1153,3 +1153,94 @@ test("GF16-22 candidateProductDrifted ignores commits touching only evidence/**,
     evidence: { ...targetVerify, candidate: { commit: productHead, tree: productTree } },
   }, { readConsumedCandidateReceiptFn: () => consumed(source) }), error => error.code === "CVL-CRITIC-STALE");
 });
+
+test("C105-S3B: criticCloseCommit admits regular added/modified telemetry/costs.md and rejects executable, deleted, symlinked, or sibling telemetry paths", t => {
+  const root = fixture(t);
+  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commitAll = (message) => {
+    git(["add", "-A"]);
+    git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
+    return { commit: git(["rev-parse", "HEAD"]), tree: git(["rev-parse", "HEAD^{tree}"]) };
+  };
+  const featureId = "telemetry-close-feat";
+  git(["init", "--quiet"]);
+  mkdirSync(join(root, `specs/${featureId}/evidence`), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "docs"), { recursive: true });
+  writeFileSync(join(root, "src/app.js"), "export const v = 1;\n");
+  writeFileSync(join(root, "docs/state.md"), "# State\n");
+  writeFileSync(join(root, `specs/${featureId}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", artifacts: [] })}\n`);
+  const base = commitAll("base");
+
+  const read = consumed(critic({ candidate: { base: oid("f"), ...base }, reviewRange: { base: oid("f"), commit: base.commit, diffSha256: sha("1") } }));
+  const exportDir = `specs/${featureId}/evidence/critic/${read.receipt.packetId}`;
+  const writeAt = (path, text) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); };
+  const closeAt = (message, edit, from = base.commit) => { git(["checkout", "--quiet", "--detach", from]); edit(); return commitAll(message); };
+
+  const addClose = closeAt("close adding telemetry/costs.md and export", () => {
+    writeAt("telemetry/costs.md", "| feature | cost |\n| --- | --- |\n| f1 | 0.1 |\n");
+    writeAt("docs/state.md", "# State\nClosed.\n");
+    const rBytes = canonicalJson(read.receipt);
+    const rep = "# Report\n\nOk.\n";
+    writeAt(`${exportDir}/receipt.json`, rBytes);
+    writeAt(`${exportDir}/report.md`, rep);
+    writeAt(`${exportDir}/index.json`, canonicalJson({ schema: "pipeline.session-critic-evidence-index.v1", packetId: read.receipt.packetId, candidate: { commit: base.commit, tree: base.tree }, receiptSha256: sha256(rBytes), reportSha256: sha256(rep), reviewPass: true, findingCount: 0 }));
+  });
+  assert.equal(courseAdmission.criticCloseCommit(root, addClose.commit, featureId, () => read), true);
+
+  const modClose = closeAt("close modifying telemetry/costs.md", () => {
+    writeAt("telemetry/costs.md", "| feature | cost |\n| --- | --- |\n| f1 | 0.1 |\n| f2 | 0.2 |\n");
+  }, addClose.commit);
+  assert.equal(courseAdmission.criticCloseCommit(root, modClose.commit, featureId, () => read), true);
+
+  const execClose = closeAt("executable telemetry/costs.md", () => {
+    writeAt("telemetry/costs.md", "#!/bin/sh\n");
+    chmodSync(join(root, "telemetry/costs.md"), 0o755);
+  }, addClose.commit);
+  assert.equal(courseAdmission.criticCloseCommit(root, execClose.commit, featureId, () => read), false);
+
+  const delClose = closeAt("deleted telemetry/costs.md", () => {
+    git(["rm", "--quiet", "telemetry/costs.md"]);
+  }, addClose.commit);
+  assert.equal(courseAdmission.criticCloseCommit(root, delClose.commit, featureId, () => read), false);
+
+  const otherClose = closeAt("unrelated telemetry/other.md", () => {
+    writeAt("telemetry/other.md", "other\n");
+  });
+  assert.equal(courseAdmission.criticCloseCommit(root, otherClose.commit, featureId, () => read), false);
+});
+
+test("C105-S3B: splitCriticDeltaChangedPaths classifies regular non-executable Goldfish RED-evidence files into evidencePaths", t => {
+  const root = fixture(t);
+  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commitAll = (message) => {
+    git(["add", "-A"]);
+    git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  const featureId = "delta-red-feat";
+  git(["init", "--quiet"]);
+  mkdirSync(join(root, `specs/${featureId}/evidence`), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "evidence"), { recursive: true });
+  writeFileSync(join(root, "src/app.js"), "export const x = 1;\n");
+  writeFileSync(join(root, `specs/${featureId}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", artifacts: [] })}\n`);
+  const base = commitAll("base");
+
+  writeFileSync(join(root, "src/app.js"), "export const x = 2;\n");
+  writeFileSync(join(root, "evidence/SLICE-1-red-evidence.txt"), "RED exitCode=1\n");
+  writeFileSync(join(root, "evidence/SLICE-2-red-evidence.txt"), "exec\n");
+  chmodSync(join(root, "evidence/SLICE-2-red-evidence.txt"), 0o755);
+  symlinkSync("../src/app.js", join(root, "evidence/SLICE-3-red-evidence.txt"));
+  const candidate = commitAll("fix slice with red evidence");
+
+  const split = courseAdmission.splitCriticDeltaChangedPaths({
+    repoRoot: root,
+    featureId,
+    baseCommit: base,
+    candidateCommit: candidate,
+    changedPaths: ["evidence/SLICE-1-red-evidence.txt", "evidence/SLICE-2-red-evidence.txt", "evidence/SLICE-3-red-evidence.txt", "src/app.js"],
+  });
+  assert.deepEqual(split.evidencePaths, ["evidence/SLICE-1-red-evidence.txt"]);
+  assert.deepEqual(split.behaviourPaths, ["evidence/SLICE-2-red-evidence.txt", "evidence/SLICE-3-red-evidence.txt", "src/app.js"]);
+});

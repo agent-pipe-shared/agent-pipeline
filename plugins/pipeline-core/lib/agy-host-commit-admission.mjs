@@ -72,6 +72,20 @@ export function undeclaredObservedPaths(binding, changedPaths) {
  * file, not a foreign change. It is excluded only while it is the writer's own regular file holding exactly its descriptor, or already gone, and only
  * as an untracked file the child did not claim. Never a pattern: any other path, even one ending in .lock, stays a foreign path.
  */
+const CAPABILITY_PROBE_PATH = /^\.pipeline-capability-[a-f0-9]{36}\.(?:tmp|renamed)$/u;
+const CAPABILITY_PROBE_BODY = Buffer.from("capability-probe", "utf8");
+function capabilityProbeIsTransient(root, relPath) {
+  if (typeof relPath !== "string" || !CAPABILITY_PROBE_PATH.test(relPath)) return false;
+  let raw;
+  try {
+    const file = resolve(root, relPath);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > CAPABILITY_PROBE_BODY.length) return false;
+    if (stat.size === 0) return true;
+    raw = readFileSync(file);
+  } catch (error) { return error?.code === "ENOENT"; }
+  return raw.equals(CAPABILITY_PROBE_BODY);
+}
 function consentLockIsTransient(root) {
   let raw;
   try {
@@ -199,7 +213,7 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath, generate
   }
   if (resultExists(physical, resultPath)) return fail("AGY-HOST-BASELINE-RESULT-COLLISION");
   const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
-  const files = untrackedDigests(physical, untracked.filter(path=>outside(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
+  const files = untrackedDigests(physical, untracked.filter(path=>outside(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH) && !capabilityProbeIsTransient(physical, path)));
   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
   return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }),
     // C68 D5 (R2/X5): the plain route opts in to the reserved scopes of running siblings; the item-governed route (`concurrent`) has its own foreign paths, and a baseline
@@ -291,7 +305,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   // predecessor's copy). It is never staged or committed: only the literal declared path, only as an untracked file, never when claimed.
   // C66 TK: the same for the transient consent lock (gone, or the writer's own descriptor), judged once for this assessment.
   const lockTransient = consentLockIsTransient(baseline.root);
-  const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient)) && !final.changedPaths.includes(path);
+  const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient) || (!tracked.includes(path) && capabilityProbeIsTransient(baseline.root, path))) && !final.changedPaths.includes(path);
   const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path) && !ownedBySibling(entry.path));
   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");

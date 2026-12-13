@@ -301,7 +301,29 @@ check("DRC-A7 observed is refused without the model id, with a malformed one, fo
   refused(agyAttested({ observedModel: "gemini-4-neon-high" }), "a model id with no label");
 });
 
-assert.equal(cases.length, 20,"the complete dispatch-record corpus must be registered before execution begins");
+check("C105-S3B tightened UNC regex admits JS regex escape sequences while rejecting real UNC host paths", () => {
+  for (const okText of [
+    String.raw`Stripped comments with /\\x3c!--[\\s\\S]*?--\\x3e/g.`,
+    String.raw`Regex \\x3c!--[\s\S]*?--\\x3e in report prose.`,
+  ]) {
+    const value = { ...terminal(), report: { ...terminal().report, text: okText } };
+    assert.doesNotThrow(() => validateDispatchRecord(value), okText);
+  }
+  for (const uncPath of [
+    String.raw`\\server\share\file`,
+    String.raw`\\?\C:\Users\alice\secret.txt`,
+    String.raw`\\.\pipe\test`,
+    String.raw`\\wsl.localhost\Ubuntu\home\alice\src`,
+  ]) {
+    assert.throws(
+      () => validateDispatchRecord({ ...terminal(), report: { ...terminal().report, text: `read ${uncPath}` } }),
+      (error) => error?.code === "record-private-path",
+      uncPath,
+    );
+  }
+});
+
+assert.equal(cases.length, 21,"the complete dispatch-record corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
