@@ -126,7 +126,7 @@ import { gateConfig, loadManifest } from "../lib/manifest.mjs";
 import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
-import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
+import { pushPrepareWaitGuidance } from "../lib/signed-proof-wait.mjs";
 import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
 import { resolveAuditStore } from "../lib/audit-store-resolve.mjs";
 import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
@@ -866,7 +866,7 @@ function buildSignatureRequiredFields(prepare) {
     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim into your final visible message, then end your turn and wait for the PO's chat reply. Never launch any background or blocking foreground proof-wait command, and never ask the PO to paste back the proof file (nothing to paste back). Once the PO replies in chat, verify the proof directly at ${prepare.report.awaitSignature.proofPath} and continue with approve-push. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` ${pushPrepareWaitGuidance({ mode: prepare.report.awaitSignature.signatureWaitMode, proofPath: prepare.report.awaitSignature.proofPath }).hint}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
     signatureCommand: {
       executedByDriver: false,
       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),

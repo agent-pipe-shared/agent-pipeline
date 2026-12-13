@@ -10,7 +10,7 @@ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDes
 import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
 import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
-import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+import { awaitSignatureFields, readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { withGovernanceRetirementScopeLock } from "../lib/governance-scope.mjs";
 import { inspectPlanDeliveryHandoff, planHandoffRefusal } from "../lib/plan-handoff-readiness.mjs";
@@ -802,11 +802,11 @@ export function criticFallbackAckForPresentation(deps) {
 // started by the agent itself without being asked; the PO reports nothing back.
 // C72 W2-E (B10): the signing command and its exact wait are printed as ONE pair (awaitSignatureFields' signAndWaitPair, the block every other signing step prints), so the command and the wait cannot be separated
 // and a wait refused for an unshown command is issued again at once instead of ending the turn. The wait stays on one line of its own at the end of the block.
-export function signAndWaitBlock({ root, proofPath, signCommandText, actionKind = null }) {
-  return [
-    "Agent: the PO sees only your own chat message text, never this output. Hand the signing block below verbatim (with its action banner and both POSIX and PowerShell commands) into your final visible message, then stop your turn and wait for the PO's chat reply; never start any background wait script.",
-    awaitSignatureFields({ root, proofPath, signCommand: signCommandText, actionKind }).poNow,
-  ].join("\n");
+export function signAndWaitBlock({ root, proofPath, signCommandText, actionKind = null, env = process.env }) {
+  const { mode } = readSignatureWaitMode(root, { env });
+  const fields = awaitSignatureFields({ root, proofPath, signCommand: signCommandText, actionKind, signatureWaitMode: mode, env });
+  if (mode === "off") return `Agent: the PO sees only your own chat message text, never this output. Hand the signing block below verbatim (with its action banner and both POSIX and PowerShell commands) into your final visible message, then stop your turn and wait for the PO's chat reply; never start any background wait script.\n${fields.poNow}`;
+  return `Agent: the PO sees only your own chat message text, never this output. Signature Waiter v2 (gates.signature_wait: auto): on Claude Code/Antigravity, start Step 1 (proof-wait.mjs) FIRST (run_in_background: true / WaitMsBeforeAsync: 500), then hand poNow verbatim as your final visible message; on Codex, emit poNow verbatim FIRST, then run Step 1 as ONE foreground exec_command (yield_time_ms >= 600000).\n${fields.signAndWaitPair}`;
 }
 
 export function handleStateVerb_8(sCtx) {

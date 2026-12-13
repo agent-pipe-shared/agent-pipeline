@@ -40,11 +40,11 @@ const toolUse = (command, id = "tu1") => ({ type: "assistant", message: { role: 
 const toolResult = (content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content }] } });
 const waitFor = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
 
-function stop(root, records, { sessionId = "sess-1", active = false, omitTranscript = false } = {}) {
+function stop(root, records, { sessionId = "sess-1", active = false, omitTranscript = false, env = {} } = {}) {
   const transcriptPath = join(root, "session.jsonl");
   writeFileSync(transcriptPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
   const input = { session_id: sessionId, cwd: root, hook_event_name: "Stop", stop_hook_active: active, ...(omitTranscript ? {} : { transcript_path: transcriptPath }) };
-  const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root, ...env } });
   assert.equal(run.status, 0, run.stderr);
   const out = run.stdout.trim();
   return out === "" ? {} : JSON.parse(out);
@@ -52,20 +52,29 @@ function stop(root, records, { sessionId = "sess-1", active = false, omitTranscr
 
 test("C72 W1-E1 (3): a signing command in assistant text and no wait after it blocks the stop once, naming the exact wait command", () => {
   const root = freshRoot();
-  assert.deepEqual(stop(root, [text(signingText(root))]), {});
-  assert.equal(existsSync(join(root, ".claude", ".proof-wait-stop-sess-1.json")), false);
+  const blocked = stop(root, [text(signingText(root))]);
+  assert.equal(blocked.decision, "block");
+  assert.match(blocked.reason, /start the wait now/u);
+  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
+  assert.ok(blocked.reason.includes("proof-wait.mjs") && blocked.reason.includes("--root"), "the exact wait command is in the instruction");
+  assert.match(blocked.reason, /run_in_background: true/u);
+  assert.ok(existsSync(join(root, ".claude", ".proof-wait-stop-sess-1.json")), "the once-marker is written before the block is emitted");
 });
 
 test("C72 W1-E1 (3): a second stop passes, by the host's stop_hook_active flag and by the marker for the same pending proof (never trap the session)", () => {
   const root = freshRoot();
   const records = [text(signingText(root))];
-  for (const args of [[root, records], [root, records, { active: true }], [root, records], [root, [text(signingText(root).replace("0123456789ab", "fedcba987654"))]]]) assert.deepEqual(stop(...args), {});
+  assert.equal(stop(root, records).decision, "block");
+  assert.deepEqual(stop(root, records, { active: true }), {}, "the continuation of the same stop passes");
+  assert.deepEqual(stop(root, records), {}, "a later stop for the same pending proof passes: blocked once only");
+  assert.equal(stop(root, [text(signingText(root).replace("0123456789ab", "fedcba987654"))]).decision, "block", "a different proof of the same session is a new pending proof");
 });
 
 test("C72 W1-E1 (3): a wait started after the command, a present proof or a collected proof-present result all pass; a wait started BEFORE the command does not", () => {
   const root = freshRoot();
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root))], { sessionId: "a" }), {});
-  assert.deepEqual(stop(root, [toolUse(waitFor(root)), text(signingText(root))], { sessionId: "b" }), {});
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), text(signingText(root))], { sessionId: "a" }), {});
+  assert.deepEqual(stop(root, [toolUse(waitFor(root)), text(signingText(root))], { sessionId: "b" }), {}, "Waiter v2: wait started first in the current turn with final signing text passes");
+  assert.equal(stop(root, [toolUse(waitFor(root)), p1Prompt("next turn"), text(signingText(root))], { sessionId: "b2" }).decision, "block", "an earlier-turn wait does not cover a newly shown signing command");
   const present = freshRoot();
   writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
   assert.deepEqual(stop(present, [text(signingText(present))]), {}, "the proof is on disk");
@@ -77,21 +86,25 @@ test("C72 W1-E1 (3): the sanctioned turn shape (text, background wait, the same 
   const root = freshRoot();
   assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), text(signingText(root))], { sessionId: "r1" }), {}, "the final repeat does not re-open the ceremony");
   const refusal = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", is_error: true, content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait" }] } };
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, text(signingText(root))], { sessionId: "r2" }), {});
+  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, text(signingText(root))], { sessionId: "r2" }).decision, "block", "refused wait, then the text, then the end of the turn: the D1 shape");
   const guardText = { ...refusal, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-ROOT-MISSING: no --root" }] } };
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), guardText], { sessionId: "r3" }), {});
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
+  assert.equal(stop(root, [text(signingText(root)), toolUse(waitFor(root)), guardText], { sessionId: "r3" }).decision, "block", "a guard refusal without an error flag counts as refused too");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), refusal, toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2"), text(signingText(root))], { sessionId: "r4" }), {}, "the identical wait issued again after the refusal is a running wait");
 });
 
-test("C72 W4-G3 (W3-E2 follow-up): a wait that timed out (exit 0, status awaiting-signature) is not a running wait: the proof is shown again and the stop is held; a proof-present result still closes it", () => {
+test("C102-W5 (zero timeout loops): a wait that timed out (exit 0, status awaiting-signature) closes the wait requirement cleanly alongside proof-present", () => {
   const root = freshRoot();
   const timedOut = (id = "tu1") => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: PROOF, waitedSeconds: 570 }) }] } });
   for (const s of [
-    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), text(signingText(root))], { sessionId: "t1" }], [[text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t2" }], [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult("Command running in background with ID: b2")], { sessionId: "t3" }],
-    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }], [[text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t5" }],
+    [[text(signingText(root)), toolUse(waitFor(root)), timedOut()], { sessionId: "t1" }],
+    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), text("Still waiting for PO signature.")], { sessionId: "t2" }],
+    [[text(signingText(root)), toolUse(waitFor(root)), toolResult("Command running in background with ID: b1"), timedOut("bo1")], { sessionId: "t3" }],
+    [[text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "t4" }],
+    [[text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" })), text(signingText(root))], { sessionId: "t5" }],
   ]) assert.deepEqual(stop(root, ...s), {});
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), timedOut(), toolUse(waitFor(root), "tu2"), timedOut("tu1")], { sessionId: "t6" }), {}, "a late result of the FIRST wait does not undo the wait started after it");
-  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" }))], { sessionId: "t7" }), {}, "a timeout that names another proof leaves this wait running");
+  const otherTimeout = stop(root, [text(signingText(root)), toolUse(waitFor(root)), toolResult(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: "scratch/design-approval-proof-ffffffffffff.json" }))], { sessionId: "t6" });
+  assert.equal(otherTimeout.decision, "block", "a timeout that names another proof leaves this wait running, so missing final text triggers final-text once");
+  assert.match(otherTimeout.reason, /do not start a second wait/u);
 });
 
 test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several lines, POSIX and PowerShell) is recognised as shown", () => {
@@ -101,8 +114,8 @@ test("C72 W1-E1 (3): the real printed command (copy-safe, wrapped over several l
   for (const platform of ["linux", "win32"]) {
     const sentence = poNowSentence(real, PROOF, platform);
     assert.ok(sentence.split("\n").length > 3, `${platform}: the printed command is wrapped over several lines`);
-    assert.deepEqual(stop(root, [text(sentence)], { sessionId: `real-${platform}` }), {});
-    assert.deepEqual(stop(root, [text(sentence), toolUse(waitFor(root))], { sessionId: `real-${platform}-w` }), {}, `${platform}: shown, then waited`);
+    assert.equal(stop(root, [text(sentence)], { sessionId: `real-${platform}` }).decision, "block");
+    assert.deepEqual(stop(root, [text(sentence), toolUse(waitFor(root)), text(sentence)], { sessionId: `real-${platform}-w` }), {}, `${platform}: shown, then waited, then final text`);
   }
 });
 
@@ -126,9 +139,9 @@ test("C72 W1-E1 (3): a key-directory intent command is pending until a wait name
   const root = freshRoot();
   const intent = "c".repeat(64);
   const command = `node ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --intent-sha256 ${intent}`;
-  assert.deepEqual(stop(root, [text(command)], { sessionId: "k1" }), {});
-  assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`))], { sessionId: "k2" }), {});
-  assert.equal(existsSync(join(root, ".claude", ".proof-wait-stop-k1.json")), false);
+  assert.equal(stop(root, [text(command)], { sessionId: "k1" }).decision, "block");
+  assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`)), text(command)], { sessionId: "k2" }), {});
+  assert.ok(existsSync(join(root, ".claude", ".proof-wait-stop-k1.json")));
 });
 
 // C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): the Codex and Antigravity surfaces of the stop check share the core of the Claude hook; the
@@ -137,34 +150,40 @@ test("C72 W1-E1 (3): a key-directory intent command is pending until a wait name
 const codexText = (value) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: value }] } });
 const codexCall = (command, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ command: ["bash", "-lc", command] }) } });
 const codexOut = (output, id = "c1") => ({ type: "response_item", payload: { type: "function_call_output", call_id: id, output } });
-const agyText = (value) => ({ type: "PLANNER_RESPONSE", step_index: 1, content: value });
+const agyText = (value, extra = {}) => ({ type: "PLANNER_RESPONSE", step_index: 1, content: value, ...extra });
 const agyStep = (command) => ({ type: "RUN_COMMAND", step_index: 2, command, content: "started" });
 const HOOK_ANTIGRAVITY = fileURLToPath(new URL("./antigravity-stop-hook.mjs", import.meta.url));
 
-function stopCodex(root, records, { sessionId = "cx-1", active = false } = {}) {
+function stopCodex(root, records, { sessionId = "cx-1", active = false, env = {} } = {}) {
   const transcriptPath = join(root, "rollout.jsonl");
   writeFileSync(transcriptPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
   const input = { session_id: sessionId, cwd: root, hook_event_name: "Stop", stop_hook_active: active, transcript_path: transcriptPath };
-  const run = spawnSync(process.execPath, [HOOK, "--runner", "codex"], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  const run = spawnSync(process.execPath, [HOOK, "--runner", "codex"], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root, ...env } });
   assert.equal(run.status, 0, run.stderr);
   return run.stdout.trim() === "" ? {} : JSON.parse(run.stdout.trim());
 }
 
-function stopAntigravity(root, records, { sessionId = "ag-1" } = {}) {
+function stopAntigravity(root, records, { sessionId = "ag-1", env = {} } = {}) {
   const artifacts = join(root, "brain", sessionId);
   mkdirSync(join(artifacts, ".system_generated", "logs"), { recursive: true });
   writeFileSync(join(artifacts, ".system_generated", "logs", "transcript.jsonl"), records.map((record) => `${JSON.stringify(record)}\n`).join(""));
   const input = { conversationId: sessionId, cwd: root, workspacePaths: [root], artifactDirectoryPath: artifacts, hook_event_name: "Stop" };
-  const run = spawnSync(process.execPath, [HOOK_ANTIGRAVITY], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  const run = spawnSync(process.execPath, [HOOK_ANTIGRAVITY], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root, ...env } });
   assert.equal(run.status, 0, run.stderr);
   return { stdout: run.stdout.trim(), stderr: run.stderr };
 }
 
 test("C72 W2-E (B10): Codex surface: a signing command in assistant text with no wait after it blocks the stop once; a wait after it, a refused wait and a present proof are judged as for Claude", () => {
   const root = freshRoot();
-  for (const s of [[[codexText(signingText(root))]], [[codexText(signingText(root))]], [[codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }], [[codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+  assert.equal(stopCodex(root, [codexText(signingText(root))]).decision, "block");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "same pending proof passes on second stop");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }), {});
+  assert.equal(stopCodex(root, [codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }).decision, "block");
   const refused = codexOut("BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait");
-  for (const s of [[[codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }], [[codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }], [[codexText(signingText(root))], { sessionId: "cx-6", active: true }], [[codexOut(signingText(root))], { sessionId: "cx-7" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }).decision, "block");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }), {});
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { sessionId: "cx-6", active: true }), {});
+  assert.deepEqual(stopCodex(root, [codexOut(signingText(root))], { sessionId: "cx-7" }), {});
 });
 
 test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the existing entry", () => {
@@ -177,23 +196,39 @@ test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the e
 test("C72 W2-E (B10): Antigravity surface: the Stop hook cannot hold a turn, so a pending signature without a wait is said on stderr once and stdout stays {}", () => {
   const root = freshRoot();
   const noted = stopAntigravity(root, [agyText(signingText(root))]);
-  assert.ok(noted.stdout === "{}" && !noted.stderr.includes("[pipeline-proof-wait]"));
-  const waited = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root))], { sessionId: "ag-2" });
+  assert.equal(noted.stdout, "{}");
+  assert.ok(noted.stderr.includes("[pipeline-proof-wait]"));
+  assert.match(noted.stderr, /start the wait now/u);
+  assert.match(noted.stderr, /run_command with WaitMsBeforeAsync: 500/u);
+  assert.equal(stopAntigravity(root, [agyText(signingText(root))]).stderr.includes("[pipeline-proof-wait]"), false, "said once per pending proof");
+  const waited = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root)), agyText(signingText(root))], { sessionId: "ag-2" });
   assert.equal(waited.stdout, "{}");
-  assert.doesNotMatch(waited.stderr, /start the wait now/u, "a wait started after the command passes");
+  assert.doesNotMatch(waited.stderr, /\[pipeline-proof-wait\]/u, "a wait started after the command with final text passes");
+  const missingFinal = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root))], { sessionId: "ag-3" });
+  assert.equal(missingFinal.stdout, "{}");
+  assert.ok(missingFinal.stderr.includes("[pipeline-proof-wait]"));
+  assert.match(missingFinal.stderr, /do not start a second wait/u);
+  assert.doesNotMatch(missingFinal.stderr, /start the wait now/u);
 });
 
 test("C72 W2-E (B10): the critical-proof refusals that send the agent to a fresh signing command name the signing-and-wait pair and the wait that follows", async () => {
   const { criticalProofRefusalHint } = await import("../scripts/pipeline-state-c34-11.mjs");
-  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) assert.ok(/awaitSignature\.poNow/u.test(criticalProofRefusalHint(code)) && !/never end the turn without a running wait/u.test(criticalProofRefusalHint(code)));
+  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) {
+    const hint = criticalProofRefusalHint(code);
+    assert.ok(/awaitSignature\.signAndWaitPair/u.test(hint) && /awaitSignature\.poNow/u.test(hint), hint);
+    assert.equal(/never end the turn without a running wait/u.test(hint), false);
+  }
   assert.equal(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", { request: "scratch/a", authority: "scratch/b", proof: "scratch/c" }).includes("awaitSignature.poNow"), false);
 });
 
-test("C72 W2-E (B10): the design-approval and mini-plan printer print the signing command and its wait as one pair, the wait on one line that passes the proof reference check", async () => {
+test("C72 W2-E (B10): the design-approval and mini-plan printer print the signing command and its wait as one pair under auto and chat-reply under off", async () => {
   const mod = await import("../scripts/pipeline-state-c34-13.mjs");
   const root = freshRoot();
-  const block = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root) });
-  assert.ok(block.includes(signingText(root)) && !/proof-wait\.mjs|run_in_background/u.test(block) && /wait for the PO's chat reply/u.test(block));
+  const autoBlock = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root) });
+  assert.ok(autoBlock.includes(signingText(root)) && /proof-wait\.mjs/u.test(autoBlock) && /run_in_background: true/u.test(autoBlock) && /WaitMsBeforeAsync: 500/u.test(autoBlock) && /exec_command/u.test(autoBlock));
+  writeFileSync(join(root, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  const offBlock = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root), env: {} });
+  assert.ok(offBlock.includes(signingText(root)) && !/proof-wait\.mjs|run_in_background/u.test(offBlock) && /wait for the PO's chat reply/u.test(offBlock));
 });
 
 // C72 W6-RC (W5-A follow-up): W5-A made `--proof-request` an accepted alias of `--request` for sign-intent, so a signing command shown with the alias is a pending signature too.
@@ -202,7 +237,10 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
   const aliased = (root) => signingText(root).replace(` --request ${REQUEST}`, ` --proof-request ${REQUEST}`);
   const root = freshRoot();
   assert.ok(aliased(root).includes("--proof-request"), "fixture uses the alias spelling");
-  for (const s of [[[text(aliased(root))], { sessionId: "alias-1" }], [[text(aliased(root)), toolUse(waitFor(root))], { sessionId: "alias-2" }], [[toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }]]) assert.deepEqual(stop(root, ...s), {});
+  assert.equal(stop(root, [text(aliased(root))], { sessionId: "alias-1" }).decision, "block");
+  assert.deepEqual(stop(root, [text(aliased(root)), toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-2" }), {});
+  assert.deepEqual(stop(root, [toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }), {}, "Waiter v2: wait first then final --proof-request text passes");
+  assert.equal(stop(root, [toolUse(waitFor(root)), p1Prompt("next turn"), text(aliased(root))], { sessionId: "alias-3b" }).decision, "block", "earlier-turn wait does not cover --proof-request shown in new turn");
   const present = freshRoot();
   writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
   assert.deepEqual(stop(present, [text(aliased(present))], { sessionId: "alias-4" }), {}, "the proof is on disk");
@@ -210,7 +248,7 @@ test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exa
   assert.deepEqual(stop(done, [text(aliased(done)), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "alias-5" }), {}, "the ceremony finished");
   const quoted = freshRoot();
   const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
-  assert.deepEqual(stop(quoted, [text(shown)], { sessionId: "alias-6" }), {});
+  assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block");
 });
 
 // C73 R2 (AGY 070_15, passes 20 and 25; AC-264 is the closest existing accepted criterion, Spec unchanged): the once-per-pending-proof marker of a non-Claude runner sat untracked in
@@ -222,15 +260,25 @@ const markerFiles = (root) => ["", ".claude", ".agent-pipeline", "scratch"].flat
 test("C73 R2: a pending non-Claude marker is not in git status of a freshly onboarded project, and the marker is gone after the wait started; the block is still once per pending proof", () => {
   const root = freshRoot();
   writeFileSync(join(root, ".gitignore"), PROJECT_IGNORE_SEED);
-  for (const s of [[[codexText(signingText(root))]], [[codexText(signingText(root))]], [[codexText(signingText(root)), codexCall(waitFor(root))]], [[codexText(signingText(root))], { active: true }]]) assert.deepEqual(stopCodex(root, ...s), {});
-  assert.ok(untrackedMarkers(root).length === 0 && markerFiles(root).length === 0);
+  assert.equal(stopCodex(root, [codexText(signingText(root))]).decision, "block");
+  assert.deepEqual(untrackedMarkers(root), [], "marker in scratch/ is gitignored");
+  assert.ok(markerFiles(root).length === 1);
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "once per pending proof");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))]), {}, "wait started");
+  assert.deepEqual(untrackedMarkers(root), []);
+  assert.deepEqual(markerFiles(root), [], "marker removed once no proof is pending");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { active: true }), {});
 });
 
 test("C73 R2: the Claude marker is removed too once the wait started, and a stop_hook_active continuation keeps the pending marker", () => {
   const root = freshRoot(), agy = freshRoot();
-  for (const s of [[[text(signingText(root))]], [[text(signingText(root))], { active: true }], [[text(signingText(root)), toolUse(waitFor(root))]]]) assert.deepEqual(stop(root, ...s), {});
-  assert.ok(stopAntigravity(agy, [agyText(signingText(agy))]).stderr.includes("[pipeline-proof-wait]") === false);
-  stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
+  assert.equal(stop(root, [text(signingText(root))]).decision, "block");
+  assert.deepEqual(stop(root, [text(signingText(root))], { active: true }), {});
+  assert.ok(markerFiles(root).length === 1, "stop_hook_active keeps pending marker");
+  assert.deepEqual(stop(root, [text(signingText(root)), toolUse(waitFor(root)), text(signingText(root))]), {});
+  assert.ok(stopAntigravity(agy, [agyText(signingText(agy))]).stderr.includes("[pipeline-proof-wait]") === true);
+  assert.ok(markerFiles(agy).length === 1);
+  stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy)), agyText(signingText(agy))]);
   assert.ok(markerFiles(root).length === 0 && markerFiles(agy).length === 0);
 });
 
@@ -248,19 +296,29 @@ test("C73 G2 (CX5b): a wait is matched by its script and proof, never by the int
   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv)], { sessionId: "g2-a" }), {}, "an argv array whose last element is the timeout");
   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexExec(`/opt/other/node22/bin/node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-b" }), {}, "exec_command cmd with another node binary");
   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(`& "C:\\Program Files\\nodejs\\node.exe" "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-c" }), {}, "a quoted Windows interpreter path");
-  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }), {});
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }).decision, "block", "a wait for another proof does not close this proof");
 });
 
 test("C73 G2 (CX5): a Codex wait that only yielded (the session is still running, nothing waits for the turn) holds the stop and names the Codex route; a finished or polled wait passes", () => {
   const root = freshRoot();
   const call = codexExec(`node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`);
-  for (const s of [[[codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" }], [[codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }], [[codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }], [[codexText(signingText(root)), call], { sessionId: "g2-h" }]]) assert.deepEqual(stopCodex(root, ...s), {});
+  const yielded = stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" });
+  assert.equal(yielded.decision, "block");
+  assert.match(yielded.reason, /exec_command/u);
+  assert.match(yielded.reason, /yield_time_ms >= 600000/u);
+  assert.match(yielded.reason, /write_stdin/u);
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }), {});
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }), {});
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call], { sessionId: "g2-h" }), {});
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("awaiting-signature"), "c2")], { sessionId: "g2-i" }), {}, "C102-W5: polled awaiting-signature closes the wait requirement");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(finishedWith("awaiting-signature"))], { sessionId: "g2-j" }), {}, "C102-W5: direct awaiting-signature closes the wait requirement");
 });
 
 test("C73 G2 (AG6d): the Antigravity reason carries the signing command, because the text before a tool call is folded and the PO reportedly saw no command", () => {
   const root = freshRoot();
   const noted = stopAntigravity(root, [agyText(signingText(root))], { sessionId: "g2-ag" });
-  assert.ok(noted.stdout === "{}" && !noted.stderr.includes("[pipeline-proof-wait]"));
+  assert.equal(noted.stdout, "{}");
+  assert.ok(noted.stderr.includes("[pipeline-proof-wait]") && noted.stderr.includes("sign-intent"));
 });
 
 // C76 P1 (live finding P-1, 2026-12-04; AC-264 is the closest existing accepted criterion, Spec unchanged). The wait guard admits a wait on the signing step's own result in the turn, because the text before a tool call is never
@@ -283,18 +341,31 @@ const p1Turn = (root, subject = P1_SUBJECT) => [p1Prompt(), p1Use("toolu_step", 
 
 test("C76 P1 (5): a turn that ends while the wait runs, the signing step printed the command in this turn and the FINAL text lacks it, is held once with the repair 'print the command' and no second wait", () => {
   const root = freshRoot();
-  for (const s of [[[...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" }], [[...p1Turn(root), text("Still waiting.")], { sessionId: "p1-b", active: true }]]) assert.deepEqual(stop(root, ...s), {});
-  assert.deepEqual(markerFiles(root), []);
+  const blocked = stop(root, [...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" });
+  assert.equal(blocked.decision, "block");
+  assert.match(blocked.reason, /final text/iu);
+  assert.match(blocked.reason, /do not start a second wait/u);
+  assert.deepEqual(stop(root, [...p1Turn(root), text("Still waiting.")], { sessionId: "p1-b", active: true }), {});
+  assert.deepEqual(markerFiles(root), [".proof-wait-stop-p1-a.json"]);
 });
 
-test("C76 P1 (6): the final text that repeats the poNow sentence with its command passes; so does a turn with no signing step, a later turn, a refused wait, a present proof", () => {
+test("C76 P1 (6): the final text that repeats the poNow sentence with its command passes; Waiter v2 also catches a running wait without a same-turn signing step, and passes a later turn, refused wait, present proof", () => {
   const root = freshRoot();
   const fields = p1Fields(root), present = freshRoot(), queued = p1Turn(root);
-  for (const s of [[[...p1Turn(root), text(fields.poNow)], { sessionId: "p1-c" }], [[...p1Turn(root), text(`${fields.poNow.split("\n")[0]}`)], { sessionId: "p1-c2" }], [[p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), text(fields.poNow), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-d" }], [[p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-e" }], [[...p1Turn(root), p1Prompt("a later turn"), text("Waiting.")], { sessionId: "p1-f" }]]) assert.deepEqual(stop(root, ...s), {});
+  assert.deepEqual(stop(root, [...p1Turn(root), text(fields.poNow)], { sessionId: "p1-c" }), {});
+  assert.equal(stop(root, [...p1Turn(root), text(`${fields.poNow.split("\n")[0]}`)], { sessionId: "p1-c2" }).decision, "block", "banner alone is not the signing command");
+  assert.equal(stop(root, [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), text(fields.poNow), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-d" }).decision, "block", "command came before the wait, not final text");
+  assert.equal(stop(root, [p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-e" }).decision, "block", "C102-W5: running wait from an earlier-turn signing step still requires final text");
+  assert.deepEqual(stop(root, [p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text(fields.poNow)], { sessionId: "p1-e2" }), {});
+  assert.deepEqual(stop(root, [...p1Turn(root), p1Prompt("a later turn"), text("Waiting.")], { sessionId: "p1-f" }), {});
   const refused = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: x", true), text("Waiting.")];
   writeFileSync(join(present, P1_PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
   queued[4] = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_wait", content: "Command running in background with ID: bg1" }, { type: "text", text: "continue" }] } };
-  for (const s of [[root, refused, { sessionId: "p1-g" }], [present, [...p1Turn(present), text("Waiting.")], { sessionId: "p1-h0" }], [present, [...p1Turn(present, null), text("Waiting.")], { sessionId: "p1-h" }], [root, [...p1Turn(root), p1Result("toolu_wait", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF })), text("Signed.")], { sessionId: "p1-i" }], [root, [...queued, text("Waiting.")], { sessionId: "p1-j" }]]) assert.deepEqual(stop(...s), {});
+  assert.deepEqual(stop(root, refused, { sessionId: "p1-g" }), {});
+  assert.equal(stop(present, [...p1Turn(present), text("Waiting.")], { sessionId: "p1-h0" }).decision, "block", "stale proof on disk keeps wait alive");
+  assert.deepEqual(stop(present, [...p1Turn(present, null), text("Waiting.")], { sessionId: "p1-h" }), {});
+  assert.deepEqual(stop(root, [...p1Turn(root), p1Result("toolu_wait", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF })), text("Signed.")], { sessionId: "p1-i" }), {});
+  assert.equal(stop(root, [...queued, text("Waiting.")], { sessionId: "p1-j" }).decision, "block", "queued prompt with tool_result never starts a turn");
 });
 
 test("C76 P1 (7): the merged acceptance-and-push proof is held at the turn end when the final text has the command but not the test list; the full card passes", () => {
@@ -304,7 +375,52 @@ test("C76 P1 (7): the merged acceptance-and-push proof is held at the turn end w
   const fields = awaitSignatureFields({ root, proofPath: proof });
   const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
   const turn = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP("pipeline-state.mjs")} request-acceptance`), p1Result("toolu_step", `${JSON.stringify({ awaitSignature: fields }, null, 2)}\n`), p1Use("toolu_wait", wait), p1Result("toolu_wait", "Command running in background with ID: bg1")];
-  assert.deepEqual(stop(root, [...turn, text(fields.poNow)], { sessionId: "p1-k" }), {});
+  assert.equal(stop(root, [...turn, text(fields.poNow)], { sessionId: "p1-k" }).decision, "block", "command without test list");
   const card = `${fields.poNow}\nStart: README.md. Criteria: AC-1. I tested this result and accept it, and it may be pushed.`;
   assert.deepEqual(stop(root, [...turn, text(card)], { sessionId: "p1-l" }), {}, "the command with the test list");
+});
+
+test("C102-W5 (Waiter v2): compact sign, authorize-critical, and Antigravity PLANNER_RESPONSE tool_calls + GENERIC are handled cleanly", () => {
+  const root = freshRoot();
+  const compactSign = `node ${PO_HUMAN_APPROVAL_SCRIPT} sign --request ${REQUEST}`;
+  assert.equal(stop(root, [text(compactSign)], { sessionId: "w2-compact-1" }).decision, "block");
+  assert.deepEqual(stop(root, [p1Prompt(), p1Use("w", waitFor(root)), p1Result("w", "Command running in background with ID: b1"), text(compactSign)], { sessionId: "w2-compact-2" }), {});
+  const authCrit = p1Sign(root).command;
+  assert.equal(stop(root, [text(authCrit)], { sessionId: "w2-crit-1" }).decision, "block");
+  assert.deepEqual(stop(root, [text(authCrit), p1Use("w", p1Wait(root, null)), text(authCrit)], { sessionId: "w2-crit-2" }), {});
+
+  // Antigravity PLANNER_RESPONSE.tool_calls + GENERIC flow:
+  const agyTurn = [
+    { type: "USER_INPUT", step_index: 0, content: "proceed" },
+    agyText("Starting wait.", { step_index: 1, tool_calls: [{ name: "run_command", args: { CommandLine: waitFor(root) } }] }),
+    { type: "GENERIC", step_index: 2, content: "Background command running" },
+  ];
+  const agyBlocked = stopAntigravity(root, [...agyTurn, agyText("Waiting for PO.", { step_index: 3 })], { sessionId: "w2-ag-ft1" });
+  assert.equal(agyBlocked.stdout, "{}");
+  assert.ok(agyBlocked.stderr.includes("[pipeline-proof-wait]"));
+  assert.match(agyBlocked.stderr, /do not start a second wait/u);
+  assert.equal(stopAntigravity(root, [...agyTurn, agyText(signingText(root), { step_index: 3 })], { sessionId: "w2-ag-ft2" }).stderr.includes("[pipeline-proof-wait]"), false);
+  assert.equal(stopAntigravity(root, [...agyTurn, { type: "GENERIC", step_index: 3, content: JSON.stringify({ status: "awaiting-signature", proofPath: PROOF }) }, agyText("Timed out.", { step_index: 4 })], { sessionId: "w2-ag-to" }).stderr.includes("[pipeline-proof-wait]"), false, "awaiting-signature closes Antigravity wait cleanly");
+});
+
+test("C102-W5 (Waiter v2): gates.signature_wait off (pipeline.user.yaml and PIPELINE_SIGNATURE_WAIT=off) disables Stop blocks and writes no markers across all 3 runners", () => {
+  const yamlOffRoot = freshRoot();
+  writeFileSync(join(yamlOffRoot, "pipeline.user.yaml"), "gates:\n  signature_wait: off\n");
+  assert.deepEqual(stop(yamlOffRoot, [text(signingText(yamlOffRoot))], { sessionId: "off-cl-1" }), {});
+  assert.deepEqual(stopCodex(yamlOffRoot, [codexText(signingText(yamlOffRoot))], { sessionId: "off-cx-1" }), {});
+  const agyOff = stopAntigravity(yamlOffRoot, [agyText(signingText(yamlOffRoot))], { sessionId: "off-ag-1" });
+  assert.equal(agyOff.stdout, "{}");
+  assert.equal(agyOff.stderr.includes("[pipeline-proof-wait]"), false);
+  assert.deepEqual(markerFiles(yamlOffRoot), []);
+
+  // Env override off on default auto root, and env override auto on yaml-off root:
+  const defaultRoot = freshRoot();
+  assert.deepEqual(stop(defaultRoot, [text(signingText(defaultRoot))], { sessionId: "env-off-cl", env: { PIPELINE_SIGNATURE_WAIT: "off" } }), {});
+  assert.deepEqual(stopCodex(defaultRoot, [codexText(signingText(defaultRoot))], { sessionId: "env-off-cx", env: { PIPELINE_SIGNATURE_WAIT: "off" } }), {});
+  assert.equal(stopAntigravity(defaultRoot, [agyText(signingText(defaultRoot))], { sessionId: "env-off-ag", env: { PIPELINE_SIGNATURE_WAIT: "off" } }).stderr.includes("[pipeline-proof-wait]"), false);
+  assert.deepEqual(markerFiles(defaultRoot), []);
+
+  assert.equal(stop(yamlOffRoot, [text(signingText(yamlOffRoot))], { sessionId: "env-on-cl", env: { PIPELINE_SIGNATURE_WAIT: "auto" } }).decision, "block");
+  assert.equal(stopCodex(yamlOffRoot, [codexText(signingText(yamlOffRoot))], { sessionId: "env-on-cx", env: { PIPELINE_SIGNATURE_WAIT: "auto" } }).decision, "block");
+  assert.equal(stopAntigravity(yamlOffRoot, [agyText(signingText(yamlOffRoot))], { sessionId: "env-on-ag", env: { PIPELINE_SIGNATURE_WAIT: "auto" } }).stderr.includes("[pipeline-proof-wait]"), true);
 });

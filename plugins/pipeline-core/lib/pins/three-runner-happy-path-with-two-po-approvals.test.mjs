@@ -401,7 +401,8 @@ test("G20-30: the design approval's signing step names the exact proof path and 
   assert.deepEqual(action.waitAction.argv.slice(1, 5), ["--root", f.root, "--proof", proofRel]);
   assert.equal(action.waitAction.mutation, false);
   assert.match(f.presentOut, /sign-intent/u, "present-plan prints sign-intent");
-  assert.match(f.presentOut, /wait for the PO's chat reply; never start any background wait script/iu, "present-plan states chat-reply handoff without background wait");
+  assert.match(f.presentOut, /Signature Waiter v2/u, "present-plan states Waiter v2 auto guidance");
+  assert.match(f.presentOut, /proof-wait\.mjs/u, "present-plan prints Step 1 wait command");
   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
   const waited = waitForProofCli(f.root, proofRel, 1);
   // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
@@ -884,7 +885,9 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
   const plain = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json" });
   assert.deepEqual(plain.waitAction.argv.slice(1), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json", "--timeout", "570"], "no subject: the argv is unchanged");
   assert.doesNotMatch(plain.afterSigning, /subject/iu);
-  assert.match(plain.afterSigning, /Hand the PO the poNow block once, verbatim[\s\S]*wait for the PO's chat reply/u);
+  assert.match(plain.afterSigning, /Signature Waiter v2[\s\S]*run_in_background: true[\s\S]*WaitMsBeforeAsync: 500[\s\S]*exec_command/u);
+  const plainOff = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signatureWaitMode: "off" });
+  assert.match(plainOff.afterSigning, /Hand the PO the poNow block once, verbatim[\s\S]*wait for the PO's chat reply/u);
   // Restated by C75 GW-14 (QG-04, intent kept: PowerShell needs the call operator before a quoted executable): win32 now single-quotes, which C74 W7b AG6a
   // (no `& "`) already asked of every PowerShell form.
   assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& 'C:\\Program Files\\nodejs\\node.exe'"), true, "PowerShell needs the call operator before a quoted executable");
@@ -910,7 +913,9 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   const present = waitForSignedProof({ root: "/p", proof, timeoutSeconds: 10, now, pause, observe: () => (++seen > 4 ? { state: "present" } : { state: "absent" }) });
   assert.equal(present.status, "proof-present"); assert.equal(present.waitClass, "po-wait"); assert.equal(present.waitedSeconds, 2);
   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
-  assert.match(fields.afterSigning, /Never launch any background wait command[\s\S]*verify the proof file directly/u);
+  assert.match(fields.afterSigning, /Signature Waiter v2[\s\S]*once proof-present arrives/u);
+  const fieldsOff = awaitSignatureFields({ root: "/p", proofPath: proof, signatureWaitMode: "off" });
+  assert.match(fieldsOff.afterSigning, /Never launch any background wait command[\s\S]*verify the proof file directly/u);
   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
   // C75 R-4 restated in place (PO tile 2026-12-02): polling ends after ONE timeout; the next session or turn checks the proof itself.
@@ -936,7 +941,8 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
   const intent = "a".repeat(64);
   const keyDirectory = awaitSignatureFields({ root: "/p", proofPath: `/keys/proof-${intent}.json` });
   assert.ok(keyDirectory.poNow.includes("sign-intent") && keyDirectory.poNow.includes("--intent-sha256"), "a key-directory proof derives the sign-intent command");
-  assert.match(passed.afterSigning, /^Hand the PO the poNow block once, verbatim/u);
+  assert.match(passed.afterSigning, /^Signature Waiter v2[\s\S]*poNow/u);
+  assert.match(awaitSignatureFields({ root: "/p", proofPath: critical, signCommand: { command: "node po-human-approval.mjs authorize-critical --kind push" }, signatureWaitMode: "off" }).afterSigning, /^Hand the PO the poNow block once, verbatim/u);
   assert.equal(passed.reportBackRequired, false);
 });
 
@@ -946,7 +952,9 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
 // message, with no tool call after it. That second copy is the only permitted repeat.
 test("C67 TS2: the signing instruction keeps text first, names the background start, then asks for the one final repeat with no tool call after it", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" } });
-  assert.match(fields.afterSigning, /^Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply\. Never launch any background wait command/u);
+  assert.match(fields.afterSigning, /Signature Waiter v2[\s\S]*run_in_background: true[\s\S]*FINAL visible message with no tool call after it/u);
+  const offFields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" }, signatureWaitMode: "off" });
+  assert.match(offFields.afterSigning, /^Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply\. Never launch any background wait command/u);
 });
 
 test("C67 TS2: both proof-wait refusals and the push-approval reference name the final repeat; the refusal codes are unchanged", async () => {

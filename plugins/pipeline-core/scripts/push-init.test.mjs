@@ -541,9 +541,29 @@ test("C68-D8 R14 present-plan names the order for the signing command and starts
     const agentLine = logs.find((line) => /^Agent[:,]/u.test(line));
     assert.ok(agentLine, `an agent instruction line follows the command: ${out}`);
     assert.doesNotMatch(agentLine, /signing command above/u, "the PO never sees this output, so 'above' is no hand-over");
+    assert.match(agentLine, /Signature Waiter v2/u, "Waiter v2 default instruction");
     assert.match(agentLine, /final visible message/u, "the command is copied into the agent's own visible message");
-    assert.match(agentLine, /wait for the PO's chat reply/u, "stops and waits for the PO's chat reply");
-    assert.match(agentLine, /never start any background wait script/iu, "ADR-0128 Decision 2 drops background proof-wait");
+    assert.match(agentLine, /run_in_background: true/u);
+    assert.match(agentLine, /WaitMsBeforeAsync: 500/u);
+    assert.match(agentLine, /exec_command/u);
+    assert.match(out, /proof-wait\.mjs/u, "Waiter v2 signAndWaitPair includes Step 1 wait command");
+
+    // Opt-out via gates.signature_wait: off restores chat-reply handoff without wait script:
+    rmSync(join(root, "scratch"), { recursive: true, force: true });
+    write("pipeline.user.yaml", "schema: pipeline.user.v1\nlanguage:\n  human_facing: de\n  agent_facing: en\ngates:\n  human_approval: signature\n  signature_wait: off\n");
+    gitOk("add", "--", "pipeline.user.yaml");
+    gitOk("commit", "-q", "-m", "signature_wait off");
+    writePoGateProfileReceipt();
+    const offLogs = [];
+    const oldOff = { log: console.log, error: console.error };
+    console.log = (...args) => { offLogs.push(args.map(String).join(" ")); };
+    console.error = (...args) => { offLogs.push(args.map(String).join(" ")); };
+    let offStatus;
+    try { offStatus = pipelineStateRun(["present-plan", "--by", "synthetic-presenter", "--review-receipt", LIFECYCLE_RECEIPT], { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, oldOff); }
+    assert.equal(offStatus, 0, offLogs.join("\n"));
+    const offAgentLine = offLogs.find((line) => /^Agent[:,]/u.test(line));
+    assert.match(offAgentLine, /wait for the PO's chat reply/u, "off mode stops and waits for the PO's chat reply");
+    assert.match(offAgentLine, /never start any background wait script/iu, "off mode drops background proof-wait");
   } finally {
     if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
     rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
@@ -802,7 +822,8 @@ test("C73 S8 E4: the printed signing and wait commands say node while the struct
     const proof = "scratch/push-proof-0123456789abcdef.json";
     const fields = awaitSignatureFields({ root, proofPath: proof });
     assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
-    assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128 Decision 2 drops proof-wait.mjs from signAndWaitPair");
+    assert.match(fields.signAndWaitPair, /proof-wait\.mjs/u, "Waiter v2 auto includes proof-wait.mjs in signAndWaitPair");
+    assert.doesNotMatch(awaitSignatureFields({ root, proofPath: proof, signatureWaitMode: "off" }).signAndWaitPair, /proof-wait\.mjs/u, "off mode drops proof-wait.mjs from signAndWaitPair");
     const unwrap = (text) => text.replace(/'\nCMD=\$\{CMD\}'/gu, "");
     assert.match(unwrap(fields.signAndWaitPair), /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
     assert.match(unwrap(fields.poNow), /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
@@ -1169,14 +1190,15 @@ test("drivePushInit: a proof that can be watched is handed over with its wait ac
     const watched = drive(true);
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
     assert.deepEqual(watched.awaitSignature.waitAction, waitAction);
-    // C92-A1 (ADR-0128 Decision 2 / C89-4 unification): push-init matches signed-proof-wait.mjs — hand poNow verbatim, stop turn, never launch background/blocking proof-wait.
-    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u);
-    assert.match(watched.humanGate, /Never launch any background or blocking foreground proof-wait command/u);
+    // C102-W5 (Waiter v2): push-init delegates humanGate wait guidance to pushPrepareWaitGuidance (auto default and off opt-out).
+    assert.match(watched.humanGate, /run_in_background: true/u);
+    assert.match(watched.humanGate, /WaitMsBeforeAsync: 500/u);
+    assert.match(watched.humanGate, /exec_command/u);
+    assert.match(watched.humanGate, /yield_time_ms >= 600000/u);
     assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
     assert.match(watched.humanGate, /Polling ends after this one timeout/u);
     assert.match(watched.humanGate, /end the turn with one line/u, "a wait that ended without a proof still stops");
-    assert.doesNotMatch(watched.humanGate, /exactly once|only then start awaitSignature\.waitAction|foreground exec_command/u);
     const unwatched = drive(false);
     assert.equal(Object.hasOwn(unwatched, "awaitSignature"), false);
     assert.doesNotMatch(unwatched.humanGate, /waitAction/u);
@@ -1190,19 +1212,24 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
   const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
   const root = freshFixtureRoot();
   try {
-    const watched = drivePushInit({
+    const driveMode = (signatureWaitMode) => drivePushInit({
       rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
       satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
-      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
+      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this", signatureWaitMode }); return prepared; },
     });
+    const watched = driveMode(undefined);
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
+    assert.equal(watched.awaitSignature.signatureWaitMode, "auto");
     assert.match(watched.humanGate, /awaitSignature\.poNow[^.]*message/u, "the command text comes first");
-    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u, "stops turn without background wait");
-    assert.doesNotMatch(watched.humanGate, /only then start awaitSignature\.waitAction/u, "no contradictory background proof-wait launch");
+    assert.match(watched.humanGate, /run_in_background: true/u);
+    assert.match(watched.humanGate, /WaitMsBeforeAsync: 500/u);
     assert.equal(watched.signatureCommand.executedByDriver, false);
     assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.match(watched.awaitSignature.afterSigning, /paste back the proof/iu);
-    assert.doesNotMatch(watched.humanGate, /exactly once/u);
+    const offMode = driveMode("off");
+    assert.equal(offMode.awaitSignature.signatureWaitMode, "off");
+    assert.match(offMode.humanGate, /end your turn and wait for the PO's chat reply/u);
+    assert.match(offMode.humanGate, /Never launch any background or blocking foreground proof-wait command/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1218,9 +1245,9 @@ test("C73 G2 (CX5, B10 rest) drivePushInit: the signature stop names the Codex f
       pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
     });
     assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
-    assert.match(watched.humanGate, /end your turn and wait for the PO's chat reply/u);
-    assert.match(watched.humanGate, /Never launch any background or blocking foreground proof-wait command/u);
-    assert.doesNotMatch(watched.humanGate, /foreground exec_command|yield_time_ms|never ends while a proof is awaited/u);
+    assert.match(watched.humanGate, /foreground exec_command/u);
+    assert.match(watched.humanGate, /yield_time_ms >= 600000/u);
+    assert.match(watched.humanGate, /570s window/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1238,7 +1265,8 @@ test("C72 W2-E B10: the signature stop ends with status awaiting-signature, exit
     });
     assert.equal(watched.outcome, "signature-required");
     assert.equal(watched.status, "awaiting-signature");
-    assert.match(watched.humanGate, /wait for the PO's chat reply/u);
+    assert.match(watched.humanGate, /proof-present arrives/u);
+    assert.match(watched.humanGate, /Polling ends after this one timeout/u);
     const out = [];
     const status = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], { write: (text) => out.push(text), writeError: () => {}, drive: () => watched });
     assert.equal(status, 0, "an expected waiting state is no failing exit");

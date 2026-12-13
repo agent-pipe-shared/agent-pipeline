@@ -8,11 +8,13 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
 
 
 const STOP_SUGGEST = fileURLToPath(new URL("./stop-suggest.mjs", import.meta.url));
+const PROOF_WAIT_STOP_CHECK = fileURLToPath(new URL("./proof-wait-stop-check.mjs", import.meta.url));
 
 let rawInput = "";
 try {
@@ -66,7 +68,24 @@ try {
   // Fail-open
 }
 
-// ADR-0128 Decision 2 retired the proof-wait stop check: Antigravity Stop outputs {} directly.
+if (readSignatureWaitMode(projectRoot).mode === "auto") {
+  try {
+    const check = spawnSyncClosed(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
+      outputThroughFiles: true,
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+      encoding: "utf8",
+      input: rawInput,
+      timeout: 8_000,
+    });
+    const decided = JSON.parse(String(check.stdout ?? "").trim() || "{}");
+    if (decided?.decision === "block" && typeof decided.reason === "string") {
+      process.stderr.write(`[pipeline-proof-wait]\n${decided.reason}\n`);
+    }
+  } catch {
+    // Fail-open
+  }
+}
 
 // In Antigravity, Stop hook outputs {} to allow regular termination
 process.stdout.write(JSON.stringify({}) + "\n");
