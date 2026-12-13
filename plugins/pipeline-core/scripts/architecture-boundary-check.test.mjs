@@ -458,7 +458,8 @@ test("M3-01 a test file named after its module, inside a directory named after i
   assert.equal(existsSync(path.join(root, BOUNDARY_POLICY_PATH)), false, "no exception or policy is stored for a test");
 });
 
-test("M3-02 a test that maps to two modules stays ambiguous-ownership, a test that maps to none and a non-test file stay unowned-path", () => {
+// QG-04/07 update (C103-S5, ADR-0126 / C102 live blocker): cross-module and multi-module tests in no ownedPaths no longer emit unowned-path or derived ambiguous-ownership; non-test unowned files stay strict.
+test("M3-02 a test that maps to two modules or none is exempt from derived ambiguous-ownership and unowned-path, while a non-test file stays unowned-path", () => {
   const root = fixture({
     files: {
       "src/app/shared.mjs": "export {};\n", "src/lib/shared.mjs": "export {};\n",
@@ -466,10 +467,7 @@ test("M3-02 a test that maps to two modules stays ambiguous-ownership, a test th
     },
   });
   const result = checkArchitectureBoundaries({ rootDir: root });
-  assert.deepEqual(rules(result), [
-    ["unowned-path", "tests/orphan.test.mjs", null], ["ambiguous-ownership", "tests/shared.test.mjs", null], ["unowned-path", "tools/loose.mjs", null],
-  ]);
-  assert.equal(result.violations.find((violation) => violation.file === "tests/shared.test.mjs").module, "app, lib");
+  assert.deepEqual(rules(result), [["unowned-path", "tools/loose.mjs", null]]);
 });
 
 test("M3-03 a derived-owned test counts to its module and its import is an edge; since C33-O1 (ADR-0109) it is no dependency finding, while the same import from a source file is", () => {
@@ -594,8 +592,9 @@ test("ABC19 a test file has no hard line bound, but its ownership and imports ar
   const owned = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/x.test.mjs": big } }) });
   assert.equal(owned.status, "pass", "a regression test added in a correction round must not fail the line bound");
   assert.equal(owned.counts.sourceFiles, 2, "the test still counts as a source of its module");
+  // QG-04/07 update (C103-S5, ADR-0126 / C102 live blocker): unowned cross-module test is exempt from unowned-path as well as over-line-bound.
   const unowned = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "tests/misc.test.mjs": big } }) });
-  assert.deepEqual(rules(unowned), [["unowned-path", "tests/misc.test.mjs", null]], "an unowned test is still unowned, but is not also over the bound");
+  assert.deepEqual(rules(unowned), [], "an unowned cross-module test is exempt from unowned-path and over-line-bound");
   const importing = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/y.test.mjs": `import "../app/m.mjs";\n${big}`, "src/app/m.mjs": "export {};\n" } }) });
   assert.deepEqual(rules(importing), [], "since C33-O1 (ADR-0109) a long test's upward import is no finding either, and the long test is not over the bound");
   const leaving = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/y.test.mjs": `import "../../../outside.mjs";\n${big}` } }) });
@@ -636,9 +635,10 @@ test("O1-03 a test import that leaves the project is still a finding, for a test
   assert.match(result.violations[0].detail, /outside the project/u);
 });
 
-test("O1-04 a derived-owned test and a test of two modules: the import is not a finding, the ownership rules are unchanged", () => {
+// QG-04/07 update (C103-S5, ADR-0126 / C102 live blocker): derived multi-module test is exempt from derived ambiguous-ownership.
+test("O1-04 a derived-owned test and a test of two modules: the import is not a finding and derived multi-module tests are exempt", () => {
   const files = { ...UP, "tests/lib.test.mjs": 'import "../src/app/m.mjs";\n', "tests/shared.test.mjs": 'import "../src/app/m.mjs";\n', "src/app/shared.mjs": "export {};\n", "src/lib/shared.mjs": "export {};\n" };
-  assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files }) })), [["ambiguous-ownership", "tests/shared.test.mjs", null]], "only the ambiguity of the two-module test is reported");
+  assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files }) })), [], "derived multi-module test ownership and its cross-module import produce no finding");
 });
 
 test("O1-06 a test-support name changes nothing else: an owned one still mirrors its stem for a test, an unowned one is still unowned", () => {
@@ -646,6 +646,22 @@ test("O1-06 a test-support name changes nothing else: an owned one still mirrors
   assert.equal(mirrored.status, "pass", JSON.stringify(mirrored.violations));
   assert.equal(mirrored._measured.usage.get("lib").files, 2, "the test of the fixture-named source still derives its owner from the mirrored stem");
   assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "tools/y.fixture.mjs": "export {};\n" } }) })), [["unowned-path", "tools/y.fixture.mjs", null]], "an unowned test-support file stays an unowned-path finding");
+});
+
+// C103-S5 (AC-264, ADR-0126 Wave-1 / C102 live blocker): cross-module E2E tests (e.g. tests/thin-slice.test.mjs) belong to no single module and must not emit unowned-path or derived ambiguous-ownership, while out-of-repo import escape and non-test unowned-path stay enforced.
+test("C103-S5 cross-module E2E test produces 0 violations, out-of-repo escape produces forbidden-dependency, and non-test loose file keeps unowned-path", () => {
+  const baseFiles = { "src/app/main.mjs": 'import "../lib/x.mjs";\n', "src/lib/x.mjs": "export {};\n" };
+  const e2e = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...baseFiles, "tests/thin-slice.test.mjs": 'import "../src/app/main.mjs";\nimport "../src/lib/x.mjs";\n' } }) });
+  assert.equal(e2e.status, "pass", JSON.stringify(e2e.violations));
+  assert.deepEqual(rules(e2e), [], "cross-module test produces 0 violations");
+
+  const escape = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...baseFiles, "tests/thin-slice.test.mjs": `${"import"} "../../../../outside.mjs";\n` } }) });
+  assert.deepEqual(rules(escape), [["forbidden-dependency", "tests/thin-slice.test.mjs", "../../../outside.mjs"]], "out-of-repo import escape stays forbidden-dependency even with module: null");
+  assert.equal(escape.violations[0].module, null);
+  assert.match(escape.violations[0].detail, /outside the project/u);
+
+  const loose = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...baseFiles, "tools/loose.mjs": "export {};\n" } }) });
+  assert.deepEqual(rules(loose), [["unowned-path", "tools/loose.mjs", null]], "non-test source file keeps strict unowned-path");
 });
 
 test("O1-05 a consumer tree without test files reports exactly what it reported before", () => {

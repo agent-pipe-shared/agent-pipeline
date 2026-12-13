@@ -117,9 +117,8 @@ function lineCount(text) {
 const exceptionKey = (rule, file, target = null) => JSON.stringify([rule, file, target]);
 const order = (a, b) => a.file.localeCompare(b.file) || a.rule.localeCompare(b.rule) || String(a.target ?? "").localeCompare(String(b.target ?? ""));
 
-// C31-M3 (L2, AC-112): a test file counts to the module it tests. Derived on read from what the checker sees, never stored and never an exception: a file in no module's ownedPaths that is
-// a test (a .test/.spec infix, a _test suffix, a test_ prefix, or a test/tests/__tests__/spec directory) is owned by the module that (1) declares it in verificationEntryPoints; else by
-// the module(s) (2) it is named after (its stem or one of its directories is the module id) or whose owned source file it mirrors (same stem). Two modules stay ambiguous-ownership.
+// C31-M3 (L2, AC-112) + C103-S5 (ADR-0126): a test file in no module's ownedPaths counts to the module it tests when it maps to exactly one module (via verificationEntryPoints, stem/dir name, or mirrored stem).
+// Cross-module or multi-module tests (0 or >1 derived modules) are exempt from unowned-path and derived ambiguous-ownership unless listed in keepUnowned (legacy unowned-path exceptions); explicit ownedPaths overlap stays ambiguous.
 const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec"]);
 const isTestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file) || /(?:^|\/)test_[^/]+$/u.test(file)
   || file.split("/").slice(0, -1).some((segment) => TEST_DIRECTORIES.has(segment));
@@ -173,13 +172,9 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   for (const file of sources) {
     let owners = owningModules(file, modules);
     const tested = owners.length === 0 && isTestFile(file) && !keepUnowned.has(file) ? testOwners(file, modules, mirrored) : [];
-    if (tested.length > 1) {
-      const ids = tested.map((owner) => owner.id).sort();
-      violations.push({ file, module: ids.join(", "), rule: "ambiguous-ownership", detail: `${file} is a test of ${ids.join(" and ")} equally (by declared entry point, name, directory or mirrored source file)` });
+    if (tested.length === 1) {
       owners = tested;
-    } else if (tested.length === 1) {
-      owners = tested;
-    } else if (owners.length === 0) {
+    } else if (owners.length === 0 && (!isTestFile(file) || keepUnowned.has(file))) {
       violations.push({ file, module: null, rule: "unowned-path", detail: `${file} is in no module's ownedPaths` });
     } else if (owners.length > 1) {
       const ids = owners.map((owner) => owner.id).sort();
@@ -197,17 +192,18 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       violations.push({ file, module: owners.length === 1 ? owners[0].id : null, rule: "over-line-bound", lines,
         detail: `${file} has ${lines} lines, over the bound of ${policy.lineBound}` });
     }
-    if (owners.length !== 1 || !IMPORT_EXTENSIONS.has(path.extname(file))) continue;
-    const caller = owners[0];
-    if (!isTestOrSupportFile(file)) for (const access of extractGlobalAccesses(text)) globalAccesses.push({ file, module: caller.id, ...access });
-    const allowed = caller.allowedDependencies ?? [];
+    if ((owners.length !== 1 && !isTestFile(file)) || !IMPORT_EXTENSIONS.has(path.extname(file))) continue;
+    const caller = owners.length === 1 ? owners[0] : null;
+    if (caller && !isTestOrSupportFile(file)) for (const access of extractGlobalAccesses(text)) globalAccesses.push({ file, module: caller.id, ...access });
+    const allowed = caller?.allowedDependencies ?? [];
     for (const spec of new Set(extractJsImports(text))) {
       if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
       if (target.startsWith("../")) {
-        violations.push({ file, module: caller.id, rule: "forbidden-dependency", target, detail: `${file} imports ${spec}, outside the project` });
+        violations.push({ file, module: caller?.id ?? null, rule: "forbidden-dependency", target, detail: `${file} imports ${spec}, outside the project` });
         continue;
       }
+      if (!caller) continue;
       const targetOwners = owningModules(target, modules);
       if (targetOwners.length === 1) analyzedEdges += 1;
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
