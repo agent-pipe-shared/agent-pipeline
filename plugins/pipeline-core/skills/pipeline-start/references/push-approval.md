@@ -59,7 +59,7 @@ any gate.
 
 ## `pr-flow` PR merge ([ADR-0131](../../../../../docs/adr/0131-pr-flow-signed-pr-merge-executor.md))
 
-When `project/pipeline.json` sets `branchModel: "pr-flow"`, `push-init.mjs --target`
+When `project/pipeline.json` sets `branchModel: "pr-flow"`, `push-init.mjs --target --root <repo>`
 emits an additive `prMergeCommand` hint for feature branches. Two PO-authorized
 routes merge the pull request without raw `gh pr merge` (which stays refused by
 `guard-push`) and without any local checkout switch:

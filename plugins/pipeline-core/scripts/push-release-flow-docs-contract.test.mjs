@@ -225,6 +225,13 @@ const PUSH_INIT_DOC_SOURCES = [
 // than hand-copied -- so this suite itself cannot silently drift from the parser it checks.
 const REAL_PUSH_INIT_FLAGS = new Set([...pushInitUsage().matchAll(/--[a-z-]+/g)].map((m) => m[0]));
 const REQUIRED_PUSH_INIT_FLAGS = ["--root", "--by", "--remote", "--destination"];
+const BOOLEAN_PUSH_INIT_FLAGS = new Set(["--checkpoint", "--target", "--pr-merge", "--full-output"]);
+const CONSTRAINED_PUSH_INIT_VALUES = {
+  "--pr-base": "refs/heads/main",
+  "--merge-method": "merge",
+  "--delete-remote-branch": "true",
+  "--transport-kind": "configured-default",
+};
 
 /** Every line in `text` that names a `push-init.mjs` invocation, flags extracted in order. */
 function extractPushInitInvocations(text) {
@@ -250,7 +257,8 @@ for (const source of PUSH_INIT_DOC_SOURCES) {
           `${source.label} documents flag ${flag} that push-init.mjs's own usage() does not advertise: ${line}`,
         );
       }
-      for (const required of REQUIRED_PUSH_INIT_FLAGS) {
+      const requiredFlags = flags.includes("--target") ? ["--root"] : REQUIRED_PUSH_INIT_FLAGS;
+      for (const required of requiredFlags) {
         assert.ok(
           flags.includes(required),
           `${source.label} documents an invocation missing required flag ${required}: ${line}`,
@@ -262,13 +270,41 @@ for (const source of PUSH_INIT_DOC_SOURCES) {
       const argv = [];
       for (const flag of flags) {
         argv.push(flag);
-        if (flag !== "--checkpoint") argv.push(`test-value-${flag.replace(/^--/, "")}`);
+        if (!BOOLEAN_PUSH_INIT_FLAGS.has(flag)) {
+          argv.push(CONSTRAINED_PUSH_INIT_VALUES[flag] ?? `test-value-${flag.replace(/^--/, "")}`);
+        }
       }
       const parsed = parsePushInitArgs(argv);
       assert.equal(parsed.error, undefined, `${source.label}'s documented argv was rejected by the real parser: ${parsed.error} (line: ${line})`);
     }
   });
 }
+
+test("pushInitUsage() advertises --target and ADR-0131 --pr-merge flags and parsePushInitArgs accepts both modes", () => {
+  for (const flag of ["--target", "--pr-merge", "--pr-base", "--merge-method", "--delete-remote-branch"]) {
+    assert.ok(REAL_PUSH_INIT_FLAGS.has(flag), `pushInitUsage() must advertise ${flag}`);
+  }
+  const targetParsed = parsePushInitArgs(["--target", "--root", "/repo"]);
+  assert.equal(targetParsed.error, undefined, `target mode rejected: ${targetParsed.error}`);
+  assert.equal(targetParsed.target, true);
+  assert.equal(targetParsed.root, "/repo");
+
+  const prMergeParsed = parsePushInitArgs([
+    "--root", "/repo",
+    "--by", "po-test",
+    "--remote", "origin",
+    "--destination", "refs/heads/feature/demo",
+    "--pr-merge",
+    "--pr-base", "refs/heads/main",
+    "--merge-method", "merge",
+    "--delete-remote-branch", "true",
+  ]);
+  assert.equal(prMergeParsed.error, undefined, `pr-merge mode rejected: ${prMergeParsed.error}`);
+  assert.equal(prMergeParsed.prMerge, true);
+  assert.equal(prMergeParsed.prBase, "refs/heads/main");
+  assert.equal(prMergeParsed.mergeMethod, "merge");
+  assert.equal(prMergeParsed.deleteRemoteBranch, true);
+});
 
 test("shipped push guidance names PIPELINE_PLUGIN_ROOT, never a repository-source push-init path", () => {
   for (const source of PUSH_INIT_DOC_SOURCES) {
