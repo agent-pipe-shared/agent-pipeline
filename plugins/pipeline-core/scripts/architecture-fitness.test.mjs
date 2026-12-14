@@ -1663,3 +1663,39 @@ describe("C107-W2 ADR-0109 Class 3 test and test-support file dependency exempti
     }
   });
 });
+
+describe("C109 (CL-7) Class 3 classic-script HTML entry fallback for multi-module candidatePaths", () => {
+  it("analyzes owned HTML <script src> edges when candidatePaths span classic-script modules without index.html, and stays unavailable without HTML edges", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class3-html-fallback-"));
+    try {
+      const put = (rel, body) => {
+        const full = path.join(rootDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, body, "utf8");
+      };
+      const inventory = [
+        { id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [] },
+        { id: "shell", ownedPaths: ["src/ui/**", "index.html"], allowedDependencies: ["core"] },
+      ];
+      put("src/core/store.js", "window.AppCore = { save() {} };\n");
+      put("src/ui/app.js", "window.AppCore.save();\n");
+
+      const withoutHtml = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        candidatePaths: ["src/core/store.js", "src/ui/app.js"],
+      });
+      assert.equal(withoutHtml.outcome, OUTCOME_UNAVAILABLE, "pure global coupling without HTML script edges stays unavailable");
+
+      put("index.html", '<!doctype html><script src="src/core/store.js"></script><script src="src/ui/app.js"></script>\n');
+      const withHtml = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        candidatePaths: ["src/core/store.js", "src/ui/app.js"],
+      });
+      assert.equal(withHtml.outcome, OUTCOME_PASS, JSON.stringify(withHtml));
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});

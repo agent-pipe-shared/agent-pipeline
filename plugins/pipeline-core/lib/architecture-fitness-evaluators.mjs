@@ -439,6 +439,24 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
     if (!checkViolations && analyzedEdges > 0) break;
   }
 
+  // CL-7: classic-script browser apps declare cross-module <script src> edges in owned HTML entry points
+  // that may sit outside candidatePaths on a multi-module follow-up (e.g. mini plan touching core + shell JS).
+  if (!checkViolations && candidatePaths.length > 0 && touchedModules.size >= 2 && analyzedEdges === 0) {
+    const scannedSet = new Set(scanFiles.map((p) => (path.isAbsolute(p) ? path.relative(rootDir, p) : p).replace(/\\/g, "/")));
+    for (const filePath of discoverOwnedSourceFiles(rootDir, inventory)) {
+      if (!CLASS3_MARKUP_EXTS.has(path.extname(filePath)) || scannedSet.has(filePath)) continue;
+      const fullPath = path.join(rootDir, filePath);
+      let content;
+      try { content = fs.readFileSync(fullPath, "utf8"); } catch { continue; }
+      for (const spec of extractHtmlScriptSources(content)) {
+        const relTarget = path.relative(rootDir, path.resolve(path.dirname(fullPath), spec)).replace(/\\/g, "/");
+        const targetMod = resolveModuleForPath(relTarget, inventory);
+        if (targetMod && touchedModules.has(targetMod.id)) analyzedEdges += 1;
+      }
+      if (analyzedEdges > 0) break;
+    }
+  }
+
   // Check cycle detection across module allowedDependencies graph
   const adj = new Map();
   for (const m of modules) {
