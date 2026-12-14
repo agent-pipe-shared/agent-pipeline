@@ -8,7 +8,7 @@ import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
-import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
+import { featureStatusVocabulary, isValidAcceptanceNote, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
 import { featureRangeBase, isEvidencePath, parseCommitPaths } from "./close-commit-split.mjs";
 import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
@@ -450,4 +450,29 @@ export function observePushTargetOccupiedAdvisory({ root, remote, destination, c
       notice: `Warning: ${reason}. Confirm with the PO or rerun with --push-destination refs/heads/<new-branch> before signing.`,
     };
   } catch { return null; }
+}
+
+export function acceptanceRequestFailureStop({ headTree, askedChecks, startedNote, rerunText } = {}) {
+  if (headTree === null) {
+    return {
+      code: "ONESHOT-HEAD-UNREADABLE",
+      reason: "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.",
+      repair: `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerunText}`,
+    };
+  }
+  const causes = [];
+  if (startedNote !== null && startedNote !== undefined && !isValidAcceptanceNote(startedNote)) {
+    causes.push("invalid --started-note (must be 1..500 single-line characters without control characters or host paths)");
+  }
+  if (!Array.isArray(askedChecks) || askedChecks.length < 1 || askedChecks.length > 9) {
+    causes.push(`--open-check count out of bounds (expected 1..9 checks, got ${Array.isArray(askedChecks) ? askedChecks.length : 0})`);
+  } else if (askedChecks.some((c) => typeof c !== "string" || c === "" || c.length > 200 || c !== c.replace(/\s+/gu, " ").trim())) {
+    causes.push("an --open-check entry is empty, exceeds 200 characters, or contains unnormalized whitespace or control characters");
+  }
+  const detail = causes.length > 0 ? causes.join("; ") : "one or more acceptance request fields (--started-note, --open-check, or candidate metadata) failed validation";
+  return {
+    code: "ONESHOT-ACCEPTANCE-REQUEST-INVALID",
+    reason: `The signature acceptance request could not be constructed for this candidate: ${detail}.`,
+    repair: `fix the invalid --started-note (<=500 chars, single-line, no control chars or host paths) or --open-check (1..9 checks, <=200 chars each), then rerun the identical command: ${rerunText}`,
+  };
 }

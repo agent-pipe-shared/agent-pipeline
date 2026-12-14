@@ -35,7 +35,7 @@ import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { PUSH_PR_MERGE_PURPOSE_KIND, wrapSignaturePurposeLines } from "../lib/critical-action-approval-card.mjs";
-import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
+import { DESTINATION_RE, REMOTE_RE, buildPushChain, formatCriticBoundVerifyRemedy, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, applyChatPrMerge, buildPrMergeFollowOn, buildPrMergePrepareFlags, checkEvidenceFreshness, checkIncompleteFeatureClose, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan, sealedMiniCloseStatus, threatModelRiskAcceptanceNotice, writePrMergeSubjectFile } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
@@ -608,10 +608,9 @@ export function exportGovernedQueueHandover(dir, deps = {}) {
 export function criticBoundVerifyRemedy(dir, headCommit) {
   let bases = [];
   try { bases = deriveRegisteredCourseBases({ repoRoot: dir, candidateCommit: headCommit }); } catch { bases = []; }
-  const publicationBase = "<merge base of HEAD with the publication target>";
-  const first = bases.length > 0 ? bases[0].lastRegisteredCandidate : publicationBase;
-  const registered = bases.map((row) => ` Feature ${row.featureId} has a registered Critic course through round ${row.lastRegisteredRound}: its preflight base is ${row.lastRegisteredCandidate} (the last registered round's candidate), not the merge base (CCA-PARENT); add --spec specs/${row.featureId}/spec.md and the course selectors of the CCA-PARENT repair.`).join("");
-  return `run node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-dispatch-preflight.mjs --base ${first} --candidate HEAD (a late-added review unit may use that merge base as its first base), then Verify that exact candidate.${registered} The --evidence file must be a Verify evidence of mode critic: the Verify evidence must be of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <file>); push-mode or security evidence is refused (CDP-EVIDENCE-SCHEMA, CDP-EVIDENCE-MODE). If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE. If the bound Critic verdict is FAIL with only minor findings, the route that lets Verify bind it is the PO's signed residual acceptance, not another Critic round: node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id> (a major finding of past authorship that no commit can correct needs --reason-class uncorrectable-past-authorship, a blocker is never accepted; see the close-feature skill).`;
+  let closedFeatureIds = [];
+  try { const closed = readState(dir)?.state?.closedFeatures; if (Array.isArray(closed)) closedFeatureIds = closed.map((f) => f?.id).filter(Boolean); } catch {}
+  return formatCriticBoundVerifyRemedy({ bases, closedFeatureIds });
 }
 
 /**

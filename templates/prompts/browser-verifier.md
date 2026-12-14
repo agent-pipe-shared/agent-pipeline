@@ -41,6 +41,12 @@ Browser check of the built product (Verify phase). Paths only.
 - Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
 - Tool budget: {{TOOL_BUDGET}}
 
+## Browser detection and verification depth
+
+- Always start with `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir>` (skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
+- NEVER run `command -v ... || ...` probe chains (blocked by shell grammar) and NEVER directly execute `/snap/bin/chromium` on WSL.
+- When Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions), not only a static page load; when only `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised in the report.
+
 ## Antigravity / runner tool rules
 
 - Prefer native `read_file` (with absolute `<worktree-root>/<repo-relative-path>`) for in-repo files.

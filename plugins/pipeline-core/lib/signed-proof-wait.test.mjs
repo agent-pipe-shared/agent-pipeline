@@ -699,3 +699,21 @@ test("C104-S1: pr-merge signature actionKind, banner, inferSignatureActionKind, 
   assert.match(prMergeCard.actionBanner, /PR-MERGE SIGNATURE/u);
 });
 
+test("AGY-09: proof-present emits poStatusNotice and appends approve-plan flag hint for design and mini-plan approval proofs", () => {
+  const root = freshRoot();
+  const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now.";
+  const planHint = " Note: pipeline-state.mjs approve-plan takes --design-approval-request <requestPath> or --mini-plan-approval-request <requestPath> (not --approval-proof).";
+
+  const generic = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
+  assert.equal(generic.status, "proof-present");
+  assert.equal(generic.poStatusNotice, "Signature received and verified; continuing automatically.");
+  assert.equal(generic.next, baseNext);
+
+  for (const proof of ["scratch/design-approval-proof-0123456789ab.json", "scratch/mini-plan-approval-proof-0123456789ab.json"]) {
+    const res = waitForSignedProof({ root, proof, timeoutSeconds: 1, observe: () => ({ state: "present" }) });
+    assert.equal(res.status, "proof-present");
+    assert.equal(res.poStatusNotice, "Signature received and verified; continuing automatically.");
+    assert.equal(res.next, `${baseNext}${planHint}`);
+  }
+});
+

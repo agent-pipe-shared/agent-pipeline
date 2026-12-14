@@ -188,3 +188,16 @@ export function renderPushChain(chain) {
   return ["Push preparation, in this order (every step is the agent's unless marked [human]):",
     ...chain.steps.flatMap((step) => [`${step.n}. [${step.who}] ${step.text}`, ...(step.command === null ? [] : [`   ${step.command}`])])].join("\n");
 }
+
+export function formatCriticBoundVerifyRemedy({ bases = [], closedFeatureIds = [] } = {}) {
+  const safeBases = Array.isArray(bases) ? bases : [];
+  const closedSet = new Set(Array.isArray(closedFeatureIds) ? closedFeatureIds.filter((id) => typeof id === "string" && id !== "") : []);
+  const closedPrefix = safeBases
+    .filter((row) => typeof row?.featureId === "string" && closedSet.has(row.featureId))
+    .map((row) => `For already-closed feature ${row.featureId}, refresh release Verify evidence via carry-forward instead of starting a new Critic round (a fresh Critic round on a consumed passed package refuses RE-CONSUMED-PACKAGE-PASS): node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode release --critic-packet-id <last-passed-packet-id> --critic-evidence-feature-id ${row.featureId} --out evidence/verify-latest.json. `)
+    .join("");
+  const publicationBase = "<merge base of HEAD with the publication target>";
+  const first = safeBases.length > 0 ? safeBases[0].lastRegisteredCandidate : publicationBase;
+  const registered = safeBases.map((row) => ` Feature ${row.featureId} has a registered Critic course through round ${row.lastRegisteredRound}: its preflight base is ${row.lastRegisteredCandidate} (the last registered round's candidate), not the merge base (CCA-PARENT); add --spec specs/${row.featureId}/spec.md and the course selectors of the CCA-PARENT repair.`).join("");
+  return `${closedPrefix}run node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-dispatch-preflight.mjs --base ${first} --candidate HEAD (a late-added review unit may use that merge base as its first base), then Verify that exact candidate.${registered} The --evidence file must be a Verify evidence of mode critic: the Verify evidence must be of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <file>); push-mode or security evidence is refused (CDP-EVIDENCE-SCHEMA, CDP-EVIDENCE-MODE). If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE. If the bound Critic verdict is FAIL with only minor findings, the route that lets Verify bind it is the PO's signed residual acceptance, not another Critic round: node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id> (a major finding of past authorship that no commit can correct needs --reason-class uncorrectable-past-authorship, a blocker is never accepted; see the close-feature skill).`;
+}

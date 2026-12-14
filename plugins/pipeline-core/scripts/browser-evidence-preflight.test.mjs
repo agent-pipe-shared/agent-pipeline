@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { openSync as openCompletionDescriptor } from "node:fs";
 
@@ -904,7 +904,43 @@ test("CX-11: probePlaywrightBrowser defaults to closed-stdin spawnSyncClosed wit
   assert.ok(scriptLines <= 1000, `browser-evidence-preflight.mjs must stay <= 1000 lines (got ${scriptLines})`);
 });
 
-if (completionCases.length !== 31) throw new Error("Required completion declared case count drift");
+test("AGY-04: on native win32, isolated scratch profile uses absolute path with random suffix and cleans up", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-win32-profile-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><body>ok</body></html>");
+  try {
+    let capturedArgs = null;
+    let profileSeenDuringRun = false;
+    const expectedTail = `browser-profile-${process.pid}-cafe1234`;
+    const res = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/smoke.md" },
+      {
+        platform: "win32",
+        randomHexFn: () => "cafe1234",
+        detectSystemBrowserFn: () => ({ available: true, kind: "chrome", executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", command: "chrome --headless --dump-dom <url>" }),
+        spawnFn: async (_cmd, args) => {
+          capturedArgs = args;
+          const dirFlag = args.find((a) => a.startsWith("--user-data-dir="));
+          if (dirFlag) {
+            const dirVal = dirFlag.slice("--user-data-dir=".length);
+            profileSeenDuringRun = isAbsolute(dirVal) && dirVal.endsWith(expectedTail) && existsSync(dirVal);
+          }
+          return { status: 0, error: null, stdout: "<html><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "passed");
+    const dirFlag = capturedArgs.find((a) => a.startsWith("--user-data-dir="));
+    assert.ok(dirFlag, `expected --user-data-dir= in ${JSON.stringify(capturedArgs)}`);
+    const dirVal = dirFlag.slice("--user-data-dir=".length);
+    assert.equal(isAbsolute(dirVal), true, `expected absolute userDataDir on win32, got ${dirVal}`);
+    assert.equal(dirVal.endsWith(expectedTail), true, `expected suffix ${expectedTail}, got ${dirVal}`);
+    assert.equal(profileSeenDuringRun, true, "win32 profile dir must exist during run");
+    assert.equal(existsSync(dirVal), false, "win32 profile dir must be removed on cleanup");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (completionCases.length !== 32) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

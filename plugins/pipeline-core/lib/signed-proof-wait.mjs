@@ -494,7 +494,13 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
   let last;
   for (;;) {
     last = observe(root, proof, subjectSha256);
-    if (last.state === "present") return { status: "proof-present", proofPath: proof, ...waited(), pasteBack: false, next: "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now." };
+    if (last.state === "present") {
+      const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now.";
+      const planHint = /^(?:design|mini-plan)-approval-proof-/u.test(basename(proof))
+        ? " Note: pipeline-state.mjs approve-plan takes --design-approval-request <requestPath> or --mini-plan-approval-request <requestPath> (not --approval-proof)."
+        : "";
+      return { status: "proof-present", proofPath: proof, ...waited(), pasteBack: false, poStatusNotice: "Signature received and verified; continuing automatically.", next: `${baseNext}${planHint}` };
+    }
     if (now() >= deadline) break;
     pause(Math.min(500, Math.max(1, deadline - now())));
   }

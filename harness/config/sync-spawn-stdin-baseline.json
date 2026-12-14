@@ -73,7 +73,6 @@
     "plugins/pipeline-core/lib/critic-split.mjs": 1,
     "plugins/pipeline-core/lib/darwin-native-process-observer.mjs": 1,
     "plugins/pipeline-core/lib/design-advisory-final-approval.mjs": 1,
-    "plugins/pipeline-core/lib/design-review-briefing.mjs": 2,
     "plugins/pipeline-core/lib/design-workflow-package-builder.mjs": 1,
     "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs": 4,
     "plugins/pipeline-core/lib/doc-reader-documentation-snapshot.mjs": 1,

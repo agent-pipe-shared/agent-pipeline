@@ -623,7 +623,8 @@ function resolveWslWinTempMount(driveLetter, deps = {}) {
 }
 
 function createIsolatedScratchProfile(physicalRoot, executable = null, deps = {}) {
-  const winExeMatch = (deps.platform ?? process.platform) === "linux" ? /^\/mnt\/([a-z])\/.*\.exe$/iu.exec(String(executable ?? "")) : null;
+  const platform = deps.platform ?? process.platform;
+  const winExeMatch = platform === "linux" ? /^\/mnt\/([a-z])\/.*\.exe$/iu.exec(String(executable ?? "")) : null;
   if (winExeMatch) {
     const tempMount = resolveWslWinTempMount(winExeMatch[1], deps);
     const hex = typeof deps.randomHexFn === "function" ? deps.randomHexFn() : randomBytes(4).toString("hex");
@@ -638,11 +639,13 @@ function createIsolatedScratchProfile(physicalRoot, executable = null, deps = {}
   }
   const scratchDir = join(physicalRoot, "scratch");
   const scratchExisted = existsSync(scratchDir);
-  const rel = `scratch/browser-profile-${process.pid}`;
+  const isWin32 = platform === "win32";
+  const hex = isWin32 ? (typeof deps.randomHexFn === "function" ? deps.randomHexFn() : randomBytes(4).toString("hex")) : "";
+  const rel = isWin32 ? `scratch/browser-profile-${process.pid}-${hex}` : `scratch/browser-profile-${process.pid}`;
   const abs = join(physicalRoot, rel);
   mkdirSync(abs, { recursive: true });
   return {
-    rel, abs, userDataDir: rel,
+    rel, abs, userDataDir: isWin32 ? abs : rel,
     cleanup: () => { try { rmSync(abs, { recursive: true, force: true }); } catch {} if (!scratchExisted) { try { rmdirSync(scratchDir); } catch {} } },
   };
 }

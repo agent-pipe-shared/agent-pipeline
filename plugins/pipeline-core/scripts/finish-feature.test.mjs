@@ -7144,3 +7144,34 @@ test("C106-S2 (CX-16): German acceptance localization, STANDING_OPEN_CHECK_DE fi
     assert.deepEqual(stdoutObj.pushTargetOccupiedAdvisory, stopped.pushTargetOccupiedAdvisory);
   } finally { rmSync(sigDe.root, { recursive: true, force: true }); }
 });
+
+test("AGY-05: finish-feature stops upfront on ONESHOT-OPEN-CHECK-INVALID before Verify and distinguishes ONESHOT-ACCEPTANCE-REQUEST-INVALID from ONESHOT-HEAD-UNREADABLE", async () => {
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof closeMsgs.acceptanceRequestFailureStop, "function");
+
+  const headUnreadable = closeMsgs.acceptanceRequestFailureStop({ headTree: null, askedChecks: ["check"], startedNote: null, rerunText: "rerun-cmd" });
+  assert.equal(headUnreadable.code, "ONESHOT-HEAD-UNREADABLE");
+  assert.match(headUnreadable.reason, /HEAD\^\{tree\}/u);
+  assert.match(headUnreadable.repair, /rerun-cmd/u);
+
+  const badNoteStop = closeMsgs.acceptanceRequestFailureStop({ headTree: "a".repeat(40), askedChecks: ["check"], startedNote: "C:\\host\\path", rerunText: "rerun-cmd" });
+  assert.equal(badNoteStop.code, "ONESHOT-ACCEPTANCE-REQUEST-INVALID");
+  assert.match(badNoteStop.reason, /--started-note/u);
+
+  const badChecksStop = closeMsgs.acceptanceRequestFailureStop({ headTree: "a".repeat(40), askedChecks: Array.from({ length: 10 }, (_, i) => `c${i}`), startedNote: null, rerunText: "rerun-cmd" });
+  assert.equal(badChecksStop.code, "ONESHOT-ACCEPTANCE-REQUEST-INVALID");
+  assert.match(badChecksStop.reason, /--open-check/u);
+
+  const sig = signatureFixture();
+  try {
+    const overlong = oneShotClose({ ...sig.input, openChecks: ["x".repeat(201)] }, { runCommand: sig.runner });
+    assert.equal(overlong.status, "stopped");
+    assert.equal(overlong.stop.code, "ONESHOT-OPEN-CHECK-INVALID");
+    assert.equal(existsSync(join(sig.root, "specs/feature-abc/evidence/verify-candidate.json")), false, "must stop before Verify runs");
+
+    const manyChecks = Array.from({ length: 10 }, (_, i) => `manual-check-${i}`);
+    const bounded = oneShotClose({ ...sig.input, openChecks: manyChecks }, { runCommand: sig.runner });
+    assert.equal(bounded.status, "stopped");
+    assert.equal(bounded.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+  } finally { rmSync(sig.root, { recursive: true, force: true }); }
+});

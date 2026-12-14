@@ -3324,3 +3324,25 @@ test("C103-S4 (3): pushPrepareReport in chat mode with --pr-merge binds report.p
     rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test("AGY-06: formatCriticBoundVerifyRemedy prepends carry-forward instruction and RE-CONSUMED-PACKAGE-PASS warning for closed features", async () => {
+  const { formatCriticBoundVerifyRemedy } = await import("../lib/push-prepare-core.mjs");
+  assert.equal(typeof formatCriticBoundVerifyRemedy, "function");
+
+  const closedRemedy = formatCriticBoundVerifyRemedy({
+    bases: [{ featureId: "feat-closed", lastRegisteredRound: 2, lastRegisteredCandidate: "a".repeat(40) }],
+    closedFeatureIds: ["feat-closed"],
+  });
+  assert.match(closedRemedy, /^For already-closed feature feat-closed, refresh release Verify evidence via carry-forward instead of starting a new Critic round \(a fresh Critic round on a consumed passed package refuses RE-CONSUMED-PACKAGE-PASS\): node \$\{PIPELINE_PLUGIN_ROOT\}\/scripts\/verify-evidence-producer\.mjs --root <root> --mode release --critic-packet-id <last-passed-packet-id> --critic-evidence-feature-id feat-closed --out evidence\/verify-latest\.json\. /u);
+  assert.match(closedRemedy, /critic-dispatch-preflight\.mjs/u);
+  assert.match(closedRemedy, /approve-residual-acceptance --by <name> --critic-packet <packet-id>/u);
+  assert.doesNotMatch(closedRemedy, /[\r\n]/u);
+
+  const openRemedy = formatCriticBoundVerifyRemedy({
+    bases: [{ featureId: "feat-open", lastRegisteredRound: 1, lastRegisteredCandidate: "b".repeat(40) }],
+    closedFeatureIds: ["feat-closed"],
+  });
+  assert.doesNotMatch(openRemedy, /RE-CONSUMED-PACKAGE-PASS|For already-closed feature/u);
+  assert.match(openRemedy, /^run node \$\{PIPELINE_PLUGIN_ROOT\}\/scripts\/critic-dispatch-preflight\.mjs/u);
+  assert.doesNotMatch(openRemedy, /[\r\n]/u);
+});

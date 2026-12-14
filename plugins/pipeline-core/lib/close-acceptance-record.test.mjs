@@ -462,3 +462,37 @@ test("C106-S2 (CX-16a): STANDING_OPEN_CHECK_DE, German openChecksOf localization
   assert.equal(deClosure.functionalAcceptance, "complete");
   assert.deepEqual(deClosure.openManualChecks, []);
 });
+
+test("AGY-05: openChecksOf trims trailing spaces after 200-char slice, enforces 9-entry ceiling, and validateOneShotOpenChecks validates raw checks", async () => {
+  const mod = await import("./close-acceptance-record.mjs");
+  const candidate = { commit: "a".repeat(40), tree: "b".repeat(40) };
+
+  // Space at index 199 after 200-char slice must not leave trailing whitespace
+  const spaceAt199 = `${"a".repeat(199)} bbbbb`;
+  const checks = mod.openChecksOf([spaceAt199]);
+  assert.equal(checks[0], "a".repeat(199));
+  assert.ok(mod.createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate, criticCourseKey: null, openChecks: checks }) !== null);
+
+  // 9-entry ceiling enforced even when browser + standing lines are included
+  const twelve = Array.from({ length: 12 }, (_, i) => `check-${i}`);
+  const withBrowser = mod.openChecksOf(twelve, { browserProduct: true, browserCapabilityState: "unavailable" });
+  assert.equal(withBrowser.length, 9);
+  assert.ok(mod.createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate, criticCourseKey: null, openChecks: withBrowser }) !== null);
+  const withoutBrowser = mod.openChecksOf(twelve);
+  assert.equal(withoutBrowser.length, 9);
+  assert.ok(mod.createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate, criticCourseKey: null, openChecks: withoutBrowser }) !== null);
+
+  // validateOneShotOpenChecks
+  assert.equal(typeof mod.validateOneShotOpenChecks, "function");
+  assert.deepEqual(mod.validateOneShotOpenChecks(null), { ok: true });
+  assert.deepEqual(mod.validateOneShotOpenChecks(["normal check"]), { ok: true });
+  const tooLong = mod.validateOneShotOpenChecks(["x".repeat(201)]);
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.code, "ONESHOT-OPEN-CHECK-INVALID");
+  assert.match(tooLong.reason, /#1.*201/u);
+  assert.ok(tooLong.repair.length > 0);
+  const ctrl = mod.validateOneShotOpenChecks(["ok", "bad\u0007check"]);
+  assert.equal(ctrl.ok, false);
+  assert.equal(ctrl.code, "ONESHOT-OPEN-CHECK-INVALID");
+  assert.match(ctrl.reason, /#2/u);
+});

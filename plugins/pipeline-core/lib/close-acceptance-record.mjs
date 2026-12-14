@@ -43,15 +43,35 @@ export function openChecksOf(named, { browserProduct = false, browserCapabilityS
   const de = language === "de";
   const defaultOwner = de ? "Product Owner" : "the product owner";
   const cleanOwner = String(owner ?? defaultOwner).replace(/\s+/gu, " ").trim().slice(0, 80) || defaultOwner;
-  const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
+  const ownAll = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200).trim()).filter((value) => value !== "");
   const browser = browserProduct === true && (browserCapabilityState !== "ready" || browserEvidenceUnproven === true)
     ? [de
         ? `Browser-/Geräteprüfung des Produkts wird hier nicht ausgeführt (Browser-Fähigkeit: ${browserCapabilityState ?? "unobserved"}); Zuständig: ${cleanOwner}`
         : `browser/device check of the product is not run here (browser capability: ${browserCapabilityState ?? "unobserved"}); owner: ${cleanOwner}`]
     : [];
-  const hasExplicitDeviceCheck = own.some((entry) => EXPLICIT_DEVICE_CHECK_RE.test(entry));
+  const ownPre = ownAll.slice(0, Math.min(MAX_ACCEPTED_TRIAGE_ENTRIES, Math.max(0, 9 - browser.length)));
+  const hasExplicitDeviceCheck = ownPre.some((entry) => EXPLICIT_DEVICE_CHECK_RE.test(entry));
   const includeStanding = !(hasExplicitDeviceCheck && (browser.length > 0 || de));
+  const ownLimit = Math.max(0, 9 - browser.length - (includeStanding ? 1 : 0));
+  const own = ownPre.slice(0, Math.min(MAX_ACCEPTED_TRIAGE_ENTRIES, ownLimit));
   return [...own, ...browser, ...(includeStanding ? [de ? STANDING_OPEN_CHECK_DE : STANDING_OPEN_CHECK] : [])];
+}
+
+export function validateOneShotOpenChecks(openChecks) {
+  if (!Array.isArray(openChecks)) return { ok: true };
+  for (let i = 0; i < openChecks.length; i += 1) {
+    const raw = String(openChecks[i]);
+    const normalized = raw.replace(/\s+/gu, " ").trim();
+    if (/[\u0000-\u001f\u007f]/u.test(raw) || normalized.length > 200) {
+      return {
+        ok: false,
+        code: "ONESHOT-OPEN-CHECK-INVALID",
+        reason: `--open-check #${i + 1} exceeds the 200-character limit (${normalized.length} chars) or contains control characters.`,
+        repair: "shorten each --open-check to at most 200 single-line characters without control characters and rerun the identical command.",
+      };
+    }
+  }
+  return { ok: true };
 }
 
 /**
