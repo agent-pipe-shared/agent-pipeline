@@ -277,7 +277,7 @@ function browserVerifyGapStopMessage({ featureId, rerunCommand }) {
   return {
     code: "ONESHOT-BROWSER-VERIFY-UNACCOUNTED",
     reason: `This feature changed web/UI product files, no feature-scoped browser-verifier report exists under specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
-    repair: `Either (1) run the browser-verifier subagent and write its report to specs/${featureId}/evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
+    repair: `Either (1) dispatch pipeline-core:browser-verifier from templates/prompts/browser-verifier.md (passing the explicit configured duty.read model parameter, Report path: specs/${featureId}/evidence/browser-verifier-report.md, Write scope: specs/${featureId}/evidence/browser-verifier-report.md, and concrete Plugin root), then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
   };
 }
 export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
