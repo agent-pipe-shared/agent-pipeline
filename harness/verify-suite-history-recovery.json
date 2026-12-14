@@ -81,6 +81,16 @@
       "owner": "Elephant",
       "signed": false,
       "reason": "An unsigned, historical record: commit 4c37267c1 extended case lists of existing registry rows in place, found by the candidate 27 Full Verify; the witness re-derives the extension from the bytes."
+    },
+    {
+      "schema": "pipeline.verify-suite-case-list-extension-entry.v1",
+      "commit": "dbc26086ce3a9e6d1fe484562c5748bc8e304809",
+      "parent": "53d45df92ec2f6b4f06512a99e90ed5cbfb9c52e",
+      "preimageSha256": "7ddce99dbff0488566862e7b7a2b70764215ee6572660e11f36acf97178060c5",
+      "postimageSha256": "4383e003f983e99c1b2d7990bf1776a1d0e3861cf8e4897bc9e3a2a19b772ee9",
+      "owner": "Elephant",
+      "signed": false,
+      "reason": "Historical, unsigned exception recorded by the Elephant (C106 pre-verify audit): C105 commit dbc26086ce extended the caseCompletion case-ID list of the existing guard-push-gh-read-search-tests registry row in place by appending GPRS09. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row is otherwise unchanged."
     }
   ],
   "testFileMoves": [
