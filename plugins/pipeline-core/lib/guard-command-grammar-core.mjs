@@ -40,6 +40,12 @@ const NUMERIC_VALUE = new Set([
   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
   "-m", "--max-count", "--max-depth", "--max-columns",
 ]);
+// C105 (Q5): safe attached --long=value spellings for bounded rg options (--sort/--sortr stay separate per C42 pin; --pre/--file stay refused).
+const RG_ATTACHED_LONG_VALUE = new Set([
+  "--after-context", "--before-context", "--context",
+  "--max-count", "--max-depth", "--max-columns",
+  "--regexp", "--type", "--type-not", "--glob", "--replace",
+]);
 // Repeated filename filters remain bounded individually. They cannot select hidden
 // names, recurse through a path pattern, or change rg's default ignore policy.
 const REPEATABLE_SEARCH_VALUE = new Set(["-t", "--type", "-T", "--type-not", "-g", "--glob"]);
@@ -103,9 +109,10 @@ export function isBoundedFilenameFilter(value) {
   if (!value.startsWith("!")) return false;
   const excluded = value.slice(1);
   return /^(?:\*\*\/)?\*\.(?:[A-Za-z0-9][A-Za-z0-9_-]{0,15}\.){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/u.test(excluded)
+    || /^\*\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}\.\*$/u.test(excluded)
     || isBoundedStemGlob(excluded)
     || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/?$/u.test(excluded)
-    || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}){0,2}\/\*\*$/u.test(excluded)
+    || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}){0,2}\/\*\*?$/u.test(excluded)
     || /^(?:\*\*\/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}){1,3}$/u.test(excluded);
 }
 
@@ -432,28 +439,38 @@ function validateRg(argv, root, windows, additionalRoots = []) {
       continue;
     }
     if (!afterDashDash && arg.startsWith("-")) {
-      if (arg.includes("=") || (!booleans.has(arg) && !values.has(arg))
-        || (seen.has(arg) && !REPEATABLE_SEARCH_VALUE.has(arg))) return false;
-      seen.add(arg);
-      if (values.has(arg)) {
-        const value = args[index + 1];
-        if (typeof value !== "string" || (value === "" ? !["-r", "--replace"].includes(arg) : value.startsWith("-"))) return false;
-        if (NUMERIC_VALUE.has(arg) && !canonicalInteger(value, 500)) return false;
+      let flag = arg;
+      let attachedValue;
+      if (arg.includes("=")) {
+        const eq = arg.indexOf("=");
+        const candidateFlag = arg.slice(0, eq);
+        if (!RG_ATTACHED_LONG_VALUE.has(candidateFlag) || !values.has(candidateFlag)) return false;
+        flag = candidateFlag;
+        attachedValue = arg.slice(eq + 1);
+      }
+      if ((!booleans.has(flag) && !values.has(flag))
+        || (seen.has(flag) && !REPEATABLE_SEARCH_VALUE.has(flag))) return false;
+      seen.add(flag);
+      if (values.has(flag)) {
+        const value = attachedValue !== undefined ? attachedValue : args[index + 1];
+        const dashValueOk = ["-e", "--regexp", "-r", "--replace"].includes(flag);
+        if (typeof value !== "string" || (value === "" ? !["-r", "--replace"].includes(flag) : (value.startsWith("-") && !dashValueOk))) return false;
+        if (NUMERIC_VALUE.has(flag) && !canonicalInteger(value, 500)) return false;
         // TR-B-F (T74): rg reads --max-columns 0 as "no limit", so only a positive bound (1..500) is admitted for it.
-        if (arg === "--max-columns" && value === "0") return false;
+        if (flag === "--max-columns" && value === "0") return false;
         // C42: --sort / --sortr only order already-admitted rg output; restrict to ripgrep's closed sort keys.
-        if ((arg === "--sort" || arg === "--sortr") && !RG_SORT_KEYS.has(value)) return false;
-        if (["-e", "--regexp"].includes(arg)) regexpProvided = true;
-        if (["-g", "--glob"].includes(arg)) {
+        if ((flag === "--sort" || flag === "--sortr") && !RG_SORT_KEYS.has(value)) return false;
+        if (["-e", "--regexp"].includes(flag)) regexpProvided = true;
+        if (["-g", "--glob"].includes(flag)) {
           if (!isBoundedFilenameFilter(value)) return false;
           globProvided = true;
         }
-        if (["-f", "--file"].includes(arg)) {
+        if (["-f", "--file"].includes(flag)) {
           if (patternFileProvided) return false;
           patternFileProvided = true;
           patternFiles.push(value);
         }
-        index += 1;
+        if (attachedValue === undefined) index += 1;
       }
       continue;
     }

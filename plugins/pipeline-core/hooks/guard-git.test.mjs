@@ -1432,6 +1432,86 @@ check(
   { projectDir: OLD_DIR, stderrIncludes: ["GG-07", "already consumed"] },
 );
 
+// ---- C105 (Q7): GG-CRITIC-ROUND-OPEN prevents product commits while an open Critic round sits at HEAD ----
+{
+  const OPEN_DIR = gitRepoFixture("guard-test-open-critic-");
+  try {
+    mkdirSync(join(OPEN_DIR, ".claude"), { recursive: true });
+    writeFileSync(join(OPEN_DIR, ".claude", "guard-config.json"), JSON.stringify({ commitTrailerPolicy: "off" }));
+    mkdirSync(join(OPEN_DIR, "specs", "feat-alpha", "design"), { recursive: true });
+    mkdirSync(join(OPEN_DIR, "specs", "feat-alpha", "evidence"), { recursive: true });
+    mkdirSync(join(OPEN_DIR, "src"), { recursive: true });
+    writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "lifecycle.json"), '{"schema":"pipeline.feature-package.v1"}\n');
+    writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "design", "critic-review-unit.json"), '{"schema":"pipeline.critic-review-unit.v1"}\n');
+    writeFileSync(join(OPEN_DIR, "src", "app.js"), "export const v = 1;\n");
+    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs", "src"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    spawnSync("git", ["-C", OPEN_DIR, "commit", "-q", "-m", "feat: initial candidate"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const candidateOid = candidateOf(OPEN_DIR).commit;
+    // Commit one diagnostic evidence commit on top of candidate (HEAD is 1 evidence commit ahead).
+    writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "evidence", "diag.json"), "{}\n");
+    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs/feat-alpha/evidence/diag.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    spawnSync("git", ["-C", OPEN_DIR, "commit", "-q", "-m", "chore(evidence): diagnostic"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+    const packetId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const packetDir = join(OPEN_DIR, ".git", "agent-pipeline", "critic-packets", packetId);
+    mkdirSync(packetDir, { recursive: true });
+    writeFileSync(join(packetDir, "packet.json"), JSON.stringify({
+      schema: "pipeline.critic-candidate-packet.v1",
+      packetId,
+      candidate: { base: candidateOid, commit: candidateOid, tree: candidateOid },
+      references: [{ kind: "spec", path: "specs/feat-alpha/spec.md", candidateBlobOid: candidateOid }],
+    }));
+    writeFileSync(join(packetDir, "state.json"), JSON.stringify({ schema: "pipeline.critic-candidate-state.v1", packetId, phase: "claimed" }));
+
+    // 1. Product commit while packet is claimed -> BLOCKED with GG-CRITIC-ROUND-OPEN.
+    writeFileSync(join(OPEN_DIR, "src", "app.js"), "export const v = 2;\n");
+    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "src/app.js"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    check(
+      "GG-C105-OPEN-1 block product commit while claimed Critic packet sits on candidate + evidence-only HEAD",
+      'git commit -m "fix(app): fix finding before finalizing critic"',
+      BLOCK,
+      { projectDir: OPEN_DIR, stderrIncludes: ["GG-CRITIC-ROUND-OPEN", packetId, "CCA-TRANSPORT-SOURCE-DRIFT"] },
+    );
+
+    // 2. Evidence-only / admin commit via explicit pathspec while packet is claimed -> ALLOWED.
+    writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "evidence", "note.json"), '{"ok":true}\n');
+    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs/feat-alpha/evidence/note.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    check(
+      "GG-C105-OPEN-2 allow evidence-only commit while claimed Critic packet is open",
+      'git commit -m "chore(evidence): record note" -- specs/feat-alpha/evidence/note.json',
+      ALLOW,
+      { projectDir: OPEN_DIR, stderrEmpty: true },
+    );
+
+    // 3. result-recorded (not yet consumed) still blocks product commit.
+    writeFileSync(join(packetDir, "state.json"), JSON.stringify({ schema: "pipeline.critic-candidate-state.v1", packetId, phase: "result-recorded" }));
+    check(
+      "GG-C105-OPEN-3 block product commit while Critic packet is in result-recorded phase",
+      'git commit -m "fix(app): fix finding before consume" -- src/app.js',
+      BLOCK,
+      { projectDir: OPEN_DIR, stderrIncludes: ["GG-CRITIC-ROUND-OPEN", "result-recorded"] },
+    );
+
+    // 4. Consumed or blocked packet no longer triggers GG-CRITIC-ROUND-OPEN.
+    writeFileSync(join(packetDir, "state.json"), JSON.stringify({ schema: "pipeline.critic-candidate-state.v1", packetId, phase: "consumed" }));
+    check(
+      "GG-C105-OPEN-4 allow product commit once Critic packet is consumed",
+      'git commit -m "fix(app): fix finding after consume" -- src/app.js',
+      ALLOW,
+      { projectDir: OPEN_DIR, stderrEmpty: true },
+    );
+    writeFileSync(join(packetDir, "state.json"), JSON.stringify({ schema: "pipeline.critic-candidate-state.v1", packetId, phase: "blocked" }));
+    check(
+      "GG-C105-OPEN-5 allow product commit once Critic packet is blocked/abandoned",
+      'git commit -m "fix(app): fix finding after block" -- src/app.js',
+      ALLOW,
+      { projectDir: OPEN_DIR, stderrEmpty: true },
+    );
+  } finally {
+    try { rmSync(OPEN_DIR, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+}
+
 // The GG-22 cases (GG22-1 .. GG22-T5F4b) live in guard-git-gg22.test.mjs.
 
 // ---- Summary -------------------------------------------------------------------------------------

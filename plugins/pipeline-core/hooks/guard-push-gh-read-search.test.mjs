@@ -242,6 +242,35 @@ const cases = [
       }
     },
   },
+  {
+    id: "GPRS09",
+    name: "C105 (Q1): read-only rg/grep targeting a nonexistent in-repo path is allowed by guard-push while escapes, --pre, and redirects stay refused",
+    run: () => {
+      const dir = activeGateRepo();
+      try {
+        for (const command of [
+          'rg -n "gh pr merge" docs/nonexistent-file.md',
+          'grep -rn "gh pr merge" docs/nonexistent-file.md',
+          'rg -n "gh pr merge" docs/nonexistent-file.md | head -n 20',
+          'rg -n -e "gh pr merge" docs/nonexistent-file.md',
+        ]) {
+          const { code, stderr } = runGuard(command, dir);
+          assert.equal(code, 0, `${command}\n${stderr}`);
+          assert.equal(stderr.trim(), "", command);
+        }
+        for (const command of [
+          'rg -n "gh pr merge" ../outside-file.md',
+          'rg --pre=sh -n "gh pr merge" docs/nonexistent-file.md',
+          'rg -n "gh pr merge" docs/nonexistent-file.md > scratch/out.txt',
+        ]) {
+          const { code, stderr } = runGuard(command, dir);
+          assert.equal(code, 2, `${command}\n${stderr}`);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
 ];
 
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });

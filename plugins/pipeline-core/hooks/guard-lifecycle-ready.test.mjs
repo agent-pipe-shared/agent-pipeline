@@ -14876,3 +14876,76 @@ test("C103 (ADR-0131): pr-merge-executor, push-init --pr-merge, and chat approve
     rmSync(projRoot, { recursive: true, force: true });
   }
 });
+
+test("C105 (Q4/Q5/Q3): unquoted git log on gate-strength path emits GUARD-PARSE-UNSUPPORTED; rg negated dir/*, dash -e, and safe --opt=val admitted; node -e stays refused", () => {
+  const projRoot = root();
+  try {
+    mkdirSync(join(projRoot, "app", "core"), { recursive: true });
+    mkdirSync(join(projRoot, "architecture"), { recursive: true });
+    mkdirSync(join(projRoot, "docs"), { recursive: true });
+    writeFileSync(join(projRoot, "app", "core", "theme.css"), ":root { --color-accent-text: #111; --space: 8px; }\n");
+    writeFileSync(join(projRoot, "architecture", "boundary-policy.json"), "{}\n");
+    const evalBash = (command) => evaluateLifecycleReadyGuard(
+      { tool_name: "Bash", tool_input: { command } },
+      { projectDir: projRoot, observeGovernanceScopeFn: () => ({ requiresEnforcement: true }), requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) },
+    );
+
+    // Q4: unquoted git log naming boundary-policy.json gets GUARD-PARSE-UNSUPPORTED (not GUARD-GATE-STRENGTH-SHELL, no HGO).
+    const q4 = evalBash("git log --format=%h%x20%(trailers:key=Dispatch,valueonly) --name-only -- app/core architecture/boundary-policy.json");
+    assert.equal(q4.exitCode, 2, q4.stderr);
+    assert.match(q4.stderr, /GUARD-PARSE-UNSUPPORTED/u, q4.stderr);
+    assert.doesNotMatch(q4.stderr, /GUARD-GATE-STRENGTH-SHELL|Human override/u, q4.stderr);
+    // Write/chain/output variants naming boundary-policy.json MUST stay refused by GUARD-GATE-STRENGTH-SHELL.
+    for (const badGit of [
+      "git log --output=architecture/boundary-policy.json -n 1",
+      "git log -n 1 && echo x > architecture/boundary-policy.json",
+    ]) {
+      const res = evalBash(badGit);
+      assert.equal(res.exitCode, 2, badGit);
+      assert.match(res.stderr, /GUARD-GATE-STRENGTH-SHELL/u, `${badGit}\n${res.stderr}`);
+    }
+
+    // Q5a: negated single-star directory exclusion (!core/*, !app/core/*) and !*.test.* admitted; positive/escaped stay refused.
+    for (const okGlob of [
+      'rg -n "accent" app --glob "!core/*"',
+      'rg -n "accent" app --glob "!app/core/*"',
+      'rg -n "accent" app --glob "!*.test.*"',
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(okGlob, projRoot), true, okGlob);
+    }
+    for (const badGlob of [
+      'rg -n "accent" app --glob "core/*"',
+      'rg -n "accent" app --glob "!scratch/*.md"',
+      'rg -n "accent" app --glob "!../*"',
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(badGlob, projRoot), false, badGlob);
+    }
+
+    // Q5b: dash-prefixed -e/--regexp pattern and safe bounded --opt=val spellings admitted; dangerous/pinned-separate ones refused.
+    for (const okRg of [
+      'rg -n -e "--color-accent-text|--space:" app/core/theme.css',
+      'rg -n --regexp="--color-accent-text" app/core/theme.css',
+      'rg -n "accent" app/core/theme.css --max-count=40',
+      'rg -n "accent" app/core/theme.css --max-columns=120 --after-context=2',
+      'rg -n "accent" app --glob=*.css',
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(okRg, projRoot), true, okRg);
+    }
+    for (const badRg of [
+      'rg -n "accent" app/core/theme.css --max-columns=0',
+      'rg -n "accent" app/core/theme.css --pre=sh',
+      'rg -n "accent" app/core/theme.css --sort=path',
+      'rg -n "accent" app/core/theme.css --file=app/core/theme.css',
+      'rg -n "accent" app/core/theme.css --unknown=1',
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(badRg, projRoot), false, badRg);
+    }
+
+    // Q3 pin: arbitrary node -e write stays refused in ready/implementation sessions.
+    const q3 = evalBash("node -e \"require('fs').writeFileSync('docs/probe.txt','x')\"");
+    assert.equal(q3.exitCode, 2, q3.stderr);
+    assert.match(q3.stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u, q3.stderr);
+  } finally {
+    rmSync(projRoot, { recursive: true, force: true });
+  }
+});

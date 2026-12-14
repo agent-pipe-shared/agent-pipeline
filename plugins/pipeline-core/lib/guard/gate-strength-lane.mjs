@@ -146,6 +146,7 @@ function isGateStrengthSafeGitCommand(command, root) {
   }
   const verb = words[index];
   if (verb === undefined) return false;
+  if (["diff", "log", "show"].includes(verb) && words.slice(index + 1).some(isDeniedGitReadOption)) return false;
   if (verb === "rm") return words.includes("--cached");
   return GATE_STRENGTH_SHELL_SAFE_GIT_VERBS.has(verb);
 }
@@ -202,12 +203,32 @@ export function isMeaningfulGateStrengthShellNeedle(needle) {
   return typeof needle === "string" && /[a-z0-9]/iu.test(needle);
 }
 
+// C105 (Q4): a single unparseable pure read-only git command (e.g. unquoted `git log --format=%h %(trailers) -- architecture/boundary-policy.json`)
+// fails parseGuardCommand because of shell metacharacters like `(`. Yield null here so evaluate.mjs emits GUARD-PARSE-UNSUPPORTED with single-quote
+// remediation instead of misleadingly blaming the gate-strength file via GUARD-GATE-STRENGTH-SHELL. Any write/chain/redirect/substitution or denied read option stays refused here.
+const SINGLE_UNPARSEABLE_READ_GIT_VERBS = Object.freeze(new Set([
+  "log", "show", "diff", "status", "blame", "grep", "diff-tree", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "check-ignore", "check-attr", "shortlog",
+]));
+function isSingleUnparseableReadOnlyGitCommand(command) {
+  if (typeof command !== "string" || /[\0\r\n`<>;&|]/u.test(command) || /\$\s*\(/u.test(command)) return false;
+  const tokens = command.trim().split(/\s+/u);
+  if (tokens.length < 2) return false;
+  const exe = basename(tokens[0].replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
+  if (exe !== "git") return false;
+  let i = 1;
+  while (i < tokens.length && ["--no-pager", "-p", "--literal-pathspecs"].includes(tokens[i])) i += 1;
+  const verb = tokens[i];
+  if (!SINGLE_UNPARSEABLE_READ_GIT_VERBS.has(verb)) return false;
+  return !tokens.slice(i + 1).some(isDeniedGitReadOption);
+}
+
 export function gateStrengthShellRefusal(command, root, dependencies = {}) {
   if (isBoundedScratchOnlyWords(simpleWords(command, root), { rootDir: root })) return null;
   if (typeof command !== "string" || command === "") return null;
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
   if (isGateStrengthSafeGitCommand(command, root)) return null;
   if (isPureReadShellCommand(command, root)) return null;
+  if (isSingleUnparseableReadOnlyGitCommand(command)) return null;
   if (gateStrengthShellReadOnlyScriptExemption(command, root, dependencies)) return null;
   if (prepareDispatchCriticCommandAdmission(command, root, dependencies)) return null;
   if (criticDiagnosticEvidenceCommandAdmission(command, root, dependencies)) return null;

@@ -5535,7 +5535,8 @@
           "GPRS05",
           "GPRS06",
           "GPRS07",
-          "GPRS08"
+          "GPRS08",
+          "GPRS09"
         ],
         "maxBytes": 65536
       },

@@ -2,7 +2,7 @@
 // Guard module "guard-push-part-1" (layer 0), split out of guard-push.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { authorizeRecordedPush, followUpRefusalSuffix, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
@@ -135,15 +135,65 @@ const SEARCH_SINK_EXECUTABLES = new Set(["head", "tail"]);
 
 const searchExecutableName = (executable) => basename(String(executable)).toLowerCase().replace(/\.exe$/u, "");
 
+// C105 (Q1): rg/grep targeting a nonexistent in-repo path fails isReadOnlyDiagnosticCommand's realpath check
+// and fell through to DELIVERY-GH-UNCLASSIFIED ("use publication-executor.mjs") whenever the search pattern mentioned
+// `gh pr`. Admit strictly parsed, redirect-free, --pre-free rg/grep (+ optional head/tail sink) whose operands remain
+// lexically inside root so guard-push never misclassifies a missing-file search as a GitHub delivery mutation.
+const RG_EXECUTION_FLAGS = new Set(["--pre", "--pre-glob"]);
+const LEXICAL_SEARCH_VALUE_FLAGS = new Set([
+  "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+  "-e", "--regexp", "-f", "--file", "-g", "--glob", "-m", "--max-count",
+  "--max-depth", "--max-columns", "-t", "--type", "-T", "--type-not",
+  "--sort", "--sortr", "-r", "--replace",
+]);
+const LEXICAL_SINK_VALUE_FLAGS = new Set(["-n", "--lines", "-c", "--bytes"]);
+function isLexicallyInsideRoot(target, root) {
+  if (typeof target !== "string" || target === "" || target.startsWith("~") || /\0/u.test(target)) return false;
+  if (target.replace(/\\/gu, "/").split("/").includes("..")) return false;
+  const abs = isAbsolute(target) ? resolve(target) : resolve(root, target);
+  const rel = relative(resolve(root), abs);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+function isLexicalReadOnlySearchSegment(segment, root) {
+  const name = searchExecutableName(segment.executable);
+  const isSink = SEARCH_SINK_EXECUTABLES.has(name);
+  if (!SEARCH_EXECUTABLES.has(name) && !isSink) return false;
+  const valueFlags = isSink ? LEXICAL_SINK_VALUE_FLAGS : LEXICAL_SEARCH_VALUE_FLAGS;
+  let afterDashDash = false;
+  let hasExplicitPattern = false;
+  const positionals = [];
+  for (let i = 0; i < segment.argv.length; i += 1) {
+    const arg = segment.argv[i];
+    if (!afterDashDash && arg === "--") { afterDashDash = true; continue; }
+    if (!afterDashDash && arg.startsWith("-")) {
+      const eq = arg.indexOf("=");
+      const flag = eq === -1 ? arg : arg.slice(0, eq);
+      if (name === "rg" && RG_EXECUTION_FLAGS.has(flag)) return false;
+      if (!isSink && (flag === "-e" || flag === "--regexp" || flag === "-f" || flag === "--file" || flag === "--files")) hasExplicitPattern = true;
+      if (!isSink && (flag === "-f" || flag === "--file")) {
+        const fileArg = eq === -1 ? segment.argv[i + 1] : arg.slice(eq + 1);
+        if (!isLexicallyInsideRoot(fileArg, root)) return false;
+      }
+      if (eq === -1 && valueFlags.has(flag)) i += 1;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  if (isSink) return positionals.every((p) => isLexicallyInsideRoot(p, root));
+  const pathArgs = hasExplicitPattern ? positionals : positionals.slice(1);
+  return pathArgs.every((p) => isLexicallyInsideRoot(p, root));
+}
+
 export function provenReadOnlySearch(text, root) {
   if (typeof text !== "string" || text === "" || text.length > 4096 || typeof root !== "string" || root === "") return false;
-  if (!isReadOnlyDiagnosticCommand(text, root)) return false;
+  const diagnosticOk = isReadOnlyDiagnosticCommand(text, root);
   const parts = splitTopLevelAndChain(text) ?? [text];
   return parts.every((part) => {
     const parsed = parseGuardCommand(part, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
-    if (parsed.parseStatus !== "accepted" || parsed.segments.length === 0) return false;
+    if (parsed.parseStatus !== "accepted" || parsed.segments.length === 0 || parsed.redirects.length > 0) return false;
     const names = parsed.segments.map((segment) => searchExecutableName(segment.executable));
-    return SEARCH_EXECUTABLES.has(names[0]) && names.every((name) => SEARCH_EXECUTABLES.has(name) || SEARCH_SINK_EXECUTABLES.has(name));
+    if (!SEARCH_EXECUTABLES.has(names[0]) || !names.every((name) => SEARCH_EXECUTABLES.has(name) || SEARCH_SINK_EXECUTABLES.has(name))) return false;
+    return diagnosticOk || parsed.segments.every((segment) => isLexicalReadOnlySearchSegment(segment, root));
   });
 }
 

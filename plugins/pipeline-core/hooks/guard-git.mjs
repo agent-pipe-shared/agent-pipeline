@@ -21,7 +21,7 @@ import { appendGuardOverrideLedgerEntry, guardOverrideLedger, readGuardOverrideL
 import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS, dangerousGitFindings } from "./git-dangerous-policy.mjs";
 import { recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
 import { msysToWindows, relativeUnderRoot } from "../lib/path-spelling.mjs";
-import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
+import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, openCriticRoundCommitRefusal, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
 
 const GOVERNANCE_AUTHORITY_CLI = fileURLToPath(new URL("../scripts/governance-authority.mjs", import.meta.url));
 
@@ -828,15 +828,20 @@ if (inspection.message !== null) {
 // recorded in the commit); outside every scope it passes with the warning only. Fail-open: an unreadable state is "no running dispatch".
 if (inspection.message !== null) {
   let running = null;
+  let openCriticBlock = null;
   try {
     const root = resolve(projectDir);
     const run = (args) => { const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000, env: ctxEnv }); return isSuccessfulSpawn(r) ? String(r.stdout ?? "") : null; };
     const paths = commitCommandPaths(tokenizeArgv(cmd), run);
-    if (paths !== null) running = runningGoldfishCommitNotice({ root, paths, message: inspection.message });
-  } catch { running = null; }
+    if (paths !== null) {
+      running = runningGoldfishCommitNotice({ root, paths, message: inspection.message });
+      openCriticBlock = openCriticRoundCommitRefusal({ root, commitPaths: paths, gitRun: run });
+    }
+  } catch { running = null; openCriticBlock = null; }
   if (running?.block) {
     emit(2, [`[git-guard] ${running.block}`, ...running.warnings.map((line) => `[git-guard] ${line}`)]);
   }
+  if (openCriticBlock !== null) emit(2, openCriticBlock);
   for (const line of running?.warnings ?? []) notices.push(`[git-guard] ${line}`);
 }
 

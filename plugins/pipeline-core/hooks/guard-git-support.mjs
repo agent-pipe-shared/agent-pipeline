@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "guard-git-support" (layer 0), split out of guard-git.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -478,6 +478,91 @@ export function normalizePathspecLexically(rawToken, platform = process.platform
     out.push(segment);
   }
   return (isAbsolute ? "/" : "") + out.join("/");
+}
+
+// C105 (Q7): block product commits while an open (claimed/result-recorded) Critic round still sits at HEAD
+// (or only evidence/admin commits behind HEAD) for a tracked Critic course feature. Committing product code
+// before finalizing and registering that round causes irreversible CCA-TRANSPORT-SOURCE-DRIFT. Fail-open on any
+// unreadable state; admits evidence/lineage/admin-doc commits and already-drifted/closed/multi-feature history.
+const OPEN_CRITIC_PACKET_ID = /^[a-f0-9]{32}$/u;
+const OPEN_CRITIC_OID = /^[a-f0-9]{40,64}$/u;
+const OPEN_CRITIC_SAFE_FEATURE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+function isCriticCourseEvidenceOrAdminPath(rawPath, featureId) {
+  const norm = String(rawPath ?? "").replace(/\\/gu, "/").replace(/^\.\//u, "");
+  if (norm === "") return true;
+  if (norm === `specs/${featureId}/lifecycle.json`
+    || norm.startsWith(`specs/${featureId}/evidence/`)
+    || norm === `specs/${featureId}/acceptance.md`
+    || norm === `specs/${featureId}/tracked-close.json`) return true;
+  return norm === "docs/state.md"
+    || norm.startsWith("docs/state-archive/")
+    || norm === "docs/HISTORY.md"
+    || norm === "HISTORY.md"
+    || norm === "telemetry/costs.md"
+    || norm.startsWith("telemetry/")
+    || norm === ".claude/pipeline-state.json"
+    || norm === "project/pipeline-state.json"
+    || norm.startsWith("evidence/dispatch-critic-addendum-")
+    || norm.startsWith("evidence/dispatch-record-");
+}
+export function openCriticRoundCommitRefusal({ root, commitPaths, gitRun } = {}) {
+  try {
+    if (typeof root !== "string" || root === "" || !Array.isArray(commitPaths) || commitPaths.length === 0 || typeof gitRun !== "function") return null;
+    const head = gitRun(["rev-parse", "--verify", "--quiet", "HEAD"])?.trim() ?? "";
+    if (!OPEN_CRITIC_OID.test(head)) return null;
+    const specsListing = gitRun(["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "specs"]);
+    if (!specsListing) return null;
+    const tracked = new Set(specsListing.split("\0").filter(Boolean));
+    const features = [...tracked]
+      .map((p) => /^specs\/([a-z0-9-]+)\/lifecycle\.json$/u.exec(p)?.[1])
+      .filter((id) => id !== undefined && OPEN_CRITIC_SAFE_FEATURE.test(id) && tracked.has(`specs/${id}/design/critic-review-unit.json`));
+    if (features.length === 0) return null;
+    const commonRaw = gitRun(["rev-parse", "--git-common-dir"])?.trim() ?? "";
+    if (!commonRaw) return null;
+    const controlRoot = join(realpathSync(resolve(root, commonRaw)), "agent-pipeline", "critic-packets");
+    if (!existsSync(controlRoot)) return null;
+    const recent = readdirSync(controlRoot)
+      .filter((name) => OPEN_CRITIC_PACKET_ID.test(name))
+      .map((name) => { try { return { name, mtimeMs: lstatSync(join(controlRoot, name)).mtimeMs }; } catch { return null; } })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, 20);
+    if (recent.length === 0) return null;
+    const historyWindow = (gitRun(["rev-list", "--first-parent", "--max-count=12", head]) ?? "")
+      .split("\n").map((line) => line.trim()).filter(Boolean);
+    const featureSet = new Set(features);
+    for (const { name: packetId } of recent) {
+      let state = null, packet = null;
+      try { state = JSON.parse(readFileSync(join(controlRoot, packetId, "state.json"), "utf8")); } catch { continue; }
+      if (state?.phase !== "claimed" && state?.phase !== "result-recorded") continue;
+      try { packet = JSON.parse(readFileSync(join(controlRoot, packetId, "packet.json"), "utf8")); } catch { continue; }
+      const candidateCommit = packet?.candidate?.commit;
+      if (typeof candidateCommit !== "string" || !historyWindow.includes(candidateCommit)) continue;
+      const specRef = Array.isArray(packet?.references)
+        ? packet.references.find((ref) => ref?.kind === "spec" && typeof ref.path === "string")?.path ?? ""
+        : "";
+      const featureId = /^specs\/([a-z0-9-]+)\//u.exec(specRef.replace(/\\/gu, "/"))?.[1]
+        ?? (features.length === 1 ? features[0] : null);
+      if (!featureId || !featureSet.has(featureId)) continue;
+      if (candidateCommit !== head) {
+        const between = gitRun(["diff", "--name-only", "-z", candidateCommit, head, "--"]);
+        if (between === null) continue;
+        const betweenPaths = between.split("\0").filter(Boolean);
+        if (betweenPaths.some((p) => !isCriticCourseEvidenceOrAdminPath(p, featureId))) continue;
+      }
+      const nonEvidence = commitPaths.filter((p) => !isCriticCourseEvidenceOrAdminPath(p, featureId));
+      if (nonEvidence.length === 0) continue;
+      const shown = nonEvidence.slice(0, 5).join(", ") + (nonEvidence.length > 5 ? ` (+${nonEvidence.length - 5} more)` : "");
+      return [
+        `[git-guard] BLOCKED GG-CRITIC-ROUND-OPEN: Critic packet ${packetId} (phase "${state.phase}", candidate ${candidateCommit.slice(0, 12)}) for feature "${featureId}" is still open and has not been finalized/registered yet.`,
+        `[git-guard] Why: committing product changes (${shown}) on top of ${candidateCommit.slice(0, 12)} BEFORE finalizing the Critic round causes CCA-TRANSPORT-SOURCE-DRIFT and makes the round unregisterable.`,
+        `[git-guard] Next: finalize and register the Critic round first (\`critic-round close\` or \`session-critic-finalizer.mjs finalize\` + \`register-feature-package.mjs --add-review-lineage --packet ${packetId} --feature ${featureId}\`), commit its lineage files, and ONLY THEN commit your product fixes.`,
+      ];
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export const matched = [];
