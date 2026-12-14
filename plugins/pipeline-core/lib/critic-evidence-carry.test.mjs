@@ -883,3 +883,47 @@ test("C105-S3B: telemetry/costs.md and specs/<feature>/acceptance.md + tracked-c
   const decision = decide(r, reviewed, closed, { featureIds: ["f"] });
   assert.equal(decision.carried, true, JSON.stringify(decision));
 });
+
+test("C109-B1: criticAddendumOnlyCommit admits Pipeline-owned specs/<feature> close/queue files (result.md, slice-queue.json, acceptance.md, tracked-close.json) and untracked dispatch records while still rejecting spec/prd/addendum", (t) => {
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  const makeAddendum = (taskId, authored, recText, evPath, evText) => JSON.stringify({
+    schema: "pipeline.critic-disposition-addendum.v1", recordPath: `evidence/dispatch-record-${taskId}.json`, recordSha256: sha(recText),
+    taskId, candidateCommit: authored, reviewCandidateCommit: authored,
+    criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId, candidateCommit: authored, path: evPath, sha256: sha(evText) },
+    criticPacketId: "a".repeat(32), criticReceiptSha256: "b".repeat(64),
+  }) + "\n";
+  const r = repo(t);
+  const featureId = "feat-b1";
+  r.write("src/app.js", "export const v = 1;\n");
+  r.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, artifacts: [] }) + "\n");
+  const authored = r.commit("authored source");
+  const recText = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, taskId: "slice-1", candidateCommit: authored, criticRequired: true, outcomeClassification: { kind: "authored-commit" }, commits: [authored] }) + "\n";
+  r.write("evidence/dispatch-record-slice-1.json", recText);
+  const evPath = "evidence/critic-disposition-evidence-slice-1.md";
+  const evText = "# Critic Disposition Evidence\n\nApproved.\n";
+  r.write(evPath, evText);
+  r.write("evidence/dispatch-critic-addendum-slice-1.json", makeAddendum("slice-1", authored, recText, evPath, evText));
+  r.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, state: "completed", artifacts: [] }) + "\n");
+  r.write(`specs/${featureId}/result.md`, "# Result\n\nDone.\n");
+  r.write(`specs/${featureId}/slice-queue.json`, '{"schema":"pipeline.slice-queue.v1"}\n');
+  r.write(`specs/${featureId}/acceptance.md`, "# Acceptance\n");
+  r.write(`specs/${featureId}/tracked-close.json`, "{}\n");
+  r.git(["add", "-f", "--", evPath, "evidence/dispatch-critic-addendum-slice-1.json", `specs/${featureId}/lifecycle.json`, `specs/${featureId}/result.md`, `specs/${featureId}/slice-queue.json`, `specs/${featureId}/acceptance.md`, `specs/${featureId}/tracked-close.json`]);
+  r.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "co-committed pipeline-owned close files with addenda"]);
+  const coCommit = r.git(["rev-parse", "HEAD"]).trim();
+  assert.equal(criticAddendumOnlyCommit(r.root, coCommit), true, "co-committed close files + addenda passes");
+  assert.equal(classifyEvidenceOnlyCommit({ repoRoot: r.root, featureId, commit: coCommit, profile: EVIDENCE_ONLY_PROFILES.carry }), "registered");
+  assert.equal(classifyEvidenceOnlyFollowers({ repoRoot: r.root, featureId, candidateCommit: authored, headCommit: coCommit }).ok, true);
+  for (const [label, badPath] of [["prd riding along", `specs/${featureId}/prd_${featureId}.md`], ["spec-addendum riding along", `specs/${featureId}/spec-addendum-01.md`]]) {
+    const b = repo(t);
+    b.write("src/app.js", "export const v = 1;\n");
+    b.write(`specs/${featureId}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId }, artifacts: [] }) + "\n");
+    const bAuthored = b.commit("authored");
+    const bRec = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, taskId: "s1", candidateCommit: bAuthored, criticRequired: true, outcomeClassification: { kind: "authored-commit" }, commits: [bAuthored] }) + "\n";
+    b.write("evidence/dispatch-record-s1.json", bRec);
+    b.write(evPath, evText);
+    b.write("evidence/dispatch-critic-addendum-s1.json", makeAddendum("s1", bAuthored, bRec, evPath, evText));
+    b.write(badPath, "# forbidden\n");
+    assert.equal(criticAddendumOnlyCommit(b.root, b.commit(label)), false, label);
+  }
+});

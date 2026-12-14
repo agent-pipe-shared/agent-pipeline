@@ -5,7 +5,8 @@ import { validateCriticReviewHistory, validateCriticReviewLineage } from "./crit
 import { canonicalJson, sha256Canonical } from "./review-economy.mjs";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { sameNativePath } from "./path-spelling.mjs";
 import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { CRITIC_EXPORT_FILES, CriticCourseAdmissionError, FEATURE_ID, OID, criticExportDirectoriesBound, digest, fail, gitBytes, object, regularBlobAt } from "./critic-export-receipt-read.mjs";
@@ -306,9 +307,11 @@ function dispatchRecordBytes(root, at, recordPath) {
     regularBlobAt(root, at, recordPath);
     return gitBytes(root, ["show", `${at}:${recordPath}`], "CCA-EVIDENCE-READ");
   } catch {
-    const file = join(root, recordPath);
+    if (!safe(recordPath)) throw new Error("CCA-RECORD-UNSAFE");
+    const canonicalRoot = realpathSync(resolve(root));
+    const file = resolve(canonicalRoot, recordPath);
     const info = lstatSync(file);
-    if (!info.isFile() || info.isSymbolicLink() || realpathSync(file) !== file) throw new Error("CCA-RECORD-UNSAFE");
+    if (!info.isFile() || info.isSymbolicLink() || !sameNativePath(realpathSync(file), file)) throw new Error("CCA-RECORD-UNSAFE");
     return readFileSync(file);
   }
 }
@@ -317,7 +320,10 @@ const ADDENDUM_PATH = /^evidence\/dispatch-critic-addendum-([^/]+)\.json$/u;
 
 const ADDENDUM_EVIDENCE_PATH = /^(?:backlog\/)?evidence\/(?:[^/]+\/)*[^/]+\.(?:md|json)$/u;
 
-const SANCTIONED_SPECS_CLOSE_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/(?:lifecycle\.json|evidence\/(?!critic(?:\/|$))(?:[^/]+\/)*[^/]+\.(?:json|md|log|txt))$/u;
+// C109-B1: admit the closed set of Pipeline-owned close/queue files under specs/<feature>/ that commit-pipeline-owned.mjs
+// and close steps co-commit alongside Critic addenda (`lifecycle.json`, `result.md`, `acceptance.md`, `tracked-close.json`,
+// `slice-queue.json`, and non-critic `evidence/` artifacts). Never admits `spec.md`, `prd_*.md`, `spec-addendum-*.md`, or `evidence/critic/*`.
+const SANCTIONED_SPECS_CLOSE_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/(?:lifecycle\.json|result\.md|acceptance\.md|tracked-close\.json|slice-queue\.json|evidence\/(?!critic(?:\/|$))(?:[^/]+\/)*[^/]+\.(?:json|md|log|txt))$/u;
 
 /**
  * Candidate 15g (consumer finding, close deadlock): the byte-bound Critic disposition addenda the feature close itself instructs the
