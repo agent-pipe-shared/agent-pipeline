@@ -16,7 +16,6 @@ import { advanceOwnedSessionAuthorityMember, healSessionAuthorityDrift as rawHea
 export { SESSION_AUTHORITY_EVENT_STAGES, SESSION_AUTHORITY_LIMITS, SESSION_AUTHORITY_LOCK_WAIT_MS, SESSION_AUTHORITY_RETIRED_LOCKS_KEPT, SESSION_AUTHORITY_SETTLED_MEMBERS_KEPT, captureSessionAuthorityPublications, createSessionAuthorityMethodStageObserver, inspectSessionAuthorityLock, installedSourceSha256, isActiveSourceOwnedSessionAuthorityBoundary, judgeSessionAuthorityLockOwner, readSessionAuthorityGeneration, readSessionAuthorityPublications, registryLockRepairText, sessionAuthorityLockOwner, setSessionAuthorityRegistryTestSeam, statListedRegistryEntry, syncRegistryDirectory, withSessionAuthorityMethodStages } from "./session-authority-registry-part-1.mjs";
 export { executeSourceOwnedSessionAuthorityPlanning, initializeSessionAuthorityRegistry, inspectSessionAuthorityRegistryRead, inspectSourceOwnedNativeDispatchPendingRecord, inspectSourceOwnedSessionAuthorityMember, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityStateRefresh, readSessionAuthoritySnapshot, recoverAbandonedSessionAuthorityMember, recoverSessionAuthorityMember, registerSessionAuthorityTarget, releaseLostSessionAuthorityMember, releaseSessionAuthorityMember, reserveSessionAuthorityMember, withSessionAuthorityReadScope } from "./session-authority-registry-part-2.mjs";
 
-const SANDBOX_LOCK_ERRNOS = new Set(["EPERM", "EROFS", "EACCES"]);
 const LOCK_CREATE_SANDBOX_PATTERN = /^registry-lock-create-failed:\s*(EPERM|EROFS|EACCES)\b/u;
 const lockMountRepairText = (errno) => `${errno} on .git/agent-pipeline/session-authority/ indicates a read-only sandbox mount, not a repository defect; rerun this exact command with host/unsandboxed permissions`;
 function attachLockSandboxRepair(error) {
@@ -24,16 +23,6 @@ function attachLockSandboxRepair(error) {
   if (error.code === "SDC-AUTHORITY-UNAVAILABLE") {
     const match = LOCK_CREATE_SANDBOX_PATTERN.exec(String(error.reason ?? ""));
     if (match && typeof error.repair !== "string") error.repair = lockMountRepairText(match[1]);
-    return error;
-  }
-  if (typeof error.code === "string" && SANDBOX_LOCK_ERRNOS.has(error.code) && error.name !== "SessionAuthorityError") {
-    const reason = `registry-lock-create-failed: ${error.code} (no lock is held; read-only sandbox mount on .git/agent-pipeline/session-authority/)`;
-    const wrapped = new Error(reason, { cause: error });
-    wrapped.name = "SessionAuthorityError";
-    wrapped.code = "SDC-AUTHORITY-UNAVAILABLE";
-    wrapped.reason = reason;
-    wrapped.repair = lockMountRepairText(error.code);
-    return wrapped;
   }
   return error;
 }

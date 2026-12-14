@@ -118,7 +118,7 @@ function fakeScanner(name, body) {
   return path;
 }
 const FAKE_ENV = {
-  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); if (a[0] === "version") { process.stdout.write("8.24.0\\n"); process.exit(0); } writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
   PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
 };
 const trustFakesElseDefault = (path, ...rest) => (typeof path === "string" && path.startsWith(FAKE_BIN) ? { ok: true, path } : assessTrustedExecutablePath(path, ...rest));

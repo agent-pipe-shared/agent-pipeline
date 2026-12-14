@@ -153,3 +153,33 @@ After the close a consumer project does one of two things, each with one signatu
 Critic-bound push Verify carries it; a notes commit after the review is a content change the carry refuses. Run
 `release-preflight-cli.mjs --root <repo> --base <base> --lifecycle specs/<feature>/lifecycle.json`: it stops at the first missing step with its
 repair command, records the PO's one release approval (chat) or prints the PO's signing command (signature), and prints every remaining step in order: the tag, the push of the approved commit when it is not on main yet, the follow-up commit and its push, the tag push. Owner: `docs/push-release-flow.md`, "Releasing a consumer project".
+
+## D. One-shot close bundle, auto-commit, and typed stop details
+
+<!-- moved verbatim from the SKILL.md body, lines 26-28 -->
+It produces the Verify evidence in candidate mode bound to the Critic packet (found on disk when exactly one exists, else pass `--critic-packet-id`), registers it, takes the package to `verifying` and `completed`, writes the audit request and, with Continuity, the Result close block and the close request, then runs the close-feature stage (start, checkpoint, `feature-close-prepared`, `pipeline-state.mjs close-feature`) and the `tracked-close-finalized` evidence. The audit bundle it writes under `audit-bundles/<feature>/<stamp>/proofs/` copies the signed approval proof envelopes that authorized the feature (the plan approval and, when it exists for the candidate commit, the critical push approval), with their digests in the bundle manifest; the bundle verifier checks every digest and every Ed25519 signature, and refuses a tampered proof. A human guard override keeps no proof (it is listed as a typed gap, never blocking). Nothing it does signs or pushes.
+
+After PO acceptance, the CLI defaults to auto-committing the armed tracked-close outputs (using the exact bytes the pre-commit hook admits, G20-66) and continuing in the same invocation through `candidate-frozen`, final Verify, Security scan, `final-verify-green`, `cleanup-complete`, `closed-local`, evidence follow-up, and best-effort push-ready evidence refresh (`evidence/verify-latest.json` via `--mode release --reuse-product` with Critic packet or `--mode push --reuse-product` for sealed `mini` closes, plus snapshot `security-scan` when the follow-up moved HEAD; reported in `pushEvidenceAuto`). Pass `--no-auto-commit` or `--stage` (or fall back automatically on unrelated staged changes) to stop at `commit-required` and resume with `--resume-lifecycle-id <id>`. Non-checkpoint pushes block incomplete close lifecycles (`PUSH-FEATURE-CLOSE-INCOMPLETE`) until `closed-local` is reached. Exit code 2 and `status: "stopped"` mean one typed stop with its exact repair on stderr: `ONESHOT-CRITIC-PACKET-MISSING` (finish the Critic review and pass `--critic-packet-id`; under profile `mini` when `miniCriticChoice` is returned for touched critical surfaces, present the triggered surfaces/paths and both options to the PO in chat — noting neutrally that a full Critic cycle can take noticeable time — and pass `--waive-mini-critic` ONLY after the PO actively chooses one-shot close without Critic, which binds `po-waived-mini` inside the single final PO acceptance signature), `ONESHOT-CRITIC-RANGE-GAP` (uncovered authored product commits before `genesisCandidate.base`, checked before `result-bootstrap` with zero mutation; run the printed append-only `prepare-dispatch.mjs critic --range-gap-backfill` command without superseding the existing Critic course), `ONESHOT-VERIFY-RED` (fix what the Verify prints, rerun), `ONESHOT-COMMIT-PENDING` (the close outputs are not committed yet), `ONESHOT-SECURITY-BLOCKING`, `ONESHOT-RESULT-NOT-BOUND` (no Result is bound and the close could not bind it itself: it normally runs the bootstrap plan, its apply action, the agent-run reconcile and the owned commit on its own and then asks for the acceptance at the new HEAD, so this stop means the plan was refused or a decline was given, and its repair names each call; `ONESHOT-RESULT-BOOTSTRAP-NEEDS-PO` names a signature command for the PO), or the coordinator's own typed refusal (for example `CLOSE-CRITIC-CALLER-AUTHORED`). Rerunning the identical command is always safe. Publication, push and release stay separate human-gated steps. At `closed-local`, when `pushEvidenceAuto.status` is `"ready"`, proceed directly to `push-init.mjs`; otherwise run `pushEvidence.command`, then `push-init.mjs`.
+
+## E. Step 1 detail: runner-specific transcript and list-price rules
+
+<!-- moved verbatim from the SKILL.md body, lines 52-74 -->
+This reader understands the Claude Code transcript layout
+only. On Antigravity use the transcript route instead (a token row plus an estimated dollar half from list prices (labelled)), with the session's brain transcript file
+(`.system_generated/logs/transcript.jsonl`) as the argument:
+
+It prints the summed input, output and cache-read tokens of the model steps. The transcript records no
+model, so the model is `--model <name>` when you pass it, else the project's configured implement route
+(`pipeline.user.yaml`); the printed row says which one named it ("model source: argument" or
+"configured route"). The dollar half is an estimate from the list-price table
+`plugins/pipeline-core/config/model-list-prices.json`: it always reads "approx $X (estimate from list
+price, <date>; cached tokens at ...)" and is never an exact or billed figure. With no model it says
+"model not recorded; pass --model <name>" and with a model that has no listed price "no list price for
+<model>"; copy that sentence into the close report as it is. On Codex use the same shape with the
+session's rollout file (`--codex-rollout <transcript-file>`): it prints the last cumulative token total
+under the model the rollout names ("model source: observed") with the same labelled estimate (API
+dollar list price, not ChatGPT credits). A transcript without a usable token record
+prints the skip sentence and exits 0; say in the close report that the telemetry row is unavailable
+for it. Do not point the Claude command at another runner's directory and do not invent a row.
+With several project directories under the Claude root, name the directory
+(`--latest <projectDirName>`), or the command refuses and lists them.

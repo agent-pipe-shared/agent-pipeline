@@ -223,7 +223,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
     reusePacketId: (folderPath) => {
       deps.beforeSharedWrite?.();
       const prev = earlier(posix.basename(folderPath))?.packetId ?? null;
-      return prev !== null && isReusableRoundPacket({ root, packetId: prev, spawn: deps.runCommand ?? nodeSpawn }) ? prev : null;
+      return prev !== null && isReusableRoundPacket({ root, packetId: prev, spawn: deps.spawn ?? nodeSpawn }) ? prev : null;
     },
   });
   if (prepared.status === "commit-required") {

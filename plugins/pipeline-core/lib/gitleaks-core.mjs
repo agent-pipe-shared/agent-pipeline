@@ -413,10 +413,12 @@ function cleanupTmp(tmpDir) {
   }
 }
 
-function probeGitleaksVersion(binaryPath, rootDir, timeoutMs) {
+function probeGitleaksVersion(binaryPath, timeoutMs) {
+  let probeDir;
   try {
+    probeDir = mkdtempSync(pathJoin(tmpdir(), "gitleaks-ver-"));
     const res = nodeSpawnSync(binaryPath, ["version"], {
-      cwd: rootDir,
+      cwd: probeDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: Math.min(timeoutMs, 10000),
@@ -427,6 +429,8 @@ function probeGitleaksVersion(binaryPath, rootDir, timeoutMs) {
     return output.match(/v?(\d+\.\d+\.\d+)/u)?.[1] ?? null;
   } catch {
     return null;
+  } finally {
+    if (probeDir) cleanupTmp(probeDir);
   }
 }
 
@@ -591,7 +595,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
     return base;
   });
 
-  const version = spawnFn === nodeSpawnSync ? probeGitleaksVersion(resolved.path, rootDir, timeoutMs) : null;
+  const version = spawnFn === nodeSpawnSync ? probeGitleaksVersion(resolved.path, timeoutMs) : null;
 
   return {
     status: findings.length > 0 ? "FINDINGS" : "PASS",

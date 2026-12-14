@@ -70,7 +70,7 @@ function fakeScanner(name, body) {
   return path;
 }
 const FAKE_ENV = {
-  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); if (a[0] === "version") { process.stdout.write("8.24.0\\n"); process.exit(0); } writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
   PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
   // C72 W6-RC (W3-CL2 follow-up, as W3-SEC2 did for the snapshot suite): the plan also requires SAST (cap.sast), so Semgrep runs a clean fake instead of staying disabled.
   PIPELINE_SEMGREP_PATH: fakeScanner("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\n`),

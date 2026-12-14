@@ -463,7 +463,12 @@ function lockHeldFault(repo,observed,reason){
 
 /** Takes the registry lock, retiring a lock whose owner is provably gone; otherwise refuses naming owner, age and repair. */
 export function acquireRegistryLock(repo,lockSchema,heldReason){
-  privateDirectories(repo,LOCK_PATH);
+  try{privateDirectories(repo,LOCK_PATH);}
+  catch(error){
+    if(!isWin()&&error?.name!=='SessionAuthorityError'&&(error?.code==='EPERM'||error?.code==='EROFS'||error?.code==='EACCES'))
+      fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${error.code} (no lock is held; read-only sandbox mount on .git/agent-pipeline/session-authority/)`);
+    throw error;
+  }
   const abs=safePath(repo,LOCK_PATH);
   // K12: `retired` counts retirements of a dead holder (a few at most); `races` counts lost create races; a live
   // or unjudgeable holder is waited for until SESSION_AUTHORITY_LOCK_WAIT_MS, then refused typed. An unjudgeable
