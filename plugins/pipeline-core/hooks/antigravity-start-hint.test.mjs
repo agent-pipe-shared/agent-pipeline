@@ -100,6 +100,20 @@ test("C20 agy: a later turn of a bootstrapped session gets the no-re-bootstrap n
     });
     const first = JSON.parse(run().stdout).injectSteps[0].ephemeralMessage;
     assert.match(first, /--runner antigravity --host-session-id/u);
+    const beforeConsume = JSON.parse(run().stdout).injectSteps[0].ephemeralMessage;
+    assert.match(beforeConsume, /bootstrap is STILL PENDING/u);
+    assert.doesNotMatch(beforeConsume, /already bootstrapped/u);
+    const consume = spawnSync(process.execPath, [PRETOOL], {
+      cwd: root,
+      input: JSON.stringify({
+        workspacePaths: [root],
+        conversationId: "agy-turns",
+        toolCall: { name: "run_command", args: { CommandLine: "pwd", Cwd: root } },
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(consume.status, 0, consume.stderr);
+    assert.equal(JSON.parse(consume.stdout.trim()).decision, "allow", consume.stdout);
     const later = JSON.parse(run().stdout).injectSteps[0].ephemeralMessage;
     assert.match(later, /already bootstrapped/u);
     assert.match(later, /Do not re-run pipeline-start/u);
@@ -341,6 +355,16 @@ test("C99-D2: freshly-armed start hint includes exact read_file path to SKILL.md
     const firstMsg = JSON.parse(first.stdout).injectSteps[0].ephemeralMessage;
     assert.ok(firstMsg.includes(`Bootstrap skill read target: read_file ${expectedSkillPath}`), `expected exact SKILL.md read_file path, got: ${firstMsg}`);
 
+    const consume = spawnSync(process.execPath, [PRETOOL], {
+      cwd: root,
+      input: JSON.stringify({
+        workspacePaths: [root],
+        conversationId: "agy-c99-skill-path",
+        toolCall: { name: "run_command", args: { CommandLine: "pwd", Cwd: root } },
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(consume.status, 0, consume.stderr);
     const second = runHook(root, "agy-c99-skill-path");
     assert.equal(second.status, 0, second.stderr);
     const secondMsg = JSON.parse(second.stdout).injectSteps[0].ephemeralMessage;
@@ -410,6 +434,48 @@ test("C107-M5: armAntigravityBootstrapSession opportunistically prunes stale (>7
     armAntigravityBootstrapSession(currentDir2, "0.7.0", { nowFn: () => now });
     assert.equal(readdirSync(runDir).filter((n) => n.startsWith("session-stale-")).length, 0);
     assert.equal(existsSync(join(currentDir, "requires-bootstrap.lock")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C107-W3: already-armed session with unconsumed pending barrier emits pending-bootstrap reminder instead of already-bootstrapped note", () => {
+  const root = initializedRoot();
+  try {
+    markGoverned(root);
+    const session = "agy-pending-turn2";
+    const expectedSkillPath = join(resolve(dirname(HOOK), ".."), "skills", "pipeline-start", "SKILL.md");
+    const runHook = () => spawnSync(process.execPath, [HOOK], {
+      input: JSON.stringify({ invocationNum: 1, workspacePaths: [root], conversationId: session }),
+      encoding: "utf8",
+    });
+    const turn1 = runHook();
+    assert.equal(turn1.status, 0, turn1.stderr);
+    const turn2Pending = runHook();
+    assert.equal(turn2Pending.status, 0, turn2Pending.stderr);
+    const pendingMsg = JSON.parse(turn2Pending.stdout).injectSteps[0].ephemeralMessage;
+    assert.match(pendingMsg, /bootstrap is STILL PENDING/u);
+    assert.ok(pendingMsg.includes(`read_file ${expectedSkillPath}`), `expected SKILL.md path in pending reminder, got: ${pendingMsg}`);
+    assert.doesNotMatch(pendingMsg, /already bootstrapped/u);
+    assert.doesNotMatch(pendingMsg, /Do not re-run pipeline-start/u);
+
+    const consume = spawnSync(process.execPath, [PRETOOL], {
+      cwd: root,
+      input: JSON.stringify({
+        workspacePaths: [root],
+        conversationId: session,
+        toolCall: { name: "read_file", args: { Path: expectedSkillPath } },
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(consume.status, 0, consume.stderr);
+    assert.equal(JSON.parse(consume.stdout.trim()).decision, "allow", consume.stdout);
+
+    const turn3Ready = runHook();
+    assert.equal(turn3Ready.status, 0, turn3Ready.stderr);
+    const readyMsg = JSON.parse(turn3Ready.stdout).injectSteps[0].ephemeralMessage;
+    assert.match(readyMsg, /already bootstrapped/u);
+    assert.doesNotMatch(readyMsg, /STILL PENDING/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -191,6 +191,15 @@ async function main() {
     // barrier; repeated ready inference hooks do not re-arm the session.
     const armed = armAntigravityBootstrapSession(sessionDir, version);
     if (armed?.status === 'already-armed') {
+      if (existsSync(armed.pendingBarrier)) {
+        const skillPath = join(PLUGIN_ROOT, 'skills', 'pipeline-start', 'SKILL.md');
+        const pendingNote = [
+          `Agent Pipeline: session (${sessionId}) bootstrap is STILL PENDING (mandatory bootstrap barrier not yet consumed). Before any shell command or edit, consume the barrier with: read_file ${skillPath}`,
+          ...intakeVerbatimContextLines(rootDir),
+        ].join(' ');
+        process.stdout.write(JSON.stringify({ injectSteps: [{ ephemeralMessage: pendingNote }] }) + '\n');
+        return;
+      }
       // The answered intake values and the verbatim material input stay on every turn (whether Antigravity keeps an
       // ephemeral step of an earlier turn in context is not measured; dropping them would turn into re-asking, G20-30).
       // Only the bootstrap instruction is replaced.

@@ -730,7 +730,14 @@ export function missingPluginFileShellDenialText(parsed, root, pluginRoots = BOU
     const candidate = rawReadCandidatePath(token, root);
     if (candidate === null || pathInside(rootResolved, resolve(candidate))) continue;
     const missing = missingRegisteredPluginTarget(token, root, pluginRoots);
-    if (missing === null) return null;
+    if (missing === null) {
+      const resolvedCandidate = resolve(candidate);
+      const inPluginRoot = pluginRoots.some((pluginRoot) => {
+        try { return pathInside(realpathSync(resolve(pluginRoot)), realpathSync(resolvedCandidate)); } catch { return false; }
+      });
+      if (inPluginRoot && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true, directoryListing: true, additionalRecursiveRoots: pluginRoots })) continue;
+      return null;
+    }
     first ??= missing;
   }
   if (first !== null && /[*?[\]{}]/u.test(first.relative)) {

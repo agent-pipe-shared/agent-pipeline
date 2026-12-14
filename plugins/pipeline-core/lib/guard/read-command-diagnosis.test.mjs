@@ -991,3 +991,18 @@ test("C101 PO-3A: literal filename glob refusals on rg --files/-l print the conc
   const wildcardRes = await refusal("rg --files plugins -g 'w130*'");
   assert.doesNotMatch(String(wildcardRes.stderr), /admitted equivalent here:/u);
 });
+
+test("C107-W3: mixed existing + missing plugin paths in rg report GUARD-READ-TARGET-MISSING while outside-root non-plugin targets keep GUARD-READ-SCOPE-OUTSIDE-ROOT", async (t) => {
+  const project = governedProject(t, { "README.md": "needle\n" });
+  const pluginRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+  const mixedPlugin = await guardVerdict(project, "Bash", `rg -n needle ${pluginRoot}/scripts/pipeline-state.mjs ${pluginRoot}/scripts/nonexistent-c107.mjs`);
+  assert.equal(mixedPlugin.exitCode, 2);
+  assert.match(String(mixedPlugin.stderr), /GUARD-READ-TARGET-MISSING/u);
+  assert.match(String(mixedPlugin.stderr), /scripts\/nonexistent-c107\.mjs/u);
+  assert.doesNotMatch(String(mixedPlugin.stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+
+  const mixedOutside = await guardVerdict(project, "Bash", `rg -n needle /etc/hostname ${pluginRoot}/scripts/nonexistent-c107.mjs`);
+  assert.equal(mixedOutside.exitCode, 2);
+  assert.match(String(mixedOutside.stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+  assert.doesNotMatch(String(mixedOutside.stderr), /GUARD-READ-TARGET-MISSING/u);
+});
