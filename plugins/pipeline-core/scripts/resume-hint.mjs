@@ -152,7 +152,12 @@ function main() {
   if (materialInput !== undefined) {
     for (const text of materialInput) {
       const rejection = verbatimMaterialRejection(text);
-      if (rejection) throw new Error(rejection);
+      if (rejection) {
+        const hint = rejection === "RH-MATERIAL-SECRET"
+          ? " (secret-assignment pattern or >=24-char opaque/hyphenated/digit-bearing token detected; rephrase long non-capitalized hyphenated tokens or remove credentials/hashes)"
+          : "";
+        throw new Error(`${rejection}${hint}`);
+      }
     }
   }
   const captured = captureResumeHint({ rootDir, context: distilled, basis: observedBasis });

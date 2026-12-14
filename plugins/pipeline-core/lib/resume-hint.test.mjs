@@ -830,3 +830,21 @@ test("C70-A3 read-only module: imports no write function and resume-hint.mjs re-
     }
   });
 });
+
+test("C109 (B6): mixed German hyphenated compounds pass verbatimMaterialRejection while real secrets and long opaque tokens stay RH-MATERIAL-SECRET", () => {
+  for (const prose of [
+    "Ziel ist eine 10-15-Minuten-Spielzeit auf dem Tablet.",
+    "Die Ende-zu-Ende-Prüfung deckt alle Pfade ab.",
+    "Bitte eine Schritt-für-Schritt-Anleitung für das Signalfeuer ergänzen.",
+  ]) {
+    assert.equal(verbatimMaterialRejection(prose), null, prose);
+  }
+  for (const secret of [
+    "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    "ghp_1234567890abcdefghijklmnop",
+    "api_key=AbCdEf1234567890GhIjKl",
+    "lower-case-long-opaque-token-123456",
+  ]) {
+    assert.equal(verbatimMaterialRejection(secret), "RH-MATERIAL-SECRET", secret);
+  }
+});
