@@ -979,6 +979,26 @@ test("C107-M3: runBrowserSmokeProbe returns BEP-ENTRY-NOT-FOUND before server or
     );
     assert.equal(mockedServerUsed, false, "unavailable Playwright without fallback still short-circuits");
     assert.equal(mocked.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+
+    let browserChecked = false;
+    let browserSpawned = false;
+    const sysReportPath = "evidence/sys-missing-entry.md";
+    const sysMissing = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "scratch", entry: "index.html", reportPath: sysReportPath },
+      {
+        detectSystemBrowserFn: () => { browserChecked = true; return { available: true, kind: "chrome", executable: "/fake/chrome" }; },
+        spawnFn: async () => { browserSpawned = true; return { status: 0, stdout: "", stderr: "" }; },
+      },
+    );
+    assert.equal(browserChecked, false, "runSystemBrowserSmoke must refuse BEP-ENTRY-NOT-FOUND before detecting browser");
+    assert.equal(browserSpawned, false, "runSystemBrowserSmoke must not spawn browser when entry is absent");
+    assert.equal(existsSync(join(root, sysReportPath)), false, "runSystemBrowserSmoke must not write report on BEP-ENTRY-NOT-FOUND");
+    assert.equal(sysMissing.status, "failed");
+    assert.equal(sysMissing.code, "BEP-ENTRY-NOT-FOUND");
+    assert.equal(sysMissing.exitCode, 1);
+    assert.equal(sysMissing.smokeDir, "scratch");
+    assert.equal(sysMissing.entry, "index.html");
+    assert.match(sysMissing.detail, /Found index\.html at --root; pass --smoke-dir \./u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

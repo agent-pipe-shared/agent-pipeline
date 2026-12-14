@@ -646,6 +646,15 @@ function createIsolatedScratchProfile(physicalRoot, executable = null, deps = {}
   };
 }
 
+function verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps = {}, exitCode = 2) {
+  if (typeof deps.startServerFn === "function") return null;
+  let entryIsFile = false;
+  try { entryIsFile = statSync(resolve(dirCheck.physicalSmoke, cleanEntry)).isFile(); } catch {}
+  if (entryIsFile) return null;
+  const rootHint = existsSync(resolve(dirCheck.physicalRoot, cleanEntry)) ? ` Found ${cleanEntry} at --root; pass --smoke-dir . (the directory containing the built entry, not scratch/).` : "";
+  return Object.freeze({ ...unavailable("BEP-ENTRY-NOT-FOUND", `Entry file "${cleanEntry}" was not found inside smoke-dir "${smokeRel}".${rootHint}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }), status: "failed", smokeDir: smokeRel, entry: cleanEntry, exitCode });
+}
+
 /**
  * Run a bounded read-only headless Chromium smoke probe over a local static
  * directory inside `rootDir` without writing scratch scripts or inline node.
@@ -658,14 +667,8 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
     return unavailable("BEP-INPUT-INVALID", "entry must be a non-empty relative path inside smoke-dir", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
   }
   const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
-  if (typeof deps.startServerFn !== "function") {
-    let entryIsFile = false;
-    try { entryIsFile = statSync(resolve(dirCheck.physicalSmoke, cleanEntry)).isFile(); } catch {}
-    if (!entryIsFile) {
-      const rootHint = existsSync(resolve(dirCheck.physicalRoot, cleanEntry)) ? ` Found ${cleanEntry} at --root; pass --smoke-dir . (the directory containing the built entry, not scratch/).` : "";
-      return Object.freeze({ ...unavailable("BEP-ENTRY-NOT-FOUND", `Entry file "${cleanEntry}" was not found inside smoke-dir "${smokeRel}".${rootHint}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }), status: "failed", smokeDir: smokeRel, entry: cleanEntry });
-    }
-  }
+  const missingEntry = verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps, 2);
+  if (missingEntry !== null) return missingEntry;
   const normalizedViewports = normalizeViewports(viewports);
   if (normalizedViewports === null) {
     return unavailable("BEP-INPUT-INVALID", "viewports must be 1..8 entries matching WxH (e.g. 390x844,1024x768)", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
@@ -833,6 +836,8 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
     return unavailable("BEP-INPUT-INVALID", "report-path must resolve strictly inside --root without .. or symlink escape", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
   }
   const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
+  const missingEntry = verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps, 1);
+  if (missingEntry !== null) return missingEntry;
   const sys = (typeof deps.detectSystemBrowserFn === "function" ? deps.detectSystemBrowserFn : detectSystemBrowser)(deps.systemBrowserDeps);
   if (!sys?.available) {
     return Object.freeze({
