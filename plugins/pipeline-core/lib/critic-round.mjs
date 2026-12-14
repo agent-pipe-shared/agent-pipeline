@@ -17,7 +17,8 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
+import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, resolveMiniDirectTaskId, sha256 } from "./critic-packet-preflight-read.mjs";
+import { criticDisposition } from "./critic-skip-decision.mjs";
 import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSourceReturn, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
 import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
 import { releaseCriticPacket } from "./critic-packet-release.mjs";
@@ -410,7 +411,7 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
   const out = { ...options };
   if (typeof root !== "string" || root === "") return out;
   const git = (args) => { try { const r = spawn("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return r.status === 0 ? String(r.stdout ?? "").trim() : null; } catch { return null; } };
-  const state = safeReadJson(fs, join(root, ".claude", "pipeline-state.json"));
+  const state = safeReadJson(fs, join(root, "project", "pipeline-state.json")) ?? safeReadJson(fs, join(root, ".claude", "pipeline-state.json"));
   const stateFeatureId = [state?.planSubmission?.featureId, state?.activeFeature?.id].find((id) => typeof id === "string" && SAFE_FEATURE_ID.test(id)) ?? null;
   if (out.spec === undefined) {
     if (typeof state?.planSubmission?.specPath === "string" && state.planSubmission.specPath !== "") out.spec = state.planSubmission.specPath;
@@ -470,11 +471,25 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
     let matchedTaskId = null;
     if (fs.existsSync(join(root, "evidence")) && FULL_HEX_40.test(String(out.candidate ?? ""))) {
       try {
+        const revOut = typeof out.base === "string" && out.base !== "" ? git(["rev-list", `${out.base}..${out.candidate}`]) : null;
+        const rangeCommits = revOut === null ? [out.candidate] : revOut.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
+        const commitRank = new Map(rangeCommits.map((c, idx) => [c, idx]));
+        const candidates = [];
         for (const n of fs.readdirSync(join(root, "evidence")).filter((f) => /^dispatch-record-.*\.json$/u.test(f)).sort()) {
           const rec = safeReadJson(fs, join(root, "evidence", n));
-          if (rec?.candidateCommit === out.candidate && typeof rec?.taskId === "string" && rec.taskId !== "") { matchedTaskId = rec.taskId; break; }
+          if (typeof rec?.taskId !== "string" || rec.taskId === "" || typeof rec?.candidateCommit !== "string" || !commitRank.has(rec.candidateCommit)) continue;
+          if (rec?.outcome === "in-progress") continue;
+          let disp = "missing";
+          try { disp = criticDisposition(rec); } catch { disp = "missing"; }
+          if (disp === "skipped" || disp === "evidenced") continue;
+          candidates.push({ taskId: rec.taskId, required: disp === "required", rank: commitRank.get(rec.candidateCommit), name: n });
         }
+        candidates.sort((a, b) => (a.required !== b.required ? (a.required ? -1 : 1) : a.rank !== b.rank ? a.rank - b.rank : a.name.localeCompare(b.name)));
+        if (candidates.length > 0) matchedTaskId = candidates[0].taskId;
       } catch { /* ignore */ }
+    }
+    if (matchedTaskId === null) {
+      matchedTaskId = resolveMiniDirectTaskId(root, { baseCommit: out.base ?? null, candidateCommit: out.candidate ?? null });
     }
     out.taskId = matchedTaskId ?? `${featureId ?? "round"}-critic-r${nextRound}`;
   }

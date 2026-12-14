@@ -20,6 +20,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+import { shouldAutoProduceR1FullVerify } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+import { reviewAdmissionTaskIds } from "./critic-dispatch-preflight.mjs";
 import { evaluateRepositoryCriticSkipCoverage } from "./check-critic-skip-coverage.mjs";
 import { deriveCriticAddenda, git as closeGit, stateSnapshot } from "./close-coordinator-support.mjs";
 import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
@@ -109,6 +111,79 @@ function evidenceNextActions(options, host) {
 }
 
 const setIfOpen = (target, key, value) => { if (admitRequestPlaceholderPaths({ [key]: target[key] }).length > 0) target[key] = value; };
+
+function latestMatchingTaskId({ root, baseCommit, candidateCommit, candidateIds, fs, spawn }) {
+  if (!Array.isArray(candidateIds) || candidateIds.length === 0) return null;
+  if (candidateIds.length === 1) return candidateIds[0];
+  if (typeof baseCommit === "string" && /^[0-9a-f]{40}$/u.test(candidateCommit ?? "")) {
+    try {
+      const rev = (spawn ?? nodeSpawn)("git", ["-C", root, "rev-list", `${baseCommit}..${candidateCommit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (rev?.status === 0) {
+        const rank = new Map(String(rev.stdout ?? "").split(/\r?\n/u).map((s) => s.trim()).filter(Boolean).map((c, idx) => [c, idx]));
+        let best = null;
+        for (const id of candidateIds) {
+          let recCommit = null;
+          try { recCommit = JSON.parse(String(fs.readFileSync(join(root, "evidence", `dispatch-record-${id}.json`), "utf8")))?.candidateCommit ?? null; } catch { recCommit = null; }
+          const r = typeof recCommit === "string" && rank.has(recCommit) ? rank.get(recCommit) : Number.MAX_SAFE_INTEGER;
+          if (best === null || r < best.rank) best = { id, rank: r };
+        }
+        if (best !== null && best.rank < Number.MAX_SAFE_INTEGER) return best.id;
+      }
+    } catch { /* fall back to last candidate */ }
+  }
+  return candidateIds.at(-1) ?? null;
+}
+
+const recordedCandidateOf = (path, read) => {
+  try {
+    const doc = JSON.parse(read(path, "utf8"));
+    return doc?.candidate?.commit ?? doc?.commit ?? null;
+  } catch { return null; }
+};
+
+/** C107-M1: handles `prepare-dispatch.mjs critic --label`, including Round 1 Full-Verify auto-wiring on feature/epic profiles. */
+export function prepareCriticLabelEvidence({ root, spec, base, candidate, guardrails, evidencePaths, allowMissingVerify, priorCritic, deltaRequest, label, command, verb, exists, readFile, run, step, stopCritic, stopped, outcome, commitStepFor, criticArgv, input, selfPath, shellWord, asReason, gitOutput }) {
+  const evidenceDir = posix.join(posix.dirname(spec.replace(/\\/gu, "/")), "evidence");
+  const out = `${evidenceDir}/${label}.json`, log = `${evidenceDir}/${label}.log`, verifyOut = `${evidenceDir}/${label}-verify.json`;
+  if (exists(resolve(root, out)) && recordedCandidateOf(resolve(root, out), readFile) !== candidate) {
+    return stopped(verb, "diagnostic", { code: "PREP-LABEL-OTHER-CANDIDATE", reason: `${out} does not record the candidate ${candidate}`, repair: "pass a new --label for this candidate: the evidence of an earlier candidate cannot stand for this one" }, "PREP-LABEL-OTHER-CANDIDATE");
+  }
+  const autoVerify = shouldAutoProduceR1FullVerify({ root, spec, candidate, evidencePaths, allowMissingVerify, priorCritic, deltaRequest, exists, readFile });
+  if (gitOutput(run, ["log", "-1", "--format=%H", "--", out]) === "") {
+    if (autoVerify) {
+      if (exists(resolve(root, verifyOut))) {
+        if (recordedCandidateOf(resolve(root, verifyOut), readFile) !== candidate) {
+          return stopped(verb, "verify", { code: "PREP-LABEL-OTHER-CANDIDATE", reason: `${verifyOut} does not record the candidate ${candidate}`, repair: "pass a new --label for this candidate: the evidence of an earlier candidate cannot stand for this one" }, "PREP-LABEL-OTHER-CANDIDATE");
+        }
+      } else {
+        const producedVerify = step("verify-evidence-producer.mjs", ["--root", root, "--mode", "critic", "--base", candidate, "--commit", candidate, "--out", verifyOut]);
+        if (producedVerify.exit !== 0) return stopped(verb, "verify", asReason(producedVerify), "PREP-VERIFY-FAILED");
+      }
+    }
+    if (!exists(resolve(root, out))) {
+      const produced = step("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, "--candidate", candidate, "--base", base, ...guardrails.flatMap((path) => ["--guardrail", path]), ...(autoVerify ? ["--full-verify", verifyOut] : []), "--", ...command]);
+      if (produced.exit !== 0) return stopped(verb, "diagnostic", asReason(produced), "PREP-DIAGNOSTIC-FAILED");
+    }
+    const regVerifyPaths = [];
+    if (autoVerify) {
+      const regVerify = step("register-feature-package.mjs", ["--root", root, "--add-verify-evidence", verifyOut]);
+      if (regVerify.exit !== 0 || regVerify.value?.status === "refused") return stopCritic("register", regVerify, "PREP-REGISTER-FAILED");
+      if (typeof regVerify.value?.manifestPath === "string") regVerifyPaths.push(regVerify.value.manifestPath);
+    }
+    const registered = step("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
+    if (registered.exit !== 0 || registered.value?.status === "refused") return stopCritic("register", registered, "PREP-REGISTER-FAILED");
+    const diagRegPaths = Array.isArray(registered.value?.commitPaths) ? registered.value.commitPaths : (typeof registered.value?.manifestPath === "string" ? [registered.value.manifestPath] : []);
+    const commitPaths = [...new Set([out, log, ...(autoVerify ? [verifyOut] : []), ...regVerifyPaths, ...diagRegPaths])];
+    const commit = commitStepFor({ root, commitPaths, step });
+    return outcome(verb, "commit-required", { commitPaths, commit, rerun: { executable: process.execPath, argv: [selfPath, ...criticArgv(input)] },
+      next: `${commit.route === "owned-commit" ? `Run this one command, it commits exactly commitPaths (the manifest together with the evidence it lists): ${commit.argv.map(shellWord).join(" ")}` : "Run the steps of commit in order, they stage and commit exactly commitPaths in one evidence-only commit"}; then run the identical command again (rerun). Change nothing else first.` });
+  }
+  evidencePaths.push(out);
+  if (autoVerify && exists(resolve(root, verifyOut)) && gitOutput(run, ["log", "-1", "--format=%H", "--", verifyOut]) !== "" && !evidencePaths.includes(verifyOut)) {
+    evidencePaths.push(verifyOut);
+  }
+  return null;
+}
 
 const DELTA_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
 const LAUNCH_FLAGS = new Set(["--root", "--spec", "--base", "--candidate", "--evidence", "--guardrail", "--registration-commit", "--delta-request", "--task-id"]);
@@ -278,8 +353,24 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
   setIfOpen(request, "sessionId", sessionId);
-  const resolvedTaskId = [options.autoTaskId, options.taskId, `critic-r-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && candidate !== "");
-  setIfOpen(request, "taskId", resolvedTaskId);
+  let resolvedTaskId = options.taskId;
+  if ((typeof resolvedTaskId !== "string" || resolvedTaskId === "") && admitRequestPlaceholderPaths({ taskId: request.taskId }).length > 0) {
+    let matchedId = null;
+    const baseCommit = request.review?.base ?? options.base ?? null;
+    const candidateCommit = request.review?.candidate ?? options.candidate ?? null;
+    if (typeof baseCommit === "string" && typeof candidateCommit === "string") {
+      try {
+        const found = reviewAdmissionTaskIds({ root, baseCommit, candidateCommit });
+        if (found.matching.length > 0) {
+          matchedId = latestMatchingTaskId({ root, baseCommit, candidateCommit, candidateIds: found.matching, fs, spawn: deps.runCommand ?? nodeSpawn });
+        } else if (found.considered.length === 0 && Array.isArray(next.taskIdResolution?.candidateTaskIds) && next.taskIdResolution.candidateTaskIds.length > 0) {
+          matchedId = latestMatchingTaskId({ root, baseCommit, candidateCommit, candidateIds: next.taskIdResolution.candidateTaskIds, fs, spawn: deps.runCommand ?? nodeSpawn });
+        }
+      } catch { matchedId = null; }
+    }
+    resolvedTaskId = [matchedId, options.autoTaskId, `critic-r-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && candidate !== "");
+  }
+  setIfOpen(request, "taskId", resolvedTaskId ?? `critic-r-${String(request.packetId).slice(0, 8)}`);
   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
   setIfOpen(request, "event", null);
   // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.

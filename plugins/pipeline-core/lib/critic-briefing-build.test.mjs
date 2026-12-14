@@ -959,3 +959,17 @@ test("CX-07: consumer repo without roles/critic.md resolves bare roles/critic.md
     rmSync(sourceRoot, { recursive: true, force: true });
   }
 });
+
+test("C107-M1: CBB-EVIDENCE-UNTRACKED repair points to register-feature-package.mjs and evidence-only commit without moving --candidate", () => {
+  const fx = pathsFixture();
+  try {
+    writeFileSync(join(fx.root, "scratch", "untracked-evidence.json"), "{}\n");
+    const error = refusalOf(() => pathsBuild(fx, { over: { evidencePaths: ["specs/demo/evidence/e.json", "scratch/untracked-evidence.json"] } }));
+    assert.equal(error?.code, "CBB-EVIDENCE-UNTRACKED", String(error?.message));
+    assert.match(error.message, /register-feature-package\.mjs/u);
+    assert.match(error.message, /--add-verify-evidence/u);
+    assert.match(error.message, /--add-diagnostic-evidence/u);
+    assert.match(error.message, /evidence-only commit/iu);
+    assert.doesNotMatch(error.message, /use that commit as the candidate/iu);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});

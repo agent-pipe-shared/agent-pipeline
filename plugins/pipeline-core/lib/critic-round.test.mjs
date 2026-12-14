@@ -1471,3 +1471,143 @@ test("AGY-03b: closeCriticRound exposes verdictPass and findingsCount in finishe
     } finally { cleanup(fx); }
   }
 });
+
+test("C107-B1: deriveAutoRoundInputs reads neutral project/pipeline-state.json first, resolves taskId across base..candidate preferring critic-required records, and prepareCriticRound resolves <FILL taskId> on multi-slice features", async () => {
+  const mod = await lib();
+  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture("antigravity");
+  try {
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    const put = (rel, content) => { mkdirSync(join(fx.root, rel, ".."), { recursive: true }); writeFileSync(join(fx.root, rel), content); };
+    const commitAll = (msg) => {
+      assert.equal(git("add", ".").status, 0);
+      assert.equal(git("commit", "-m", msg).status, 0);
+      return git("rev-parse", "HEAD").stdout.trim();
+    };
+    const fid = "feat-neutral";
+    put(`specs/${fid}/spec.md`, "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN auto runs, THE SYSTEM SHALL resolve state. | tests/a.test.mjs |\n");
+    put(`specs/${fid}/prd.md`, "# PRD\n");
+    put(`specs/${fid}/lifecycle.json`, JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: fid, rigor: 1 }, state: "approved", artifacts: [] }));
+    const base = commitAll("genesis");
+
+    put("src/s1.mjs", "export const s1 = 1;\n");
+    const c1 = commitAll("slice 1");
+    put("architecture/mod.md", "# Arch\n");
+    const c2 = commitAll("slice 2");
+    put("package-lock.json", "{}\n");
+    const c3 = commitAll("followup lockfile after slice 2");
+
+    // Neutral project/pipeline-state.json ONLY (no .claude/pipeline-state.json)
+    put("project/pipeline-state.json", JSON.stringify({
+      schema: "pipeline.state.v0",
+      planApproved: true,
+      activeFeature: { id: fid, planPath: `specs/${fid}/prd.md` },
+      planSubmission: { featureId: fid, profile: "feature", specPath: `specs/${fid}/spec.md`, planPath: `specs/${fid}/prd.md` },
+    }));
+    const reqDecision = (row = "T1") => ({
+      schema: "pipeline.critic-required-decision.v1",
+      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: row === "T1", guardrails: false, security: false } },
+      appliedRow: row,
+    });
+    const skipDecision = () => ({
+      schema: "pipeline.critic-skip-decision.v1",
+      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 0, riskClass: "low", riskFlag: false, diff: { mechanical: true, architecture: false, guardrails: false, security: false } },
+      appliedRow: "T0",
+    });
+    const makeRecord = (taskId, commitSha, changedFiles, disposition) => JSON.stringify({
+      schema: "pipeline.dispatch-record.v4",
+      taskId,
+      agentType: "goldfish-implementor",
+      model: "flash",
+      effort: "high",
+      rulesetSha: "0.7.0",
+      dispatcher: "Elephant",
+      runner: "antigravity",
+      candidateCommit: commitSha,
+      resultSha256: sha256(`${taskId} done`),
+      outcome: "completed",
+      outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+      commits: [commitSha],
+      log: [{ phase: "implement", toolUseCount: 1 }],
+      report: { text: `${taskId} done`, changedFiles },
+      ...disposition,
+    });
+    put("evidence/dispatch-record-slice-1.json", makeRecord("slice-1", c1, ["src/s1.mjs"], { criticRequired: reqDecision("T4") }));
+    put("evidence/dispatch-record-slice-2.json", makeRecord("slice-2", c2, ["architecture/mod.md"], { criticRequired: reqDecision("T1") }));
+    put("evidence/dispatch-record-slice-3.json", makeRecord("slice-3", c3, ["package-lock.json"], { criticSkip: skipDecision() }));
+
+    const derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true } });
+    assert.equal(derived.spec, `specs/${fid}/spec.md`, "reads neutral project/pipeline-state.json without .claude/pipeline-state.json");
+    assert.equal(derived.candidate, c3);
+    assert.equal(derived.base, base);
+    assert.equal(derived.taskId, "slice-2", "prefers newest critic-required dispatch record in base..candidate over skipped HEAD record or placeholder");
+
+    // mini-direct fallback when no dispatch record matches in base..candidate
+    const fxMini = fixture("claude");
+    try {
+      const mGit = (...args) => spawnSync("git", ["-C", fxMini.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+      mkdirSync(join(fxMini.root, "specs/feat-mini/evidence"), { recursive: true });
+      mkdirSync(join(fxMini.root, "project"), { recursive: true });
+      mkdirSync(join(fxMini.root, "evidence"), { recursive: true });
+      writeFileSync(join(fxMini.root, "specs/feat-mini/spec.md"), "# Mini Spec\n");
+      const miniApprovalBody = `${JSON.stringify({ schema: "pipeline.mini-plan-approval-record.v1", featureId: "feat-mini", submission: { profile: "mini" } })}\n`;
+      const miniApprovalSha = sha256(miniApprovalBody);
+      const miniApprovalRel = `specs/feat-mini/evidence/mini-plan-approval-${miniApprovalSha}.json`;
+      writeFileSync(join(fxMini.root, miniApprovalRel), miniApprovalBody);
+      writeFileSync(join(fxMini.root, "specs/feat-mini/lifecycle.json"), JSON.stringify({
+        schema: "pipeline.feature-package.v1", feature: { id: "feat-mini", rigor: 0 }, state: "approved",
+        artifacts: [{ class: "candidate-evidence", path: miniApprovalRel, sha256: miniApprovalSha }],
+      }));
+      mGit("add", "."); mGit("commit", "-m", "init");
+      const mBase = mGit("rev-parse", "HEAD").stdout.trim();
+      writeFileSync(join(fxMini.root, "specs/feat-mini/spec.md"), "# Mini Spec v2\n");
+      mGit("add", "."); mGit("commit", "-m", "edit");
+      const mCand = mGit("rev-parse", "HEAD").stdout.trim();
+      writeFileSync(join(fxMini.root, "project/pipeline-state.json"), JSON.stringify({
+        schema: "pipeline.state.v0", planApproved: true,
+        activeFeature: { id: "feat-mini" },
+        planSubmission: { featureId: "feat-mini", profile: "mini", specPath: "specs/feat-mini/spec.md" },
+      }));
+      const miniDerived = mod.deriveAutoRoundInputs({ root: fxMini.root, runner: "claude", options: { root: fxMini.root, auto: true, base: mBase, candidate: mCand } });
+      assert.equal(miniDerived.taskId, "mini-direct-feat-mini", "falls back to mini-direct when no dispatch record matches");
+    } finally { cleanup(fxMini); }
+
+    // prepareCriticRound resolves <FILL taskId> from reviewAdmissionTaskIds.matching on multi-slice features before critic-r-<8hex>
+    const multiHost = {
+      usageRepair: () => "usage",
+      stopped: (verb, step, info) => ({ status: "stopped", verb, step, stop: info }),
+      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+      criticArgv: () => ["critic"],
+      lastJson: () => null,
+      prepareCriticDispatch: (opts) => {
+        mkdirSync(join(fx.root, "scratch", "critic-briefing", "multi-f"), { recursive: true });
+        writeFileSync(join(fx.root, "scratch", "req-multi.json"), JSON.stringify({
+          packetId: PACKET_ID,
+          taskId: "<FILL taskId: several dispatch records match>",
+          sessionId: "<FILL sessionId: s>",
+          verdictPath: "<FILL verdictPath: v>",
+          review: { base, candidate: c3 },
+          route: { routeId: "<FILL>", runner: "<FILL>", adapter: "<FILL>", provider: "<FILL>", modelTier: "<FILL>", effortTier: "<FILL>" },
+        }));
+        writeFileSync(join(fx.root, "scratch", "critic-briefing", "multi-f", "critic.briefing.md"), "briefing");
+        return {
+          status: "ready", candidate: opts.candidate,
+          next: {
+            requestPath: "scratch/req-multi.json",
+            briefings: [{ path: "scratch/critic-briefing/multi-f/critic.briefing.md", entryId: null }],
+            taskIdResolution: { status: "unresolved", candidateTaskIds: ["slice-1", "slice-2"] },
+            agyNativeRequests: [{ suggestedRequestPath: "scratch/critic-briefing/multi-f/critic.agy-request.json", request: { packets: [{ prompt: "p" }] } }],
+          },
+        };
+      },
+    };
+    const multiPrepared = prepareCriticRound(
+      { root: fx.root, spec: `specs/${fid}/spec.md`, base, candidate: c3, modelId: "flash", effort: "high", routeId: "session-critic", adapter: "session-functional-equivalent", provider: "google" },
+      { env: { ANTIGRAVITY_AGENT: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) },
+      multiHost,
+    );
+    assert.equal(multiPrepared.status, "ready", JSON.stringify(multiPrepared));
+    const writtenReq = JSON.parse(readFileSync(join(fx.root, "scratch", "req-multi.json"), "utf8"));
+    assert.equal(writtenReq.taskId, "slice-2", "resolves <FILL taskId> from matching dispatch records before falling back to critic-r-<8hex>");
+  } finally { cleanup(fx); }
+});

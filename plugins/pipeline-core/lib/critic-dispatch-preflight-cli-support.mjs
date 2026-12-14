@@ -2,7 +2,7 @@
 // Guard module "critic-dispatch-preflight-cli-support" (layer 0), split out of critic-dispatch-preflight.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
@@ -474,7 +474,7 @@ export function assertFullVerifyBeforeCritic({ verifyStatus, courseAdmission = n
   const verifyCmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${candidateCommit} --commit ${candidateCommit} --out ${verifyOut}`;
   const verifyEvidenceStatus = verifyStatus?.verifyEvidenceStatus ?? "diagnostic-only-full-verify-pending";
   const reason = `Full Verify evidence is required before Critic Round 1 on "${profile}" profile (status: ${verifyEvidenceStatus}).`;
-  const repair = `Run ${verifyCmd}, then pass --evidence ${verifyOut} (or pass --full-verify ${verifyOut} to critic-diagnostic-evidence.mjs). Explicit bypass: pass --allow-missing-verify.`;
+  const repair = `Run ${verifyCmd}, register it with node \${PIPELINE_PLUGIN_ROOT}/scripts/register-feature-package.mjs --root <root> --add-verify-evidence ${verifyOut}, and commit ${verifyOut} plus the manifest in ONE evidence-only commit on top of ${candidateCommit.slice(0, 12)} (keep --candidate as ${candidateCommit}) BEFORE passing --evidence ${verifyOut}; or pass --full-verify ${verifyOut} to critic-diagnostic-evidence.mjs before registering with --add-diagnostic-evidence and committing. Explicit bypass: pass --allow-missing-verify.`;
   fail("CDP-VERIFY-EVIDENCE-REQUIRED", reason, {
     reason,
     repair,
@@ -484,4 +484,54 @@ export function assertFullVerifyBeforeCritic({ verifyStatus, courseAdmission = n
     verifyOut,
     allowMissingVerifyFlag: "--allow-missing-verify",
   });
+}
+
+/** C107-M1: true when `prepare-dispatch.mjs critic --label` must auto-produce Round 1 Full Verify evidence. */
+export function shouldAutoProduceR1FullVerify({ root, spec, candidate, evidencePaths = [], allowMissingVerify = false, priorCritic = null, deltaRequest = null, exists = existsSync, readFile = readFileSync } = {}) {
+  if (allowMissingVerify === true || priorCritic !== null || deltaRequest !== null) return false;
+  const specNorm = String(spec ?? "").replace(/\\/gu, "/");
+  const specFeature = /^specs\/([^/]+)\//u.exec(specNorm)?.[1] ?? null;
+  let state = null;
+  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    const abs = resolve(root, rel);
+    if (!exists(abs)) continue;
+    try {
+      const parsed = JSON.parse(String(readFile(abs, "utf8")));
+      if (isObject(parsed)) { state = parsed; break; }
+    } catch { /* ignore unreadable state */ }
+  }
+  const profile = featureProfileFromState(state, { featureId: specFeature, specPath: specNorm });
+  if (profile !== "feature" && profile !== "epic") return false;
+  const pkgId = specFeature ?? (typeof state?.activeFeature?.id === "string" && state.activeFeature.id !== "" ? state.activeFeature.id : null);
+  if (pkgId !== null) {
+    const manifestAbs = resolve(root, `specs/${pkgId}/lifecycle.json`);
+    if (exists(manifestAbs)) {
+      try {
+        const manifest = JSON.parse(String(readFile(manifestAbs, "utf8")));
+        const hasPriorRound = Array.isArray(manifest?.artifacts) && manifest.artifacts.some((a) => {
+          if (a?.class !== "candidate-evidence" || typeof a.path !== "string") return false;
+          if (/\/critic-lineage-.*\.json$/u.test(a.path)) return true;
+          try {
+            const rec = JSON.parse(String(readFile(resolve(root, a.path), "utf8")));
+            return Number.isSafeInteger(rec?.course?.reviewRound) && rec.course.reviewRound >= 1;
+          } catch { return false; }
+        });
+        if (hasPriorRound) return false;
+      } catch { /* ignore unreadable manifest */ }
+    }
+  }
+  for (const relPath of evidencePaths) {
+    const abs = resolve(root, relPath);
+    if (!exists(abs)) continue;
+    try {
+      const doc = JSON.parse(String(readFile(abs, "utf8")));
+      if (doc?.schema === "pipeline.verify-evidence.v0"
+        && (doc?.selection?.mode ?? doc?.mode) === "critic"
+        && doc?.exitCode === 0
+        && (doc?.candidate?.commit ?? doc?.commit ?? candidate) === candidate) {
+        return false;
+      }
+    } catch { /* ignore unreadable evidence */ }
+  }
+  return true;
 }

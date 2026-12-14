@@ -2287,3 +2287,101 @@ test("C106-S2 (CX-04): prepare-dispatch admits --auto on critic-round prepare, s
     assert.equal(preflightCall.argv[preflightCall.argv.indexOf("--candidate") + 1], head);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("C107-M1: prepareCriticDispatch --label on Round 1 feature/epic profile auto-runs verify-evidence-producer --mode critic, passes --full-verify, registers both, includes verifyOut in commitPaths and on rerun", () => {
+  const verifyOut = "specs/f/evidence/suite-verify.json";
+  const diagOut = "specs/f/evidence/suite.json";
+  const diagLog = "specs/f/evidence/suite.log";
+  const manifest = "specs/f/lifecycle.json";
+  const featureState = JSON.stringify({ activeFeature: { id: "f" }, planSubmission: { profile: "feature", featureId: "f", specPath: "specs/f/spec.md" } });
+  const epicState = JSON.stringify({ activeFeature: { id: "f" }, planSubmission: { profile: "epic", featureId: "f", specPath: "specs/f/spec.md" } });
+  const miniState = JSON.stringify({ activeFeature: { id: "f" }, planSubmission: { profile: "mini", featureId: "f", specPath: "specs/f/spec.md" } });
+
+  for (const [profileLabel, stateText] of [["feature", featureState], ["epic", epicState]]) {
+    const steps = stub({
+      "git log": { status: 0, stdout: "\n", stderr: "" },
+      "verify-evidence-producer.mjs": ok({ status: "passed" }),
+      "critic-diagnostic-evidence.mjs": ok({ path: diagOut }),
+      "register-feature-package.mjs": ok({ status: "registered", commitPaths: [manifest] }),
+      "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }),
+    });
+    const res = prepareCriticDispatch(CRITIC, {
+      mkdir: () => {}, writeFile: () => {},
+      exists: (p) => String(p).endsWith("project/pipeline-state.json") || String(p).endsWith("specs/f/lifecycle.json"),
+      readFile: (p) => (String(p).endsWith("pipeline-state.json") ? stateText : JSON.stringify({ artifacts: [] })),
+      runCommand: steps.runCommand,
+    });
+    assert.equal(res.status, "commit-required", `${profileLabel}: ${JSON.stringify(res)}`);
+    const verifyCall = steps.calls.find((c) => c.key === "verify-evidence-producer.mjs");
+    assert.ok(verifyCall, `${profileLabel}: verify-evidence-producer.mjs must run`);
+    assert.deepEqual(verifyCall.argv.slice(1), ["--root", ROOT, "--mode", "critic", "--base", CANDIDATE, "--commit", CANDIDATE, "--out", verifyOut]);
+    const diagCall = steps.calls.find((c) => c.key === "critic-diagnostic-evidence.mjs");
+    assert.ok(diagCall, `${profileLabel}: critic-diagnostic-evidence.mjs must run`);
+    assert.equal(diagCall.argv[diagCall.argv.indexOf("--full-verify") + 1], verifyOut);
+    const regCalls = steps.calls.filter((c) => c.key === "register-feature-package.mjs");
+    assert.ok(regCalls.some((c) => c.argv.includes("--add-verify-evidence") && c.argv.includes(verifyOut)), `${profileLabel}: registers verifyOut`);
+    assert.ok(regCalls.some((c) => c.argv.includes("--add-diagnostic-evidence") && c.argv.includes(diagOut)), `${profileLabel}: registers diagOut`);
+    assert.ok(res.commitPaths.includes(verifyOut), `${profileLabel}: commitPaths includes verifyOut`);
+    assert.ok(res.commitPaths.includes(diagOut) && res.commitPaths.includes(diagLog) && res.commitPaths.includes(manifest));
+  }
+
+  // Rerun after evidence-only commit passes committed verifyOut alongside out to preflight
+  const rerunSteps = stub({
+    "git log": { status: 0, stdout: `${"d".repeat(40)}\n`, stderr: "" },
+    "critic-dispatch-preflight.mjs": ok(PACKET_READY),
+    "git rev-list": REV_LIST,
+  });
+  const rerunRes = prepareCriticDispatch(CRITIC, {
+    mkdir: () => {}, writeFile: () => {},
+    exists: (p) => !String(p).endsWith("finalization-request.json"),
+    readFile: (p) => (String(p).endsWith("pipeline-state.json") ? featureState : String(p).endsWith("lifecycle.json") ? JSON.stringify({ artifacts: [] }) : SAME_CANDIDATE),
+    runCommand: rerunSteps.runCommand,
+  });
+  assert.equal(rerunRes.status, "ready", JSON.stringify(rerunRes));
+  const pfArgv = rerunSteps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs").argv;
+  assert.ok(pfArgv.includes(diagOut) && pfArgv.includes(verifyOut), "rerun passes both out and committed verifyOut to preflight");
+
+  // Mini profile stays exempt
+  const miniSteps = stub({
+    "git log": { status: 0, stdout: "\n", stderr: "" },
+    "critic-diagnostic-evidence.mjs": ok({ path: diagOut }),
+    "register-feature-package.mjs": ok({ status: "registered", commitPaths: [manifest] }),
+    "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }),
+  });
+  const miniRes = prepareCriticDispatch(CRITIC, {
+    mkdir: () => {}, writeFile: () => {},
+    exists: (p) => String(p).endsWith("project/pipeline-state.json"),
+    readFile: () => miniState,
+    runCommand: miniSteps.runCommand,
+  });
+  assert.equal(miniRes.status, "commit-required");
+  assert.equal(miniSteps.calls.some((c) => c.key === "verify-evidence-producer.mjs"), false, "mini profile must not auto-run verify-evidence-producer");
+
+  // Round 2 lineage, priorCritic, deltaRequest, allowMissingVerify, or passing mode=critic verify already in evidencePaths stay exempt
+  for (const [exemptLabel, extraInput, manifestArtifacts] of [
+    ["allowMissingVerify", { allowMissingVerify: true }, []],
+    ["priorCritic", { priorCritic: "specs/f/evidence/r1-critic.json" }, []],
+    ["deltaRequest", { deltaRequest: "specs/f/evidence/delta-req.json" }, []],
+    ["round2Lineage", {}, [{ class: "candidate-evidence", path: "specs/f/evidence/critic-lineage-abc.json" }]],
+    ["existingVerify", { evidence: ["specs/f/evidence/existing-verify.json"] }, []],
+  ]) {
+    const exSteps = stub({
+      "git log": { status: 0, stdout: "\n", stderr: "" },
+      "critic-diagnostic-evidence.mjs": ok({ path: diagOut }),
+      "register-feature-package.mjs": ok({ status: "registered", commitPaths: [manifest] }),
+      "commit-pipeline-owned.mjs": no({ status: "refused", code: "CPO-FOREIGN-CHANGES" }),
+    });
+    const exRes = prepareCriticDispatch({ ...CRITIC, ...extraInput }, {
+      mkdir: () => {}, writeFile: () => {},
+      exists: (p) => String(p).endsWith("project/pipeline-state.json") || String(p).endsWith("lifecycle.json") || String(p).endsWith("existing-verify.json"),
+      readFile: (p) => (String(p).endsWith("pipeline-state.json")
+        ? featureState
+        : String(p).endsWith("existing-verify.json")
+          ? JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic", exitCode: 0, candidate: { commit: CANDIDATE } })
+          : JSON.stringify({ artifacts: manifestArtifacts })),
+      runCommand: exSteps.runCommand,
+    });
+    assert.equal(exRes.status, "commit-required", exemptLabel);
+    assert.equal(exSteps.calls.some((c) => c.key === "verify-evidence-producer.mjs"), false, `${exemptLabel}: must not auto-run verify-evidence-producer`);
+  }
+});

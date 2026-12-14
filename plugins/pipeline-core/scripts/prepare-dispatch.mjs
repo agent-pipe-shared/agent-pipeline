@@ -31,7 +31,7 @@ import { buildDesignReviewBriefing, checkUnboundAdrDraftsBeforeReview, discoverB
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
-import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+import { closeCriticRound, prepareCriticLabelEvidence, prepareCriticRound } from "./critic-round-cli.mjs";
 export { canonicalRedEvidencePath };
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
@@ -363,7 +363,6 @@ const LOCK_STOP_CODES = new Set(["DBG-PROBE-REGISTRY-LOCK-HELD", "DBG-RULESET-LO
 const isLockStop = (entry) => entry.status === "stopped" && LOCK_STOP_CODES.has(entry.stop?.code);
 
 const gitOutput = (run, argv) => { const result = run("git", argv); return result.status === 0 ? String(result.stdout ?? "").trim() : ""; };
-const recordedDiagnosticCandidate = (path, read) => { try { return JSON.parse(read(path, "utf8"))?.candidate?.commit ?? null; } catch { return null; } };
 
 /** `finalize` reads this same file. A request the agent has already filled keeps its content under its packet's name; an untouched draft is simply replaced. */
 function setAsideFilledRequest(target, deps) {
@@ -407,24 +406,8 @@ export function prepareCriticDispatch(input, deps = {}) {
   const exists = deps.exists ?? existsSync;
   const evidencePaths = [...evidence];
   if (label !== null) {
-    const evidenceDir = posix.join(posix.dirname(spec.replace(/\\/gu, "/")), "evidence");
-    const out = `${evidenceDir}/${label}.json`, log = `${evidenceDir}/${label}.log`;
-    if (exists(resolve(root, out)) && recordedDiagnosticCandidate(resolve(root, out), deps.readFile ?? readFileSync) !== candidate) {
-      return stopped(verb, "diagnostic", { code: "PREP-LABEL-OTHER-CANDIDATE", reason: `${out} does not record the candidate ${candidate}`, repair: "pass a new --label for this candidate: the evidence of an earlier candidate cannot stand for this one" }, "PREP-LABEL-OTHER-CANDIDATE");
-    }
-    if (gitOutput(run, ["log", "-1", "--format=%H", "--", out]) === "") {
-      if (!exists(resolve(root, out))) {
-        const produced = step("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, "--candidate", candidate, "--base", base, ...guardrails.flatMap((path) => ["--guardrail", path]), "--", ...command]);
-        if (produced.exit !== 0) return stopped(verb, "diagnostic", asReason(produced), "PREP-DIAGNOSTIC-FAILED");
-      }
-      const registered = step("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
-      if (registered.exit !== 0 || registered.value?.status === "refused") return stopCritic("register", registered, "PREP-REGISTER-FAILED");
-      const commitPaths = [...new Set([out, log, ...(registered.value?.commitPaths ?? [])])];
-      const commit = commitStepFor({ root, commitPaths, step });
-      return outcome(verb, "commit-required", { commitPaths, commit, rerun: { executable: process.execPath, argv: [SELF, ...criticArgv(input)] },
-        next: `${commit.route === "owned-commit" ? `Run this one command, it commits exactly commitPaths (the manifest together with the evidence it lists): ${commit.argv.map(shellWord).join(" ")}` : "Run the steps of commit in order, they stage and commit exactly commitPaths in one evidence-only commit"}; then run the identical command again (rerun). Change nothing else first.` });
-    }
-    evidencePaths.push(out);
+    const labelStop = prepareCriticLabelEvidence({ root, spec, base, candidate, guardrails, evidencePaths, allowMissingVerify, priorCritic, deltaRequest, label, command, verb, exists, readFile: deps.readFile ?? readFileSync, run, step, stopCritic, stopped, outcome, commitStepFor, criticArgv, input, selfPath: SELF, shellWord, asReason, gitOutput });
+    if (labelStop !== null) return labelStop;
   }
   const supplementaryEvidence = [], preflightEvidence = [];
   if (input.auto === true && label === null) {

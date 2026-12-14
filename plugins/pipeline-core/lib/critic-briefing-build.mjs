@@ -182,7 +182,7 @@ function assertBriefingPathsResolve({ root, base, candidate, spec, guardrails, e
   const missing = named.flatMap(([label, paths]) => paths.filter((path) => !inCandidate.has(path)).map((path) => ({ label, path })));
   const untracked = missing.filter(({ label, path }) => label === "an evidence path" && existsSync(resolve(root, path)));
   if (untracked.length > 0) {
-    refuse("CBB-EVIDENCE-UNTRACKED", `the evidence path(s) ${untracked.map(({ path }) => path).join(", ")} exist on disk but are not committed in the candidate ${candidate.slice(0, 12)}, so the dispatch gate would refuse them late (RDP-REQUIRED-PATH). Repair: commit the file (evidence belongs under specs/<feature-id>/evidence/) and use that commit as the candidate, or drop it from --evidence`);
+    refuse("CBB-EVIDENCE-UNTRACKED", `the evidence path(s) ${untracked.map(({ path }) => path).join(", ")} exist on disk but are not committed in the candidate ${candidate.slice(0, 12)} or HEAD, so the dispatch gate would refuse them late (RDP-REQUIRED-PATH). Repair: place evidence under specs/<feature-id>/evidence/, register it with register-feature-package.mjs --root <root> --add-verify-evidence <path> (for verify evidence) or --add-diagnostic-evidence <path> (for diagnostic evidence), and commit the evidence and manifest in ONE evidence-only commit after the candidate (keep --candidate unchanged at ${candidate.slice(0, 12)}, with the evidence-only commit at HEAD), or drop it from --evidence`);
   }
   const changed = reviewed.length === 0 ? null : gitLines(root, ["diff", "--name-only", "--no-renames", "-z", base, candidate]);
   const unchanged = changed === null ? [] : reviewed.filter((path) => !changed.includes(path)).map((path) => ({ label: "a reviewed path", path }));

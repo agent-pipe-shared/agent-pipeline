@@ -4198,4 +4198,26 @@ test("C102-W1 (Claude M1 + Codex P1 #1): batch evidence validation collects all 
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test("C107-M1: CDP-VERIFY-EVIDENCE-REQUIRED repair names register-feature-package.mjs --add-verify-evidence and evidence-only commit before --evidence", () => {
+  const err = (() => {
+    try {
+      cdpSupport.assertFullVerifyBeforeCritic({
+        verifyStatus: { verifyEvidenceStatus: "diagnostic-only-full-verify-pending" },
+        courseAdmission: { round: 1 },
+        profile: "feature",
+        featureId: "feat-c107",
+        candidateCommit: "a".repeat(40),
+        allowMissingVerify: false,
+      });
+    } catch (error) { return error; }
+    return null;
+  })();
+  assert.ok(err !== null && err.code === "CDP-VERIFY-EVIDENCE-REQUIRED");
+  assert.match(err.details.repair, /register-feature-package\.mjs/u);
+  assert.match(err.details.repair, /--add-verify-evidence/u);
+  assert.match(err.details.repair, /evidence-only commit/iu);
+  assert.match(err.details.repair, /--allow-missing-verify/u);
+  assert.doesNotMatch(err.details.repair, /use that commit as the candidate/iu);
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
