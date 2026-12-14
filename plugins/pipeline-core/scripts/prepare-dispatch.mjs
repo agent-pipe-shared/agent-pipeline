@@ -976,9 +976,14 @@ function runPrepare(argv, deps = {}) {
   return parsed.options.verb === "goldfish" ? prepareGoldfishDispatch(parsed.options, deps) : prepareCriticDispatch(parsed.options, deps);
 }
 
+const HELP_VERBS = new Set(["goldfish", "wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"]);
+const isHelpArgv = (argv) => (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))
+  || (argv.length >= 2 && argv.length <= 3 && (argv[argv.length - 1] === "--help" || argv[argv.length - 1] === "-h")
+    && HELP_VERBS.has(argv[0]) && (argv.length === 2 || (argv[0] === "critic-round" && (argv[1] === "prepare" || argv[1] === "close"))));
+
 if (isDirectInvocation(import.meta.url)) {
   const argv = process.argv.slice(2);
-  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(PREPARE_DISPATCH_HELP); process.exit(0); }
+  if (isHelpArgv(argv)) { process.stdout.write(PREPARE_DISPATCH_HELP); process.exit(0); }
   const result = runPrepareDispatch(argv);
   // C73 S4d (3): the correction notice of a module slice (single package or batch entries) is also printed as one line on stderr; report only.
   for (const entry of [result, ...(Array.isArray(result.batch) ? result.batch : [])]) if (typeof entry?.correctionNotice?.message === "string") process.stderr.write(`NOTICE: ${entry.correctionNotice.message}\n`);

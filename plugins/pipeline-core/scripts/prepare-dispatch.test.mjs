@@ -2442,3 +2442,11 @@ test("C109 (CL-3): critic-round prepare forwards --model-id and --effort to pref
   assert.equal(refused.stop.code, "CDP-CRITIC-HIGH-RISK-NO-ZONE");
   assert.equal(admitCalled, false, "must stop before admitting any packet");
 });
+
+test("C109 (CL-14): CLI <verb> --help and critic-round [prepare|close] --help print usage and exit 0", () => {
+  for (const args of [["critic-round", "--help"], ["critic-round", "prepare", "--help"], ["critic-round", "close", "-h"], ["goldfish", "--help"]]) {
+    const run = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${args.join(" ")}: ${run.stderr}`);
+    assert.equal(run.stdout, PREPARE_DISPATCH_HELP);
+  }
+});
