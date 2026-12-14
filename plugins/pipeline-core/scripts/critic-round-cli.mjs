@@ -305,7 +305,28 @@ function prepareCriticRoundUnlocked(options, deps, host) {
     const asRound = rerunAsRound(prepared, options, host);
     return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };
   }
-  if (prepared.status !== "ready") return { ...prepared, verb: VERB, ...(prepared.stop?.code === "CDP-EVIDENCE-REQUIRED" ? { nextActions: evidenceNextActions(options, host) } : {}) };
+  if (prepared.status !== "ready") {
+    if (prepared.stop?.code === "CDP-EVIDENCE-REQUIRED") {
+      const nextActions = evidenceNextActions(options, host);
+      const firstCmd = nextActions[0]?.command ?? null;
+      const prefix = firstCmd !== null
+        ? `Do NOT run verify-evidence-producer.mjs alone on a feature package (it stops with CCA-DETERMINISTIC-UNAVAILABLE because registered Critic diagnostic evidence is also required). Run nextActions[0] to produce/register diagnostic evidence and open the Critic packet in one step: ${firstCmd}. `
+        : "";
+      return {
+        ...prepared,
+        verb: VERB,
+        stop: {
+          ...prepared.stop,
+          reason: `${prefix}${prepared.stop.reason ?? ""}`,
+          repair: firstCmd !== null
+            ? `Run nextActions[0] (${firstCmd}) — it produces and registers diagnostic evidence and prepares the Critic packet in one step.`
+            : prepared.stop.repair,
+        },
+        nextActions,
+      };
+    }
+    return { ...prepared, verb: VERB };
+  }
   const next = prepared.next ?? {};
   if (typeof next.requestPath !== "string" || !Array.isArray(next.briefings) || next.briefings.length === 0) {
     return refuse(host, "preflight", "prepare", "PREP-ROUND-NO-ADMIT-REQUEST", `the preflight returned no admit request (${String(next.nextStep ?? "a current-artifact review scope").slice(0, 300)})`, "a round needs an exact reviewed range: pass --base and --candidate");
@@ -483,6 +504,7 @@ export function closeCriticRound(options, deps, host) {
   const lineage = output.lineage ?? null;
   const baseCommitPaths = [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])];
   let derivedCommitPaths = [];
+  let derivedStaged = false;
   if (collected.verdict?.pass === true || collected.verdict?.verdict === "pass") {
     try {
       const feature = stateSnapshot(root).state?.activeFeature;
@@ -499,15 +521,34 @@ export function closeCriticRound(options, deps, host) {
       }
     } catch { /* best-effort: missing slice queue or unreadable state never fails closeCriticRound */ }
     if (options.stage === true && derivedCommitPaths.length > 0) {
-      try { closeGit(root, ["add", "-f", "--", ...derivedCommitPaths]); } catch { /* best-effort staging */ }
+      try {
+        closeGit(root, ["add", "-f", "--", ...derivedCommitPaths]);
+        derivedStaged = true;
+      } catch { /* best-effort staging */ }
     }
   }
   const commitPaths = [...baseCommitPaths];
   for (const path of derivedCommitPaths) {
     if (!commitPaths.includes(path)) commitPaths.push(path);
   }
+  // C109-B1: keep staged and lineage.commitPaths/commitInstruction in lockstep with commitPaths when derived addenda are added/staged,
+  // so no auto-staged evidence/* files are left stranded in the git index after the agent commits the lineage paths.
+  const stagedOut = output.staged === undefined
+    ? undefined
+    : (derivedStaged ? [...new Set([...(Array.isArray(output.staged) ? output.staged : []), ...derivedCommitPaths])] : output.staged);
+  const lineageOut = lineage !== null && typeof lineage === "object" && derivedCommitPaths.length > 0
+    ? {
+      ...lineage,
+      commitPaths,
+      ...(typeof lineage.commitInstruction === "string"
+        ? {
+          commitInstruction: `The lineage and derived Critic disposition addenda of this round are ready (${commitPaths.length} paths). Commit ALL commitPaths together in ONE evidence-only commit BEFORE the next correction commit: git add -f -- ${commitPaths.join(" ")}; then git commit${typeof lineage.commitMessageHint === "string" ? ` (suggested subject: ${lineage.commitMessageHint})` : ""}.`,
+        }
+        : {}),
+    }
+    : lineage;
   return finished(host, state, commitPaths,
-    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, lineage: lineageOut, ...(recovery === null ? {} : { recovery }), ...(stagedOut === undefined ? {} : { staged: stagedOut }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
 
 const CLI_SINGLE_FLAGS = new Map([

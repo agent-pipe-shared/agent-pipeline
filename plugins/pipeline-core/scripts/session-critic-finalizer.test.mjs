@@ -4410,6 +4410,13 @@ test("COD18-5: passing closeCriticRound best-effort auto-derives missing Critic 
     const staged = git(fx.root, ["diff", "--cached", "--name-only"]).split("\n").map((s) => s.trim()).filter(Boolean);
     assert.equal(staged.includes(addendumPath), true, "addendumPath staged with --stage");
     assert.equal(staged.includes(evidencePath), true, "evidencePath staged with --stage");
+    assert.equal(Array.isArray(closed.staged) && closed.staged.includes(addendumPath) && closed.staged.includes(evidencePath), true, "C109-B1: closed.staged lists derived addenda too");
+    if (closed.lineage && typeof closed.lineage === "object") {
+      assert.equal(Array.isArray(closed.lineage.commitPaths) && closed.lineage.commitPaths.includes(addendumPath) && closed.lineage.commitPaths.includes(evidencePath), true, "C109-B1: lineage.commitPaths stays in lockstep with commitPaths");
+      if (typeof closed.lineage.commitInstruction === "string") {
+        assert.equal(closed.lineage.commitInstruction.includes(addendumPath) && closed.lineage.commitInstruction.includes(evidencePath), true, "C109-B1: lineage.commitInstruction names derived addenda too");
+      }
+    }
     assert.deepEqual(evaluateRepositoryCriticSkipCoverage({ root: fx.root, taskIds: [sliceId] }).requiredTaskIds, [], "slice is now covered");
   } finally { cleanup(fx); }
 });
