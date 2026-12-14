@@ -27,7 +27,7 @@ const claudeAgentModel = (id) => (typeof id === "string" ? (aliasOfModel(id, CLA
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { buildDesignReviewBriefing, checkUnboundAdrDraftsBeforeReview, discoverBoundDesignCompanions } from "../lib/design-review-briefing.mjs";
+import { buildDesignReviewBriefing, checkUnboundAdrDraftsBeforeReview, discoverBoundDesignCompanions, writeAntigravityDesignReviewRequest } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
@@ -788,6 +788,14 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
     runner,
   });
   if (!built.ok) return stopped("design-review", "briefing", { code: built.code, reason: built.message }, built.code);
+  const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 22 }));
+  const agyNative = runner === "antigravity"
+    ? writeAntigravityDesignReviewRequest({
+      root, featureId, prdPath, specPath, built, scriptsDir: HERE, deps,
+      companions: explicitCompanions.length > 0 ? explicitCompanions : autoAttachedCompanions,
+      runGit: (argv) => { try { return gitOutput(runCmd, argv); } catch { return ""; } },
+    })
+    : null;
   return outcome("design-review", "ready", {
     kind: built.kind,
     round: built.round,
@@ -800,7 +808,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
       readMode: runner === "codex" ? "shell-readonly" : "native-read-tools",
     },
     next: runner === "antigravity"
-      ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
+      ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, requestPath: agyNative.requestPath, prepareCommand: agyNative.prepareCommand, note: "replace <FILL_MODEL> if present (in both packets[0].prompt and Prompt), run prepareCommand (antigravity-native-dispatch-prepare.mjs), and pass the stamped prompt intact" }
       : runner === "codex"
         ? { tool: "spawn_agent", agent_type: "explorer", fork_turns: "none", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000, note: "Codex plugins do not register custom agent_type names; spawn a fresh read-only explorer child (agent_type: \"explorer\", fork_turns: \"none\") with the stamped briefing text verbatim as message; the explorer may use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files because Codex subagents have no separate native Read tool." }
         : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: typeof input.modelId === "string" && input.modelId !== "" ? claudeAgentModel(input.modelId) : "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
@@ -811,7 +819,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
   const { root, featureId, candidate, previousRound = null, previousCommit = null, checkerPath = null } = input;
   const missing = requiredFlagFindings("reader-review", { "--feature": featureId, "--candidate": candidate });
   if (missing.length > 0) return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
-  const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
+  const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 22 }));
   // C66: the candidate must name a real commit of --root; a mistyped or invented 40-hex id used to pass straight into the plan.
   const known = runCmd("git", ["-C", root, "cat-file", "-e", `${candidate}^{commit}`]);
   if (known?.status !== 0) {

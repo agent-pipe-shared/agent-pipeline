@@ -278,3 +278,38 @@ export function checkUnboundAdrDraftsBeforeReview({ root, prdPath, specPath, fea
     },
   };
 }
+
+/** C109 (B5): writes the Antigravity native readiness-reviewer request JSON next to the generated briefing. */
+export function writeAntigravityDesignReviewRequest({ root, featureId, prdPath, specPath, companions = [], built, scriptsDir, runGit, deps = {} }) {
+  const readFileFn = deps.readFile ?? readFileSync;
+  const agyHead = runGit(["rev-parse", "--verify", "HEAD"]) || "0".repeat(40);
+  const agyTree = agyHead !== "0".repeat(40) ? (runGit(["rev-parse", `${agyHead}^{tree}`]) || "0".repeat(40)) : "0".repeat(40);
+  const reqPaths = [...new Set([prdPath, specPath, ...companions].map((p) => String(p).replace(/\\/gu, "/")).filter((p) => p !== ""))].sort();
+  const reqSha = Object.fromEntries(reqPaths.map((p) => {
+    try { return [p, createHash("sha256").update(readFileFn(resolve(root, p))).digest("hex")]; }
+    catch { return [p, "0".repeat(64)]; }
+  }));
+  const promptText = String(built.prompt ?? readFileFn(resolve(root, built.briefingPath), "utf8"));
+  const dispatchId = `readiness-${String(featureId).toLowerCase().replace(/[^a-z0-9._-]/gu, "-")}-r${built.round}`;
+  const requestPath = built.briefingPath.replace(/\.briefing\.md$/u, ".agy-request.json");
+  const payload = {
+    packets: [{
+      schema: "pipeline.role-dispatch-request.v1",
+      dispatchId,
+      transport: "antigravity",
+      role: "readiness-reviewer",
+      prompt: promptText,
+      candidate: { commit: agyHead, tree: agyTree },
+      requiredPaths: reqPaths,
+      requiredPathSha256: reqSha,
+      resultDestination: { kind: "return" },
+    }],
+    TypeName: "readiness-reviewer",
+    Role: "Design Readiness Review",
+    Prompt: promptText,
+  };
+  (deps.mkdir ?? mkdirSync)(dirname(resolve(root, requestPath)), { recursive: true });
+  (deps.writeFile ?? writeFileSync)(resolve(root, requestPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  const prepareScript = join(scriptsDir, "antigravity-native-dispatch-prepare.mjs").replace(/\\/gu, "/");
+  return { requestPath, prepareCommand: `node ${prepareScript} prepare --root ${root} --request ${requestPath}` };
+}
