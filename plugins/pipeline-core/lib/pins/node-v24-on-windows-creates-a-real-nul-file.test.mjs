@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { devNull } from "node:os";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
@@ -74,6 +74,7 @@ export function nulOpenOffences(source) {
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
+      if (entry.name === "worktrees" && basename(dir) === ".claude") continue;
       if (!SKIP_DIRS.has(entry.name)) yield* walk(join(dir, entry.name));
     } else if (entry.isFile() && JS_EXT.test(entry.name)) {
       yield join(dir, entry.name);
@@ -134,6 +135,23 @@ test("RED tree: a scratch mirror tree holding an offender makes the tree scan fa
     assert.equal(files, 2);
     assert.equal(found.length, 1);
     assert.match(found[0], /bad\.test\.mjs:2:/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("A1: linked worktrees under .claude/worktrees are skipped while .claude JS sources remain scanned", () => {
+  const scratchRoot = join(REPO_ROOT, "scratch");
+  mkdirSync(scratchRoot, { recursive: true });
+  const root = mkdtempSync(join(scratchRoot, "nul-pin-claude-"));
+  try {
+    mkdirSync(join(root, ".claude", "worktrees", "linked"), { recursive: true });
+    mkdirSync(join(root, ".claude", "hooks"), { recursive: true });
+    writeFileSync(join(root, ".claude", "worktrees", "linked", "ignored.mjs"), OFFENDERS.openSync);
+    writeFileSync(join(root, ".claude", "hooks", "scanned.mjs"), 'import { devNull } from "node:os";\nopenSync(devNull, "w");\n');
+    const { files, found } = scanTree(root);
+    assert.equal(files, 1);
+    assert.deepEqual(found, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

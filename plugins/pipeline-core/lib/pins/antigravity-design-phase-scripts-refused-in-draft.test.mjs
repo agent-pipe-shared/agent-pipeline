@@ -214,17 +214,18 @@ test("C29-R7: resume-hint consume and query pass the actual draft lifecycle admi
   try {
     for (const verb of ["consume", "query"]) {
       assert.deepEqual(fx.run(`node ${resumeHint} ${verb} --root ${fx.project} --session-id sess-1234`), { exitCode: 0, stderr: "" }, verb);
+      assert.deepEqual(fx.run(`node ${resumeHint} ${verb} --session-id sess-1234 --root ${fx.project}`), { exitCode: 0, stderr: "" }, `${verb} --session-id first (C106 AGY-G1)`);
       assert.deepEqual(fx.run(`node ${resumeHint} ${verb} --root ${fx.project}`), { exitCode: 0, stderr: "" }, `${verb} without a session id (C73 G7e)`);
     }
   } finally { fx.cleanup(); }
 });
 test("C29-R7: resume-hint consume stays refused for any other argv shape", () => {
   for (const tail of [
-    // `consume --root <root>` without a session id is admitted since C73 G7e (the script derives the id or refuses naming the repair); pinned above.
+    // `consume --root <root>` without a session id is admitted since C73 G7e (the script derives the id or refuses naming the repair), and both `--root`/`--session-id` orders are admitted since C106 AGY-G1; pinned above.
     `consume --root ${root}/foreign --session-id s1`,                // a different root
     `consume --root ${root} --session-id $(id)`,                     // an unsafe session id
     `consume --root ${root} --session-id s1 --extra`,                // an extra argument
-    `consume --session-id s1 --root ${root}`,                        // wrong order
+    `consume --session-id s1`,                                       // missing --root
     // QG-04 restatement (C79 W1-2): `discard --root <root>` was admitted in command-catalogue.mjs (pinned by c73-guard-follow-ups.test.mjs); unrecognised verbs stay outside.
     `reset --root ${root}`,                                          // an unrecognised verb stays outside
   ]) assert.equal(admitted(`node ${resumeHint} ${tail}`), false, tail);

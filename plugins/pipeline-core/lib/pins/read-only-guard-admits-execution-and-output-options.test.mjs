@@ -436,10 +436,14 @@ test("meaningful: weakening the rg option check in a scratch mirror admits --pre
   // Candidate 33 (L2-grammar): the implementation lives in lib/guard-command-grammar-core.mjs; the hook file is a facade that re-exports it.
   const sourcePath = join(pluginRoot, "lib", "guard-command-grammar-core.mjs");
   const source = readFileSync(sourcePath, "utf8");
-  const needle = 'arg.includes("=") || (!booleans.has(arg) && !values.has(arg))';
-  assert.ok(source.includes(needle), "production anchor for the mirror mutation must exist");
+  const attachedNeedle = "if (!RG_ATTACHED_LONG_VALUE.has(candidateFlag) || !values.has(candidateFlag)) return false;";
+  const optionNeedle = "if ((!booleans.has(flag) && !values.has(flag))";
+  assert.ok(source.includes(attachedNeedle), "production anchor for the attached-value mirror mutation must exist");
+  assert.ok(source.includes(optionNeedle), "production anchor for the option mirror mutation must exist");
   const libUrl = pathToFileURL(join(pluginRoot, "lib") + "/").href;
-  const mirrorSource = source.replaceAll('from "./', `from "${libUrl}`).replace(needle, "false");
+  const mirrorSource = source.replaceAll('from "./', `from "${libUrl}`)
+    .replace(attachedNeedle, "")
+    .replace(optionNeedle, "if (false");
   const mirrorPath = join(fixture, "grammar-mirror.mjs");
   writeFileSync(mirrorPath, mirrorSource);
   const mirror = await import(pathToFileURL(mirrorPath).href);

@@ -281,7 +281,9 @@ test("D204 every diagnostic-evidence route text names one evidence-only commit a
   }
 });
 test("D2 text (3) the push hint names the derive step and the request field and keeps the old hint", () => {
-  const src = readFileSync(join(D2_PLUGIN, "scripts/push-prepare.mjs"), "utf8");
+  const pushPrepareSrc = readFileSync(join(D2_PLUGIN, "scripts/push-prepare.mjs"), "utf8");
+  assert.match(pushPrepareSrc, /export function criticBoundVerifyRemedy\b[\s\S]*?\breturn formatCriticBoundVerifyRemedy\(/u, "push-prepare.mjs delegates criticBoundVerifyRemedy to formatCriticBoundVerifyRemedy");
+  const src = readFileSync(join(D2_PLUGIN, "lib/push-prepare-core.mjs"), "utf8");
   // The hint interpolates the merge base (${first}) since the late-review-unit change; the anchor follows that spelling.
   const line = src.split("\n").find((l) => l.includes("scripts/critic-dispatch-preflight.mjs --base ${first} --candidate HEAD"));
   assert.ok(line, "hint line present");
