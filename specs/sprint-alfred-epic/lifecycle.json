@@ -69,6 +69,22 @@
       "authority": false,
       "mutability": "immutable",
       "retention": "retain"
+    },
+    {
+      "class": "candidate-evidence",
+      "authority": false,
+      "mutability": "immutable",
+      "retention": "retain",
+      "path": "specs/sprint-alfred-epic/evidence/c106-critic-diag-51a45a7.json",
+      "sha256": "f4e6226b7eb10096631888b697d9fdfa3c5ac9b2d343f31dbb8d2ebe203ded8d"
+    },
+    {
+      "class": "candidate-evidence",
+      "authority": false,
+      "mutability": "immutable",
+      "retention": "retain",
+      "path": "specs/sprint-alfred-epic/evidence/c106-critic-diag-51a45a7.log",
+      "sha256": "88037476af85b28a94ef9ddd6a69112fbec6c5819646bcc7428778d8ad675249"
     }
   ],
   "candidate": null,

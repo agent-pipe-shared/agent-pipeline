@@ -1,0 +1,587 @@
+command: node --test --test-timeout=120000 plugins/pipeline-core/install-agy.test.mjs plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs plugins/pipeline-core/lib/trivy-baseline.test.mjs plugins/pipeline-core/lib/semgrep-baseline.test.mjs plugins/pipeline-core/scripts/prepare-dispatch.test.mjs plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs plugins/pipeline-core/scripts/module-inventory.test.mjs plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs plugins/pipeline-core/lib/pins/node-v24-on-windows-creates-a-real-nul-file.test.mjs plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+label: targeted-check
+exitCode: 0
+head: 51a45a70ad48472bada933b284fd30bdcdad82cc
+tree: 42c904ffb0a4d13680f8ed054fc839610ceaffbb
+dirty: false
+--- stdout ---
+Cloning into '/tmp/agy-release-tag-checkout-d8XQI6/installed'...
+warning: --depth is ignored in local clones; use file:// instead.
+done.
+Note: switching to '2c3aab6236ba54116656263e2cfd1f2e6589d48a'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+fatal: ref HEAD is not a symbolic ref
+Switched to a new branch 'pipeline-release-v0.7.0'
+✔ G6: installer refresh expands an owned user-level matcher to native file tools (55.150846ms)
+✔ G6: host matcher ownership, approval, manifest and preimage controls (183.715203ms)
+✔ G6: missing and aliased Source scripts refuse before any wiring mutation (4.119147ms)
+✔ Agy release-tag checkout creates a named branch without changing the tag commit (81.427538ms)
+✔ Agy installer guidance verifies the host PATH without normalizing sudo or yolo (0.264588ms)
+✔ Agy installer checks Git source before a managed copy can be bound or refreshed (0.649875ms)
+✔ Agy optional autonomous settings preserve unrelated keys and refuse malformed input (1.969095ms)
+✔ Agy optional autonomous settings never follow file or parent aliases (0.609175ms)
+✔ Agy installer defaults to the approved script directory and makes local development explicit (0.334377ms)
+✔ Agy installer shows an invalid source choice as a refusal before touching the consumer registry (327.3361ms)
+✔ Agy source install writes a receipt readable by the first preflight in an empty non-Git workspace (512.429457ms)
+✔ Agy installer discovery finds the Git source from the invoking directory when its own directory is gitless (135.803543ms)
+✔ Agy installer discovery never accepts a locator whose bytes differ and names the repair (91.820535ms)
+✔ Agy upgrade replaces the old physical root and survives its removal (18.979481ms)
+✔ Agy upgrade refuses an unverifiable deleted Pipeline-shaped registration (2.839198ms)
+✔ D79: the tracked workspace registry never gains a machine path: relative entries stay, outside sources are refused, the global file keeps the absolute root (2.362392ms)
+✔ Agy installer refuses malformed existing registry without changing bytes (1.377729ms)
+✔ Agy installer rejects unsafe new roots and resolver retains exact non-symlink binding (21.071724ms)
+✔ Agy installer rejects directories without a valid physical Pipeline manifest before registry publication (1.968045ms)
+✔ AM-W-T: the installer accepts source kind central-snapshot as choice 3, after approved-directory 1 and local-marketplace 2 (0.172958ms)
+✔ AM-W-T: install-agy.mjs calls installAgyFromCentralSnapshot imported from the central refresh module (structural stand-in) (5.776525ms)
+✔ AM-W-T: selecting central-snapshot runs installAgyFromCentralSnapshot with global scope against a fixture-bound config root (0.088589ms) # missing seam: runInteractiveInstaller() reads process.stdin, process.cwd() and the user home directly and exposes no way to inject installAgyFromCentralSnapshot, a home function or a CLI runner; a subprocess drive would resolve the real agy CLI by PATH. The wiring slice must export an injectable entry (for example runCentralSnapshotInstall({ deps, runCli, installAgyFromCentralSnapshot })) before this call can be pinned without touching a real home or a real agy installation.
+✔ Agy installer never follows registry-file or parent aliases while updating (1.22652ms)
+✔ Agy --refresh prints the exact plan before any change, then syncs, remediates and reads back in order (0.527326ms)
+✔ Agy --refresh without confirmation changes nothing and names the repair (0.122929ms)
+✔ Agy --refresh --yes skips only the question; a refused plan changes nothing (0.164998ms)
+✔ Agy --yes without --refresh is refused with a repair, before any interactive prompt (327.283597ms)
+✔ Agy --refresh readback reports the physical topology and never claims a loaded path (0.360047ms)
+✔ Agy marketplace sync replaces the copy with path APIs and refuses an unsafe target (0.906463ms)
+✔ C30I-S1A every shipped skill body fits the Antigravity body limit with a margin of 1500 bytes (0.816944ms)
+✔ C30I-S1A the three split skills name every reference file they depend on, each reference exists, and the Critic protocol is named MANDATORY in the opening lines (0.561166ms)
+✔ C39: CLI-less Antigravity Desktop App 2.0 / IDE mode supports global (Option A) and workspace installs, preserves foreign entries byte-identically, and blocks stale managed copies (43.797236ms)
+✔ C39: explicit unattested-local-copy tier supports gitless copies without relaxing default Git attestation (22.248706ms)
+✔ C39: Central Snapshot excludes fixtures without crashing local-worker-supervisor-core and passes observeRunnerPublicCoreIdentity (637.14486ms)
+✔ producer captures real failed targeted result while full Verify remains explicitly not-run (156.345916ms)
+✔ failed canonical Verify diagnostics preserve selection validation and cannot qualify final boundaries (85.171779ms)
+✔ CLI emits honest evidence and refuses missing execution, stale/dirty input and output overwrite (865.362636ms)
+✔ C30d: a candidate behind HEAD is refused CDI-DIRTY-CANDIDATE with the order trap named, a dirty tree with its own text, and nothing is written (52.45253ms)
+✔ D167-PF78 (1) the producer accepts evidence/ and specs/<id>/evidence/ and refuses the rest and existing files (103.156752ms)
+✔ C21B a --full-verify path outside the evidence folders is refused before the capture, names the repair, and leaves no log for the retry to trip over (39.46219ms)
+✔ D167-PF78 (4) the shared predicate agrees with the producer for a table of paths and the registrar uses it (18.099038ms)
+✔ D41 critic-diagnostic-evidence.mjs --help prints the four-step evidence route and exits 0 (330.109945ms)
+✔ D41 register-feature-package.mjs --help prints the four-step evidence route and exits 0 (382.460125ms)
+✔ PF97-F1 diagnosticPath accepts a colon and still refuses backslash, controls, absolute and bad segments (0.371657ms)
+✔ D41 malformed argv keeps its refusal codes and exit status (1398.135001ms)
+✔ PF88-S2 (i) the CLI with --base and no --guardrail hashes the changed JSON manifest and the output validates (447.968012ms)
+✔ PF88-S2 (ii) explicit --guardrail plus derived is a deduplicated sorted union (124.122808ms)
+✔ PF88-S2 (iii) without a base the guardrail set is exactly the explicit one (95.69544ms)
+✔ PF88-S2 (iv) a base that is not a commit fails closed with a typed error (55.577415ms)
+✔ D2 text (1) the diagnostic evidence route names the derive step and the request field and keeps the old step (0.302077ms)
+✔ D2 text (2) the registration route names the derive step and the request field and keeps both old steps (0.161718ms)
+✔ D204 every diagnostic-evidence route text names one evidence-only commit and none teaches a commit before registration (1.151231ms)
+✔ D2 text (3) the push hint names the derive step and the request field and keeps the old hint (0.382917ms)
+✔ D2 text (4) the skill operator note names the flag, the request key, the same-value rule and the re-derive rule (0.253208ms)
+✔ N40 (a) the producer refuses impacted --full-verify evidence and names the observed run, the cause and the repair (71.929627ms)
+✔ N40 (b) full evidence is still accepted by the producer (80.879057ms)
+✔ N40 (c) the validator names the cause for an execution mismatch, a status mismatch, a bad shape and a not-run record that carries evidence (92.987042ms)
+✔ N40 (d) the CLI prints the cause and the repair on stderr, not only the code, and keeps the bare code for a refusal without text (693.896376ms)
+✔ C30F-G2 (a) HEAD is the candidate plus evidence-only followers: the diagnostic is produced, binds the CANDIDATE, and validates (257.637143ms)
+✔ C30F-G2 (b) a follower that changes a source path, a spec text, a protected path or a guardrail is refused CDI-DIRTY-CANDIDATE, also behind an evidence-only follower, and nothing is written (419.678443ms)
+✔ C30F-G2 (c) a rewritten history (HEAD is not a descendant of the candidate) and a dirty tree behind an evidence-only follower stay refused (101.434855ms)
+✔ C30F-G2 (d) a capture header naming a commit that is no evidence-only follower of the candidate is still refused by the validator (198.073519ms)
+✔ C30F-G2B (a) loading scripts/critic-packet-preflight.mjs installs the classifier: a diagnostic produced behind an evidence-only follower validates through the packet module (459.109593ms)
+✔ C30F-G2B (a) loading scripts/critic-claude-host.mjs installs the classifier: a diagnostic produced behind an evidence-only follower validates through the packet module (464.090054ms)
+✔ C30F-G2B (a) loading scripts/codex-critic-packet-host.mjs installs the classifier: a diagnostic produced behind an evidence-only follower validates through the packet module (466.24734ms)
+✔ C30F-G2B (a) the packet module alone, with no consumer entry loaded, keeps the fail-closed contract (189.641983ms)
+✔ C30F-G2B (b) the leaf alone keeps the documented fail-closed contract: no classifier installed, no follower admitted (173.561631ms)
+✔ C30F-G2B (c) with the consumer entry loaded a capture header naming a non-evidence commit is still refused CDI-DIGEST (435.654339ms)
+✔ C30F-G2C followerRoot: inside a candidate-only repository the follower is read from followerRoot, and every other header stays refused (372.702032ms)
+✔ C30J-J5 (a) one definition: the three named profiles are exactly the flag sets of the callers, and the per-commit verdict is the table (541.542357ms)
+✔ C30J-J5 (b) the callers answer exactly what the single definition says: course counters, carry and the follower check agree commit by commit (848.126576ms)
+✔ C30J-J5 (c) the definition never throws and refuses on anything it cannot read: a bad commit, a bad feature id, a missing or unknown profile (66.201495ms)
+✔ C30J-J5 (d) every exact-HEAD check keeps its exact HEAD: a capture made at a follower HEAD is refused for an exact-head caller, the profile table has no package or Verify entry (67.459644ms)
+✔ C66 TF3B (a) a same-candidate Verify receipt derives the diagnostic: the suite command does not run, the log and the JSON carry the derived label, the JSON key set stays closed (43.786833ms)
+✔ C66 TF3B (b) the validator accepts the derived header only with the derived label and the old header only with the captured label, and a derived log needs exit code 0 and the exact candidate (146.799965ms)
+✔ C66 TF3B (c) every fallback runs the suite as before and labels the result captured: no receipt, another commit or tree, a failed receipt, a truncated or an altered log (491.830884ms)
+✔ C66 TF3B (d) a derived log is redacted like a capture: the repository root and any host path in the receipt log never reach the file (42.376044ms)
+✔ C66 TF3B (e) the dirty, follower and no-overwrite guards stand in front of the derived branch (144.715582ms)
+✔ C72 W1-C (g) a receipt of exactly the candidate derives the diagnostic when HEAD is past it by evidence-only commits only; the derived log names the candidate, not HEAD, and the value validates at HEAD (117.525607ms)
+✔ C72 W1-C (h) a receipt bound to another tree or commit is never reused behind evidence-only followers, and a follower that is not evidence-only still refuses (323.965539ms)
+✔ C66 TF3B (f) a derived log never admits an evidence-only follower HEAD, although the same header under the captured label does (C30J-J5 (d) shape) (89.750327ms)
+✔ C73-S4b CDI-GUARDRAILS names the required guardrails the diagnostic lacks (absent or with another digest) and the ones it holds (79.198161ms)
+✔ C73-S4c a re-run without --base takes the required guardrails from the accepted earlier diagnostic of the same candidate and from nothing else (2225.58359ms)
+✔ C73-S4d (1) a commit that only adds or appends security triage receipts is evidence-only for the follower check, the profiles and the producer, and the diagnostic produced behind it validates (445.750387ms)
+✔ C73-S4d (1) a receipt commit with any other path, a rewritten, removed or malformed row, another shape or an executable file is a correction: the follower check names it and the producer refuses and writes nothing (1194.812788ms)
+test-case-completion: running outside Verify, completion records are not written (no descriptor was announced)
+✔ G23C001 G23 bounded repeated rg globs preserve hidden and credential exclusions (1025.850583ms)
+✔ G23C002 G23 exact source-owned PO help is a pure CLI route (671.854455ms)
+✔ G23C003 every plugin script with a help branch is admitted for its own flags and only prints its usage (36476.930017ms)
+✔ G23C004 G23 missing local targets are distinct from unknown grammar and protected paths (56.863911ms)
+✔ G23C005 C18-8 refusal texts carry one working example per refused shape, each admitted by the guard itself (303.360088ms)
+✔ G23C006 C72 W1-G (C23): a command the parser denies names the token at which it gave up, under the same code (768.790229ms)
+✔ G23C007 C72 W1-G (C38): the refusal of an inline interpreter program names the program, never an option as the file or as the product path (409.526461ms)
+✔ G23C008 C72 W1-G (C15): after the first grammar refusal in a scope every listing code answers with its rejected element, the one-line rule and the pointer (270.05611ms)
+✔ G23C009 C72 W1-G (B31): through the guard, `node scratch/<name>.mjs` that lists a directory outside the root is refused as a read, and one that reads inside the root is admitted (122.465735ms)
+✔ G23C010 C72 W4-G3: commit-pipeline-owned and module-slice-proposal answer both help flags and are on the answering list only (925.161796ms)
+✔ G23C011 C73 S2: every plugin script answers --help or is refused with the one admitted spelling (head -n 40 <script>, or the flag it answers), and that spelling is admitted in every lifecycle state (8033.22302ms)
+✔ G23C012 C75 Z: browser-evidence-preflight answers both help flags with its usage and is on the answering list only (97.480067ms)
+✔ G23C013 C75 Z: codex-critic-launch-route answers both help flags with its usage and is on the answering list only (45.471658ms)
+✔ G23C014 C75 Z: codex-sandbox-preflight answers both help flags with its usage and is on the answering list only (57.582193ms)
+✔ G23C015 C75 Z: design-size-budget answers both help flags with its usage and is on the answering list only (462.993844ms)
+test-case-completion: running outside Verify, completion records are not written (no descriptor was announced)
+✔ K152C001 K152: model-role-bootstrap is admitted with exactly its documented argv shapes (3.186955ms)
+✔ K152C002 K152: model-role-bootstrap stays refused for any other argv shape (1.719116ms)
+✔ K152C003 K152: antigravity-native-dispatch-prepare is admitted with exactly `prepare --root <root> --request <json>` (0.485636ms)
+✔ K152C004 K152: antigravity-native-dispatch-prepare stays refused for any other argv shape (1.105621ms)
+✔ K152C005 K152: no other script of the plugin is admitted by these pins (design-review-receipt keeps its own closed grammar) (1.23463ms)
+✔ K152C006 G20-63: codex-native-dispatch-prepare is admitted with exactly `prepare --root <root> --briefing <scratch md>` (0.275088ms)
+✔ K152C007 G20-63: codex-native-dispatch-prepare stays refused for any other argv shape (1.407329ms)
+✔ K152C008 G7: complete receipt-create is admitted by the actual catalogue (5.190868ms)
+✔ K152C009 G7: all three complete forms pass actual draft lifecycle admission (49.840257ms)
+✔ K152C010 G7: malformed and foreign forms remain refused through actual draft lifecycle (56.83748ms)
+✔ K152C011 C20K: module-slice-proposal --prd <path> passes the actual draft lifecycle admission (7.109395ms)
+✔ K152C012 C20K: module-slice-proposal stays refused for any other argv shape (0.589245ms)
+✔ K152C013 C68-D17: module-slice-proposal --prd <path> --max-serial-depth <1..16> is admitted, other values and orders are not (0.756234ms)
+✔ K152C014 C68-D18: design-size-budget passes the actual draft lifecycle admission in its two read-only forms (7.723139ms)
+✔ K152C015 C29-R7: resume-hint consume and query pass the actual draft lifecycle admission (22.871155ms)
+✔ K152C016 C29-R7: resume-hint consume stays refused for any other argv shape (0.507226ms)
+✔ K152C017 C29-R7: pipeline-state.mjs status is refused with the name of the read-only inspect verb and no signature (7.098508ms)
+✔ C72 W1-D C30 every suggested git or sha256sum command of the rendered briefing is admitted by the shell grammar as written (41.406484ms)
+✔ C72 W1-D C30 every suggested git or sha256sum command of the agent definition is admitted by the shell grammar as written (0.618575ms)
+✔ C72 W1-D B5 the Claude spawn instruction carries the model of the briefing and tells to issue every launch in ONE message (2.933996ms)
+✔ C72 W1-D C14 the critic-review skill states one route per review: the skill or the hand preparation, never both (0.333768ms)
+✔ C72 W1-D B5 a model the fill step names wins over the flag (0.473486ms)
+✔ A1: no "NUL" literal is a Node open target in any repository JS source (478.283839ms)
+✔ A1: a native run of this pin left no real NUL file in the repository root (0.215308ms)
+✔ RED mirror: scanner flags openSync (0.205448ms)
+✔ RED mirror: scanner flags openSyncSingleQuote (0.084729ms)
+✔ RED mirror: scanner flags writeFileSync (0.130069ms)
+✔ RED mirror: scanner flags createWriteStream (0.067989ms)
+✔ RED mirror: scanner flags callSplitAcrossLines (0.046609ms)
+✔ RED mirror: scanner flags boundConstant (0.765153ms)
+✔ RED tree: a scratch mirror tree holding an offender makes the tree scan fail (1.615848ms)
+✔ A1: linked worktrees under .claude/worktrees are skipped while .claude JS sources remain scanned (2.712358ms)
+✔ A2: GIT_CONFIG_GLOBAL set to the NUL spelling is allowed (read by git, not opened by Node) (0.133599ms)
+✔ A2: the allowance does not shelter an actual open of NUL beside a git env key (0.124049ms)
+✔ acceptance 2: the git null-device rule has live enforcers beside this scanner (shared constant, ratchets, real git) (0.299297ms)
+✔ allowances: comments and non-open string uses are not offences (0.326197ms)
+✔ os.devNull as an open target creates no NUL file in the working directory (28.987592ms)
+✔ inactive non-Git root without history returns no journal, no ReferenceError, writes nothing (13.735602ms)
+✔ valid active non-Git enrollment is recognized and invents no retirement record (16.035333ms)
+✔ valid V3 projection enrollment reads as active with no journal (85.000032ms)
+✔ corrupt retained history fails closed with the typed code, not a permissive null (20.657636ms)
+✔ unverifiable active enrollment fails closed with a typed diagnostic (38.263858ms)
+✔ the public controller observation root equals the fixture physical root (17.708029ms)
+✔ public onboarding inspection of non-Git roots does not throw ReferenceError (61.939362ms)
+✔ structural: the reader's non-Git branch calls no module-scope inspect and observes the physical root through the public controller (0.500616ms)
+✔ governance-scope.test.mjs registers exactly its 35 callbacks individually under the completion policy and disposes all 35 without failure (15928.586719ms)
+✔ A1 rg: ordinary search is admitted (positive control) (10.361776ms)
+✔ A1 rg: execution/output option denied: rg --pre=cat needle README.md (0.224918ms)
+✔ A1 rg: execution/output option denied: rg --pre cat needle README.md (0.283718ms)
+✔ A1 rg: execution/output option denied: rg --pre=cat -n needle plugins (0.193689ms)
+✔ A1 rg: execution/output option denied: rg --hostname-bin=x needle README.md (0.238368ms)
+✔ A1 rg: execution/output option denied: rg --json needle README.md (0.174349ms)
+✔ A1 rg: execution/output option denied: rg --no-config needle README.md (0.219178ms)
+✔ A1 rg: execution/output option denied: rg -n needle README.md --pre-glob=*.md (0.223908ms)
+✔ A2 rg option stays denied inside a chain or pipeline: rg --pre=cat needle README.md | head -5 (0.715415ms)
+✔ A2 rg option stays denied inside a chain or pipeline: rg --pre cat needle README.md | rg x (0.251428ms)
+✔ A2 rg option stays denied inside a chain or pipeline: rg -n needle README.md && rg --pre=cat needle README.md (5.380598ms)
+✔ A2 rg chain/pipeline positive controls (15.1281ms)
+✔ A1 node: reporter destination and loader options are not a passive read (0.454286ms)
+✔ A1 git: output/execution option denied: git diff --output=x.txt (0.352477ms)
+✔ A1 git: output/execution option denied: git diff --output x.txt (0.098069ms)
+✔ A1 git: output/execution option denied: git log --output=x.txt (0.090169ms)
+✔ A1 git: output/execution option denied: git show --output=x.txt HEAD (0.214098ms)
+✔ A1 git: output/execution option denied: git diff -o x.txt (0.104359ms)
+✔ A1 git: output/execution option denied: git log -ofoo (0.062299ms)
+✔ A1 git: output/execution option denied: git diff --ext-diff (0.07386ms)
+✔ A1 git: output/execution option denied: git diff --textconv (0.206879ms)
+✔ A1 git: output/execution option denied: git diff --no-index a b (0.09565ms)
+✔ A1 git: ordinary read subcommands are admitted (positive control) (0.324368ms)
+✔ A1 git: -c config injection is denied (0.130699ms)
+✔ A1 git fetch: --upload-pack executes a program and must not be a passive read (0.161729ms)
+✔ A1 git -C: redirecting to a directory outside the project is not a passive read (0.695084ms)
+✔ A1 git config: --edit launches an editor and must not be a passive read (0.381788ms)
+✔ A1 git fetch: helper/executable-naming options and URL transports stay refused (0.482096ms)
+✔ A1 git fetch: plain fetches are refused as ref-updating writes (Q18) (0.339717ms)
+✔ A1 git -C: a directory inside the project stays admitted (control); missing arg refused (2.865827ms)
+✔ A1 git config: other write/edit/file flags refused; pure reads admitted (control) (0.522876ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --out=x.txt (0.1131ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --outp x.txt (0.08565ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git log --outpu=x.txt (0.071179ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git show --ou=x.txt HEAD (0.090289ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --o x.txt (0.085489ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --ext (0.065019ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --ext-d (0.04961ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git log -p --ext-diff=x (0.074319ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --textc (0.182569ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git show --textco HEAD (0.08326ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --no-ind a b (0.0679ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --no-i a b (0.061659ms)
+✔ A1 git: abbreviated long option denied (needs protected patch ALF-C-C6G1-CORR-A): git diff --no-index=x a b (0.07486ms)
+✔ A1 git: an abbreviated output/execution option stays denied inside a pipeline and a chain (needs protected patch ALF-C-C6G1-CORR-A) (8.719551ms)
+✔ A1 git: unrelated long options are not caught by the prefix rule (control) (0.176879ms)
+✔ A1 git: the exact harmless option --text is admitted although it is a prefix of --textconv (refined by protected patch ALF-C-C6G1-CORR-A2) (0.762284ms)
+✔ A1 git: the exact harmless option --text stays admitted inside a pipeline and a chain (refined by protected patch ALF-C-C6G1-CORR-A2) (4.512946ms)
+✔ A1 git: -a and the negated harmless options are admitted (control) (0.241369ms)
+✔ A1 git: an abbreviation of a denied option stays denied beside the admitted exact --text (0.336968ms)
+✔ A1 git: the glued =value form of --text and of every denied name stays denied (0.221699ms)
+✔ A1 git: an abbreviation or a glued value stays denied inside a pipeline and a chain beside --text (8.132034ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff /outside-root-c6g1/a /outside-root-c6g1/b (0.190429ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff -- /outside-root-c6g1/a /outside-root-c6g1/b (0.079389ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff ../outside-a ../outside-b (0.067649ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff README.md ../outside-b (0.154649ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git log -p -- ../outside-a (0.081199ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git show HEAD -- /outside-root-c6g1/a (0.106409ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff ~/outside-a ~/outside-b (0.080349ms)
+✔ A1 git: a path operand outside the project root is not a passive read (needs protected patch ALF-C-C6G1-CORR-A): git diff -- ~/outside-a README.md (0.0655ms)
+✔ A1 git: an operand that resolves outside the project through a directory alias is refused (needs protected patch ALF-C-C6G1-CORR-A) (0.566085ms)
+✔ A1 git: project-relative revisions and pathspecs stay admitted (control) (0.505506ms)
+✔ A1 git -C: a symlinked directory is rejected even when it resolves inside the project; a real one is admitted (1.178701ms)
+✔ A2 PowerShell Get-Content: parsed as a fixed read, credential target not admitted (0.11601ms)
+✔ A2 external user Markdown report remains readable; neighbouring secret does not (3.398655ms)
+✔ A3 direct credential files denied (3.82509ms)
+✔ A3 `~` spelling denied (0.836704ms)
+✔ A3 `..` traversal spelling denied (0.928532ms)
+﹣ A3 Windows drive spelling denied (0.09382ms) # host-limitation: Windows drive-letter spelling (non-win32 host) unavailable on this native Windows host; owner Coordinator, due 2026-10-19 (Linux/WSL run, PO decision K7)
+✔ A3 directory scans that reach credential descendants are denied (18.789831ms)
+✔ A3 credential roots denied through the shell lanes (single, chain, pipeline) (41.296894ms)
+✔ A3 directory symlink alias to a credential root (8.087474ms)
+✔ A3 directory mode-bit variants of a credential root (4.30673ms)
+✔ meaningful: weakening the rg option check in a scratch mirror admits --pre (RED mirror) (6.405399ms)
+✔ fixture: real default private lookups stay owned and cleanup restores the environment (37.517155ms)
+✔ the verdict: a blocking-severity finding blocks unless the applied baseline names it as existing; other tools are never exempt (1.643097ms)
+✔ existing findings are matched by rule, relative path and line across two worktrees; an unrelatable path is never existing (0.694795ms)
+✔ fail closed: a new finding without a counterpart in the full scan, or an existing finding in an added file, is detected (0.394177ms)
+✔ the feature of the baseline: the active feature, else the last closed one, else none (0.248868ms)
+✔ the baseline is the start of the feature range, shared with the close's commit count, and refused when it cannot be read (84.850482ms)
+✔ the real chain: a new Semgrep finding blocks, a finding older than the feature is listed and does not block, no feature means all block (10388.441243ms)
+✔ the real chain with the shipped language pack: a feature-introduced taint finding blocks, the older one in the same file is listed (5114.505575ms)
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:36:51.043Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:36:51.166Z; bound to submission 9dbf20c78b31....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:36:51.248Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:36:52.623Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:36:52.731Z; bound to submission b3bc72201d48....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:36:52.820Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:36:54.701Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:36:54.823Z; bound to submission df5f052789c3....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:36:54.908Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:36:56.735Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:36:56.851Z; bound to submission 870a1468e3c2....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:36:56.935Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:36:58.933Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:36:59.050Z; bound to submission bd03a559dac6....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:36:59.135Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:37:01.818Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:37:01.927Z; bound to submission 7512a70cf254....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:37:02.010Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:37:03.469Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:37:03.590Z; bound to submission 8c5b91f6b586....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:37:03.675Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:37:07.286Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:37:07.408Z; bound to submission 7f7262426ffb....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:37:07.487Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+Plan submitted by "Synthetic fixture" on 2026-12-14T12:37:10.805Z; lifecycle="awaiting-approval".
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+runbook: {"path":"runbooks/plan-path.v1.json","digest":"af24473e598839e96c756413559a9241b73b8f4387916194901347bf14eeb13d","step":"submit-plan"}
+Plan presentation recorded by "Synthetic fixture" on 2026-12-14T12:37:10.916Z; bound to submission f441284925ef....
+Next: run `approve-plan --by <name>` once the PO has confirmed 'approved'.
+Plan approved by "Synthetic fixture PO" on 2026-12-14T12:37:10.996Z; lifecycle="approved".
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Briefing: scope=specs/unit/prd_unit.md(14c8b90e55df...)+specs/unit/spec.md(e2d5f02a8bb0...) profile=mini change=initial-submission authorizes=design-to-implementation-transition excludes=push,deploy,publication,scope-beyond-bound-plan-and-spec
+Phase set: "implementation"; lifecycle="implementing".
+Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.
+✔ C19J-W243-1 the refusal for an unindexed entry names its registry-relative path and parsed schema (1640.319936ms)
+✔ C19J-W243-2 a member published before a producer publication that fails is moved aside, and the publish temp does not stay behind (2063.086713ms)
+✔ C19J-W243-3 a rename that fails with EPERM once on the aside move is retried and the leftover still leaves the walk (2074.218376ms)
+✔ C19J-W243-4 a leftover that cannot be moved aside is not kept silently: the refusal names it (2194.101718ms)
+✔ C19J-W243-5 a Windows lock create that fails leaves no helper temp in the registry root (2882.681652ms)
+✔ C19J-W243-6 a move-aside that faults part-way puts every moved entry back (1636.779135ms)
+✔ C34-NGSP9D an advance or release whose producer update faults after publishing the next member revision restores the member preimage instead of stranding reference-preimage-changed (3863.759754ms)
+✔ C67-TN2-1 a settled armed member is retired under the lock (released, prior record retained aside), an unmatched one is kept, and the registry still reads (3531.491281ms)
+✔ C67-TN2-2 the read-only inspect reads past a dead owner's lock and writes nothing; a live or unjudgeable owner's lock still refuses (1322.022222ms)
+✔ ADR-0128 D1: Windows private-state owner admits elevated BUILTIN\Administrators only when isElevated and ownerIsElevatedAdminBuiltin are true; ACEs stay strict (0.776544ms)
+✔ GF16-5: planSettledPending includes matching Codex agent-* associations with pending-codex-* so retiring leaves no native-authority-agent-unresolved (6.18228ms)
+✔ identity is rule and path, never the line (0.855624ms)
+✔ existing findings are counted per rule and path; a moved line stays existing, an extra one is new (0.804514ms)
+✔ an unavailable or absent baseline exempts nothing, and other tools are never exempted (0.178969ms)
+✔ a base without trigger files means every candidate finding is new (0.090019ms)
+✔ summary lines: existing listed and non-blocking, or why everything blocks (0.261938ms)
+✔ the real chain: no trigger file is not applicable; an older Trivy finding is listed and does not block; a new one blocks; no feature means all block (5952.183883ms)
+▶ module-inventory (WP-D2, AC-8, AC-22, AC-23)
+  ▶ 1. Map bundle loading and validation
+    ✔ successfully loads live map bundle with 10 governed modules (4.776352ms)
+    ✔ ensures each governed module satisfies all 6 contract-sufficiency fields (2.909727ms)
+    ✔ verifies live map index documents the 6-step re-entry reading order (0.192518ms)
+  ✔ 1. Map bundle loading and validation (8.745531ms)
+  ▶ 2. Schema validation of module inventory rows
+    ✔ validates a conformant module row against schema (0.181939ms)
+    ✔ rejects a module row missing required fields (0.246288ms)
+    ✔ rejects a module row with incorrect property types (0.262598ms)
+  ✔ 2. Schema validation of module inventory rows (0.995002ms)
+  ▶ 3. Path-to-module resolution
+    ✔ resolves files under plugins/pipeline-core to their layer module, and the rest to pipeline-core (ADR-0107) (0.624525ms)
+    ✔ resolves files under harness to harness (0.144129ms)
+    ✔ resolves files under schemas to schemas (0.212748ms)
+    ✔ resolves files under backlog to backlog (0.207818ms)
+    ✔ resolves canonical rules to governance without stealing plugin or harness paths (0.206718ms)
+    ✔ returns null for unowned paths (0.108339ms)
+    ✔ handles leading './' in path resolution (0.093809ms)
+    ✔ handles absolute paths within repo (0.216488ms)
+    ✔ resolves an absolute path in the consuming repository rather than the plugin checkout (0.204268ms)
+    ✔ does not silently choose one of two equally specific module owners (0.087899ms)
+    ✔ matches a wildcard in the last path segment only, never across a slash, with every other character literal (0.238848ms)
+    ✔ resolves a name-prefix pattern against the directory pattern by the longest pattern, and an equal-length tie is not chosen (0.220828ms)
+  ✔ 3. Path-to-module resolution (3.223804ms)
+  ▶ 4. Missing or malformed frontmatter detection
+    ✔ rejects a concept without type when its index claims OKF v0.1 (0.727844ms)
+    ✔ reports error for a markdown file with missing frontmatter (0.230688ms)
+    ✔ reports error for a markdown file with malformed YAML (0.341167ms)
+    ✔ reports error when allowedDependencies cites an unknown module (0.515466ms)
+  ✔ 4. Missing or malformed frontmatter detection (2.013244ms)
+  ▶ 5. Re-entry reading order generator
+    ✔ generates the complete 6-step re-entry reading order (0.272107ms)
+    ✔ resolves a disposable governed project's static entry route without claiming a host bootstrap (1.23507ms)
+    ✔ types missing, stale and alias entry pointers without rewriting user-owned AGENTS.md (1.110461ms)
+    ✔ exposes the pointer check as a read-only CLI with honest bootstrap assurance (74.414425ms)
+  ✔ 5. Re-entry reading order generator (77.373261ms)
+✔ module-inventory (WP-D2, AC-8, AC-22, AC-23) (93.624243ms)
+▶ generated architecture overview
+  ✔ is current and deterministically derived from the live map (192.112395ms)
+  ✔ escapes module prose and rejects unsafe contract links (39.566948ms)
+  ✔ classifies an ADR draft reference and finds it among the modules of a map (1.724497ms)
+  ✔ the overview generator and the inventory check warn about a draft reference on stderr without failing or changing the bytes (112.891448ms)
+  ✔ detects a source mutation until the generated view is refreshed (46.925121ms)
+✔ generated architecture overview (393.557038ms)
+prepare-dispatch: package 1 of 2: scratch/a.package.json
+prepare-dispatch: scratch/a.package.json: ready
+prepare-dispatch: package 2 of 2: scratch/b.package.json
+prepare-dispatch: scratch/b.package.json: ready
+prepare-dispatch: package 1 of 3: scratch/a.package.json
+prepare-dispatch: scratch/a.package.json: ready
+prepare-dispatch: package 2 of 3: scratch/b.package.json
+prepare-dispatch: scratch/b.package.json: stopped
+prepare-dispatch: package 3 of 3: scratch/c.package.json
+prepare-dispatch: scratch/c.package.json: ready
+prepare-dispatch: package 1 of 2: scratch/a.package.json
+prepare-dispatch: scratch/a.package.json: ready
+prepare-dispatch: package 2 of 2: scratch/b.package.json
+prepare-dispatch: scratch/b.package.json: ready
+prepare-dispatch: package 1 of 3: scratch/a.package.json
+prepare-dispatch: scratch/a.package.json: ready
+prepare-dispatch: package 2 of 3: scratch/b.package.json
+prepare-dispatch: scratch/b.package.json: ready
+prepare-dispatch: package 3 of 3: scratch/c.package.json
+prepare-dispatch: scratch/c.package.json: ready
+prepare-dispatch: package 1 of 2: scratch/wave-1/a.package.json
+prepare-dispatch: scratch/wave-1/a.package.json: ready
+prepare-dispatch: package 2 of 2: scratch/wave-1/b.package.json
+prepare-dispatch: scratch/wave-1/b.package.json: ready
+prepare-dispatch: package 1 of 2: scratch/wave-1/a.package.json
+prepare-dispatch: scratch/wave-1/a.package.json: stopped
+prepare-dispatch: package 2 of 2: scratch/wave-1/b.package.json
+prepare-dispatch: scratch/wave-1/b.package.json: ready
+{
+  "ok": true,
+  "bound": [
+    {
+      "draft": "local-cache",
+      "id": "0001-local-cache",
+      "supersedes": null
+    }
+  ],
+  "manifest": {
+    "path": "specs/feat-x/prospective-architecture.json",
+    "sha256": "e02ab15c6c9f31791fe993a943b6520db27566c781db0c4a4fbf7f80d81e1a70"
+  },
+  "carrier": "specs/feat-x/design.md",
+  "written": [
+    "specs/feat-x/design.md",
+    "specs/feat-x/prospective-architecture.json",
+    "specs/feat-x/prospective-chat-selection-local-cache.json"
+  ],
+  "companions": [
+    "docs/adr/draft-local-cache.json",
+    "docs/adr/draft-local-cache.md",
+    "specs/feat-x/design.md",
+    "specs/feat-x/prospective-architecture.json",
+    "specs/feat-x/prospective-chat-selection-local-cache.json"
+  ],
+  "adrReferences": [
+    "docs/adr/0001-local-cache.md"
+  ],
+  "next": "In the design's modules, cite the accepted record in adrReferences (the paths in `adrReferences`), never a docs/adr/draft-* path: submit-plan refuses a draft citation. Stage and commit the written files together with the drafts; then create the design review receipt with design-review-receipt.mjs create and one --companion <path> for EVERY path in `companions` (plus the other companions of the package), and continue with submit-plan, present-plan and approve-plan. If a draft changes later, run create-adr.mjs --refresh and then this command again with the same arguments; it replaces its own files in place."
+}
+✔ Goldfish ready on Claude names the Agent call and the default briefing path (3.010416ms)
+✔ C73-S4d (3) a ready Goldfish preparation of a module correction slice from round 4 on carries one correction notice, and changes nothing else (3.121602ms)
+✔ Goldfish on Codex runs the native preparation and returns its spawn_agent fields (0.339307ms)
+✔ Goldfish on Codex keeps a refused preparation's own code and repair (0.383477ms)
+✔ Goldfish on Antigravity names invoke_subagent and adds no preparation step (0.378147ms)
+✔ a failing probe stops with all failures and runs no build (0.409537ms)
+✔ C71 Q: a probe that carries the host's item refusal stops with its code, reason and repair and runs no build (0.309618ms)
+✔ C71 Q: a build that refuses with the host's item refusal stops with its code, reason and repair and prints no prompt pointer (0.302408ms)
+✔ a pending heal without --no-goldfish-running runs nothing and names the command (0.509849ms)
+✔ a heal command in a plugin path with a space is still handed over, as the whole warning (0.258968ms)
+✔ --no-goldfish-running heals once, probes again and clears the named command (0.254708ms)
+✔ the first Critic call produces and registers evidence, stops once with the exact paths and commits nothing (1.163807ms)
+✔ a registered evidence that is still uncommitted is registered again and asks for the same commit, without producing it twice (0.239498ms)
+✔ a label that recorded another candidate is refused before anything runs (0.133499ms)
+✔ a rerun keeps a request the agent already filled and replaces an untouched draft (29.620101ms)
+✔ the identical rerun finds the evidence commit, reaches packet-ready and writes the admit request (3.930212ms)
+✔ a preflight refusal keeps its own code and reason (0.294138ms)
+✔ C31-M2 the inner refusal of the preflight is passed through unshortened with its inner code, and a structured refusal without words shows the printed line (0.393437ms)
+✔ an explicit registration commit passes through, and a step with a code but no words shows its output (3.81188ms)
+✔ C71-F3 --critic-model and --critic-effort pass through to the preflight and into the rerun command of both critic verbs, and are absent without the flags (7.847339ms)
+✔ C30F-G4B --successor-of passes through to the preflight and into the rerun command, and is absent without the flag (8.199796ms)
+✔ C30F-G4B the preparation help names --successor-of (0.097689ms)
+✔ a symbolic candidate is refused before any step, because the evidence commit moves HEAD (0.182299ms)
+✔ the argument parser takes the check command after the separator and refuses an unknown flag (0.270697ms)
+✔ C71-P: an argument refusal lists every missing required flag of the verb with its form, and the usage line of that verb only (1.160261ms)
+✔ a split correction round gets one filled briefing per entry with its scope, ordinal, range and bindings, and nothing from earlier rounds (25.676767ms)
+✔ a first full review gets no re-critic or ordinal line and states that no bindings apply (4.335117ms)
+✔ Antigravity gets the template's paths-only envelope with absolute paths, which the Contamination Rule admits (3.346534ms)
+✔ C29e T5: each Antigravity split part carries its scope-marker row, the Contamination Rule admits it, and a verdict that begins with it is attributed to that part (12.190083ms)
+✔ C29e T5: the Critic template tells a split part to begin trajectory_evidence with its marker (0.248708ms)
+✔ R14 (Antigravity run 3): on Antigravity the briefing use names the prepare step a read-only Critic call needs (5.845794ms)
+✔ C70-E G4: critic --model-id fills the Antigravity request's model row in both prompt copies, keeps the stamp, leaves the written briefing a draft, and a bad id stops before anything is written (15.223711ms)
+✔ C70-E G4: --model-id leaves the Claude and Codex routes byte for byte as they are (12.336471ms)
+✔ C70-E G4: the Antigravity briefing use names --model-id as the way the printed request arrives with its model row filled (2.791649ms)
+✔ C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it (2.459551ms)
+✔ a template that lost its copy marker or holds an unknown placeholder refuses instead of handing on an unfilled briefing (5.939813ms)
+✔ prepare-dispatch derives the bindings file once, writes one briefing per split entry and names them in next (12.767129ms)
+✔ C28 the briefed tool budget of a part scales with its path count and never passes the working cap (23.084329ms)
+✔ C28 the briefing names the review paths and a diff command without any excluded path, and the bindings are required where the preflight derived them (20.799435ms)
+✔ C28 prepare-dispatch hands the preflight's review paths to the briefing, and a delta round asks for no bindings file (6.430181ms)
+✔ C30D-G3 the fill step writes the final briefing beside the draft with a Critic marker over every other byte, prints the two-line pointer prompt, and the loader hands back exactly the filled draft (7.022756ms)
+✔ C30D-G3 the fill step refuses a value that belongs to no slot, a slot left open and every value outside the fixed vocabulary, and writes nothing (5.952153ms)
+✔ C33A PR-4 critic-pointer re-prints exactly the pointer critic-fill printed, writes nothing, and refuses an edited file or another path (3.986088ms)
+✔ C34 the fill step refuses an EFFORT that contradicts the effort the draft's Rationale (MP-07) line names, and accepts the matching one (4.185426ms)
+✔ C70-E G4: critic-fill takes the Antigravity envelope's MODEL slot, writes the filled envelope beside the draft with its own stamp, and prints no Claude pointer (3.030166ms)
+✔ C30D-G3 the fill step takes only a Claude-carrier draft (the Antigravity envelope only for MODEL): a Codex slot, an edited or foreign-slot Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused (11.269511ms)
+✔ C30D-G3 the fill step reads only a generated draft path under scratch/critic-briefing/ and the argument parser takes repeated --fill (3.921929ms)
+✔ C30D-G3 the template's Critic part carries no pointer wording, and the briefing use says the pointer is the Claude route while Antigravity and Codex keep the full text (7.026344ms)
+✔ --help works in an empty directory and names both verbs (741.759957ms)
+✔ C31-C1 L14: when the owned commit route covers exactly commitPaths, commit-required names that one command, derived from its own dry-run, and the identical rerun (0.717074ms)
+✔ C31-C1 L14: when the owned route refuses, covers other paths, or answers nothing usable, commit-required prints the explicit steps for exactly commitPaths (1.085971ms)
+✔ C31-C1 L14: the second round of the same evidence (registered, still uncommitted) names the same step (0.236748ms)
+✔ C31-C1 B3: every argument refusal repairs with the usage line of the failed verb plus --help, under 600 bytes, never the whole help (0.678555ms)
+✔ C31-C1 B3: an unknown verb has no usage line to show and still names the runnable help command (0.10724ms)
+✔ C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and explicit agent_type spawn guidance (3.945029ms)
+✔ C41-WSL-CODEX-CRITIC: prepareCriticDispatch on Codex + WSL emits wslNote, admitRequestDefaults, fallbackWorkflow, and writes split.json (13.482515ms)
+✔ C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and reader-review produce stamped briefings and single-stage delta plans (3.143125ms)
+✔ C42-READER-REVIEW-CONSUMER-FALLBACK: consumer repo without tracked check-doc-reader-binding.mjs gets paired two-stage ready plan; explicit missing --checker still stops (0.365088ms)
+✔ C66-READER-PREP: an unknown candidate stops; archived checker copies never send a source checkout into the consumer plan (0.464696ms)
+✔ C68 D5 A3: several --package files are prepared in one call, in order, each through the full single-package path; one refusal does not hide the others (0.897303ms)
+✔ C68 D5 A3: the batch refuses --out, a repeated package and keeps the single form exactly as it was (0.313537ms)
+✔ C68 D5 A1: every verb prints its JSON skeleton with --print-template (no --root needed, nothing run), and every argument refusal names the flag (0.836464ms)
+✔ C70-K critic-round prepare on Claude: one run prepares, fills the request and the briefing, admits in process, writes the round file and prints the pointer prompt per entry (7.786269ms)
+✔ C70-K critic-round prepare keeps its argument contract: the route and model flags are required per runner, a bad value stops before any step, and the verb needs prepare or close (6.667697ms)
+✔ C70-K critic-round prepare is idempotent: a re-run reuses the recorded packet id and session id, keeps the round's creation time and answers an already admitted packet without a failure (34.092932ms)
+✔ C70-K critic-round prepare reuses the existing critic preparation unchanged: its commit-required stop passes through and the rerun names critic-round prepare with every flag (0.963713ms)
+✔ C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed (3.673152ms)
+✔ C70-M critic-round prepare on Codex fills MODEL_ID, EFFORT and T1_ASSURANCE: the final briefing has no unfilled slot, the spawn instruction names that file and no slot, and the draft stays as it was (13.300026ms)
+✔ C70-M critic-round prepare on Codex refuses with a typed code, before any file or admission, when no assurance source exists for the route's adapter (2.936127ms)
+✔ C70-K critic-round prepare on Antigravity: the model row of the native request is filled, the request file is written for the prepare step and printed as the spawn instruction (3.033786ms)
+✔ C70-K critic-round close on the no-record Codex route: collects the saved message, writes the verdict file, finalizes through the finalizer CLI with the explicit opt-in and prints the lineage paths without committing (13.215836ms)
+✔ C70-K critic-round close stops with the collect refusal's own code before anything is written or finalized, and only a no-record Codex round takes a message file (18.057625ms)
+✔ C70-K critic-round close answers a finished round with its recorded outcome at exit 0 and keeps the finalizer's refusal as it is (12.520775ms)
+✔ C70-K the verbs are in the help and the argument parser: usage lines for prepare and close, and a skeleton per verb (0.278818ms)
+✔ C72 W3-K3: critic-round close takes --release (the typed release of a stuck packet), no other verb does, and the help names it (6.557858ms)
+✔ C72 W1-B: a PREP-ARGUMENT refusal names the valid values of each flag it names (route, adapter, provider, effort, model), not only the flag names (0.513376ms)
+✔ C72 W1-B: the ready Critic preparation prints a rerun that carries the resolved task id, and none while the task id is still a placeholder (6.930326ms)
+✔ C72 W1-B: every Agent call the preparation prints for a Claude Critic carries the model the dispatch check compares (DISPATCH-MODEL-MISSING) (4.126618ms)
+✔ C72 W5-A: --feature-id is read as --feature by design-review and reader-review with one pointer line, and --feature stays silent (0.802984ms)
+✔ C73 S4a: an unknown flag names every flag the verb accepts, whether or not it came with a value (0.943122ms)
+✔ C73 S4a: a probe with several findings stops once with all of them, ordered, each with its own repair; one finding keeps the old shape (0.275027ms)
+✔ C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits names the one repair, with the root; slices without such commits keep the plain refusal (0.783934ms)
+✔ C73 S4a: with --no-goldfish-running the unreadable accepted results are healed once, the probe runs again, and a still blocked module stops naming that the heal ran (0.384217ms)
+✔ C73 S4a: the Codex preparation's copyable spawn call (agent type, model, reasoning effort) reaches the ready answer (0.146019ms)
+✔ C73 G5 AG6c: the runner the answer names is the one the briefing is bound to: the package field, then the Antigravity model alias; a package that names none on a Codex or Antigravity host stops before any step (21.616151ms)
+✔ C73 G5 AG6c: the unknown --runner refusal of the Goldfish verb says where the runner comes from (0.117659ms)
+✔ C73 G5 AG6c: a warning of the build that every slice of a wave repeats (budget unenforced, effort differs from the route) is shown once per call and the repeats are named (17.45026ms)
+✔ C74 W1 AG6c: a warning shown to a session in one call is not shown again to the same session in a later call, and the repeat is named (38.324893ms)
+✔ C73 G5 AG5: the wave verb prepares every package of a directory in one call, in name order, through the same path as the single goldfish verb (11.301512ms)
+✔ C73 G5 AG5: the wave verb refuses an unusable directory before any step, and has its own template and flags (0.888743ms)
+✔ C73 G5 B17/B21: critic-round close takes --release (and no --recover: the recovery mode is entered by the close itself), and the help says so (0.303617ms)
+✔ C73 G5 AG7b: critic-round prepare --delta runs the delta driver with --base, then prepares the round over the flags its launch carries (4.932521ms)
+✔ C73 G5 AG7b: a delta driver that stops keeps its step, code and next steps, and no round is prepared; one that gives no readable launch stops with its own code (0.816333ms)
+✔ C73 G5 AG7b: --delta needs its evidence name, input file and check command, the delta-only flags need --delta, and each refusal runs nothing (9.587975ms)
+✔ GF16-22 prepare-dispatch reuses and exports canonicalRedEvidencePath matching the template and record writer (0.299537ms)
+✔ C77b: prepare-dispatch design-review on Codex emits explorer spawn_agent with fork_turns none and CODEX READ-ONLY ACCESS briefing (1.680697ms)
+✔ GF17-6: prepare-dispatch goldfish and design-review emit compact roleTransport summary per runner (2.069004ms)
+✔ GF17-5: prepareCriticDispatch with auto: true keeps security evidence out of preflight --evidence while attaching it to the rendered Critic briefing (4.059114ms)
+✔ C80-W4: prepare-dispatch design-review refuses unbound ADR drafts (ADR-DRAFT-UNBOUND) and auto-attaches bound companions after binding (3.451926ms)
+✔ C81-W1-ADR: prepare-dispatch design-review auto-attaches bound companions produced without --selection (pending-design-approval) (26.260664ms)
+✔ C81-11: Claude Agent calls emit model family aliases (claude-sonnet-5-5 -> sonnet) on critic-fill, critic-pointer, and design-review (6.750587ms)
+✔ C81-12: prepareCriticDispatch emits advisory warnings for skeleton README.md and unobserved browser-verifier on UI features (12.528591ms)
+✔ C87-W4: goldfish --print-template pre-fills detected or --runner runner while keeping --runner refused outside --print-template (0.380907ms)
+✔ C87-W4: prepareCriticDispatch points CCA-REQUESTED-MODE and FPR-DELTA-NO-DIAGNOSTIC stops to critic-delta-round.mjs and warns on candidate/HEAD drift (8.073116ms)
+✔ C102-W3-CRITIC-VERIFY-GATE: prepare-dispatch parses and forwards --allow-missing-verify on critic and critic-round prepare and keeps it in commit-required rerun (4.143414ms)
+✔ C105-S3B: critic-round prepare fills unfilled taskId deterministically, emits close-before-correction reminder, preflight clarifies Round 1 full Verify, and SKILL/happy-path align (113.527555ms)
+✔ C106-S2 (CX-04): prepare-dispatch admits --auto on critic-round prepare, skips spec/base/candidate in missing-root check, and refuses --auto on critic and critic-round close (59.813711ms)
+ℹ tests 383
+ℹ suites 7
+ℹ pass 381
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 1
+ℹ duration_ms 50156.788365
+
+--- stderr ---
