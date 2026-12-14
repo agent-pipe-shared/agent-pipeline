@@ -1244,3 +1244,35 @@ test("C105-S3B: splitCriticDeltaChangedPaths classifies regular non-executable G
   assert.deepEqual(split.evidencePaths, ["evidence/SLICE-1-red-evidence.txt"]);
   assert.deepEqual(split.behaviourPaths, ["evidence/SLICE-2-red-evidence.txt", "evidence/SLICE-3-red-evidence.txt", "src/app.js"]);
 });
+
+test("C109-CL5: splitCriticDeltaChangedPaths classifies approve-spec-addendum manifest+approval commits into evidencePaths while keeping spec-addendum content in behaviourPaths", t => {
+  const root = fixture(t);
+  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commitAll = (m) => { git(["add", "-A"]); git(["-c", "user.name=F", "-c", "user.email=f@e.invalid", "commit", "-q", "-m", m]); return git(["rev-parse", "HEAD"]); };
+  const fid = "delta-addendum-feat", mp = `specs/${fid}/lifecycle.json`, ap = `specs/${fid}/spec-addendum-01.md`;
+  git(["init", "-q"]);
+  mkdirSync(join(root, `specs/${fid}/evidence`), { recursive: true });
+  const baseM = { schema: "pipeline.feature-package.v1", feature: { id: fid, rigor: 1 }, state: "implementing", candidate: null, artifacts: [] };
+  writeFileSync(join(root, mp), `${JSON.stringify(baseM)}\n`);
+  const base = commitAll("base");
+  const addBytes = Buffer.from("# Spec Addendum 01\n\nClarify AC-19.\n", "utf8");
+  writeFileSync(join(root, ap), addBytes);
+  commitAll("add spec addendum 01");
+  const okBody = Buffer.from(`${JSON.stringify({ schema: "pipeline.spec-addendum-approval.v1", kind: "spec-addendum", subject: { featureId: fid, addendumPath: ap, addendumSha256: sha256(addBytes) } })}\n`);
+  const okSha = sha256(okBody), okPath = `specs/${fid}/evidence/spec-addendum-approval-${okSha}.json`;
+  writeFileSync(join(root, okPath), okBody);
+  const okM = { ...baseM, artifacts: [{ class: "design", path: ap, sha256: sha256(addBytes), authority: false, mutability: "immutable", retention: "retain" }, { class: "candidate-evidence", authority: false, mutability: "immutable", retention: "retain", path: okPath, sha256: okSha }] };
+  writeFileSync(join(root, mp), `${JSON.stringify(okM)}\n`);
+  const okCommit = commitAll("approve spec addendum 01");
+  const okSplit = courseAdmission.splitCriticDeltaChangedPaths({ repoRoot: root, featureId: fid, baseCommit: base, candidateCommit: okCommit, changedPaths: [okPath, mp, ap].sort() });
+  assert.deepEqual(okSplit.evidencePaths, [okPath, mp].sort());
+  assert.deepEqual(okSplit.behaviourPaths, [ap]);
+  const badBody = Buffer.from(`${JSON.stringify({ schema: "pipeline.spec-addendum-approval.v1", kind: "spec-addendum", subject: { featureId: fid, addendumPath: `specs/${fid}/spec-addendum-02.md`, addendumSha256: "0".repeat(64) } })}\n`);
+  const badSha = sha256(badBody), badPath = `specs/${fid}/evidence/spec-addendum-approval-${badSha}.json`;
+  writeFileSync(join(root, badPath), badBody);
+  writeFileSync(join(root, mp), `${JSON.stringify({ ...okM, artifacts: [...okM.artifacts, { class: "design", path: `specs/${fid}/spec-addendum-02.md`, sha256: "f".repeat(64), authority: false, mutability: "immutable", retention: "retain" }, { class: "candidate-evidence", authority: false, mutability: "immutable", retention: "retain", path: badPath, sha256: badSha }] })}\n`);
+  const badCommit = commitAll("forged addendum mismatch");
+  const badSplit = courseAdmission.splitCriticDeltaChangedPaths({ repoRoot: root, featureId: fid, baseCommit: okCommit, candidateCommit: badCommit, changedPaths: [badPath, mp].sort() });
+  assert.deepEqual(badSplit.evidencePaths, []);
+  assert.deepEqual(badSplit.behaviourPaths, [badPath, mp].sort());
+});

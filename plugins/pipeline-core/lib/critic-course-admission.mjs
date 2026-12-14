@@ -755,6 +755,32 @@ function carryProof(root,commit,featureId,from,fromTree,to){
  * Any doubt (a merge, an unreadable range or feature) exempts nothing. Nothing is stored: `changedPaths` stays the full list the Critic sees; only the invariant key requirement goes.
  */
 const RED_EVIDENCE_PATH=/^evidence\/[A-Za-z0-9._-]+-red-evidence\.txt$/u;
+const SPEC_ADDENDUM_APPROVAL_PATH=/^specs\/([^/]+)\/evidence\/spec-addendum-approval-([a-f0-9]{64})\.json$/u;
+function specAddendumApprovalCommit(root,commit,featureId){
+ try{
+  const parents=gitBytes(root,['rev-list','--parents','-n','1',commit],'CCA-RANGE-READ').toString('utf8').trim().split(/\s+/u);if(parents.length!==2)return false;
+  const changed=gitBytes(root,['diff','--name-only','-z',parents[1],commit,'--'],'CCA-RANGE-READ').toString('utf8').split('\0').filter(Boolean);
+  const manifestPath=`specs/${featureId}/lifecycle.json`;
+  const approvalPaths=changed.filter(p=>{const m=SPEC_ADDENDUM_APPROVAL_PATH.exec(p);return m!==null&&m[1]===featureId;});
+  if(!changed.includes(manifestPath)||approvalPaths.length===0||changed.length!==approvalPaths.length+1)return false;
+  const before=manifestAt(root,parents[1],manifestPath).value,after=manifestAt(root,commit,manifestPath).value;
+  if(before.feature?.id!==featureId||after.feature?.id!==featureId||sha256Canonical({...before,artifacts:[]})!==sha256Canonical({...after,artifacts:[]}))return false;
+  const old=new Map(before.artifacts.map(e=>[e.path,e])),addedDesign=[],addedEvidence=new Map();
+  for(const e of after.artifacts){
+   const prev=old.get(e.path);if(prev){if(!equal(prev,e))return false;old.delete(e.path);continue;}
+   if(e.class==='candidate-evidence'){if(!goodEvidence(e)||!approvalPaths.includes(e.path))return false;addedEvidence.set(e.path,e);}
+   else if(e.class==='design'){if(e.authority!==false||e.mutability!=='immutable'||e.retention!=='retain'||!isSpecAddendumPath(e.path)||!e.path.startsWith(`specs/${featureId}/`)||!SHA256.test(e.sha256??''))return false;addedDesign.push(e);}
+   else return false;
+  }
+  if(old.size!==0||addedEvidence.size!==approvalPaths.length)return false;
+  const boundAddenda=new Map();
+  for(const [p,e] of addedEvidence){
+   const blob=observedBlob(root,commit,p),doc=JSON.parse(blob.bytes.toString('utf8'));
+   if(blob.sha256!==e.sha256||doc?.schema!=='pipeline.spec-addendum-approval.v1'||doc?.subject?.featureId!==featureId||typeof doc?.subject?.addendumPath!=='string'||!SHA256.test(doc?.subject?.addendumSha256??''))return false;
+   boundAddenda.set(doc.subject.addendumPath,doc.subject.addendumSha256);
+  }
+  return addedDesign.every(e=>boundAddenda.get(e.path)===e.sha256);
+ }catch{return false;}}
 export function splitCriticDeltaChangedPaths({repoRoot,featureId,baseCommit,candidateCommit,changedPaths}){
  const strict={behaviourPaths:Array.isArray(changedPaths)?[...changedPaths]:[],evidencePaths:[]};
  try{
@@ -772,7 +798,7 @@ export function splitCriticDeltaChangedPaths({repoRoot,featureId,baseCommit,cand
    const names=entries.map(e=>e.path);
    // The course's registration rule accepts any registered path; for the key exemption it is confined to the manifest and the feature's own evidence directory.
    const own=name=>name===`specs/${featureId}/lifecycle.json`||name.startsWith(`specs/${featureId}/evidence/`);
-   const only=classifyEvidenceOnlyCommit({repoRoot:root,featureId,commit,profile:EVIDENCE_ONLY_PROFILES.followers})!==null||(names.every(own)&&(()=>{try{return evidenceCommitV2(root,commit,featureId);}catch{return false;}})());
+   const only=classifyEvidenceOnlyCommit({repoRoot:root,featureId,commit,profile:EVIDENCE_ONLY_PROFILES.followers})!==null||(names.every(own)&&(()=>{try{return evidenceCommitV2(root,commit,featureId)||specAddendumApprovalCommit(root,commit,featureId);}catch{return false;}})());
    const regularRed=e=>RED_EVIDENCE_PATH.test(e.path)&&(e.status==='D'?e.oldMode==='100644':(e.status==='A'||e.status==='M')&&e.newMode==='100644'&&(e.status!=='M'||e.oldMode==='100644'));
    for(const entry of entries)((only||regularRed(entry))?evidence:behaviour).add(entry.path);
   }
