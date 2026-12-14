@@ -212,6 +212,23 @@ function proofBelongsToSubject(root, reference, proof, subjectSha256) {
   } catch { return false; }
 }
 
+/** Extract the bound 64-hex intent digest from a scratch proof's sibling request file when present; null otherwise. */
+function siblingRequestIntentSha256(root, reference) {
+  const requestName = siblingRequestName(reference);
+  if (requestName === null) return null;
+  const target = join(root, "scratch", requestName);
+  try {
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 1024 * 1024) return null;
+    if (dirname(realpathSync(target)) !== realpathSync(join(root, "scratch"))) return null;
+    const request = JSON.parse(readFileSync(target, "utf8"));
+    for (const candidate of [request?.intentSha256, request?.approvalIntent?.sha256, request?.intent?.sha256]) {
+      if (isProofSubjectSha256(candidate)) return candidate;
+    }
+    return null;
+  } catch { return null; }
+}
+
 /**
  * `present` (a regular, well-formed proof file), `absent`, or `invalid` (something else sits at the path). With a subject (scratch
  * proofs only) a well-formed proof that does not belong to it is `stale`: an older signature's file, not signed yet for this subject.
@@ -230,7 +247,20 @@ export function observeProofFile(root, rawReference, subjectSha256 = null) {
   let proof;
   try { proof = JSON.parse(readFileSync(target, "utf8")); } catch { return { state: "invalid", reason: "not JSON" }; }
   if (proof?.schema !== PROOF_SCHEMA) return { state: "invalid", reason: "not a po-approval proof" };
-  if (subjectSha256 === null || subjectSha256 === undefined || kind !== "scratch") return { state: "present" };
+  if (kind === "key-directory") {
+    const expectedIntent = KEY_DIRECTORY_PROOF.exec(basename(reference))?.[1] ?? null;
+    if (expectedIntent !== null && typeof proof.intentSha256 === "string" && proof.intentSha256 !== expectedIntent) {
+      return { state: "stale", reason: "its intentSha256 does not match the proof filename" };
+    }
+    return { state: "present" };
+  }
+  if (subjectSha256 === null || subjectSha256 === undefined) {
+    const expectedIntent = siblingRequestIntentSha256(root, reference);
+    if (expectedIntent !== null && proof.intentSha256 !== expectedIntent) {
+      return { state: "stale", reason: "its intentSha256 does not match the sibling request" };
+    }
+    return { state: "present" };
+  }
   return proofBelongsToSubject(root, reference, proof, subjectSha256) ? { state: "present" } : { state: "stale", reason: "its request does not carry the expected subject" };
 }
 

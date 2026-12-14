@@ -784,4 +784,27 @@ test("C107-W3-PUSH-CLOSE-ERGO: pushPrepareWaitGuidance includes awaitSignature.w
   assert.doesNotMatch(offWithSubject.hint, /--subject/u);
 });
 
+test("C109-B10-HARDEN: observeProofFile verifies sibling request intentSha256 and key-directory filename intentSha256 when present", () => {
+  const root = freshRoot();
+  const intentA = "a".repeat(64);
+  const intentB = "b".repeat(64);
+  const reqPath = "scratch/design-approval-request-0123456789abcdef.json";
+  const proofPath = "scratch/design-approval-proof-0123456789abcdef.json";
+  writeFileSync(join(root, reqPath), JSON.stringify({ schema: "pipeline.design-approval-request.v1", approvalIntent: { sha256: intentA } }));
+  writeFileSync(join(root, proofPath), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentB }));
+  assert.equal(signedProofWait.observeProofFile(root, proofPath).state, "stale");
+  writeFileSync(join(root, proofPath), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentA }));
+  assert.equal(signedProofWait.observeProofFile(root, proofPath).state, "present");
+
+  const keyDir = mkdtempSync(join(tmpdir(), "spw-keydir-"));
+  try {
+    const keyProof = join(keyDir, `proof-${intentA}.json`);
+    writeFileSync(keyProof, JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentB }));
+    assert.equal(signedProofWait.observeProofFile(root, keyProof).state, "stale");
+    writeFileSync(keyProof, JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentA }));
+    assert.equal(signedProofWait.observeProofFile(root, keyProof).state, "present");
+  } finally { rmSync(keyDir, { recursive: true, force: true }); }
+});
+
+
 
