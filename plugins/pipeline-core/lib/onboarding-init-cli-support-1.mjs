@@ -3,7 +3,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fchmodSync, readSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fchmodSync, readSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ export const DEFAULT_STEP_CAP = 50;
 export const DEFAULT_RUN_BUDGET_MS = 90_000;
 
 export const ONBOARDING_SCRIPT_PATH = fileURLToPath(new URL("../scripts/project-onboarding-v3.mjs", import.meta.url));
+export const ONBOARDING_INIT_SCRIPT_PATH = fileURLToPath(new URL("../scripts/onboarding-init.mjs", import.meta.url));
 
 const PO_HUMAN_APPROVAL_SCRIPT_PATH = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
 
@@ -800,4 +801,65 @@ export function canonicalJson(value) {
     return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+export function hostRouteReadback({
+  root,
+  runner,
+  cause,
+  mutationsExecuted,
+  scriptPath = ONBOARDING_INIT_SCRIPT_PATH,
+  guidance = null,
+}) {
+  return {
+    executionBoundary: "host",
+    cause,
+    mutationsExecuted,
+    guidance: guidance ?? `This execution context refuses to start child processes (${cause}), so the onboarding cannot run here. ${mutationsExecuted === 0 ? "Nothing was changed. " : "Earlier steps are on disk; the run resumes from them. "}Run retryAction at the host boundary (outside the sandbox, with the host route this runner offers) from its first call; do not retry it inside the sandbox.`,
+    retryAction: {
+      kind: "command", executable: process.execPath,
+      argv: [scriptPath, "--root", root, ...(runner ? ["--runner", runner] : [])],
+      mutation: false, requiresConfirmation: false, executionBoundary: "host",
+      expected: { schema: SCHEMA },
+    },
+  };
+}
+
+function isReadOnlyGitDirectory(root) {
+  try {
+    const gitPath = join(root, ".git");
+    if (!existsSync(gitPath)) return false;
+    accessSync(gitPath, constants.W_OK);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function codexReadOnlyGitHostRoute({
+  root,
+  runner,
+  output,
+  scriptPath = ONBOARDING_INIT_SCRIPT_PATH,
+  mutationsExecuted = 0,
+}) {
+  if (runner !== "codex" || !output || typeof output !== "object") return null;
+  const diagnostics = Array.isArray(output.diagnostics) ? output.diagnostics : [];
+  const hasCode = (code) => diagnostics.some((entry) => entry?.code === code);
+  const isMountReadOnly = output.status === "repository-mount-read-only"
+    && (hasCode("repository_control_path_read_only") || output.repository?.status === "control-path-read-only");
+  const isPartialAuthority = output.status === "partial"
+    && hasCode("partial_authority")
+    && output.repository?.status === "host-managed"
+    && (output.repository?.gitVersion === null || isReadOnlyGitDirectory(root));
+  if (!isMountReadOnly && !isPartialAuthority) return null;
+  const cause = isMountReadOnly ? "repository_control_path_read_only" : "partial_authority";
+  return hostRouteReadback({
+    root,
+    runner,
+    cause,
+    mutationsExecuted,
+    scriptPath,
+    guidance: `Codex's workspace sandbox mounts .git read-only (${cause}), so onboarding inspection cannot verify or write Git control state here. ${mutationsExecuted === 0 ? "Nothing was changed. " : "Earlier steps are on disk; the run resumes from them. "}Re-run retryAction at the host boundary with sandbox_permissions: "require_escalated" from its first call; do not retry it inside the sandbox.`,
+  });
 }

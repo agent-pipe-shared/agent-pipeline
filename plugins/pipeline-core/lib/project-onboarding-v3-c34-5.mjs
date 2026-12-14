@@ -254,6 +254,9 @@ export function repositoryFailureResult(rootDir, fs, intent, repository, runner)
       ["ready", "unavailable", "precondition-unavailable"],
     )
     : null;
+  const guidance = repository.status === "control-path-read-only" && runner === "codex"
+    ? `${failure.guidance}; on Codex, .git may be mounted read-only by the workspace sandbox — rerun at the host boundary with sandbox_permissions: "require_escalated"`
+    : failure.guidance;
   return lifecycleResult({
     status: failure.status,
     root,
@@ -267,7 +270,7 @@ export function repositoryFailureResult(rootDir, fs, intent, repository, runner)
     // lifecycle guard from asking callers to repeat an inspection that can
     // never yield a recovery route by itself.
     nextAction: sessionCapabilityDiagnostic,
-    diagnostics: [lifecycleDiagnostic(failure.path, failure.code, failure.message, failure.guidance)],
+    diagnostics: [lifecycleDiagnostic(failure.path, failure.code, failure.message, guidance)],
   });
 }
 

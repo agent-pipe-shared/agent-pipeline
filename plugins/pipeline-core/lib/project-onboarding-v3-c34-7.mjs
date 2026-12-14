@@ -212,6 +212,42 @@ export function applyProjectOnboardingManifestRepairV4({
   return v4Inspection(rootDir, fs, "onboarding", runner);
 }
 
+function isCodexReadOnlyGitSandbox(root, runner, repository, fs) {
+  if (runner !== "codex" || repository?.status !== "host-managed") return false;
+  if (repository.gitVersion === null) return true;
+  try {
+    const gitPath = join(root, ".git");
+    if (!fs.existsSync(gitPath)) return false;
+    fs.accessSync(gitPath, fs.constants.W_OK);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function partialAuthorityResult({ root, runner, intent, repository, fs, existingLabel }) {
+  // This is an internal, read-only-caller inspection of a partial state, run
+  // as the same runner that is inspecting -- never a second identity.
+  const partialPlan = planProjectPartialAuthorityAdoption({ rootDir: root, runner, deps: fs });
+  const reparable = partialPlan.status === "selection-required";
+  const baseGuidance = reparable
+    ? "run the typed partial-authority planner and bind an explicit PO selection"
+    : `inspect the ${existingLabel}source and generated targets`;
+  const guidance = isCodexReadOnlyGitSandbox(root, runner, repository, fs)
+    ? `${baseGuidance}; on Codex, .git is mounted read-only inside the workspace sandbox — rerun at the host boundary with sandbox_permissions: "require_escalated"`
+    : baseGuidance;
+  return lifecycleResult({
+    status: "partial",
+    root,
+    runner,
+    intent,
+    repository,
+    runtime: emptyRuntime(),
+    nextAction: reparable ? commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-partial-authority", "--root", root], runner, intent), false, false, PARTIAL_AUTHORITY_PLAN_SCHEMA, ["selection-required", "ready"]) : null,
+    diagnostics: [lifecycleDiagnostic("$.authority", "partial_authority", existingLabel === "existing " ? "the project has an incomplete Pipeline authority" : "the Pipeline authority is incomplete", guidance)],
+  });
+}
+
 export function v4Inspection(rootDir, fs, intent = "onboarding", runner) {
   return firstRestartIntakeBoundary(v4InspectionWithoutFirstIntakeBoundary(rootDir, fs, intent, runner), fs);
 }
@@ -474,20 +510,7 @@ function v4InspectionWithoutFirstIntakeBoundary(rootDir, fs, intent = "onboardin
     }
     const cleanupRecovery = partialCleanupRecoveryResult({ root: legacy.root, runner, intent, repository });
     if (cleanupRecovery !== null) return cleanupRecovery;
-    // This is an internal, read-only-caller inspection of a partial state, run
-    // as the same runner that is inspecting -- never a second identity.
-    const partialPlan = planProjectPartialAuthorityAdoption({ rootDir: legacy.root, runner, deps: fs });
-    const reparable = partialPlan.status === "selection-required";
-    return lifecycleResult({
-      status: "partial",
-      root: legacy.root,
-      runner,
-      intent,
-      repository,
-      runtime: emptyRuntime(),
-      nextAction: reparable ? commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-partial-authority", "--root", legacy.root], runner, intent), false, false, PARTIAL_AUTHORITY_PLAN_SCHEMA, ["selection-required", "ready"]) : null,
-      diagnostics: [lifecycleDiagnostic("$.authority", "partial_authority", "the project has an incomplete Pipeline authority", reparable ? "run the typed partial-authority planner and bind an explicit PO selection" : "inspect the existing source and generated targets")],
-    });
+    return partialAuthorityResult({ root: legacy.root, runner, intent, repository, fs, existingLabel: "existing " });
   }
   if (legacy.status === "ready") {
     const projectAuthority = readProjectAuthority({ rootDir: legacy.root });
@@ -788,20 +811,7 @@ function v4InspectionWithoutFirstIntakeBoundary(rootDir, fs, intent = "onboardin
   }
   const cleanupRecovery = partialCleanupRecoveryResult({ root: legacy.root, runner, intent, repository });
   if (cleanupRecovery !== null) return cleanupRecovery;
-  // Same internal, read-only-caller inspection as the sibling partial branch
-  // above: the inspecting runner, threaded through, never assumed.
-  const partialPlan = planProjectPartialAuthorityAdoption({ rootDir: legacy.root, runner, deps: fs });
-  const reparable = partialPlan.status === "selection-required";
-  return lifecycleResult({
-    status: "partial",
-    root: legacy.root,
-    runner,
-    intent,
-    repository,
-    runtime: emptyRuntime(),
-    nextAction: reparable ? commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-partial-authority", "--root", legacy.root], runner, intent), false, false, PARTIAL_AUTHORITY_PLAN_SCHEMA, ["selection-required", "ready"]) : null,
-    diagnostics: [lifecycleDiagnostic("$.authority", "partial_authority", "the Pipeline authority is incomplete", reparable ? "run the typed partial-authority planner and bind an explicit PO selection" : "inspect the source and generated targets")],
-  });
+  return partialAuthorityResult({ root: legacy.root, runner, intent, repository, fs, existingLabel: "" });
 }
 
 export function observeRemoteBranch(fs, root, remote, ref) {

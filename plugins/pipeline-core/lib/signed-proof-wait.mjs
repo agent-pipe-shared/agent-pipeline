@@ -62,12 +62,14 @@ export function readSignatureWaitMode(root, { env = process.env } = {}) {
   return { mode: DEFAULT_SIGNATURE_WAIT_MODE, source: "default" };
 }
 
-export const SIGNATURE_ACTION_KINDS = Object.freeze(["acceptance", "human-guard-override", "push", "pr-merge", "plan", "sbom-override", "signature"]);
-const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs final product acceptance for the feature", "Record final PO acceptance for the feature and authorize the prepared action."], "human-guard-override": ["GUARD OVERRIDE SIGNATURE — Authorizes a guard override ONLY (this is NOT product acceptance)", "Authorize the scoped guard override only (does NOT accept the feature)."], push: ["PUSH SIGNATURE — Authorizes git push to the target remote", "Authorize pushing the verified branch/commit to the target remote."], "pr-merge": ["PR-MERGE SIGNATURE — Authorizes merging the verified pull request", "Authorize merging the verified pull request into the target base branch."], plan: ["PLAN APPROVAL SIGNATURE — Approves the feature design/plan", "Approve the presented feature design/plan so implementation can begin."], "sbom-override": ["SBOM OVERRIDE SIGNATURE — Authorizes an SBOM override", "Authorize the scoped SBOM gate override."], signature: ["PO SIGNATURE — Authorizes the requested pipeline action", "Sign the pending pipeline request."] });
+export const SIGNATURE_ACTION_KINDS = Object.freeze(["acceptance", "acceptance-push", "human-guard-override", "push", "pr-merge", "plan", "sbom-override", "signature"]);
+const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs final product acceptance for the feature", "Record final PO acceptance for the feature and authorize the prepared action."], "acceptance-push": ["ACCEPTANCE + PUSH SIGNATURE — Signs final product acceptance AND authorizes pushing the close commits", "Record final PO acceptance for the feature and authorize pushing the close commits to the bound target."], "human-guard-override": ["GUARD OVERRIDE SIGNATURE — Authorizes a guard override ONLY (this is NOT product acceptance)", "Authorize the scoped guard override only (does NOT accept the feature)."], push: ["PUSH SIGNATURE — Authorizes git push to the target remote", "Authorize pushing the verified branch/commit to the target remote."], "pr-merge": ["PR-MERGE SIGNATURE — Authorizes merging the verified pull request", "Authorize merging the verified pull request into the target base branch."], plan: ["PLAN APPROVAL SIGNATURE — Approves the feature design/plan", "Approve the presented feature design/plan so implementation can begin."], "sbom-override": ["SBOM OVERRIDE SIGNATURE — Authorizes an SBOM override", "Authorize the scoped SBOM gate override."], signature: ["PO SIGNATURE — Authorizes the requested pipeline action", "Sign the pending pipeline request."] });
 export function inferSignatureActionKind({ actionKind = null, proofPath = "" } = {}) {
-  if (typeof actionKind === "string" && SIGNATURE_ACTION_KINDS.includes(actionKind)) return actionKind;
   const n = typeof proofPath === "string" ? proofPath.replaceAll("\\", "/") : "";
-  return n.includes("acceptance") ? "acceptance" : n.includes("pr-merge-proof") ? "pr-merge" : (n.includes("critical-push-") || n.includes("push-proof") || n.includes("/push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
+  const isMergedAcceptancePush = /(?:^|\/)acceptance-push-(?:proof|request)-/u.test(n);
+  if (isMergedAcceptancePush && (actionKind == null || actionKind === "acceptance")) return "acceptance-push";
+  if (typeof actionKind === "string" && SIGNATURE_ACTION_KINDS.includes(actionKind)) return actionKind;
+  return isMergedAcceptancePush ? "acceptance-push" : n.includes("acceptance") ? "acceptance" : n.includes("pr-merge-proof") ? "pr-merge" : (n.includes("critical-push-") || n.includes("push-proof") || n.includes("/push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
 }
 export const signatureActionBanner = (k = "signature") => (ACTION_COPY[k] ?? ACTION_COPY.signature)[0];
 const defaultPurposeForKind = (k) => (ACTION_COPY[k] ?? ACTION_COPY.signature)[1];
@@ -296,14 +298,24 @@ function signingLine(signCommand, platform = process.platform) {
 
 const INTERACTIVE_TERMINAL_WARNING = "Run this in a separate external or integrated terminal (never via Claude Code's ! prefix, which has no /dev/tty and fails with pipeline.signing-requires-attended-terminal).";
 
+function repoRootFromSignCommand(signCommand) {
+  const argv = signCommand && typeof signCommand === "object" && Array.isArray(signCommand.argv) ? signCommand.argv : null;
+  if (!argv) return null;
+  const idx = argv.indexOf("--repo-root");
+  if (idx === -1 || idx + 1 >= argv.length) return null;
+  const value = argv[idx + 1];
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
 /**
  * C29 P2-6 (Claude greenfield run 3: three waits ran out while the PO asked what was needed): the one fixed text the agent hands the
  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
  * span several lines); without a known command it names the signing step instead of inventing one.
  */
-export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null, env = process.env, compactSignCommand = undefined, signatureWaitMode = DEFAULT_SIGNATURE_WAIT_MODE } = {}) {
+export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null, env = process.env, compactSignCommand = undefined, signatureWaitMode = DEFAULT_SIGNATURE_WAIT_MODE, root = null } = {}) {
   const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand, { platform, env }) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
-  const compact = compactSignCommand === undefined ? compactSignCommandForProof(proofPath) : compactSignCommand;
+  const resolvedRoot = typeof root === "string" && root.trim() !== "" ? root : repoRootFromSignCommand(signCommand);
+  const compact = compactSignCommand === undefined ? compactSignCommandForProof(proofPath, resolvedRoot) : compactSignCommand;
   const waitMode = signatureWaitMode === "off" ? "off" : DEFAULT_SIGNATURE_WAIT_MODE;
   const waitTail = waitMode === "off"
     ? `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back).`
@@ -322,21 +334,22 @@ export function win32ApostropheNotice(commands, platform = process.platform) {
     : null;
 }
 
-export function compactSignCommandForProof(proof) {
+export function compactSignCommandForProof(proof, root = null) {
   const kind = proofReferenceKind(proof);
   if (kind !== "scratch") return null;
   const name = basename(proof);
   if (!name.includes("proof-") || isCriticalMirrorProof(proof)) return null;
+  const repoRootArgs = typeof root === "string" && root.trim() !== "" ? ["--repo-root", root] : [];
   return renderCompactSingleLineCommand({
     executable: "node",
-    argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign", "--request", `scratch/${name.replace("proof-", "request-")}`],
+    argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign-intent", ...repoRootArgs, "--request", `scratch/${name.replace("proof-", "request-")}`],
   });
 }
 
 export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, env = process.env, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null, signatureWaitMode = undefined }) {
   const explicitMode = typeof signatureWaitMode === "string" && SIGNATURE_WAIT_MODES.includes(signatureWaitMode.trim().toLowerCase()) ? signatureWaitMode.trim().toLowerCase() : null;
   const waitMode = explicitMode ?? readSignatureWaitMode(root, { env }).mode;
-  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform), compactSignCommand = compactSignCommandForProof(proofPath);
+  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd, { platform, env }), notice = win32ApostropheNotice([signCmd], platform), compactSignCommand = compactSignCommandForProof(proofPath, root);
   const renderedBlock = formatDualCommands(commands);
   const powershellOnly = platform === "win32" && typeof renderedBlock === "string" && /^PowerShell:/mu.test(renderedBlock) && !/^POSIX:/mu.test(renderedBlock);
   const signAndWaitPair = waitMode === "off"
@@ -495,7 +508,7 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
   for (;;) {
     last = observe(root, proof, subjectSha256);
     if (last.state === "present") {
-      const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now.";
+      const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Emit one brief user-visible confirmation line (e.g. \"Signature verified — continuing automatically.\") before or alongside running the next recording step. Run the recording step that the signing step printed, unchanged, now.";
       const planHint = /^(?:design|mini-plan)-approval-proof-/u.test(basename(proof))
         ? " Note: pipeline-state.mjs approve-plan takes --design-approval-request <requestPath> or --mini-plan-approval-request <requestPath> (not --approval-proof)."
         : "";

@@ -1186,6 +1186,37 @@ test("repository capability failures map exactly and stop before source/runtime 
         readbackSha256: null,
       }, componentStatus);
     }
+    const roRepo = repositoryCapability("control-path-read-only");
+    const codexRo = inspectProjectOnboardingV3({ runner: "codex", rootDir: path, intent: "onboarding", deps: { ...fakeDeps, observeCodexOnboardingCapabilities: () => roRepo } });
+    assert.match(codexRo.diagnostics[0].guidance, /sandbox_permissions:\s*"require_escalated"/u);
+    const claudeRo = inspectProjectOnboardingV3({ runner: "claude", rootDir: path, intent: "onboarding", deps: { ...fakeDeps, observeCodexOnboardingCapabilities: () => roRepo } });
+    assert.doesNotMatch(claudeRo.diagnostics[0].guidance, /require_escalated/u);
+
+    const partialRoot = spacedRoot();
+    try {
+      writeFileSync(join(partialRoot, "README.md"), "existing\n");
+      mkdirSync(join(partialRoot, ".codex"));
+      const hostNullGit = { ...repositoryCapability("host-managed", "onboarding"), gitVersion: null };
+      const codexPartialNull = inspectProjectOnboardingV3({ runner: "codex", rootDir: partialRoot, intent: "onboarding", deps: { ...fakeDeps, observeCodexOnboardingCapabilities: () => hostNullGit } });
+      assert.equal(codexPartialNull.status, "partial");
+      assert.equal(codexPartialNull.diagnostics[0].code, "partial_authority");
+      assert.match(codexPartialNull.diagnostics[0].guidance, /sandbox_permissions:\s*"require_escalated"/u);
+
+      const claudePartialNull = inspectProjectOnboardingV3({ runner: "claude", rootDir: partialRoot, intent: "onboarding", deps: { ...fakeDeps, observeCodexOnboardingCapabilities: () => hostNullGit } });
+      assert.equal(claudePartialNull.status, "partial");
+      assert.doesNotMatch(claudePartialNull.diagnostics[0].guidance, /require_escalated/u);
+
+      const gitDir = join(partialRoot, ".git");
+      mkdirSync(gitDir);
+      chmodSync(gitDir, 0o555);
+      const hostWithGit = { ...repositoryCapability("host-managed", "onboarding"), gitVersion: "git version 2.43.0" };
+      const codexPartialRoGit = inspectProjectOnboardingV3({ runner: "codex", rootDir: partialRoot, intent: "onboarding", deps: { ...fakeDeps, observeCodexOnboardingCapabilities: () => hostWithGit } });
+      assert.equal(codexPartialRoGit.status, "partial");
+      assert.match(codexPartialRoGit.diagnostics[0].guidance, /sandbox_permissions:\s*"require_escalated"/u);
+    } finally {
+      try { chmodSync(join(partialRoot, ".git"), 0o755); } catch {}
+      dispose(partialRoot);
+    }
   } finally { dispose(path); }
 });
 

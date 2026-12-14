@@ -19,7 +19,7 @@ import { openRequiredScannerFindings } from "./toolchain-preflight.mjs";
 import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, INITIAL_ROUND_INTAKE_CONSENT_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_CLAUDE_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_MATERIAL_GUIDANCE, ADVISOR_EXPORT_FOLDED_GUIDANCE, REMOTE_PUSH_PLANNED_GUIDANCE, withFieldsAtOnce, shellWord } from "../lib/project-onboarding-v3.mjs";
 import { boundedOpaqueCopyCommand } from "../lib/copy-safe-command.mjs";
 import { readActivationResume, writeActivationResume } from "./onboarding-consent-mark.mjs";
-import { BOOTSTRAP_TRUST_RECOVERY_SCRIPT_PATH, DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, ONBOARDING_SCRIPT_PATH, PUSH_APPROVAL_MODES, SCHEMA, applyTrustAnchorBootstrap, canonicalJson, parseArgs, parseJsonFile, usage } from "../lib/onboarding-init-cli-support-1.mjs";
+import { BOOTSTRAP_TRUST_RECOVERY_SCRIPT_PATH, DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, ONBOARDING_SCRIPT_PATH, PUSH_APPROVAL_MODES, SCHEMA, applyTrustAnchorBootstrap, canonicalJson, codexReadOnlyGitHostRoute, hostRouteReadback, parseArgs, parseJsonFile, usage } from "../lib/onboarding-init-cli-support-1.mjs";
 import { applyInitialOnboardingAnswersCore } from "../lib/onboarding-init-cli-support-2.mjs";
 
 export { DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, EXISTING_PUBLIC_TRUST_ANCHOR_SCHEMA, SCHEMA, applyExistingPublicTrustAnchorMaterialization, applyTrustAnchorBootstrap, planExistingPublicTrustAnchorMaterialization } from "../lib/onboarding-init-cli-support-1.mjs";
@@ -98,21 +98,6 @@ function probeExecutionRoute(executable) {
   const result = spawnSyncClosed(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true, outputThroughFiles: true });
   const code = result?.error?.code;
   return (result?.status === null || result?.status === undefined) && HOST_ROUTE_CODES.has(code) ? { ok: false, code } : { ok: true };
-}
-
-function hostRouteReadback({ root, runner, cause, mutationsExecuted }) {
-  return {
-    executionBoundary: "host",
-    cause,
-    mutationsExecuted,
-    guidance: `This execution context refuses to start child processes (${cause}), so the onboarding cannot run here. ${mutationsExecuted === 0 ? "Nothing was changed. " : "Earlier steps are on disk; the run resumes from them. "}Run retryAction at the host boundary (outside the sandbox, with the host route this runner offers) from its first call; do not retry it inside the sandbox.`,
-    retryAction: {
-      kind: "command", executable: process.execPath,
-      argv: [fileURLToPath(import.meta.url), "--root", root, ...(runner ? ["--runner", runner] : [])],
-      mutation: false, requiresConfirmation: false, executionBoundary: "host",
-      expected: { schema: SCHEMA },
-    },
-  };
 }
 
 function runOnboardingStep({ executable, argv, run, env = null, projectRoot = null, timeout }) {
@@ -603,6 +588,11 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
         isAnchorStep = true;
         continue;
       }
+      const hostRoute = stepResult.hostRouteCause !== undefined
+        ? hostRouteReadback({ root, runner, cause: stepResult.hostRouteCause, mutationsExecuted })
+        : (isAnchorStep && steps.length === 1 && stepResult.faultCode === "nonzero-exit"
+          ? codexReadOnlyGitHostRoute({ root, runner, output: stepResult.output, mutationsExecuted })
+          : null);
       return {
         schema: SCHEMA,
         runner,
@@ -612,7 +602,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
         stepsExecuted: steps.length,
         steps,
         ...(stepResult.faultCode === "execution-budget-exhausted" ? { recovery } : {}),
-        ...(stepResult.hostRouteCause === undefined ? {} : { hostRoute: hostRouteReadback({ root, runner, cause: stepResult.hostRouteCause, mutationsExecuted }) }),
+        ...(hostRoute === null ? {} : { hostRoute }),
         error: {
           faultCode: stepResult.faultCode,
           exitCode: stepResult.exitCode,

@@ -3420,3 +3420,89 @@ test("C106-S1: onboarding-init uses spawnSyncClosed with outputThroughFiles for 
     dispose(home);
   }
 });
+
+test("C107-W2: Codex step-1 inspect failure from read-only .git (repository-mount-read-only or partial_authority) surfaces hostRoute with require_escalated", () => {
+  const root = freshRoot();
+  try {
+    const mountRoInspect = {
+      schema: "pipeline.project-onboarding.v4",
+      status: "repository-mount-read-only",
+      runner: "codex",
+      repository: { status: "control-path-read-only", mode: "local", gitVersion: "git version 2.43.0" },
+      diagnostics: [{ path: "$.repository", code: "repository_control_path_read_only", message: "read-only .git", guidance: "remount" }],
+    };
+    const resMountRo = driveOnboardingInit({
+      rootDir: root,
+      runner: "codex",
+      run: () => ({ status: 1, stdout: JSON.stringify(mountRoInspect), stderr: "" }),
+    });
+    assert.equal(resMountRo.outcome, "error");
+    assert.equal(resMountRo.error.faultCode, "nonzero-exit");
+    assert.equal(resMountRo.final.status, "repository-mount-read-only");
+    assert.equal(resMountRo.hostRoute?.executionBoundary, "host");
+    assert.equal(resMountRo.hostRoute?.cause, "repository_control_path_read_only");
+    assert.equal(resMountRo.hostRoute?.mutationsExecuted, 0);
+    assert.equal(resMountRo.hostRoute?.retryAction?.kind, "command");
+    assert.equal(resMountRo.hostRoute?.retryAction?.executionBoundary, "host");
+    assert.ok(resMountRo.hostRoute?.retryAction?.argv?.includes("--runner") && resMountRo.hostRoute?.retryAction?.argv?.includes("codex"));
+    assert.match(resMountRo.hostRoute?.guidance ?? "", /sandbox_permissions:\s*"require_escalated"/u);
+
+    const claudeMountRo = driveOnboardingInit({
+      rootDir: root,
+      runner: "claude",
+      run: () => ({ status: 1, stdout: JSON.stringify({ ...mountRoInspect, runner: "claude" }), stderr: "" }),
+    });
+    assert.equal(claudeMountRo.outcome, "error");
+    assert.equal(claudeMountRo.hostRoute, undefined);
+
+    const partialNullGit = {
+      schema: "pipeline.project-onboarding.v4",
+      status: "partial",
+      runner: "codex",
+      repository: { status: "host-managed", mode: "host-managed", gitVersion: null },
+      diagnostics: [{ path: "$.authority", code: "partial_authority", message: "incomplete", guidance: "inspect" }],
+    };
+    const resPartialNull = driveOnboardingInit({
+      rootDir: root,
+      runner: "codex",
+      run: () => ({ status: 1, stdout: JSON.stringify(partialNullGit), stderr: "" }),
+    });
+    assert.equal(resPartialNull.outcome, "error");
+    assert.equal(resPartialNull.hostRoute?.executionBoundary, "host");
+    assert.equal(resPartialNull.hostRoute?.cause, "partial_authority");
+    assert.match(resPartialNull.hostRoute?.guidance ?? "", /sandbox_permissions:\s*"require_escalated"/u);
+    assert.equal(resPartialNull.hostRoute?.retryAction?.kind, "command");
+
+    const partialLocalWritable = {
+      ...partialNullGit,
+      repository: { status: "local-valid-writable", mode: "local", gitVersion: "git version 2.43.0" },
+    };
+    const resPartialLocal = driveOnboardingInit({
+      rootDir: root,
+      runner: "codex",
+      run: () => ({ status: 1, stdout: JSON.stringify(partialLocalWritable), stderr: "" }),
+    });
+    assert.equal(resPartialLocal.outcome, "error");
+    assert.equal(resPartialLocal.hostRoute, undefined);
+
+    const gitDir = join(root, ".git");
+    mkdirSync(gitDir);
+    chmodSync(gitDir, 0o555);
+    const partialHostWithGit = {
+      ...partialNullGit,
+      repository: { status: "host-managed", mode: "host-managed", gitVersion: "git version 2.43.0" },
+    };
+    const resPartialRoGit = driveOnboardingInit({
+      rootDir: root,
+      runner: "codex",
+      run: () => ({ status: 1, stdout: JSON.stringify(partialHostWithGit), stderr: "" }),
+    });
+    assert.equal(resPartialRoGit.outcome, "error");
+    assert.equal(resPartialRoGit.hostRoute?.executionBoundary, "host");
+    assert.equal(resPartialRoGit.hostRoute?.cause, "partial_authority");
+    assert.match(resPartialRoGit.hostRoute?.guidance ?? "", /sandbox_permissions:\s*"require_escalated"/u);
+  } finally {
+    try { chmodSync(join(root, ".git"), 0o755); } catch {}
+    dispose(root);
+  }
+});

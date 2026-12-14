@@ -454,7 +454,7 @@ test("C92-E2: awaitSignatureFields exposes a compact single-line sign --request 
   assert.equal(typeof fields.compactSignCommand, "string");
   assert.equal(fields.compactSignCommand.includes("\n"), false);
   assert.doesNotMatch(fields.compactSignCommand, /eval|CMD=/u);
-  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign-intent --repo-root \/home\/user\/repo --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
 });
 
 test("C93-4B (P1-2): WSL PowerShell keeps absolute node executable, POSIX/non-WSL use bare node, and formatDualCommands wraps bash/powershell fences", async () => {
@@ -547,7 +547,7 @@ test("C102-W1 (Claude H3): awaitSignatureFields keeps sign-intent copy-safe bloc
   assert.ok(fields.signAndWaitPair.includes(fields.commands.windows), "signAndWaitPair keeps PowerShell copy-safe sign-intent block");
   // (b) compactSignCommand (sign --request) is surfaced in poNow as a short one-line alternative:
   assert.equal(typeof fields.compactSignCommand, "string");
-  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+  assert.match(fields.compactSignCommand, /po-human-approval\.mjs sign-intent --repo-root \/home\/user\/repo --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
   assert.ok(fields.poNow.includes(fields.compactSignCommand), "poNow surfaces compactSignCommand alongside the copy-safe block");
   // (c) explicit no-!-prefix / /dev/tty warning in both poNow and signAndWaitPair:
   for (const text of [fields.poNow, fields.signAndWaitPair]) {
@@ -701,7 +701,7 @@ test("C104-S1: pr-merge signature actionKind, banner, inferSignatureActionKind, 
 
 test("AGY-09: proof-present emits poStatusNotice and appends approve-plan flag hint for design and mini-plan approval proofs", () => {
   const root = freshRoot();
-  const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now.";
+  const baseNext = "The proof is collected: there is nothing to paste back and the PO reports nothing. Emit one brief user-visible confirmation line (e.g. \"Signature verified — continuing automatically.\") before or alongside running the next recording step. Run the recording step that the signing step printed, unchanged, now.";
   const planHint = " Note: pipeline-state.mjs approve-plan takes --design-approval-request <requestPath> or --mini-plan-approval-request <requestPath> (not --approval-proof).";
 
   const generic = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
@@ -715,5 +715,53 @@ test("AGY-09: proof-present emits poStatusNotice and appends approve-plan flag h
     assert.equal(res.poStatusNotice, "Signature received and verified; continuing automatically.");
     assert.equal(res.next, `${baseNext}${planHint}`);
   }
+});
+
+test("C107-W2 (1): compactSignCommandForProof uses sign-intent with --repo-root and poNowSentence derives --repo-root from signCommand.argv", () => {
+  const root = freshRoot();
+  const proof = "scratch/acceptance-proof-0123456789abcdef.json";
+  const withRoot = signedProofWait.compactSignCommandForProof(proof, root);
+  assert.ok(typeof withRoot === "string" && !withRoot.includes("\n"));
+  assert.match(withRoot, new RegExp(`po-human-approval\\.mjs sign-intent --repo-root .* --request scratch/acceptance-request-0123456789abcdef\\.json$`));
+  assert.ok(withRoot.includes(`--repo-root ${root} --request`), `expected --repo-root before --request in: ${withRoot}`);
+
+  const withoutRoot = signedProofWait.compactSignCommandForProof(proof);
+  assert.match(withoutRoot, /po-human-approval\.mjs sign-intent --request scratch\/acceptance-request-0123456789abcdef\.json$/u);
+  assert.doesNotMatch(withoutRoot, /--repo-root/u);
+
+  const signCmd = signedProofWait.signCommandForProof(root, proof);
+  const derivedPoNow = signedProofWait.poNowSentence(signCmd, proof, process.platform, { signatureWaitMode: "auto" });
+  assert.ok(derivedPoNow.includes(withRoot), "poNowSentence derives --repo-root from signCommand.argv when root is omitted");
+
+  const events = [];
+  proofWaitScript.runProofWait(["--root", root, "--proof", proof, "--timeout", "1"], () => {}, {
+    now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(),
+    pause: () => {},
+    observe: () => ({ state: "absent" }),
+    notice: (line) => events.push(line),
+  });
+  assert.ok(events[1]?.includes(withRoot), "proof-wait.mjs stderr poNow carries compact sign-intent --repo-root command");
+});
+
+test("C107-W2 (2): acceptance-push banner and inferSignatureActionKind distinguish merged acceptance-push proofs even with generic actionKind acceptance", () => {
+  assert.ok(signedProofWait.SIGNATURE_ACTION_KINDS.includes("acceptance-push"));
+  const banner = signedProofWait.signatureActionBanner("acceptance-push");
+  assert.equal(banner, "ACCEPTANCE + PUSH SIGNATURE — Signs final product acceptance AND authorizes pushing the close commits");
+  assert.match(banner, /ACCEPTANCE/u);
+
+  const mergedProof = "scratch/acceptance-push-proof-0123456789abcdef.json";
+  const mergedRequest = "scratch/acceptance-push-request-0123456789abcdef.json";
+  assert.equal(signedProofWait.inferSignatureActionKind({ proofPath: mergedProof }), "acceptance-push");
+  assert.equal(signedProofWait.inferSignatureActionKind({ proofPath: mergedRequest }), "acceptance-push");
+  assert.equal(signedProofWait.inferSignatureActionKind({ actionKind: "acceptance", proofPath: mergedProof }), "acceptance-push");
+  assert.equal(signedProofWait.inferSignatureActionKind({ actionKind: "acceptance", proofPath: mergedRequest }), "acceptance-push");
+  assert.equal(signedProofWait.inferSignatureActionKind({ actionKind: "signature", proofPath: mergedProof }), "signature");
+  assert.equal(signedProofWait.inferSignatureActionKind({ proofPath: "scratch/acceptance-proof-0123456789abcdef.json" }), "acceptance");
+
+  const fields = awaitSignatureFields({ root: "/home/user/repo", proofPath: mergedProof, actionKind: "acceptance" });
+  assert.equal(fields.actionKind, "acceptance-push");
+  assert.equal(fields.actionBanner, banner);
+  assert.ok(fields.poNow.includes(banner));
+  assert.ok(fields.poNow.includes("Record final PO acceptance for the feature and authorize pushing the close commits to the bound target."));
 });
 
