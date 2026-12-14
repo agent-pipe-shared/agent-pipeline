@@ -394,12 +394,52 @@ export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
 // The route that worked for a consumer is release mode with the same base and carry inputs, overwriting in place without shell mv/rm.
 const CRITIC_BOUND_VERIFY_RELEASE_ROUTE = "If the push needs a Critic-bound Verify (--critic-packet-id with --critic-evidence-feature-id), --mode push refuses it (VEP-CRITIC-CARRY-INPUT): run the same command with --mode release and those Critic inputs and --out evidence/verify-latest.json instead. verify-evidence-producer.mjs overwrites evidence/verify-latest.json in place; do not mv or rm it via shell.";
 
+const CRITIC_PACKET_HEX32 = /^[a-f0-9]{32}$/u;
+
+function resolveClosedFeatureCriticVerifyAction(dir, script, relPath, deps = {}) {
+  if (typeof dir !== "string" || dir === "" || relPath !== "evidence/verify-latest.json") return null;
+  try {
+    const state = readJson(statePath(dir), deps);
+    if (!state || state.activeFeature != null || !Array.isArray(state.closedFeatures) || state.closedFeatures.length === 0) return null;
+    const closedId = state.closedFeatures.at(-1)?.id;
+    if (typeof closedId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(closedId)) return null;
+    let packetId = null;
+    const auditReq = readJson(join(dir, "specs", closedId, "evidence", "audit-request.json"), deps);
+    const lifecycle = typeof auditReq?.criticVerifyLifecycleId === "string" && /^[a-f0-9]{64}$/u.test(auditReq.criticVerifyLifecycleId)
+      ? auditReq.criticVerifyLifecycleId
+      : null;
+    if (lifecycle !== null) {
+      const commonRaw = gitOutput(dir, ["rev-parse", "--git-common-dir"], deps);
+      if (commonRaw) {
+        const commonDir = resolve(dir, commonRaw);
+        const receipt = readJson(join(commonDir, "agent-pipeline", "critic-verify-lifecycle", `${lifecycle}.json`), deps);
+        const known = receipt?.critic?.packetId ?? receipt?.receipt?.critic?.packetId;
+        if (CRITIC_PACKET_HEX32.test(known ?? "")) packetId = known;
+      }
+    }
+    if (packetId === null) return null;
+    return {
+      executable: "node",
+      argv: [script, "--root", dir, "--mode", "release", "--critic-packet-id", packetId, "--critic-evidence-feature-id", closedId, "--out", relPath],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveVerifyRemedy(dir, relPath, deps = {}) {
   const plan = resolveVerifyRemedyPlan(dir, relPath, deps);
   if (plan.kind === "manual") return plan.reason;
   const render = action => [action.executable, ...action.argv.map(value => JSON.stringify(value))].join(" ");
   const hasAdapter = typeof dir === "string" && dir !== ""
     && (existsSync(join(dir, ".agent-pipeline", "verify-adapter.mjs")) || existsSync(join(dir, "project", "verify-adapter.mjs")));
+  if (!plan.produce.executableNow) {
+    const script = fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url));
+    const closedCriticAction = resolveClosedFeatureCriticVerifyAction(dir, script, relPath, deps);
+    if (closedCriticAction !== null) {
+      return `${render(closedCriticAction)}\nverify-evidence-producer.mjs overwrites ${relPath} in place; do not mv or rm it via shell.`;
+    }
+  }
   const produceLine = plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer.";
   return hasAdapter
     ? `${produceLine}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`
