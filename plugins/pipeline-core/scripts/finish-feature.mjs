@@ -299,7 +299,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         else if (found.length === 0) { const stop = resolveWaiverOrMissing(); if (stop !== null) return stop; }
         else {
           return stopResult("critic-packet", "ONESHOT-CRITIC-PACKET-MISSING", `Several Critic packets exist (${found.join(", ")}); the close will not guess which one reviewed this candidate.`,
-            `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
+            `pass the final passing Critic round's packet id from the list above (or finish the Critic review if none passed yet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
         }
       }
       packetForRerun = packet;

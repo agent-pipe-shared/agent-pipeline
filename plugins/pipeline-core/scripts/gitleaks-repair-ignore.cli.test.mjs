@@ -25,6 +25,11 @@ test("CLI with no arguments runs main and reports the missing flags", () => {
     const result = spawnSync(process.execPath, [SCRIPT], { cwd, encoding: "utf8" });
     assert.equal(result.status, 1, `stdout=${result.stdout} stderr=${result.stderr}`);
     assert.match(result.stderr, /missing required flag\(s\)/u);
+    for (const flag of ["--help", "-h"]) {
+      const help = spawnSync(process.execPath, [SCRIPT, flag], { cwd, encoding: "utf8" });
+      assert.equal(help.status, 0, `${flag}: stdout=${help.stdout} stderr=${help.stderr}`);
+      assert.match(help.stdout, /^usage: node gitleaks-repair-ignore\.mjs --prepare-gate/u);
+    }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

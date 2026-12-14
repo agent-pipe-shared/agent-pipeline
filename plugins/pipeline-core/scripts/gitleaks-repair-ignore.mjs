@@ -326,9 +326,17 @@ function localGatePath(rootDir, path) {
   return path;
 }
 
+const GITLEAKS_REPAIR_USAGE = "usage: node gitleaks-repair-ignore.mjs --prepare-gate --path <relative> --rule <id> --line <n> --column <n> --gate-file <scratch-file> --reviewed-value-file <scratch-file> [--root <dir>] [--reason \"<why>\", required when the value is a public key published as tracked public/<key>.txt or a public identifier (generic-api-key) the tracked source holds verbatim]; then use --approve-new --line <n> or --old-line <n> with the same selectors and gate/review flags";
+
 async function main() {
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv.length === 1 && (rawArgv[0] === "--help" || rawArgv[0] === "-h")) {
+    console.log(GITLEAKS_REPAIR_USAGE);
+    process.exitCode = 0;
+    return;
+  }
   let args;
-  try { args = parseArgv(process.argv.slice(2)); }
+  try { args = parseArgv(rawArgv); }
   catch (error) { console.error(`gitleaks-repair-ignore: ${error.message}`); process.exitCode = 1; return; }
   if (args["prepare-gate"] && args["approve-new"]) {
     console.error("gitleaks-repair-ignore: choose one action"); process.exitCode = 1; return;
@@ -339,7 +347,7 @@ async function main() {
   const missing = required.filter((k) => args[k] === undefined);
   if (missing.length > 0) {
     console.error(`gitleaks-repair-ignore: missing required flag(s): ${missing.map((k) => `--${k}`).join(", ")}`);
-    console.error("usage: node gitleaks-repair-ignore.mjs --prepare-gate --path <relative> --rule <id> --line <n> --column <n> --gate-file <scratch-file> --reviewed-value-file <scratch-file> [--root <dir>] [--reason \"<why>\", required when the value is a public key published as tracked public/<key>.txt or a public identifier (generic-api-key) the tracked source holds verbatim]; then use --approve-new --line <n> or --old-line <n> with the same selectors and gate/review flags");
+    console.error(GITLEAKS_REPAIR_USAGE);
     process.exitCode = 1;
     return;
   }
