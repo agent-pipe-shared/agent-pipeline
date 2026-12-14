@@ -1128,6 +1128,19 @@ test("C107-W2: detectSystemBrowserCandidates orders candidates and smoke wrapper
     assert.equal(probeRes.code, "BEP-SYSTEM-BROWSER-FALLBACK-PASSED");
     assert.equal(probeRes.browserKind, "chrome");
     assert.ok(probeRes.renderedDomBytes > 0);
+
+    // CL-17: Sandbox setsockopt/EPERM failure surfaces explicit host-boundary escalation hint.
+    const sandboxFail = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/sandbox-smoke.md" },
+      {
+        systemBrowserDeps: sysDeps,
+        wslWinTempMount: null,
+        spawnFn: async () => ({ status: 133, error: null, stdout: "", stderr: "ERROR:third_party/crashpad/util/linux/socket.cc:45 setsockopt: Operation not permitted (1)" }),
+      },
+    );
+    assert.equal(sandboxFail.status, "failed");
+    assert.match(sandboxFail.detail, /require_escalated/u);
+    assert.match(readFileSync(join(root, "evidence/sandbox-smoke.md"), "utf8"), /require_escalated/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

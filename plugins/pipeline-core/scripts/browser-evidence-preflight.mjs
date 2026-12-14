@@ -590,6 +590,16 @@ function resolveSystemBrowserCandidatesForRun(deps, fallbackCandidate = null) {
   return { candidates: [], note: detected.note };
 }
 
+const SANDBOX_BROWSER_ERROR_RE = /setsockopt|Operation not permitted|\bEPERM\b|\bEACCES\b|crashpad/iu;
+function systemBrowserFailureDiagnostic(res, stderr) {
+  if (res?.status === 21) return " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict.";
+  const combined = `${res?.error?.code ?? ""} ${res?.error?.message ?? ""} ${stderr ?? ""}`;
+  if (SANDBOX_BROWSER_ERROR_RE.test(combined)) {
+    return ' Sandbox blocked headless browser launch (setsockopt/EPERM); rerun this identical browser-evidence-preflight.mjs command at the host boundary (on Codex: sandbox_permissions: "require_escalated").';
+  }
+  return "";
+}
+
 async function runSystemBrowserCandidates({ physicalRoot, targetUrl, candidates, spawnRunner, deps }) {
   let last = null;
   for (const sys of candidates) {
@@ -654,7 +664,7 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
     try {
       const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
       const attempt = await runSystemBrowserCandidates({ physicalRoot: dirCheck.physicalRoot, targetUrl, candidates, spawnRunner, deps });
-      const { sys, res, passed, domBytes: renderedDomBytes, title } = attempt;
+      const { sys, res, stderr, passed, domBytes: renderedDomBytes, title } = attempt;
       const caveat = "static rendered DOM inspection only; Playwright interactivity unavailable";
       return Object.freeze({
         schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
@@ -675,7 +685,7 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
         caveat,
         detail: passed
           ? `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback rendered ${renderedDomBytes} bytes.`
-          : `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback failed (status=${res?.status ?? "error"}).${res?.status === 21 ? " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict." : ""}`,
+          : `Playwright unavailable (${preflight.code}); system ${sys.kind} headless DOM fallback failed (status=${res?.status ?? "error"}).${systemBrowserFailureDiagnostic(res, stderr)}`,
         exitCode: passed ? 0 : 1,
       });
     } finally {
@@ -832,6 +842,7 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
       `- Title: ${title ?? "(none)"}`,
       ...(!passed ? [`- Exit status: ${res?.status ?? "error"}${res?.error?.code ? ` (${res.error.code})` : ""}`] : []),
       ...(!passed && res?.status === 21 ? ["- Diagnostic: Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict (on WSL with Windows browsers, use a writable /mnt/<drive> NTFS temp profile)."] : []),
+      ...(!passed && res?.status !== 21 && systemBrowserFailureDiagnostic(res, stderr) ? [`- Diagnostic:${systemBrowserFailureDiagnostic(res, stderr)}`] : []),
       ...(!passed && stderrExcerpt ? [`- Stderr excerpt: ${stderrExcerpt}`] : []),
       "",
       passed
@@ -842,7 +853,7 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
     writeFileSync(reportCheck.absolute, lines.join("\n"), "utf8");
     const detail = passed
       ? `System ${sys.kind} headless DOM smoke passed (${domBytes} bytes rendered) and wrote report to ${reportCheck.rel}.`
-      : `System ${sys.kind} headless DOM smoke failed (status=${res?.status ?? "error"}, domBytes=${domBytes}); report written to ${reportCheck.rel}.${res?.status === 21 ? " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict." : ""}`;
+      : `System ${sys.kind} headless DOM smoke failed (status=${res?.status ?? "error"}, domBytes=${domBytes}); report written to ${reportCheck.rel}.${systemBrowserFailureDiagnostic(res, stderr)}`;
     return Object.freeze({
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
       status: passed ? "passed" : "failed",
