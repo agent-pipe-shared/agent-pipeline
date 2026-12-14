@@ -6,15 +6,17 @@
 // invoked step (see the runner's own module docstring), not part of this suite.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   buildNativeArgs,
   buildPrompt,
   findLastBashToolResult,
+  invokeNative,
   parseStreamJsonEvents,
 } from "./nova-a8-benchmark-runner.mjs";
 
@@ -141,6 +143,65 @@ check("findLastBashToolResult reports is_error true when the Bash call failed", 
 check("findLastBashToolResult returns undefined when no tool ran", () => {
   const events = [{ type: "assistant" }, { type: "result", result: "done" }];
   assert.equal(findLastBashToolResult(events), undefined);
+});
+
+async function checkAsync(name, fn) {
+  await fn();
+  console.log(`PASS NVA${String(++n).padStart(2, "0")} ${name}`);
+}
+
+function makeFakeNativeChild({ lines = [], error = null }) {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.kill = () => {};
+  setImmediate(() => {
+    if (error) {
+      child.emit("error", error);
+      return;
+    }
+    for (const line of lines) child.stdout.emit("data", Buffer.from(`${line}\n`));
+    child.emit("close", 0);
+  });
+  return child;
+}
+
+await checkAsync("invokeNative isolates child cwd into a per-invocation temp dir and cleans up on success", async () => {
+  const seen = [];
+  const lines = [
+    JSON.stringify({ type: "user", tool_use_result: { stdout: "", stderr: "" }, message: { content: [{ is_error: false }] } }),
+    JSON.stringify({ type: "result", usage: { input_tokens: 10, output_tokens: 5 }, result: "done" }),
+  ];
+  const spawnFn = (_bin, _args, opts) => {
+    seen.push({ cwd: opts.cwd, existedDuringSpawn: existsSync(opts.cwd) });
+    return makeFakeNativeChild({ lines });
+  };
+  const res = await invokeNative("/abs/task.mjs", [], spawnFn);
+  assert.equal(res.exitCode, 0);
+  assert.equal(seen.length, 1);
+  assert.notEqual(seen[0].cwd, tmpdir());
+  assert.equal(dirname(seen[0].cwd), tmpdir());
+  assert.equal(basename(seen[0].cwd).startsWith("nova-a8-native-cwd-"), true);
+  assert.equal(seen[0].existedDuringSpawn, true);
+  assert.equal(existsSync(seen[0].cwd), false);
+});
+
+await checkAsync("invokeNative cleans up per-invocation temp dir after spawn failure", async () => {
+  const seen = [];
+  const spawnFn = (_bin, _args, opts) => {
+    seen.push({ cwd: opts.cwd, existedDuringSpawn: existsSync(opts.cwd) });
+    return makeFakeNativeChild({ error: new Error("spawn-failed") });
+  };
+  await assert.rejects(() => invokeNative("/abs/task.mjs", [], spawnFn), /spawn-failed/);
+  assert.equal(seen.length, 2);
+  for (const entry of seen) {
+    assert.notEqual(entry.cwd, tmpdir());
+    assert.equal(dirname(entry.cwd), tmpdir());
+    assert.equal(basename(entry.cwd).startsWith("nova-a8-native-cwd-"), true);
+    assert.equal(entry.existedDuringSpawn, true);
+    assert.equal(existsSync(entry.cwd), false);
+  }
+  assert.notEqual(seen[0].cwd, seen[1].cwd);
 });
 
 console.log(`${n}/${n} checks passed.`);

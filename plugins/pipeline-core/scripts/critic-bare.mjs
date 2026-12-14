@@ -95,7 +95,7 @@
  */
 
 import { spawn as nodeSpawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,7 +118,7 @@ export const DEFAULTS = Object.freeze({
   // 0 bytes of output for their entire (15-16 min) duration, so even this conservative buffer
   // catches them far earlier than waiting for maxSeconds to expire on its own.
   idleSeconds: 120,
-  neutralCwd: tmpdir(),
+  neutralCwd: null,
   schema: DEFAULT_SCHEMA_PATH,
 });
 
@@ -154,7 +154,7 @@ OPTIONS (env fallback in parens; a CLI flag wins if both are given):
   --model <name>         (CRITIC_BARE_MODEL)        default: ${DEFAULTS.model}
   --max-seconds <n>      (CRITIC_BARE_MAX_SECONDS)  default: ${DEFAULTS.maxSeconds}
   --idle-seconds <n>     (CRITIC_BARE_IDLE_SECONDS) default: ${DEFAULTS.idleSeconds}
-  --neutral-cwd <path>   (CRITIC_BARE_NEUTRAL_CWD)  default: os.tmpdir()
+  --neutral-cwd <path>   (CRITIC_BARE_NEUTRAL_CWD)  default: fresh temp dir under os.tmpdir()
   --schema <path>        verdict schema file        default: colocated critic-verdict.schema.json
   --help, -h             print this text and exit 0
 
@@ -422,7 +422,8 @@ function printWatchdogBanner(info, extra) {
 export async function runOnce(opts, deps = {}) {
   const spawnFn = deps.spawnFn ?? nodeSpawn;
 
-  if (!existsSync(opts.neutralCwd)) {
+  const hasExplicitNeutralCwd = typeof opts.neutralCwd === "string" && opts.neutralCwd !== "";
+  if (hasExplicitNeutralCwd && !existsSync(opts.neutralCwd)) {
     process.stderr.write(`error: --neutral-cwd path does not exist: ${opts.neutralCwd}\n`);
     return EXIT.GENERIC_ERROR;
   }
@@ -445,33 +446,47 @@ export async function runOnce(opts, deps = {}) {
   }
   const promptText = readFileSync(promptFileAbs, "utf8");
 
-  const child = spawnCritic(
-    { repoAbs, promptText, model: opts.model, neutralCwd: opts.neutralCwd },
-    spawnFn,
-  );
+  const ownedNeutralCwd = hasExplicitNeutralCwd ? null : mkdtempSync(join(tmpdir(), "critic-bare-cwd-"));
+  const neutralCwd = hasExplicitNeutralCwd ? opts.neutralCwd : ownedNeutralCwd;
 
   let stdoutBuf = "";
   let stderrBuf = "";
-  child.stdout?.on("data", (chunk) => {
-    stdoutBuf += chunk.toString("utf8");
-  });
-  child.stderr?.on("data", (chunk) => {
-    stderrBuf += chunk.toString("utf8");
-  });
-
   let timeoutInfo = null;
-  const watchdog = attachWatchdog(child, { maxSeconds: opts.maxSeconds, idleSeconds: opts.idleSeconds }, (info) => {
-    timeoutInfo = info;
-  });
+  let exited;
+  try {
+    const child = spawnCritic(
+      { repoAbs, promptText, model: opts.model, neutralCwd },
+      spawnFn,
+    );
 
-  const exited = await new Promise((res) => {
-    child.once("exit", (code, signal) => res({ code, signal }));
-    child.once("error", (err) => {
-      stderrBuf += `\nspawn error: ${err.message}\n`;
-      res({ code: null, signal: null });
+    child.stdout?.on("data", (chunk) => {
+      stdoutBuf += chunk.toString("utf8");
     });
-  });
-  watchdog.cleanup();
+    child.stderr?.on("data", (chunk) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+
+    const watchdog = attachWatchdog(child, { maxSeconds: opts.maxSeconds, idleSeconds: opts.idleSeconds }, (info) => {
+      timeoutInfo = info;
+    });
+
+    exited = await new Promise((res) => {
+      child.once("exit", (code, signal) => res({ code, signal }));
+      child.once("error", (err) => {
+        stderrBuf += `\nspawn error: ${err.message}\n`;
+        res({ code: null, signal: null });
+      });
+    });
+    watchdog.cleanup();
+  } finally {
+    if (ownedNeutralCwd) {
+      try {
+        rmSync(ownedNeutralCwd, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of per-invocation neutral cwd.
+      }
+    }
+  }
 
   if (timeoutInfo) {
     printWatchdogBanner(timeoutInfo, { ...exited, stderrBuf });

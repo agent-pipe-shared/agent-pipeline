@@ -65,7 +65,7 @@
 
 import { createHash } from "node:crypto";
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,11 +172,24 @@ function invokeNativeOnce(taskFilePath, args, spawnFn) {
   return new Promise((resolvePromise, reject) => {
     const cmd = `node ${taskFilePath}${args.length ? ` ${args.join(" ")}` : ""}`;
     const promptText = buildPrompt(cmd);
-    const child = spawnFn("claude", buildNativeArgs({ promptText, repoAbs: REPO_ROOT }), {
-      cwd: tmpdir(),
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: false,
-    });
+    const runCwd = mkdtempSync(join(tmpdir(), "nova-a8-native-cwd-"));
+    const cleanupRunCwd = () => {
+      try {
+        rmSync(runCwd, { recursive: true, force: true });
+      } catch {}
+    };
+    let child;
+    try {
+      child = spawnFn("claude", buildNativeArgs({ promptText, repoAbs: REPO_ROOT }), {
+        cwd: runCwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: false,
+      });
+    } catch (err) {
+      cleanupRunCwd();
+      reject(err);
+      return;
+    }
     let out = "";
     let errBuf = "";
     const timer = setTimeout(() => {
@@ -190,10 +203,12 @@ function invokeNativeOnce(taskFilePath, args, spawnFn) {
     });
     child.on("error", (err) => {
       clearTimeout(timer);
+      cleanupRunCwd();
       reject(err);
     });
     child.on("close", () => {
       clearTimeout(timer);
+      cleanupRunCwd();
       try {
         const { events } = parseStreamJsonEvents(out);
         const resultEvent = findResultEvent(events);

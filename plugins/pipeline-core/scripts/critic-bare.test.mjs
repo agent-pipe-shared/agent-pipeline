@@ -26,9 +26,9 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -451,6 +451,81 @@ await testAttachWatchdogIdle();
 await testAttachWatchdogIdleReset();
 await testAttachWatchdogMaxRuntime();
 await testRunOnceIdleKillEndToEnd();
+
+// ---- Neutral-cwd isolation & cleanup regression cases -------------------------------------------
+record(
+  "CWD-default-null   DEFAULTS.neutralCwd is null so default runs allocate a fresh temp dir",
+  DEFAULTS.neutralCwd === null,
+  `DEFAULTS.neutralCwd=${JSON.stringify(DEFAULTS.neutralCwd)}`,
+);
+{
+  let seenCwd = null;
+  let existedDuringSpawn = false;
+  const lines = [resultLine({ verdict: VALID_VERDICT })];
+  const spawnFn = (_bin, _args, spawnOpts) => {
+    seenCwd = spawnOpts.cwd;
+    existedDuringSpawn = typeof seenCwd === "string" && existsSync(seenCwd);
+    return makeFakeChild({ lines });
+  };
+  const { result } = await withCapturedOutput(() =>
+    runOnce({ ...BASE_OPTS, neutralCwd: null }, { spawnFn }),
+  );
+  record(
+    "CWD-default-ok     default neutralCwd allocates critic-bare-cwd-* under tmpdir() and deletes it on EXIT.OK",
+    result === EXIT.OK &&
+      typeof seenCwd === "string" &&
+      seenCwd !== tmpdir() &&
+      dirname(seenCwd) === tmpdir() &&
+      basename(seenCwd).startsWith("critic-bare-cwd-") &&
+      existedDuringSpawn === true &&
+      existsSync(seenCwd) === false,
+    `result=${result} seenCwd=${seenCwd} existedDuringSpawn=${existedDuringSpawn} existsAfter=${seenCwd ? existsSync(seenCwd) : null}`,
+  );
+}
+{
+  let seenCwd = null;
+  let existedDuringSpawn = false;
+  const spawnFn = (_bin, _args, spawnOpts) => {
+    seenCwd = spawnOpts.cwd;
+    existedDuringSpawn = typeof seenCwd === "string" && existsSync(seenCwd);
+    return makeFakeChild({ lines: [], exitCode: 1 });
+  };
+  const { result } = await withCapturedOutput(() =>
+    runOnce({ ...BASE_OPTS, neutralCwd: null }, { spawnFn }),
+  );
+  record(
+    "CWD-default-fail   default neutralCwd allocates critic-bare-cwd-* under tmpdir() and deletes it on EXIT.CHILD_NONZERO",
+    result === EXIT.CHILD_NONZERO &&
+      typeof seenCwd === "string" &&
+      seenCwd !== tmpdir() &&
+      dirname(seenCwd) === tmpdir() &&
+      basename(seenCwd).startsWith("critic-bare-cwd-") &&
+      existedDuringSpawn === true &&
+      existsSync(seenCwd) === false,
+    `result=${result} seenCwd=${seenCwd} existedDuringSpawn=${existedDuringSpawn} existsAfter=${seenCwd ? existsSync(seenCwd) : null}`,
+  );
+}
+{
+  const explicitCwd = mkdtempSync(join(tmpdir(), "critic-bare-explicit-cwd-"));
+  try {
+    let seenCwd = null;
+    const lines = [resultLine({ verdict: VALID_VERDICT })];
+    const spawnFn = (_bin, _args, spawnOpts) => {
+      seenCwd = spawnOpts.cwd;
+      return makeFakeChild({ lines });
+    };
+    const { result } = await withCapturedOutput(() =>
+      runOnce({ ...BASE_OPTS, neutralCwd: explicitCwd }, { spawnFn }),
+    );
+    record(
+      "CWD-explicit       explicit caller-supplied neutralCwd is passed through unchanged and not deleted",
+      result === EXIT.OK && seenCwd === explicitCwd && existsSync(explicitCwd) === true,
+      `result=${result} seenCwd=${seenCwd} explicitCwd=${explicitCwd} existsAfter=${existsSync(explicitCwd)}`,
+    );
+  } finally {
+    rmSync(explicitCwd, { recursive: true, force: true });
+  }
+}
 
 // ---- Summary --------------------------------------------------------------------------------------
 for (const dir of [FIXTURE_DIR]) {

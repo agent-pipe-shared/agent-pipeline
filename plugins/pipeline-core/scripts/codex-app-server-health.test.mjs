@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { checkCodexAppServer, CODEX_APP_SERVER_HEALTH_SCHEMA, observeCodexAppServer, run } from "./codex-app-server-health.mjs";
 
 const daemon = {
@@ -178,8 +178,13 @@ process.stdin.on("end", () => {
     assert.equal(JSON.parse(result.stdout).code, "CAS-MODEL-READY");
     const transcript = JSON.parse(readFileSync(join(root, "protocol.json"), "utf8"));
     const start = transcript.events.find((event) => event.id === 2);
-    assert.deepEqual(start.params, {
-      cwd: tmpdir(), model: "gpt-6-astra", allowProviderModelFallback: false,
+    const { cwd, ...rest } = start.params;
+    assert.notEqual(cwd, tmpdir());
+    assert.equal(dirname(cwd), tmpdir());
+    assert.equal(basename(cwd).startsWith("codex-model-probe-cwd-"), true);
+    assert.equal(existsSync(cwd), false);
+    assert.deepEqual(rest, {
+      model: "gpt-6-astra", allowProviderModelFallback: false,
       ephemeral: true, approvalPolicy: "never", sandbox: "read-only",
       developerInstructions: "Model readiness probe only. Do not start a turn or access repository content.",
     });

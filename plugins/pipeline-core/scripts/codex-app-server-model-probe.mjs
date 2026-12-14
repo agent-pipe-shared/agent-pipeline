@@ -10,8 +10,9 @@
  * read-only thread for the configured review model.
  */
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 const PROVIDER = "openai";
 const MAX_BYTES = 1024 * 1024;
@@ -31,6 +32,15 @@ const model = process.argv[3];
 if (typeof codexPath !== "string" || !isAbsolute(codexPath) || typeof model !== "string" || model.length === 0) {
   fail("CAS-MODEL-PROBE-INPUT");
 } else {
+  const probeDir = mkdtempSync(join(tmpdir(), "codex-model-probe-cwd-"));
+  const cleanupProbeDir = () => {
+    try {
+      rmSync(probeDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of per-invocation probe cwd.
+    }
+  };
+  process.once("exit", cleanupProbeDir);
   const child = spawn(codexPath, ["app-server", "--stdio", "--strict-config"], {
     env: process.env,
     shell: false,
@@ -50,9 +60,13 @@ if (typeof codexPath !== "string" || !isAbsolute(codexPath) || typeof model !== 
   };
   const send = (value) => child.stdin.write(`${JSON.stringify(value)}\n`);
   const timer = setTimeout(() => finish("CAS-MODEL-PROBE-TIMEOUT"), TIMEOUT_MS);
-  child.once("error", (error) => finish("CAS-MODEL-PROBE-EXECUTION", error?.code ?? "spawn-error"));
+  child.once("error", (error) => {
+    cleanupProbeDir();
+    finish("CAS-MODEL-PROBE-EXECUTION", error?.code ?? "spawn-error");
+  });
   child.once("close", (code, signal) => {
     clearTimeout(timer);
+    cleanupProbeDir();
     if (!settled) finish("CAS-MODEL-PROBE-EXIT", signal ?? `exit-${code}`);
   });
   child.stderr.on("data", () => {});
@@ -71,9 +85,9 @@ if (typeof codexPath !== "string" || !isAbsolute(codexPath) || typeof model !== 
         initialized = true;
         send({ method: "initialized" });
         send({ id: 2, method: "thread/start", params: {
-          // A thread is created but never turned. Its cwd is deliberately outside
-          // the project so the readiness check supplies no repository content.
-          cwd: tmpdir(), model, allowProviderModelFallback: false,
+          // A thread is created but never turned. Its cwd is a dedicated per-invocation
+          // temp dir outside the project so the readiness check supplies no repository content.
+          cwd: probeDir, model, allowProviderModelFallback: false,
           ephemeral: true, approvalPolicy: "never", sandbox: "read-only",
           developerInstructions: "Model readiness probe only. Do not start a turn or access repository content.",
         } });
