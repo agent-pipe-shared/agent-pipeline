@@ -7329,3 +7329,31 @@ test("C107-W3-PUSH-CLOSE-ERGO (4): closeSignatureWait prepends extraNotice befor
   } finally { rmSync(sigDe.root, { recursive: true, force: true }); }
 });
 
+test("C109 (CL-10): isCloseHeldOutput holds untracked feature browser-verifier reports so resume after PO signature discards leftovers cleanly", async () => {
+  const { isCloseHeldOutput } = await import("./finish-feature-support.mjs");
+  const evDir = "specs/feature-abc/evidence";
+  for (const held of [`${evDir}/browser-verifier-report.md`, `${evDir}/browser-smoke-report.md`, `${evDir}/browser-check.json`]) {
+    assert.equal(isCloseHeldOutput(held, evDir), true, `expected held: ${held}`);
+  }
+  for (const foreign of [`${evDir}/browser-verifier-report.js`, `${evDir}/random-note.md`, "specs/other/evidence/browser-verifier-report.md", "evidence/browser-verifier-report.md"]) {
+    assert.equal(isCloseHeldOutput(foreign, evDir), false, `expected foreign: ${foreign}`);
+  }
+  const f = oneShotFixture({ handover: true, acceptance: false });
+  try {
+    commitFile(f, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const reportRel = "specs/feature-abc/evidence/browser-verifier-report.md";
+    const reportBody = "# Browser Check\n\nOpened src/index.html in headless Chromium.\nConsole errors: 0.\nResult: PASS.\n";
+    mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
+    writeFileSync(join(f.root, reportRel), reportBody);
+    const first = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(first.status, "stopped", JSON.stringify(first));
+    assert.equal(first.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.equal(existsSync(join(f.root, reportRel)), true, "first run preserves untracked browser-verifier report");
+
+    const resumed = oneShotClose({ ...f.input, humanAcceptance: "yes" }, { runCommand: f.runner });
+    assert.equal(resumed.status, "commit-required", JSON.stringify(resumed));
+    assert.ok(resumed.stages.includes("discard-own-leftovers"), `expected discard-own-leftovers on resume: ${JSON.stringify(resumed.stages)}`);
+    assert.equal(readFileSync(join(f.root, reportRel), "utf8"), reportBody, "resume restores browser-verifier report verbatim");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+

@@ -18,7 +18,7 @@ import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields, readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 import { isPipelineTransientRunFile, browserVerifyGapStop, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 export { autoCommitCloseOutputs, autoCommitCloseOutputsDetailed, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
-import { architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
+import { BROWSER_REPORT_RE, architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
 import { featureRangeBase } from "../lib/close-commit-split.mjs";
 import { securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
@@ -614,7 +614,8 @@ export function telemetryRunFacts(root, { audit = auditRunnerTranscripts, env = 
  * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
  */
 // C73 S5a: the Pipeline's own transient run files (a proof-wait stop marker, an earlier Verify result; lib/finish-feature-close-messages.mjs names them once) are held and given back the same way, so they never count as foreign dirt.
-export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`) || isPipelineTransientRunFile(path);
+const isFeatureBrowserReport = (path, evidenceDir) => typeof path === "string" && !path.includes("..") && path.startsWith(`${evidenceDir}/`) && BROWSER_REPORT_RE.test(path.slice(evidenceDir.length + 1)) && /\.(?:md|json|txt)$/iu.test(path);
+export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`) || isFeatureBrowserReport(path, evidenceDir) || isPipelineTransientRunFile(path);
 export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
 export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
 // W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
