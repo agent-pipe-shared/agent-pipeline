@@ -1996,6 +1996,7 @@ test("C107-T1: prepare-mini-plan --help prints closed JSON skeleton + Journeys/A
   assert.equal(express.validateMiniPlanInput(skeleton).ok, true, "skeleton itself must pass validateMiniPlanInput");
   assert.match(helpRun.stdout, /PLR-HANDOFF-NO-JOURNEY/u);
   assert.match(helpRun.stdout, /Journeys:.*Asserts:/u);
+  assert.match(helpRun.stdout, /\.test\.\(m\|c\)\?js.*command:<id>/u);
   assert.match(helpRun.stdout, /<value>/u);
 
   const { dir, deps } = seedExpressMiniRepo("c107-no-journey", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });

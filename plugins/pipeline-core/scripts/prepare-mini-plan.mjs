@@ -29,6 +29,7 @@ const HELP_TEXT = [
   }, null, 2),
   "",
   "Notes:",
+  "- Every tests[] and criteria[].evidence entry must be a .test.(m|c)?js path or command:<id> (never a .browser.mjs script or prose; put browser/helper scripts in paths[] or register a command:<id>).",
   "- User-facing criteria[].text must include 'Journeys: <flow>; Asserts: <effect>.' (required by PLR-HANDOFF-NO-JOURNEY); tag non-user-facing criteria with '[not user-facing: reason]'.",
   "- Replace example strings with real text and avoid angle-bracket placeholders like <value> (or TODO/TBD/REPLACE/{{...}}) in criteria[].text, title, or problem.",
 ].join("\n");
