@@ -3369,3 +3369,54 @@ test("C102-W2: successful po-gate-profile-repair apply --activate clears the pri
     dispose(root);
   }
 });
+
+test("C106-S1: onboarding-init uses spawnSyncClosed with outputThroughFiles for node children and removes raw spawnSync", async () => {
+  const mod = await import("./onboarding-init.mjs");
+  assert.equal(typeof mod.createOnboardingRun, "function", "createOnboardingRun must be exported");
+  assert.equal(typeof mod.defaultOnboardingRun, "function", "defaultOnboardingRun must be exported");
+
+  const calls = [];
+  const spySpawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { status: 0, stdout: "{}", stderr: "" };
+  };
+  const run = mod.createOnboardingRun(spySpawn);
+  run("node", ["--version"], { encoding: "utf8" });
+  run(process.execPath, ["-e", "1"], { encoding: "utf8" });
+  run("/usr/local/bin/node.exe", ["--version"], { encoding: "utf8" });
+  run("git", ["--version"], { encoding: "utf8" });
+  run("node", ["--version"], { encoding: "utf8", stdio: "pipe" });
+  run("node", ["--version"], { encoding: "utf8", outputThroughFiles: false });
+  run("node", { encoding: "utf8" });
+
+  assert.equal(calls[0].options.outputThroughFiles, true);
+  assert.equal(calls[1].options.outputThroughFiles, true);
+  assert.equal(calls[2].options.outputThroughFiles, true);
+  assert.equal(calls[3].options.outputThroughFiles, undefined, "non-node commands must not force outputThroughFiles");
+  assert.equal(calls[4].options.outputThroughFiles, undefined, "explicit stdio must be preserved without forcing outputThroughFiles");
+  assert.equal(calls[4].options.stdio, "pipe");
+  assert.equal(calls[5].options.outputThroughFiles, false, "explicit outputThroughFiles must be preserved");
+  assert.deepEqual(calls[6].args, []);
+  assert.equal(calls[6].options.outputThroughFiles, true);
+
+  const liveNode = mod.defaultOnboardingRun(process.execPath, ["-e", "process.stdout.write('ok')"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(liveNode.status, 0);
+  assert.equal(liveNode.stdout, "ok");
+
+  const source = readFileSync(new URL("./onboarding-init.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /import\s*\{\s*spawnSync\s*\}\s*from\s*["']node:child_process["']/u);
+  assert.doesNotMatch(source, /spawn\s*=\s*spawnSync\b/u);
+  assert.doesNotMatch(source, /run\s*=\s*spawnSync\b/u);
+  assert.match(source, /function\s+probeExecutionRoute[\s\S]*?spawnSyncClosed\([\s\S]*?outputThroughFiles:\s*true/u);
+
+  const root = gitFreshRoot();
+  const home = mkdtempSync(join(tmpdir(), "c106-s1-home-"));
+  try {
+    assert.equal(mod.setRepositoryLongPaths({ projectRoot: root }), true);
+    const driven = driveOnboardingInit({ rootDir: root, runner: "codex", env: isolatedHomeEnv(home) });
+    assert.equal(driven.outcome, "pending-asks", JSON.stringify(driven));
+  } finally {
+    dispose(root);
+    dispose(home);
+  }
+});

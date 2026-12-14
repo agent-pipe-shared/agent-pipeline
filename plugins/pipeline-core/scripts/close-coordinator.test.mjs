@@ -2024,3 +2024,39 @@ test("C105-S1 (3): extractBrowserUnavailableReason avoids Browser kind chrome on
   assert.equal(gaps.open.some((o) => o.classId === 10 && o.evidence?.telemetryUnavailable === true), true);
   assert.equal(gaps.open.some((o) => o.classId === 5 && o.outcome === "unavailable"), true);
 });
+
+test("C106-S1: close-coordinator-support uses spawnSyncClosed and keeps CLOSE-GIT + git <subcmd> failed with host-boundary retry hint on EPERM/EACCES", async () => {
+  const { git } = await import("./close-coordinator-support.mjs");
+  const source = readFileSync(new URL("./close-coordinator-support.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /import\s*\{\s*spawnSync\s*\}\s*from\s*["']node:child_process["']/u);
+  assert.match(source, /spawnSyncClosed/u);
+
+  const root = mkdtempSync(join(tmpdir(), "c106-s1-close-git-"));
+  try {
+    for (const code of ["EPERM", "EACCES"]) {
+      assert.throws(
+        () => git(root, ["status", "--porcelain"], {
+          spawn: () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error(`spawnSync git ${code}`), { code }) }),
+        }),
+        (err) => {
+          assert.equal(err.code, "CLOSE-GIT");
+          assert.match(err.message, /git status failed/u);
+          assert.match(err.message, new RegExp(code, "u"));
+          assert.match(err.message, /sandbox|host/iu);
+          return true;
+        },
+      );
+    }
+
+    assert.throws(
+      () => git(root, ["rev-parse", "HEAD"], { spawn: () => ({ status: 128, stdout: "", stderr: "fatal" }) }),
+      (err) => {
+        assert.equal(err.code, "CLOSE-GIT");
+        assert.equal(err.message, "git rev-parse failed");
+        return true;
+      },
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

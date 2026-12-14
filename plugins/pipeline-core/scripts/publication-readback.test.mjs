@@ -427,3 +427,54 @@ test("C102-W4: remoteCommit and recordPublicationReadback respect real core.sshC
     assert.equal(calls[3].env?.GIT_SSH_COMMAND, undefined);
   } finally { rmSync(fakeHome, { recursive: true, force: true }); }
 }));
+
+test("C106-S1: publication-readback-core uses spawnSyncClosed and surfaces PRB-REPOSITORY-UNREADABLE with host-route retry note on EPERM/EACCES", async () => {
+  const core = await import("../lib/publication-readback-core.mjs");
+  const coreSource = readFileSync(new URL("../lib/publication-readback-core.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(coreSource, /import\s*\{\s*spawnSync\s*\}\s*from\s*["']node:child_process["']/u);
+  assert.match(coreSource, /spawnSyncClosed/u);
+
+  fixture((context) => {
+    for (const code of ["EPERM", "EACCES"]) {
+      const epermSpawn = () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error(`spawnSync git ${code}`), { code }) });
+      const recorded = record(context, { gitSpawn: epermSpawn });
+      assert.equal(recorded.exitCode, 1);
+      assert.equal(recorded.result.code, "PRB-REPOSITORY-UNREADABLE");
+      assert.match(recorded.result.repair, /sandbox|host/iu);
+      assert.match(recorded.result.repair, new RegExp(code, "u"));
+
+      const inspected = core.inspectPublicationReadback({ root: context.root }, { gitSpawn: epermSpawn });
+      assert.equal(inspected.exitCode, 1);
+      assert.equal(inspected.result.code, "PRB-REPOSITORY-UNREADABLE");
+      assert.match(inspected.result.repair, /sandbox|host/iu);
+
+      const prMerged = core.recordPrMergeReadback({
+        root: context.root,
+        remote: "publish",
+        headRef: "refs/heads/feat-x",
+        baseRef: "refs/heads/main",
+        headCommit: context.head,
+        mergeCommit: context.head,
+        prNumber: 1,
+        mergeMethod: "merge",
+        remoteBranchDeleted: false,
+      }, { gitSpawn: epermSpawn });
+      assert.equal(prMerged.exitCode, 1);
+      assert.equal(prMerged.result.code, "PRB-REPOSITORY-UNREADABLE");
+      assert.match(prMerged.result.repair, /sandbox|host/iu);
+    }
+
+    context.commit("two.txt");
+    const ancestorFailure = record(context, {
+      gitSpawn: (cmd, args, opts) => {
+        if (args.includes("merge-base")) {
+          return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync git EPERM"), { code: "EPERM" }) };
+        }
+        return spawnSync(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+      },
+    });
+    assert.equal(ancestorFailure.exitCode, 1);
+    assert.equal(ancestorFailure.result.code, "PRB-REPOSITORY-UNREADABLE");
+    assert.match(ancestorFailure.result.repair, /sandbox|host/iu);
+  });
+});

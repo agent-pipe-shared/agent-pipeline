@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { argumentFindings, argumentRefusalReason, argvProblems, flagValues } from "../lib/argument-findings.mjs";
@@ -192,9 +192,11 @@ function gitExecutable() {
   return resolved.path;
 }
 
-export function git(root, args, { accept = [0] } = {}) {
+const HOST_ROUTE_CODES = new Set(["EPERM", "EACCES"]);
+
+export function git(root, args, { accept = [0], spawn = spawnSyncClosed } = {}) {
   const executable = gitExecutable();
-  const result = spawnSync(executable, args, {
+  const result = spawn(executable, args, {
     cwd: root,
     encoding: "utf8",
     shell: false,
@@ -209,7 +211,11 @@ export function git(root, args, { accept = [0] } = {}) {
       GIT_CONFIG_NOSYSTEM: "1",
     },
   });
-  if (result.error || !accept.includes(result.status)) fail("CLOSE-GIT", `git ${args[0]} failed`);
+  if (result.error || !accept.includes(result.status)) {
+    const code = result.error?.code;
+    const hint = HOST_ROUTE_CODES.has(code) ? ` (${code}: sandbox refused git spawn; retry from the host boundary outside the sandbox)` : "";
+    fail("CLOSE-GIT", `git ${args[0]} failed${hint}`);
+  }
   return String(result.stdout ?? "").trim();
 }
 
@@ -232,7 +238,7 @@ export function approvalRequestPathsOf(root, state) {
 
 function freshGit(args, cwd, label) {
   const executable = gitExecutable();
-  const result = spawnSync(executable, args, {
+  const result = spawnSyncClosed(executable, args, {
     cwd,
     encoding: "utf8",
     shell: false,
@@ -248,7 +254,11 @@ function freshGit(args, cwd, label) {
       GIT_CONFIG_NOSYSTEM: "1",
     },
   });
-  if (result.error || result.status !== 0) fail("CLOSE-AUDIT-FRESH-CLONE", `the fresh clone that verifies the audit bundle could not be made (git ${label} failed); the bundle was not verified outside the working tree`);
+  if (result.error || result.status !== 0) {
+    const code = result.error?.code;
+    const hint = HOST_ROUTE_CODES.has(code) ? ` (${code}: sandbox refused git spawn; retry from the host boundary outside the sandbox)` : "";
+    fail("CLOSE-AUDIT-FRESH-CLONE", `the fresh clone that verifies the audit bundle could not be made (git ${label} failed${hint}); the bundle was not verified outside the working tree`);
+  }
 }
 
 /**

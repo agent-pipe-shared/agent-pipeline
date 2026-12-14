@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: SUL-1.0
 // Usage: node plugins/pipeline-core/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]
 
-import { spawnSync } from "node:child_process";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { performance } from "node:perf_hooks";
 import { readFileSync, existsSync as actorExistsSync } from "node:fs";
@@ -75,11 +74,28 @@ function reachableNode(executable) {
   return executable === "node" ? process.execPath : executable;
 }
 
+function isNodeExecutable(executable) {
+  const base = String(executable ?? "").split(/[\\/]/u).pop().toLowerCase();
+  return executable === process.execPath || base === "node" || base === "node.exe";
+}
+
+export function createOnboardingRun(spawn = spawnSyncClosed) {
+  return (command, args = [], options = {}) => {
+    if (!Array.isArray(args)) { options = args ?? {}; args = []; }
+    const opts = options ?? {};
+    const nextOptions = isNodeExecutable(command) && opts.stdio === undefined && opts.outputThroughFiles === undefined
+      ? { ...opts, outputThroughFiles: true }
+      : opts;
+    return spawn(command, args, nextOptions);
+  };
+}
+
+export const defaultOnboardingRun = createOnboardingRun();
+
 /** Default route probe: can this context start the executable at all? Only a refused start (no status, EPERM/EACCES) says no; anything else is the step's own business. */
 function probeExecutionRoute(executable) {
-  const base = String(executable).split(/[\\/]/u).pop().toLowerCase();
-  if (executable !== process.execPath && base !== "node" && base !== "node.exe") return { ok: true };
-  const result = spawnSync(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  if (!isNodeExecutable(executable)) return { ok: true };
+  const result = spawnSyncClosed(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true, outputThroughFiles: true });
   const code = result?.error?.code;
   return (result?.status === null || result?.status === undefined) && HOST_ROUTE_CODES.has(code) ? { ok: false, code } : { ok: true };
 }
@@ -415,7 +431,7 @@ function withRequiredToolsStop(result, tools) {
  * records the Git control tree it created and refuses its own rollback when that tree changed. Idempotent; the start preflight reports the value.
  * Returns whether the key was written; never throws.
  */
-export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists = actorExistsSync } = {}) {
+export function setRepositoryLongPaths({ projectRoot, spawn = spawnSyncClosed, exists = actorExistsSync } = {}) {
   try {
     if (!exists(join(projectRoot, ".git"))) return false;
     return spawn("git", ["config", "--local", "core.longpaths", "true"], { cwd: projectRoot, encoding: "utf8", shell: false, windowsHide: true, timeout: 10_000 })?.status === 0;
@@ -506,7 +522,7 @@ function uncommittedMigrationGateStop({ root, runner, stepCap, steps, final, tra
   };
 }
 
-function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STEP_CAP, run = spawnSync, env = null, runBudgetMs = DEFAULT_RUN_BUDGET_MS, now = () => performance.now(), onStep = () => {}, probeRoute = probeExecutionRoute } = {}) {
+function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STEP_CAP, run = defaultOnboardingRun, env = null, runBudgetMs = DEFAULT_RUN_BUDGET_MS, now = () => performance.now(), onStep = () => {}, probeRoute = probeExecutionRoute } = {}) {
   const root = resolve(rootDir);
   const steps = [];
   if (!Number.isSafeInteger(runBudgetMs) || runBudgetMs < 1) throw new Error("runBudgetMs must be a positive safe integer");
