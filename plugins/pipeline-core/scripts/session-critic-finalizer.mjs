@@ -6,14 +6,14 @@ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { criticRoundDisplay } from "../lib/critic-round-pass.mjs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
 import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
-import { formatCriticObservedModelLine, readAdmittedSplit, readCriticObservedModels, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+import { CRITIC_SOURCE_RETURN_VERDICT_FILE, formatCriticObservedModelLine, readAdmittedSplit, readCriticObservedModels, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
 import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
 import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
@@ -875,36 +875,18 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
     const poSpec = argv[0].startsWith("po-exception-") ? raw : null;
     const request = validateCliRequest(poSpec === null ? raw : poSpec?.finalize);
     const common = {
-      preflightInput: {
-        root,
-        base: request.review.base,
-        candidate: request.review.candidate,
-        specPath: request.review.specPath,
-        guardrailPaths: request.review.guardrailPaths,
-        evidencePaths: request.review.evidencePaths,
-        priorCriticEvidencePath: request.review.priorCriticEvidencePath,
+      preflightInput: { root, base: request.review.base, candidate: request.review.candidate, specPath: request.review.specPath, guardrailPaths: request.review.guardrailPaths, evidencePaths: request.review.evidencePaths, priorCriticEvidencePath: request.review.priorCriticEvidencePath,
         ...(request.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA ? { courseContext: request.review.courseContext } : {}),
         ...(request.review.correctionInputBindings === undefined ? {} : { correctionInputBindings: request.review.correctionInputBindings }),
-        ...(request.review.rangeGapBackfill === true ? { rangeGapBackfill: true } : {}),
-      },
+        ...(request.review.rangeGapBackfill === true ? { rangeGapBackfill: true } : {}) },
       ...(request.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA ? { genericBatchRef: request.review.genericBatchRef } : {}),
-      taskId: request.taskId,
-      projectId: request.projectId,
-      sessionId: request.sessionId,
-      packetId: request.packetId,
-      trigger: request.trigger,
-      route: request.route,
+      taskId: request.taskId, projectId: request.projectId, sessionId: request.sessionId, packetId: request.packetId, trigger: request.trigger, route: request.route,
       ...(request.signedQualityImportAnchor === undefined ? {} : { signedQualityImportAnchor: request.signedQualityImportAnchor }),
       ...(request.confirmFullRound === undefined ? {} : { confirmFullRound: request.confirmFullRound }),
       ...(request.acceptPartial === undefined ? {} : { acceptPartial: request.acceptPartial }),
-      ...(request.event === null ? {} : {
-        eventOutPath: request.event.eventOutPath,
-        featureId: request.event.featureId ?? { state: "not-applicable" },
-      }),
+      ...(request.event === null ? {} : { eventOutPath: request.event.eventOutPath, featureId: request.event.featureId ?? { state: "not-applicable" } }),
     };
-    if (argv[0] === "admit") {
-      return Object.freeze({ exitCode: 0, output: admitSessionCriticReview(common, deps) });
-    }
+    if (argv[0] === "admit") return Object.freeze({ exitCode: 0, output: admitSessionCriticReview(common, deps) });
     if (poSpec !== null) {
       const admitted = inspectClaimedSessionAdmission({ controlRoot: controlRootFor(root), packetId: request.packetId }, deps.packetDependencies);
       const outcome = runCriticPoExceptionVerb({ verb: argv[0], spec: poSpec, packet: admitted.packet, admission: admitted.admission,
@@ -913,23 +895,44 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       return Object.freeze({ exitCode: outcome.ok === true && (outcome.finalization === undefined || outcome.finalization.status === "completed") ? 0 : 2,
         output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome, ...(outcome.status === "request-written" && outcome.mode === "signature" ? { ...criticPoExceptionSignFields({ root, requestPath: outcome.requestPath }), signaturePurpose: criticPoExceptionSignaturePurpose({ root }) } : {}) } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
     }
-    const verdict = readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE");
+    const verdict = readFinalizeVerdict(root, request.verdictPath, request.packetId);
     const result = finalizeSessionCriticReview({ ...common, verdict, ...(optIn ? { allowCallerAuthoredFallback: true } : {}) }, deps);
     return Object.freeze({ exitCode: result.status === "completed" ? 0 : 2, output: result });
   } catch (error) {
-    const typed = error instanceof SessionCriticFinalizerError || error?.name === "GenericCriticBatchError";
-    const detail = describeCliError(error);
-    return Object.freeze({
-      exitCode: 2,
-      output: Object.freeze({
-        schema: SESSION_CRITIC_CLI_ERROR_SCHEMA,
-        status: "rejected",
-        code: typed ? error.code : "SCF-INTERNAL",
-        ...(detail === null ? {} : { detail }),
-        ...(typed && error.recordedLineage !== undefined ? { recordedLineage: error.recordedLineage } : {}), // C68 D11 (X10): a replay names the lineage the first run recorded
-      }),
-    });
+    const typed = error instanceof SessionCriticFinalizerError || error?.name === "GenericCriticBatchError", detail = describeCliError(error);
+    return Object.freeze({ exitCode: 2, output: Object.freeze({
+      schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: typed ? error.code : "SCF-INTERNAL",
+      ...(detail === null ? {} : { detail }),
+      ...(typed && error.recordedLineage !== undefined ? { recordedLineage: error.recordedLineage } : {}), // C68 D11 (X10): a replay names the lineage the first run recorded
+    }) });
   }
+}
+
+function readFinalizeVerdict(root, verdictPath, packetId) {
+  if (typeof verdictPath !== "string" || verdictPath.length === 0 || verdictPath.length > 256 || verdictPath.trim() !== verdictPath || verdictPath.includes("\\") || verdictPath.includes("\0") || isAbsolute(verdictPath) || verdictPath.startsWith("./") || verdictPath.endsWith("/") || verdictPath.split("/").some((p) => p === "" || p === "." || p === "..")) fail("SCF-VERDICT-FILE");
+  const target = resolve(root, verdictPath), rel = relative(root, target);
+  if (target === root || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail("SCF-VERDICT-FILE");
+  let cursor = root, exists = true;
+  for (const part of rel.split(sep)) {
+    cursor = resolve(cursor, part);
+    try { if (lstatSync(cursor).isSymbolicLink()) fail("SCF-VERDICT-FILE"); } catch (e) { if (e?.code !== "ENOENT") fail("SCF-VERDICT-FILE"); exists = false; break; }
+  }
+  if (exists) return readBoundedJson(root, verdictPath, "SCF-VERDICT-FILE");
+  const controlRoot = controlRootFor(root);
+  let sourceReturn = null;
+  try { sourceReturn = readCriticSourceReturn({ controlRoot, packetId }); } catch { sourceReturn = null; }
+  if (sourceReturn !== null && sourceReturn.packetId === packetId) {
+    let fd;
+    try {
+      const sidecarPath = join(controlRoot, packetId, CRITIC_SOURCE_RETURN_VERDICT_FILE), info = lstatSync(sidecarPath);
+      if (!info.isSymbolicLink() && info.isFile() && info.size > 0 && info.size <= 1024 * 1024) {
+        fd = openSync(sidecarPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        const st = fstatSync(fd), parsed = st.isFile() && st.size > 0 && st.size <= 1024 * 1024 ? JSON.parse(readFileSync(fd, "utf8")) : null;
+        if (record(parsed) && sha256(canonicalJson(parsed)) === sourceReturn.verdictSha256) return parsed;
+      }
+    } catch { /* fall through to typed refusal */ } finally { if (fd !== undefined) closeSync(fd); }
+  }
+  fail("SCF-VERDICT-FILE", "no verdict file at verdictPath and no verified Source-return sidecar in the private control area; repair: run prepare-dispatch.mjs critic-round close instead of hand-writing verdict.json");
 }
 
 const CLI_ERROR_CODE = /^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$/u;

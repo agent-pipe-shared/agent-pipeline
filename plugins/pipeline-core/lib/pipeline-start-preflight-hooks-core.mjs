@@ -106,6 +106,8 @@ const ANTIGRAVITY_HARD_ENFORCEMENT_WARNING =
  * malformed lock, an absent or mismatched version) into the same
  * `observed: false` it already produced for "never fired at all".
  */
+const ANTIGRAVITY_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u;
+
 export function observeAntigravityHardEnforcement({
   rootDir = process.cwd(),
   now = Date.now(),
@@ -114,35 +116,57 @@ export function observeAntigravityHardEnforcement({
   stat = lstatSync,
   read = readFileSync,
   currentVersion = null,
+  sessionId = null,
+  env = process.env,
 } = {}) {
   let freshestAgeMs = null;
   const mismatchedVersions = new Set();
+  const inspectLock = (lockPath) => {
+    const info = stat(lockPath);
+    if (!info.isFile()) return null;
+    const ageMs = now - info.mtimeMs;
+    // A future mtime (clock skew, a corrupted filesystem) is never trusted
+    // as evidence of freshness -- treated the same as no usable entry.
+    if (ageMs < 0) return null;
+    // Version binding: an entry whose lock does not name the CURRENT
+    // build is skipped exactly like an absent lock (see doc comment
+    // above) -- never counted towards `freshestAgeMs`.
+    const recordedVersion = readAntigravityLockVersion(read, lockPath);
+    if (recordedVersion !== currentVersion || typeof currentVersion !== "string" || currentVersion.trim() === "") {
+      if (ageMs <= freshWindowMs && recordedVersion !== null && recordedVersion !== currentVersion && mismatchedVersions.size < 8) mismatchedVersions.add(recordedVersion);
+      return null;
+    }
+    return ageMs;
+  };
   try {
     // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
     const dotGit = resolve(rootDir, ".git");
     const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(rootDir) ?? dotGit) : dotGit;
     const runDir = resolve(gitDir, "agent-pipeline", "run");
+    const directSessionId = [sessionId, env?.ANTIGRAVITY_SESSION_ID, env?.ANTIGRAVITY_CONVERSATION_ID, env?.AGY_SESSION_ID, env?.ANTIGRAVITY_HOST_SESSION_ID]
+      .find((value) => typeof value === "string" && ANTIGRAVITY_SESSION_ID_RE.test(value) && value !== "." && value !== "..") ?? null;
+    if (directSessionId !== null) {
+      try {
+        const directAgeMs = inspectLock(resolve(runDir, `session-${directSessionId}`, "requires-bootstrap.lock"));
+        if (directAgeMs !== null && directAgeMs <= freshWindowMs) {
+          return {
+            schema: ANTIGRAVITY_HARD_ENFORCEMENT_SCHEMA,
+            observed: true,
+            freshWindowMs,
+            warning: null,
+          };
+        }
+      } catch {
+        // Absent or unreadable direct session lock falls back to bounded scan.
+      }
+    }
     const entries = readdir(runDir, { withFileTypes: true });
     if (entries.length > 256) throw new Error("AGY-LOCK-SCAN-BOUND");
     for (const entry of entries) {
       if (!entry?.isDirectory?.() || !entry.name.startsWith("session-")) continue;
       try {
-        const lockPath = resolve(runDir, entry.name, "requires-bootstrap.lock");
-        const info = stat(lockPath);
-        if (!info.isFile()) continue;
-        const ageMs = now - info.mtimeMs;
-        // A future mtime (clock skew, a corrupted filesystem) is never trusted
-        // as evidence of freshness -- treated the same as no usable entry.
-        if (ageMs < 0) continue;
-        // Version binding: an entry whose lock does not name the CURRENT
-        // build is skipped exactly like an absent lock (see doc comment
-        // above) -- never counted towards `freshestAgeMs`.
-        const recordedVersion = readAntigravityLockVersion(read, lockPath);
-        if (recordedVersion !== currentVersion || typeof currentVersion !== "string" || currentVersion.trim() === "") {
-          if (ageMs <= freshWindowMs && recordedVersion !== null && recordedVersion !== currentVersion && mismatchedVersions.size < 8) mismatchedVersions.add(recordedVersion);
-          continue;
-        }
-        if (freshestAgeMs === null || ageMs < freshestAgeMs) freshestAgeMs = ageMs;
+        const ageMs = inspectLock(resolve(runDir, entry.name, "requires-bootstrap.lock"));
+        if (ageMs !== null && (freshestAgeMs === null || ageMs < freshestAgeMs)) freshestAgeMs = ageMs;
       } catch {
         continue; // this one entry raced away or is unreadable; keep scanning the rest
       }

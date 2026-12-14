@@ -357,3 +357,60 @@ test("C99-D2: freshly-armed start hint includes exact read_file path to SKILL.md
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("C107-M5: armAntigravityBootstrapSession opportunistically prunes stale (>7d) sibling session-* dirs bounded at 64 per call without touching current or fresh dirs", async () => {
+  const { utimesSync, readdirSync, symlinkSync } = await import("node:fs");
+  const { armAntigravityBootstrapSession } = await import("./antigravity-bootstrap-lock.mjs");
+  const root = testTemp("agy-prune-");
+  try {
+    const runDir = join(root, ".git", "agent-pipeline", "run");
+    mkdirSync(runDir, { recursive: true });
+    const now = Date.now();
+    const eightDaysAgo = new Date(now - (8 * 24 * 60 * 60 * 1000));
+    const twoDaysAgo = new Date(now - (2 * 24 * 60 * 60 * 1000));
+
+    // Create 70 stale (>7d) sibling session-* directories.
+    for (let i = 0; i < 70; i += 1) {
+      const dir = join(runDir, `session-stale-${i}`);
+      mkdirSync(dir, { recursive: true });
+      const lock = join(dir, "requires-bootstrap.lock");
+      writeFileSync(lock, JSON.stringify({ locked: true, version: "0.7.0" }), "utf8");
+      utimesSync(lock, eightDaysAgo, eightDaysAgo);
+      utimesSync(dir, eightDaysAgo, eightDaysAgo);
+    }
+    // Create 2 recent (<7d) sibling session-* directories, 1 non-session dir, and 1 symlink.
+    for (const id of ["recent-1", "recent-2"]) {
+      const dir = join(runDir, `session-${id}`);
+      mkdirSync(dir, { recursive: true });
+      const lock = join(dir, "requires-bootstrap.lock");
+      writeFileSync(lock, JSON.stringify({ locked: true, version: "0.7.0" }), "utf8");
+      utimesSync(lock, twoDaysAgo, twoDaysAgo);
+    }
+    const otherDir = join(runDir, "other-data");
+    mkdirSync(otherDir, { recursive: true });
+    const symlinkDir = join(runDir, "session-symlink");
+    symlinkSync(otherDir, symlinkDir);
+
+    const currentDir = join(runDir, "session-current-1");
+    mkdirSync(currentDir, { recursive: true });
+    const armed = armAntigravityBootstrapSession(currentDir, "0.7.0", { nowFn: () => now });
+    assert.equal(armed.status, "armed");
+    assert.equal(existsSync(join(currentDir, "requires-bootstrap.lock")), true);
+
+    const remainingStaleAfterFirst = readdirSync(runDir).filter((n) => n.startsWith("session-stale-"));
+    assert.equal(remainingStaleAfterFirst.length, 6, "first call prunes at most 64 stale sibling session-* dirs");
+    assert.equal(existsSync(join(runDir, "session-recent-1")), true, "recent session-1 preserved");
+    assert.equal(existsSync(join(runDir, "session-recent-2")), true, "recent session-2 preserved");
+    assert.equal(existsSync(otherDir), true, "non-session dir preserved");
+    assert.equal(lstatSync(symlinkDir).isSymbolicLink(), true, "symlink entry untouched");
+
+    // Second arm drains the remaining 6 stale dirs.
+    const currentDir2 = join(runDir, "session-current-2");
+    mkdirSync(currentDir2, { recursive: true });
+    armAntigravityBootstrapSession(currentDir2, "0.7.0", { nowFn: () => now });
+    assert.equal(readdirSync(runDir).filter((n) => n.startsWith("session-stale-")).length, 0);
+    assert.equal(existsSync(join(currentDir, "requires-bootstrap.lock")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

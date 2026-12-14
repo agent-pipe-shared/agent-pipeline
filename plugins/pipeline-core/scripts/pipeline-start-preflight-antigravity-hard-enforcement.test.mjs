@@ -542,3 +542,48 @@ test("Codex preflight output keys and status are unchanged by this addition (byt
   assert.equal(result.status, "ready");
   assert.equal(pipelineStartPreflightExitCode(result), 0);
 });
+
+test("C107-M5: O(1) sessionId fast-path observes matching lock even when run/ has >256 entries, without scanning directory", () => {
+  withTempRoot((root) => {
+    const now = Date.now();
+    for (let i = 0; i < 270; i += 1) {
+      writeLock(root, `stale-${i}`, now - (2 * ANTIGRAVITY_HARD_ENFORCEMENT_FRESH_WINDOW_MS));
+    }
+    writeLock(root, "target-session-1", now - 1000);
+
+    // Without sessionId, >256 entries hits AGY-LOCK-SCAN-BOUND and fails open to observed: false.
+    const scanned = observeAntigravityHardEnforcement({ rootDir: root, now, currentVersion: TEST_VERSION, env: {} });
+    assert.equal(scanned.observed, false);
+
+    // With explicit sessionId, O(1) check succeeds without calling readdir.
+    const directExplicit = observeAntigravityHardEnforcement({
+      rootDir: root,
+      now,
+      currentVersion: TEST_VERSION,
+      sessionId: "target-session-1",
+      readdir: () => { throw new Error("must not scan when direct sessionId lock is fresh"); },
+    });
+    assert.equal(directExplicit.observed, true);
+    assert.equal(directExplicit.warning, null);
+
+    // With env ANTIGRAVITY_SESSION_ID, O(1) check succeeds too.
+    const directEnv = observeAntigravityHardEnforcement({
+      rootDir: root,
+      now,
+      currentVersion: TEST_VERSION,
+      env: { ANTIGRAVITY_SESSION_ID: "target-session-1" },
+      readdir: () => { throw new Error("must not scan when env sessionId lock is fresh"); },
+    });
+    assert.equal(directEnv.observed, true);
+    assert.equal(directEnv.warning, null);
+
+    // Invalid sessionId is rejected safely without path escape.
+    const invalidId = observeAntigravityHardEnforcement({
+      rootDir: root,
+      now,
+      currentVersion: TEST_VERSION,
+      sessionId: "../outside",
+    });
+    assert.equal(invalidId.observed, false);
+  });
+});

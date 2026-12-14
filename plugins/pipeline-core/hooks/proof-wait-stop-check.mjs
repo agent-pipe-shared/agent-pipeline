@@ -264,11 +264,31 @@ function analyzeFinalText(events, root, runner) {
 }
 
 function pendingSigningWithoutWait(events, root, runner, runningNames) {
-  const proofs = new Map(), waitIds = new Map(), writeStdinSessions = new Map(), yieldedSessions = new Map(), agyQueue = [];
+  const proofs = new Map(), waitIds = new Map(), preWaits = new Map(), preWaitIds = new Map(), writeStdinSessions = new Map(), yieldedSessions = new Map(), agyQueue = [];
   const show = (proofName, proofPath, criticalKind = null) => {
-    if (proofs.get(proofName)?.state !== "waited") proofs.set(proofName, { proofName, proofPath, criticalKind, state: "shown", waitId: null });
+    if (proofs.get(proofName)?.state === "waited") return;
+    if (proofPath === null && criticalKind !== null && [...proofs.values()].some((e) => e.criticalKind === criticalKind && e.state === "waited")) return;
+    let matchedKey = preWaits.has(proofName) ? proofName : null;
+    if (matchedKey === null && proofPath === null && criticalKind !== null) {
+      for (const [k, v] of preWaits.entries()) {
+        if (v.criticalKind === criticalKind) { matchedKey = k; break; }
+      }
+    }
+    const pre = matchedKey !== null ? preWaits.get(matchedKey) : undefined;
+    if (pre !== undefined && pre.confirmed) {
+      preWaits.delete(matchedKey);
+      proofs.set(matchedKey, { proofName: matchedKey, proofPath: pre.proofPath ?? proofPath, criticalKind, state: "waited", waitId: pre.waitId });
+      if (pre.waitId) waitIds.set(pre.waitId, matchedKey);
+      return;
+    }
+    proofs.set(proofName, { proofName, proofPath, criticalKind, state: "shown", waitId: null });
   };
   for (const ev of events) {
+    if (ev.type === "turn_start") {
+      preWaits.clear();
+      preWaitIds.clear();
+      continue;
+    }
     if (ev.type === "assistant_text") {
       const haystack = searchableAssistantText(ev.text);
       if (!haystack.includes("po-human-approval.mjs")) continue;
@@ -306,7 +326,12 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
           }
         }
         if (entry !== undefined) { entry.state = "waited"; entry.waitId = ev.id ?? null; if (ev.id) waitIds.set(ev.id, entry.proofName); }
-        if (ev.agyCall) agyQueue.push(entry?.proofName ?? null);
+        else {
+          const kind = CRITICAL_PROOF_KIND.exec(target.proofName)?.[1] ?? null;
+          preWaits.set(target.proofName, { waitId: ev.id ?? null, criticalKind: kind, proofPath: target.proofPath, confirmed: runner !== "codex" });
+          if (ev.id) preWaitIds.set(ev.id, target.proofName);
+        }
+        if (ev.agyCall) agyQueue.push(entry?.proofName ?? target.proofName);
       } else if (ev.agyCall) agyQueue.push(null);
       continue;
     }
@@ -316,11 +341,16 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
         for (const [name, entry] of [...proofs.entries()]) {
           if (ev.text.includes(name) || (entry.criticalKind !== null && ev.text.includes(`critical-${entry.criticalKind}-proof-`)) || stdinProof === name) proofs.delete(name);
         }
+        for (const [name, pre] of [...preWaits.entries()]) {
+          if (ev.text.includes(name) || (pre.criticalKind !== null && ev.text.includes(`critical-${pre.criticalKind}-proof-`))) preWaits.delete(name);
+        }
         if (ev.agyResult && agyQueue.length > 0) agyQueue.shift();
         continue;
       }
       const yieldMatch = runner === "codex" ? YIELDED_RUNNING.exec(ev.text) : null;
       if (yieldMatch !== null) {
+        const preName = preWaitIds.get(ev.id);
+        if (preName !== undefined) preWaits.delete(preName);
         const name = waitIds.get(ev.id) ?? yieldedSessions.get(writeStdinSessions.get(ev.id));
         const entry = name ? proofs.get(name) : undefined;
         if (entry !== undefined) {
@@ -332,9 +362,15 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
       }
       if (ev.agyResult) {
         const name = agyQueue.shift();
+        if (name && (ev.isError || REFUSED_RESULT.test(ev.text))) preWaits.delete(name);
         const entry = name ? proofs.get(name) : undefined;
         if (entry !== undefined && (ev.isError || REFUSED_RESULT.test(ev.text))) { entry.state = "shown"; entry.waitId = null; }
         continue;
+      }
+      const preName = preWaitIds.get(ev.id);
+      if (preName !== undefined) {
+        if (ev.isError || REFUSED_RESULT.test(ev.text)) preWaits.delete(preName);
+        else if (runner === "codex" && preWaits.has(preName)) preWaits.get(preName).confirmed = true;
       }
       const entry = proofs.get(waitIds.get(ev.id));
       if (entry !== undefined && entry.waitId === ev.id && (ev.isError || REFUSED_RESULT.test(ev.text))) { entry.state = "shown"; entry.waitId = null; }

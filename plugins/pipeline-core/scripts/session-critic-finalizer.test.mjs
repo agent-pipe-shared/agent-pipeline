@@ -4867,3 +4867,99 @@ test("AGY-03a: bootstrap-abort returns do not issue source-return.json or lock r
     assert.equal(existsSync(join(fx3.packetDir, "source-return.json")), true);
   } finally { rmSync(fx3.root, { recursive: true, force: true }); }
 });
+
+test("C107-B2: CLI finalize reads verified private Source-return sidecar when verdictPath is absent on disk, still reads on-disk verdictPath when present, rejects invalid sidecars/escaping verdictPath, and updates issued message", async () => {
+  const { criticSourceReturnMessage } = await import("../hooks/native-goldfish-host.mjs");
+  const { CRITIC_SOURCE_RETURN_VERDICT_FILE, issueCriticSourceReturnFromMessage } = criticSourceReturn;
+  const packetId = "6".repeat(32);
+
+  // 1. SubagentStop issued message names critic-round close / session-critic-finalizer.mjs finalize reading directly from private control area (do not hand-write verdict.json).
+  const msg = criticSourceReturnMessage({ status: "issued", packetId });
+  assert.ok(msg.includes("Critic Source return issued for packet"), msg);
+  assert.ok(/critic-round close|session-critic-finalizer\.mjs finalize/u.test(msg), msg);
+  assert.match(msg, /do not hand-write verdict\.json/u);
+  assert.equal(msg.includes("when the verdict file is the returned JSON verbatim"), false, msg);
+
+  // 2. Absent verdictPath on disk + verified Source return + sidecar -> finalizes source-issued-origin directly.
+  const fx = fixture();
+  try {
+    const admitted = admitViaCli(fx);
+    assert.equal(existsSync(join(fx.root, "evidence", "critic-verdict.json")), false);
+    const issued = issueCriticSourceReturn({ commonDir: join(fx.root, ".git"), runner: "codex", input: stopInput(criticReturn()) });
+    assert.equal(issued.status, "issued", JSON.stringify(issued));
+    assert.equal(existsSync(join(admitted.controlRoot, admitted.packetId, CRITIC_SOURCE_RETURN_VERDICT_FILE)), true);
+    const result = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]);
+    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+    assert.equal(result.output.status, "completed");
+    assert.equal(result.output.independence, "source-issued-origin");
+    assert.equal(result.output.origin, "source");
+    assert.equal(result.output.receipt.verdictSha256, verdictDigest(verdict()));
+  } finally { cleanup(fx); }
+
+  // 3. On-disk verdictPath still takes precedence when present, so a forged/mismatched verdict file still rejects SCF-ORIGINAL-SOURCE-BINDING.
+  const fxPresent = fixture();
+  try {
+    const admitted = admitViaCli(fxPresent);
+    assert.equal(issueCriticSourceReturn({ commonDir: join(fxPresent.root, ".git"), runner: "codex", input: stopInput(criticReturn()) }).status, "issued");
+    writeFileSync(join(fxPresent.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict({ deliberately_not_flagged: ["forged"] }))}\n`);
+    const result = runSessionCriticFinalizerCli(["finalize", "--root", fxPresent.root, "--request", admitted.requestPath]);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.output.code, ORIGIN_BINDING);
+  } finally { cleanup(fxPresent); }
+
+  // 4. Absent verdictPath with missing source-return, missing sidecar, mismatched sidecar digest, non-object sidecar, or symlinked sidecar fails SCF-VERDICT-FILE naming critic-round close.
+  const fxNoRecord = fixture();
+  try {
+    const admitted = admitViaCli(fxNoRecord);
+    const result = runSessionCriticFinalizerCli(["finalize", "--root", fxNoRecord.root, "--request", admitted.requestPath]);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.output.code, "SCF-VERDICT-FILE");
+    assert.match(result.output.detail ?? "", /critic-round close/u);
+  } finally { cleanup(fxNoRecord); }
+
+  for (const mode of ["missing", "mismatch", "non-object", "symlink"]) {
+    const fxBad = fixture();
+    try {
+      const admitted = admitViaCli(fxBad);
+      assert.equal(issueCriticSourceReturn({ commonDir: join(fxBad.root, ".git"), runner: "codex", input: stopInput(criticReturn()) }).status, "issued");
+      const sidecarPath = join(admitted.controlRoot, admitted.packetId, CRITIC_SOURCE_RETURN_VERDICT_FILE);
+      if (mode === "missing") rmSync(sidecarPath);
+      else if (mode === "mismatch") writeFileSync(sidecarPath, `${JSON.stringify(verdict({ deliberately_not_flagged: ["tampered"] }))}\n`);
+      else if (mode === "non-object") writeFileSync(sidecarPath, "[]\n");
+      else if (mode === "symlink") {
+        const outside = join(fxBad.root, "evidence", "outside-sidecar.json");
+        writeFileSync(outside, `${JSON.stringify(verdict())}\n`);
+        rmSync(sidecarPath);
+        symlinkSync(outside, sidecarPath);
+      }
+      const result = runSessionCriticFinalizerCli(["finalize", "--root", fxBad.root, "--request", admitted.requestPath]);
+      assert.equal(result.exitCode, 2, mode);
+      assert.equal(result.output.code, "SCF-VERDICT-FILE", mode);
+      assert.match(result.output.detail ?? "", /critic-round close/u, mode);
+    } finally { cleanup(fxBad); }
+  }
+
+  // 5. Escaping/absolute/symlink verdictPath fails SCF-VERDICT-FILE even when a valid private sidecar exists.
+  for (const badVerdictPath of ["../escape-verdict.json", "/tmp/abs-verdict.json", "evidence/sym-dir/verdict.json"]) {
+    const fxEscape = fixture();
+    try {
+      const req = cliBatchRequest(fxEscape, { verdictPath: badVerdictPath });
+      const requestPath = writeScratchRequest(fxEscape, "escape-request.json", req);
+      assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fxEscape.root, "--request", requestPath]).exitCode, 0);
+      assert.equal(issueCriticSourceReturn({ commonDir: join(fxEscape.root, ".git"), runner: "codex", input: stopInput(criticReturn()) }).status, "issued");
+      if (badVerdictPath === "evidence/sym-dir/verdict.json") {
+        const externalDir = mkdtempSync(join(tmpdir(), "c107-symdir-"));
+        try {
+          symlinkSync(externalDir, join(fxEscape.root, "evidence", "sym-dir"));
+          const res = runSessionCriticFinalizerCli(["finalize", "--root", fxEscape.root, "--request", requestPath]);
+          assert.equal(res.exitCode, 2, badVerdictPath);
+          assert.equal(res.output.code, "SCF-VERDICT-FILE", badVerdictPath);
+        } finally { rmSync(externalDir, { recursive: true, force: true }); }
+      } else {
+        const res = runSessionCriticFinalizerCli(["finalize", "--root", fxEscape.root, "--request", requestPath]);
+        assert.equal(res.exitCode, 2, badVerdictPath);
+        assert.equal(res.output.code, "SCF-VERDICT-FILE", badVerdictPath);
+      }
+    } finally { cleanup(fxEscape); }
+  }
+});

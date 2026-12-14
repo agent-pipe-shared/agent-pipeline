@@ -443,3 +443,69 @@ test("C106 CX-01: Codex 0.177.4 code_mode custom_tool_call and custom_tool_call_
   assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedYield), pollCall, codexCustomOut(wrappedOut("proof-present"), "ct2")], { sessionId: "cx-cm-6" }), {}, "polled code_mode write_stdin collecting proof-present passes");
   assert.equal(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedRefusal)], { sessionId: "cx-cm-7" }).decision, "block", "refused custom_tool_call wait stays pending");
 });
+
+test("C107-M2: background proof-wait started BEFORE poNow in Turn 1 prevents false-positive Stop block after Turn 2 push, while refused/errored pre-waits still block", () => {
+  const root = freshRoot();
+  const fields = p1Fields(root);
+
+  // 1. Claude: Turn 1 runs proof-wait in background BEFORE showing critical poNow, then Turn 2 pushes -> Stop passes (no false-positive block).
+  const turn1CriticalPreWait = [
+    p1Prompt("prepare push"),
+    p1Use("toolu_step", `node ${P1_STEP()}`),
+    p1Result("toolu_step", p1StepResult(root)),
+    p1Use("toolu_wait", p1Wait(root)),
+    p1Result("toolu_wait", "Command running in background with ID: bg1"),
+    text(fields.poNow),
+  ];
+  assert.deepEqual(stop(root, turn1CriticalPreWait, { sessionId: "m2-cl-t1" }), {}, "Turn 1 passes");
+  const turn2AfterPush = [
+    ...turn1CriticalPreWait,
+    p1Prompt("Signed, please push"),
+    p1Use("toolu_push", "git push origin main"),
+    p1Result("toolu_push", "Everything up-to-date"),
+    text("Push completed."),
+  ];
+  assert.deepEqual(stop(root, turn2AfterPush, { sessionId: "m2-cl-t2" }), {}, "Turn 2 after push has no false-positive block");
+
+  // 2. Claude: Turn 1 runs proof-wait in background BEFORE showing sign-intent text, then Turn 2 finishes -> Stop passes.
+  const turn1SignPreWait = [
+    p1Prompt("prepare sign"),
+    p1Use("toolu_wait_s", waitFor(root)),
+    p1Result("toolu_wait_s", "Command running in background with ID: bg2"),
+    text(signingText(root)),
+  ];
+  assert.deepEqual(stop(root, [...turn1SignPreWait, p1Prompt("done"), text("Finished.")], { sessionId: "m2-cl-sign" }), {});
+
+  // 3. Claude: Turn 1 pre-wait that was REFUSED (or errored) does NOT cover poNow -> Turn 2 still blocks.
+  const turn1RefusedPreWait = [
+    p1Prompt("prepare push"),
+    p1Use("toolu_wait_ref", p1Wait(root)),
+    p1Result("toolu_wait_ref", "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: refused", true),
+    text(fields.poNow),
+    p1Prompt("continue"),
+    text("Done."),
+  ];
+  assert.equal(stop(root, turn1RefusedPreWait, { sessionId: "m2-cl-refused" }).decision, "block");
+
+  // 4. Antigravity: Turn 1 runs proof-wait in PLANNER_RESPONSE before showing poNow, Turn 2 finishes -> no [pipeline-proof-wait] warning.
+  const agyTurn1ThenTurn2 = [
+    { type: "USER_INPUT", step_index: 0, content: "prepare push" },
+    agyText("Starting wait.", { step_index: 1, tool_calls: [{ name: "run_command", args: { CommandLine: p1Wait(root) } }] }),
+    { type: "GENERIC", step_index: 2, content: "Background command running" },
+    agyText(fields.poNow, { step_index: 3 }),
+    { type: "USER_INPUT", step_index: 4, content: "Signed, push" },
+    agyText("Push completed.", { step_index: 5 }),
+  ];
+  const agyPass = stopAntigravity(root, agyTurn1ThenTurn2, { sessionId: "m2-ag-pass" });
+  assert.equal(agyPass.stderr.includes("[pipeline-proof-wait]"), false, agyPass.stderr);
+
+  // 5. Antigravity: refused/errored pre-wait does NOT cover poNow.
+  const agyRefused = [
+    { type: "USER_INPUT", step_index: 0, content: "prepare push" },
+    agyText("Starting wait.", { step_index: 1, tool_calls: [{ name: "run_command", args: { CommandLine: p1Wait(root) } }] }),
+    { type: "GENERIC", step_index: 2, error: "BLOCKED (guard-lifecycle-ready): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN", content: "" },
+    agyText(fields.poNow, { step_index: 3 }),
+  ];
+  const agyBlocked = stopAntigravity(root, agyRefused, { sessionId: "m2-ag-refused" });
+  assert.equal(agyBlocked.stderr.includes("[pipeline-proof-wait]"), true, agyBlocked.stderr);
+});
