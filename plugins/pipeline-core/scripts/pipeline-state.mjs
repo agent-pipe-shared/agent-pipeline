@@ -667,6 +667,7 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
   if (error?.reason === "WIN-AUTH-OPEN") {
     return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: run ${repairInspect}. When its next list is empty this was a short file-access conflict: repeat the same command once. If it is refused again, the windowsAuthorityReadiness.causes field of the preflight names the folder.${elapsedText}`;
   }
+  if (typeof error?.reason === "string" && /^registry-lock-create-failed:\s*(?:EPERM|EROFS|EACCES)\b/u.test(error.reason)) { return `Error: State authority route unavailable (${code}: ${error.reason.slice(0, 400)}); no success is reported, nothing was written. Repair: do NOT run session-authority-repair.mjs heal (no lock is held; .git is read-only inside the sandbox). Re-run this exact command at the host boundary (e.g. sandbox_permissions: "require_escalated" in Codex) or make the repository's .git directory writable.${elapsedText}`; }
   if (/^PS-AUTHORITY-OWNER-(?:INVALID|FOREIGN|CONFLICT|UNREGISTERED)$/u.test(code)) {
     return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
   }
@@ -702,9 +703,7 @@ export function run(argv = process.argv.slice(2), deps = {}) {
 function runPipelineState(argv, deps) {
   const sub = argv[0];
   if ((PIPELINE_STATE_COMMANDS.includes(sub) || sub === "configure-verify") && sub !== "rebind-approval" && argv.slice(1).some((arg) => arg === "--help" || arg === "-h")) {
-    console.log(`Usage: node pipeline-state.mjs ${sub} [flags]
-"${sub} --help" never runs the command. ${sub} validates its own flags and names what it needs when one is missing.
-All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
+    console.log(`Usage: node pipeline-state.mjs ${sub} [flags]\n"${sub} --help" never runs the command. ${sub} validates its own flags and names what it needs when one is missing.${sub === "prepare-mini-plan" ? '\nRequired: --by <name> --input <scratch/file.json> (schema "pipeline.mini-plan-input.v1"; criteria[].evidence must be .test.(m|c)?js or command:<id>).' : ""}\nAll commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
     return 0;
   }
   const runStartedAt = Date.now();

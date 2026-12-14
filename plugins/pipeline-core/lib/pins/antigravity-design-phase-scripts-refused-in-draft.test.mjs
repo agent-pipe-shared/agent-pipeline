@@ -42,7 +42,7 @@ test("K152: model-role-bootstrap stays refused for any other argv shape", () => 
       `--repo-root ${root} --runner claude --extra`,                               // an extra argument
       `--repo-root ${root} --runner claude --host-session-id`,                     // a flag without its value
       `--repo-root ${root} --runner antigravity --host-session-id $(id)`,         // an unsafe session id
-      `--runner claude --repo-root ${root}`,                                       // wrong order
+      `--non-interactive --repo-root ${root} --runner claude`,                     // misplaced --non-interactive
       "",                                                                          // no arguments
     ]) assert.equal(admitted(`node ${bootstrap} ${tail}`.trim()), false, tail);
   } finally { rmSync(other, { recursive: true, force: true }); }
@@ -198,12 +198,27 @@ test("C68-D18: design-size-budget passes the actual draft lifecycle admission in
   const fx = draftFixture();
   try { assert.equal(fx.run(`node ${designSizeBudget} --profile feature --modules 3 --criteria 12`).exitCode, 0); }
   finally { fx.cleanup(); }
-  for (const tail of ["--profile epic --modules 40 --criteria 150 --adrs 6", "--prd specs/g7/prd.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.md --profile epic --adr docs/adr/0001-a.md --adr docs/adr/0002-b.md"]) {
+  for (const tail of [
+    "--profile epic --modules 40 --criteria 150 --adrs 6",
+    "--prd specs/g7/prd.md --spec specs/g7/spec.md",
+    `--root ${root} --prd specs/g7/prd.md --spec specs/g7/spec.md --profile feature`,
+    "--prd specs/g7/prd.md --spec specs/g7/spec.md --profile epic --adr docs/adr/0001-a.md --adr docs/adr/0002-b.md",
+  ]) {
     assert.equal(admitted(`node ${designSizeBudget} ${tail}`), true, tail);
   }
   for (const tail of ["", "--profile mini --modules 1 --criteria 1", "--modules 1 --criteria 1 --profile feature", "--prd specs/g7/prd.md --spec specs/g7/spec.md --root /tmp", "--prd ../outside.md --spec specs/g7/spec.md", "--prd specs/g7/prd.md --spec specs/g7/spec.sh", "--prd specs/g7/prd.md --spec specs/g7/spec.md --adr /etc/x.md"]) {
     assert.equal(admitted(`node ${designSizeBudget} ${tail}`.trim()), false, tail);
   }
+  // C109 (B3): model-role-bootstrap admits --root alias and reordered core flags bound to this root.
+  const mrb = join(scripts, "model-role-bootstrap.mjs");
+  for (const tail of [
+    `--root ${root} --runner antigravity --host-session-id sess-1234`,
+    `--runner claude --repo-root ${root}`,
+    `--runner antigravity --repo-root ${root} --host-session-id sess-1234 --non-interactive`,
+  ]) {
+    assert.equal(admitted(`node ${mrb} ${tail}`), true, tail);
+  }
+  assert.equal(admitted(`node ${mrb} --root /tmp --runner antigravity --host-session-id sess-1234`), false);
 });
 // Candidate 29 (AGY run 3, R7): the bootstrap's resume-hint consumption record is observation only and runs in draft; the
 // nonexistent `pipeline-state.mjs status` is refused with the name of the read-only verb, and no signature is offered for it.

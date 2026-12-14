@@ -213,9 +213,10 @@ async function main() {
   }
 
   // Read-only and fail-open: an unreadable topology adds no line and never blocks the start.
+  const workspaceRoot = antigravityRepositoryRoot(input);
   let agyStartHint = null;
   try {
-    agyStartHint = await observeAgyStartHint({ workspaceRoot: antigravityRepositoryRoot(input), configRoot: resolve(homedir(), '.gemini'), loadedPluginRoot: PLUGIN_ROOT });
+    agyStartHint = await observeAgyStartHint({ workspaceRoot, configRoot: resolve(homedir(), '.gemini'), loadedPluginRoot: PLUGIN_ROOT });
   } catch {
     agyStartHint = null;
   }
@@ -223,7 +224,7 @@ async function main() {
   process.stdout.write(JSON.stringify({
     injectSteps: [
       {
-        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.\nBootstrap skill read target: read_file ${skillPath}`, agyStartHint)
+        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --repo-root ${workspaceRoot} --runner antigravity --host-session-id ${sessionId} option. This ID is an ephemeral session locator, not approval or provider attestation.\nBootstrap skill read target: read_file ${skillPath}`, agyStartHint)
       }
     ]
   }) + '\n');

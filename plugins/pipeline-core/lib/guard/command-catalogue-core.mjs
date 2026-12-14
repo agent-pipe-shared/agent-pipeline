@@ -8,7 +8,7 @@ import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
 import { isCredentialReadTarget, isHostCredentialLocation, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
 import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PLUGIN_ROOT, VALID_RUNNERS } from "./constants.mjs";
-import { relativeUnderRoot } from "../path-spelling.mjs";
+import { relativeUnderRoot, sameNativePath } from "../path-spelling.mjs";
 import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
 
@@ -466,9 +466,22 @@ export function sanctionedModelRoleBootstrapArgs(args, root) {
   const nonInteractive = args.at(-1) === "--non-interactive";
   const core = nonInteractive ? args.slice(0, -1) : args;
   if (core.length !== 4 && core.length !== 6) return false;
-  if (core[0] !== "--repo-root" || core[1] !== root || core[2] !== "--runner") return false;
-  if (!["codex", "claude", "antigravity"].includes(core[3])) return false;
-  return core.length === 4 || (core[4] === "--host-session-id" && NATIVE_SESSION_ID.test(core[5]));
+  let hasRoot = false, hasRunner = false, hasSession = false;
+  for (let i = 0; i < core.length; i += 2) {
+    const flag = core[i], val = core[i + 1];
+    if (typeof val !== "string" || val === "" || val.startsWith("--")) return false;
+    if (flag === "--repo-root" || flag === "--root") {
+      if (hasRoot || !sameNativePath(val, root)) return false;
+      hasRoot = true;
+    } else if (flag === "--runner") {
+      if (hasRunner || !["codex", "claude", "antigravity"].includes(val)) return false;
+      hasRunner = true;
+    } else if (flag === "--host-session-id") {
+      if (hasSession || !NATIVE_SESSION_ID.test(val)) return false;
+      hasSession = true;
+    } else return false;
+  }
+  return hasRoot && hasRunner && (core.length === 4 ? !hasSession : hasSession);
 }
 
 // K152 (G7): scripts/antigravity-native-dispatch-prepare.mjs accepts exactly `prepare --root <root> --request <json>`

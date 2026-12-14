@@ -14949,3 +14949,26 @@ test("C105 (Q4/Q5/Q3): unquoted git log on gate-strength path emits GUARD-PARSE-
     rmSync(projRoot, { recursive: true, force: true });
   }
 });
+
+test("C109 (CX-3): consumer repos without harness/verify-suites.json admit committed unchanged tests/*.test.mjs runs in draft and refuse modified or untracked test files", () => {
+  const path = devPlanShellFixture();
+  const git = (...args) => { const run = spawnSync("git", ["-C", path, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); assert.equal(run.status, 0, run.stderr); };
+  try {
+    mkdirSync(join(path, "tests"), { recursive: true });
+    writeFileSync(join(path, "tests", "rules.test.mjs"), "// committed consumer test\n");
+    git("init", "-q");
+    git("add", "--", "tests");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed consumer test");
+    assert.equal(c28DraftRun(path, "node --test tests/rules.test.mjs").exitCode, 0);
+    assert.equal(c28DraftRun(path, "node --test tests/*.test.mjs").exitCode, 0);
+    // Untracked test file blocks both explicit run and glob run.
+    writeFileSync(join(path, "tests", "untracked.test.mjs"), "// untracked\n");
+    assert.equal(c28DraftRun(path, "node --test tests/untracked.test.mjs").exitCode, 2);
+    assert.equal(c28DraftRun(path, "node --test tests/*.test.mjs").exitCode, 2);
+    rmSync(join(path, "tests", "untracked.test.mjs"));
+    // Modified committed test file blocks both explicit run and glob run.
+    writeFileSync(join(path, "tests", "rules.test.mjs"), "// modified\n");
+    assert.equal(c28DraftRun(path, "node --test tests/rules.test.mjs").exitCode, 2);
+    assert.equal(c28DraftRun(path, "node --test tests/*.test.mjs").exitCode, 2);
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});

@@ -1174,3 +1174,11 @@ testW1i("C72-W1I B15: the legacy-operation bound is reported with its number and
   assert.equal(repair("retire-settled-members", "--root", "/").code, 2, "the verb the refusal names exists");
   assert.match(repair("retire-settled-members", "--root", "/").result.reason, /missing: --reason/u);
 });
+
+testW1i("C109 (CX-9): EROFS/EPERM/EACCES registry-lock-create-failed prints full untruncated guidance and never recommends routine-repair heal", () => {
+  const longReason = "registry-lock-create-failed: EROFS (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable; in a sandboxed Codex run rerun the same command escalated, which the onboarding consent covers)";
+  const text = describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-UNAVAILABLE", reason: longReason }, { elapsedMs: 15, dir: "/repo", sub: "update-public-handover" });
+  assert.ok(text.includes("which the onboarding consent covers)"), `must not truncate at 240 chars: ${text}`);
+  assert.match(text, /require_escalated/u);
+  assert.doesNotMatch(text, /routine-repair\.mjs run heal/u);
+});

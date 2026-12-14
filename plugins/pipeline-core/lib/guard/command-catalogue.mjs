@@ -218,20 +218,26 @@ function sanctionedDesignReviewReceiptArgsWithStage(args, root) {
   return sanctionedDesignReviewReceiptArgs([...rest, ...answers.flatMap((path) => ["--companion", path])], root);
 }
 
-// C68 D18: `design-size-budget.mjs` is read-only and advisory. Budget form, counts in this order: --profile <feature|epic> --modules <n> --criteria <n>
-// [--adrs <n>]. Measure form: --prd <md> --spec <md> [--profile <feature|epic>] [--adr <md>]... (repo-relative paths, no --root).
-function sanctionedDesignSizeBudgetArgs(args) {
+// C68 D18 + C109 (CX-1): `design-size-budget.mjs` is read-only and advisory. Budget form keeps fixed count order; measure form admits optional --root <this root>, --prd, --spec, optional --profile, and repeatable --adr in any order.
+function sanctionedDesignSizeBudgetArgs(args, root) {
   const count = (value) => /^(?:0|[1-9][0-9]{0,6})$/u.test(value ?? "");
   const profile = (value) => value === "feature" || value === "epic";
-  if (args[0] === "--profile") {
+  if (args[0] === "--profile" && args.includes("--modules")) {
     return (args.length === 6 || args.length === 8) && profile(args[1]) && args[2] === "--modules" && count(args[3]) && args[4] === "--criteria" && count(args[5])
       && (args.length === 6 || (args[6] === "--adrs" && count(args[7])));
   }
-  if (args[0] !== "--prd" || args.length < 4 || args.length % 2 !== 0 || !relativeMarkdown(args[1]) || args[2] !== "--spec" || !relativeMarkdown(args[3])) return false;
-  let rest = args.slice(4);
-  if (rest[0] === "--profile") { if (!profile(rest[1])) return false; rest = rest.slice(2); }
-  for (let index = 0; index < rest.length; index += 2) if (rest[index] !== "--adr" || !relativeMarkdown(rest[index + 1])) return false;
-  return true;
+  if (args.length < 4 || args.length % 2 !== 0) return false;
+  let hasRoot = false, hasPrd = false, hasSpec = false, hasProfile = false;
+  for (let index = 0; index < args.length; index += 2) {
+    const flag = args[index], val = args[index + 1];
+    if (flag === "--root") { if (hasRoot || typeof root !== "string" || root === "" || !sameNativePath(val, root)) return false; hasRoot = true; }
+    else if (flag === "--prd") { if (hasPrd || !relativeMarkdown(val)) return false; hasPrd = true; }
+    else if (flag === "--spec") { if (hasSpec || !relativeMarkdown(val)) return false; hasSpec = true; }
+    else if (flag === "--profile") { if (hasProfile || !profile(val)) return false; hasProfile = true; }
+    else if (flag === "--adr") { if (!relativeMarkdown(val)) return false; }
+    else return false;
+  }
+  return hasPrd && hasSpec;
 }
 
 // C42: `prepare-dispatch.mjs design-review` writes only a readiness-review briefing under `scratch/`
@@ -343,8 +349,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // The PRD path only: the script prints the slice proposal and writes nothing. Its optional --root is not admitted, the project root is the current directory.
   // C68 D17: optionally followed by --max-serial-depth <1..16>, the raised cap for a real provider-before-consumer chain.
   if (script === MODULE_SLICE_PROPOSAL_SCRIPT) return (args.length === 2 || (args.length === 4 && args[2] === "--max-serial-depth" && /^(?:[1-9]|1[0-6])$/u.test(args[3] ?? ""))) && args[0] === "--prd" && relativeMarkdown(args[1]);
-  // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
-  if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
+  // C68 D18 + C109 (CX-1): design-size-budget is read-only; budget form keeps fixed order, measure form admits optional --root <this root>.
+  if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args, root);
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
   if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);

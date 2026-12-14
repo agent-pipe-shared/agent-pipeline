@@ -2,7 +2,7 @@
 // Guard module "devplan-shell-lane" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadDeclarativeVerifySuites } from "../verify-suite-registration.mjs";
 import { observeReaderPlanScope } from '../doc-reader-plan-scope.mjs';
@@ -368,10 +368,56 @@ function scratchScriptRelative(word, root, nested = false) {
 // C28-GUARD-LANES (AC-108, PO decision 2026-11-10): a test run of the project's REGISTERED suites (the verify-suites list, the one Verify itself runs; read through
 // the one shared loader) is not an opaque write in design draft -- the suites write only to scratch/ and the system temp directory. Exactly `node --test <file>...`
 // with no other option, every operand a plain file inside the root that the list names; one unregistered operand makes the whole run what it was before.
+const CONSUMER_TEST_FILE = /^tests\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.test\.(?:mjs|cjs|js)$/u;
+const CONSUMER_TEST_GLOB = /^tests\/\*\.test\.(mjs|cjs|js)$/u;
+
+function isCommittedUnchangedFile(rootReal, rel, gitStatus) {
+  try {
+    let current = rootReal;
+    const parts = rel.split("/");
+    for (let index = 0; index < parts.length; index += 1) {
+      current = join(current, parts[index]);
+      const entry = lstatSync(current);
+      if (entry.isSymbolicLink() || (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile())) return false;
+    }
+  } catch { return false; }
+  return gitStatus(["ls-files", "--error-unmatch", "--", rel]) === 0 && gitStatus(["diff", "--quiet", "HEAD", "--", rel]) === 0;
+}
+
+// C109 (CX-3): consumer repos have no harness/verify-suites.json; mirror C29-G3 by admitting committed, unchanged tests/*.test.{mjs,cjs,js} runs during draft/awaiting-approval.
+function isCommittedConsumerTestRun(operands, root) {
+  if (operands.length === 0) return false;
+  const rootReal = resolve(root);
+  const gitStatus = (args) => spawnSync("git", ["-C", rootReal, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3000 }).status;
+  return operands.every((operand) => {
+    if (typeof operand !== "string" || operand === "" || operand.startsWith("-") || operand.split(/[\\/]/u).includes("..")) return false;
+    const normalized = operand.replaceAll("\\", "/");
+    const glob = CONSUMER_TEST_GLOB.exec(normalized);
+    if (glob !== null) {
+      const suffix = `.test.${glob[1]}`;
+      try {
+        const testsDir = join(rootReal, "tests");
+        const dirStat = lstatSync(testsDir);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+        const entries = readdirSync(testsDir).filter((name) => name.endsWith(suffix));
+        if (entries.length === 0) return false;
+        return entries.every((name) => {
+          const rel = `tests/${name}`;
+          return CONSUMER_TEST_FILE.test(rel) && isCommittedUnchangedFile(rootReal, rel, gitStatus);
+        });
+      } catch { return false; }
+    }
+    if (/[*?[]/u.test(operand)) return false;
+    const rel = relative(rootReal, resolve(rootReal, operand)).split(sep).join("/");
+    return CONSUMER_TEST_FILE.test(rel) && isCommittedUnchangedFile(rootReal, rel, gitStatus);
+  });
+}
+
 function isRegisteredSuiteRun(operands, root) {
   if (operands.length === 0) return false;
   const loaded = loadDeclarativeVerifySuites(join(root, "harness", "verify-suites.json"));
-  if (!loaded.ok || !loaded.exists) return false;
+  if (!loaded.ok) return false;
+  if (!loaded.exists) return isCommittedConsumerTestRun(operands, root);
   const registered = new Set(loaded.suites.map((suite) => suite.file));
   return operands.every((operand) => {
     if (typeof operand !== "string" || operand === "" || operand.startsWith("-")) return false;

@@ -248,7 +248,7 @@ test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the sessio
     });
     assert.equal(start.status, 0, start.stderr);
     assert.doesNotMatch(start.stdout, /no initialized Git control path/u, "a worktree is an initialized Git control path");
-    assert.match(start.stdout, /--runner antigravity --host-session-id/u);
+    assert.match(start.stdout, /--repo-root .* --runner antigravity --host-session-id /u);
     const sessionDir = join(pair.commonDir, "agent-pipeline", "run", `session-${session}`);
     const pendingBarrier = join(sessionDir, "requires-bootstrap.pending");
     assert.equal(existsSync(join(sessionDir, "requires-bootstrap.lock")), true, "the proof lock lands in the common directory");
