@@ -600,7 +600,10 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
   const handoff = (deps.inspectPlanDeliveryHandoff ?? inspectPlanDeliveryHandoff)({ rootDir: root, specPath, expectedSpecSha256: specSha256 });
   if (!handoff.ok) {
     rollbackDocs();
-    return { ok: false, code: handoff.code, message: handoff.message };
+    const message = handoff.code === "PLR-HANDOFF-NO-JOURNEY"
+      ? `${handoff.message} Repair: in your --input JSON, add 'Journeys: <flow>; Asserts: <effect>.' to each user-facing criteria[].text (avoid <value> placeholders), or tag non-user-facing criteria with '[not user-facing: <reason>]'.`
+      : handoff.message;
+    return { ok: false, code: handoff.code, message };
   }
 
   const runQuiet = (subArgs) => {

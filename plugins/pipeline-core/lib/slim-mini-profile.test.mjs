@@ -1976,3 +1976,46 @@ test("C102-W2: enter-implementation auto-registers feature package, registerFeat
     assert.ok(compactBlockLines < expandedLineCount / 2, `expected compact lines (${compactBlockLines}) < half of expanded (${expandedLineCount})`);
   } finally { rmSync(multiDir, { recursive: true, force: true }); }
 });
+
+test("C107-T1: prepare-mini-plan --help prints closed JSON skeleton + Journeys/Asserts notes, and PLR-HANDOFF-NO-JOURNEY points to criteria[].text in --input", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const helpRun = spawnSync(process.execPath, [resolve(CLONE_ROOT, "plugins/pipeline-core/scripts/prepare-mini-plan.mjs"), "--help"], { encoding: "utf8" });
+  assert.equal(helpRun.status, 0, helpRun.stderr);
+  assert.match(helpRun.stdout, /^Usage: node prepare-mini-plan\.mjs/u);
+  const jsonMatch = helpRun.stdout.match(/\{\n[\s\S]*?\n\}/u);
+  assert.ok(jsonMatch, `expected JSON skeleton in --help output:\n${helpRun.stdout}`);
+  const skeleton = JSON.parse(jsonMatch[0]);
+  assert.equal(skeleton.schema, express.MINI_PLAN_INPUT_SCHEMA);
+  assert.equal(typeof skeleton.featureId, "string");
+  assert.equal(typeof skeleton.title, "string");
+  assert.equal(typeof skeleton.problem, "string");
+  assert.ok(Array.isArray(skeleton.paths) && skeleton.paths.length > 0);
+  assert.ok(Array.isArray(skeleton.tests));
+  assert.ok(Array.isArray(skeleton.criteria) && skeleton.criteria.length > 0);
+  for (const key of ["id", "text", "evidence"]) assert.equal(typeof skeleton.criteria[0][key], "string");
+  assert.equal(express.validateMiniPlanInput(skeleton).ok, true, "skeleton itself must pass validateMiniPlanInput");
+  assert.match(helpRun.stdout, /PLR-HANDOFF-NO-JOURNEY/u);
+  assert.match(helpRun.stdout, /Journeys:.*Asserts:/u);
+  assert.match(helpRun.stdout, /<value>/u);
+
+  const { dir, deps } = seedExpressMiniRepo("c107-no-journey", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+  try {
+    const inputRel = "scratch/c107-no-journey.json";
+    writeJson(join(dir, inputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "c107-no-journey",
+      title: "User button without journeys",
+      problem: "Verify PLR-HANDOFF-NO-JOURNEY points to --input criteria[].text.",
+      paths: ["src/button.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN user clicks the Save button, THE SYSTEM SHALL persist settings.", evidence: "tests/app.test.mjs" }],
+    });
+    const prep = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(prep.ok, false);
+    assert.equal(prep.code, "PLR-HANDOFF-NO-JOURNEY");
+    assert.match(prep.message, /Journeys:.*Asserts:/u);
+    assert.match(prep.message, /criteria\[\]\.text/u);
+    assert.match(prep.message, /--input/u);
+    assert.equal(existsSync(join(dir, "specs/c107-no-journey/spec.md")), false, "failed handoff must roll back spec.md");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

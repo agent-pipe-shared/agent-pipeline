@@ -8,10 +8,34 @@ import { isBlank, parseExactFlags, projectDir } from "../lib/pipeline-state-core
 import { run as runPipelineState } from "./pipeline-state.mjs";
 
 const USAGE = "Usage: node prepare-mini-plan.mjs --by <name> --input <scratch/file.json> [--root <dir>]";
+const HELP_TEXT = [
+  USAGE,
+  "",
+  "Minimal closed --input JSON skeleton (pipeline.mini-plan-input.v1):",
+  JSON.stringify({
+    schema: "pipeline.mini-plan-input.v1",
+    featureId: "my-mini-feature",
+    title: "Short feature title",
+    problem: "Concise problem statement.",
+    paths: ["src/example.mjs"],
+    tests: ["tests/example.test.mjs"],
+    criteria: [
+      {
+        id: "AC-1",
+        text: "WHEN action runs, THE SYSTEM SHALL respond. Journeys: primary flow; reload; error retry. Asserts: persisted state and rendered output.",
+        evidence: "tests/example.test.mjs",
+      },
+    ],
+  }, null, 2),
+  "",
+  "Notes:",
+  "- User-facing criteria[].text must include 'Journeys: <flow>; Asserts: <effect>.' (required by PLR-HANDOFF-NO-JOURNEY); tag non-user-facing criteria with '[not user-facing: reason]'.",
+  "- Replace example strings with real text and avoid angle-bracket placeholders like <value> (or TODO/TBD/REPLACE/{{...}}) in criteria[].text, title, or problem.",
+].join("\n");
 
 export function main(argv = process.argv.slice(2)) {
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(USAGE);
+    console.log(HELP_TEXT);
     return 0;
   }
   const allowed = argv.includes("--root") ? new Set(["by", "input", "root"]) : new Set(["by", "input"]);

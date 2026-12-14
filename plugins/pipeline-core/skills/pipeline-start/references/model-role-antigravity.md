@@ -19,6 +19,8 @@ turn the entire ready bootstrap into a partial lifecycle.
 `pipeline.user.yaml` and each dispatch names its model; it blocks nothing.
 
 To select the route of a dispatch run
-`node <plugin-root>/scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner antigravity --task-route duty.implement`
-(`duty.deep` for deep work). A `MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE` refusal lists
+`node <plugin-root>/scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner antigravity --task-route duty.implement`.
+Standard `--task-route` duty names: `duty.implement`, `duty.deep`, `duty.mechanic`,
+`duty.critic_normal`, `duty.critic_high_risk`, `duty.read`, `duty.readiness`,
+`duty.test_author`, `duty.advisory`. A `MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE` refusal lists
 `availableTaskRoutes` for this runner; `profile.<name>.<effort>` routes of the registry are admitted too.

@@ -267,7 +267,7 @@ export const READ_SCOPE_DENIAL_REMEDY = [
 // listing shrinks to 2 lines.
 export const GRAMMAR_DENIAL_REMEDY_COMPACT = [
   "Use one simple shell command per tool call; no ;, redirects, or line continuation outside the admitted grammar.",
-  "Repair: issue separate calls for reads/tests, or use native Read, Grep, or Glob.",
+  "Repair: issue separate calls for reads/tests, or use native Read, Glob, or Grep (when available in your session).",
   `Admitted shapes: "${ADMITTED_GRAMMAR_SHAPES[0].example}"; "${ADMITTED_GRAMMAR_SHAPES[1].example}"; "${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE}" (bounded 1..500 lines/bytes; full grammar: templates/prompts/agent-obligations.md §1).`,
 ];
 
