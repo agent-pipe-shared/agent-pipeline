@@ -1195,10 +1195,10 @@ test("C30J-J26 the read-target code is one exported constant, and the native Rea
 });
 
 test("C30J-J26 pin: the three denial sites read the code from the export and type no literal of it", () => {
-  for (const rel of [["lib", "guard", "read-scope.mjs"], ["lib", "guard", "powershell-dialect.mjs"], ["hooks", "antigravity-pretool-guard.mjs"]]) {
+  for (const rel of [["lib", "guard", "read-scope.mjs"], ["lib", "guard", "powershell-dialect.mjs"], ["hooks", "antigravity-pretool-guard-core.mjs"]]) {
     const source = readFileSync(join(HERE, "..", ...rel), "utf8");
     const code = codeLines(source).join("\n");
-    assert.ok(/READ_TARGET_CODE[^;]*from "\.{1,2}\/(?:lib\/)?(?:guard\/)?grammar-denials\.mjs"/u.test(source), `${rel.join("/")} imports the constant`);
+    assert.ok(/READ_TARGET_CODE[^;]*from "\.{1,2}\/(?:lib\/)?(?:guard\/)?grammar-denials(?:-core)?\.mjs"/u.test(source), `${rel.join("/")} imports the constant`);
     assert.ok(/\$\{READ_TARGET_CODE\}/u.test(code), `${rel.join("/")} uses the constant in its denial text`);
     assert.ok(!/GUARD-READ-TARGET(?!-MISSING)/u.test(code), `${rel.join("/")} types no literal of the code`);
   }

@@ -2385,3 +2385,35 @@ test("C107-M1: prepareCriticDispatch --label on Round 1 feature/epic profile aut
     assert.equal(exSteps.calls.some((c) => c.key === "verify-evidence-producer.mjs"), false, `${exemptLabel}: must not auto-run verify-evidence-producer`);
   }
 });
+
+test("C109 (B5): prepareDesignReviewDispatch writes *.agy-request.json and emits requestPath + prepareCommand on Antigravity", async () => {
+  const { prepareDesignReviewDispatch } = await import("./prepare-dispatch.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c109-b5-agy-design-"));
+  try {
+    mkdirSync(join(root, "specs", "demo"), { recursive: true });
+    writeFileSync(join(root, "specs", "demo", "prd_demo.md"), "# PRD\n\nProblem and goals.\n");
+    writeFileSync(join(root, "specs", "demo", "spec.md"), "# Spec\n\n## Acceptance Criteria\n- AC-1: Works.\n");
+    const res = prepareDesignReviewDispatch(
+      { root, featureId: "demo", prdPath: "specs/demo/prd_demo.md", specPath: "specs/demo/spec.md" },
+      {
+        env: { ANTIGRAVITY_AGENT: "1" },
+        runCommand: (_exe, argv) => {
+          if (argv.includes("HEAD")) return { status: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" };
+          if (argv.some((a) => String(a).endsWith("^{tree}"))) return { status: 0, stdout: `${"b".repeat(40)}\n`, stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+    assert.equal(res.status, "ready", JSON.stringify(res));
+    assert.equal(res.next.requestPath, res.briefing.replace(/\.briefing\.md$/u, ".agy-request.json"));
+    assert.match(res.next.prepareCommand, /antigravity-native-dispatch-prepare\.mjs prepare --root .* --request .*\.agy-request\.json$/u);
+    const reqJson = JSON.parse(readFileSync(join(root, res.next.requestPath), "utf8"));
+    assert.equal(reqJson.TypeName, "readiness-reviewer");
+    assert.equal(reqJson.packets[0].role, "readiness-reviewer");
+    assert.equal(reqJson.packets[0].candidate.commit, "a".repeat(40));
+    assert.equal(reqJson.packets[0].candidate.tree, "b".repeat(40));
+    assert.deepEqual(reqJson.packets[0].requiredPaths, ["specs/demo/prd_demo.md", "specs/demo/spec.md"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
