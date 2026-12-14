@@ -18,7 +18,7 @@
  * A malformed or foreign record is not trusted: it is replaced by a fresh observation.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release as osRelease } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertPrivateRegularFile, ensurePrivateDirectory, writePrivateFileAtomic } from "./private-boundary.mjs";
@@ -119,6 +119,7 @@ export function playwrightInstallCommand(rootDir) {
 
 const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
 const WSL_SNAP_NOTE = "WSL Snap Chromium cannot run headlessly without systemd/snapd; install non-snap Linux Chrome/Chromium or Windows Chrome/Edge under /mnt/c/...";
+const LINUX_SNAP_NOTE = "Linux Snap Chromium skipped because /run/user/<uid> is missing or unwritable in this sandbox; install non-snap Chrome/Chromium or run with writable XDG runtime dir";
 const WSL_WINDOWS_BROWSER_CANDIDATES = Object.freeze([
   ["chrome", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"],
   ["chrome", "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"],
@@ -157,6 +158,17 @@ function isSnapChromiumBinary(candidate, { readFileSyncFn = readFileSync, realpa
   return false;
 }
 
+function isLinuxSnapRuntimeWritable({ accessSyncFn = accessSync, getuidFn = process.getuid } = {}) {
+  const uid = typeof getuidFn === "function" ? getuidFn() : null;
+  if (uid === null || uid === undefined || uid === "") return false;
+  try {
+    accessSyncFn(`/run/user/${uid}`, constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function inferBrowserKind(executable) {
   const name = basename(String(executable));
   if (/edge|msedge/iu.test(name)) return "edge";
@@ -164,81 +176,121 @@ function inferBrowserKind(executable) {
   return "chromium";
 }
 
-function systemBrowserFallbackCommand(executable) {
+function systemBrowserFallbackCommand(executable, { platform = process.platform, userDataDir = "scratch/browser-profile", includeUserDataDir = false } = {}) {
   const quoted = /\s/u.test(executable) ? `"${executable}"` : executable;
-  return `${quoted} --headless --disable-gpu --dump-dom <url>`;
+  if (!includeUserDataDir || (platform === "linux" && /^\/mnt\/[a-z]\/.*\.exe$/iu.test(String(executable ?? "")))) {
+    return `${quoted} --headless --disable-gpu --dump-dom <url>`;
+  }
+  const profileArg = /\s/u.test(userDataDir) ? `"--user-data-dir=${userDataDir}"` : `--user-data-dir=${userDataDir}`;
+  return `${quoted} --headless --disable-gpu ${profileArg} --dump-dom <url>`;
 }
 
-function normalizeSystemBrowserHit(hit) {
+function normalizeSystemBrowserHit(hit, { platform = process.platform, includeUserDataDir = false } = {}) {
   if (!hit || hit.available === false) return SYSTEM_BROWSER_UNAVAILABLE;
   const executable = typeof hit === "string" ? hit : hit.executable;
   if (typeof executable !== "string" || executable.trim() === "") return SYSTEM_BROWSER_UNAVAILABLE;
   const kind = typeof hit === "object" && ["chromium", "chrome", "edge"].includes(hit.kind) ? hit.kind : inferBrowserKind(executable);
   const command = typeof hit === "object" && typeof hit.command === "string" && hit.command.trim() !== ""
     ? hit.command
-    : systemBrowserFallbackCommand(executable);
+    : systemBrowserFallbackCommand(executable, { platform, includeUserDataDir });
   return Object.freeze({ available: true, kind, executable, command });
+}
+
+/**
+ * Collect ordered installed system Chromium, Chrome, or Edge candidates for
+ * headless `--dump-dom` fallback. On WSL, Snap Chromium is admitted when
+ * systemd/snapd (`/run/snapd.socket` or `hasSnapd`) is active and, when
+ * `checkSnapRuntimeWritable` is set, `/run/user/<uid>` is writable.
+ */
+export function detectSystemBrowserCandidates({
+  env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
+  readFileSyncFn = readFileSync, realpathSyncFn = realpathSync, procVersion = null, isWsl = null,
+  accessSyncFn = accessSync, getuidFn = process.getuid, hasSnapd = null,
+  checkSnapRuntimeWritable = false, includeUserDataDir = false,
+} = {}) {
+  if (typeof findSystemBrowserFn === "function") {
+    try {
+      const hit = normalizeSystemBrowserHit(findSystemBrowserFn(), { platform, includeUserDataDir });
+      return Object.freeze({ candidates: Object.freeze(hit.available ? [hit] : []), snapSkipped: Object.freeze([]), note: null });
+    } catch {
+      return Object.freeze({ candidates: Object.freeze([]), snapSkipped: Object.freeze([]), note: null });
+    }
+  }
+  const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
+  const pathDirs = String(env?.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
+  const rawCandidates = [];
+  const pushFromPath = (kind, names) => {
+    for (const dir of pathDirs) {
+      for (const name of names) rawCandidates.push([kind, join(dir, name)]);
+    }
+  };
+  if (platform === "win32") {
+    pushFromPath("chromium", ["chromium.exe"]);
+    if (env?.LOCALAPPDATA) rawCandidates.push(["chromium", join(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe")]);
+    pushFromPath("chrome", ["chrome.exe"]);
+    for (const base of [env?.PROGRAMFILES, env?.["PROGRAMFILES(X86)"], env?.LOCALAPPDATA].filter(Boolean)) {
+      rawCandidates.push(["chrome", join(base, "Google", "Chrome", "Application", "chrome.exe")]);
+    }
+    pushFromPath("edge", ["msedge.exe"]);
+    for (const base of [env?.["PROGRAMFILES(X86)"], env?.PROGRAMFILES].filter(Boolean)) {
+      rawCandidates.push(["edge", join(base, "Microsoft", "Edge", "Application", "msedge.exe")]);
+    }
+  } else {
+    pushFromPath("chromium", ["chromium", "chromium-browser"]);
+    if (platform === "darwin") rawCandidates.push(["chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"]);
+    pushFromPath("chrome", ["google-chrome", "google-chrome-stable", "chrome"]);
+    if (platform === "darwin") rawCandidates.push(["chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]);
+    pushFromPath("edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]);
+    if (platform === "darwin") rawCandidates.push(["edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]);
+    if (platform === "linux" && env === process.env) rawCandidates.push(["chromium", "/snap/bin/chromium"]);
+    if (wsl) rawCandidates.push(...WSL_WINDOWS_BROWSER_CANDIDATES);
+  }
+  const defaultExists = existsSyncFn === existsSync;
+  const snapdAvailable = typeof hasSnapd === "boolean" ? hasSnapd : existsSyncFn("/run/snapd.socket");
+  const skipSnap = platform === "linux" && ((wsl && !snapdAvailable) || (checkSnapRuntimeWritable && !isLinuxSnapRuntimeWritable({ accessSyncFn, getuidFn })));
+  const snapNote = (wsl && !snapdAvailable) ? WSL_SNAP_NOTE : LINUX_SNAP_NOTE;
+  const snapSkipped = [];
+  const found = [];
+  const seen = new Set();
+  for (const [kind, candidate] of rawCandidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      if (!existsSyncFn(candidate)) continue;
+      if (defaultExists && !statSync(candidate).isFile()) continue;
+      if (skipSnap && isSnapChromiumBinary(candidate, { readFileSyncFn, realpathSyncFn })) {
+        if (!snapSkipped.includes(candidate)) snapSkipped.push(candidate);
+        continue;
+      }
+      found.push(Object.freeze({
+        available: true,
+        kind,
+        executable: candidate,
+        command: systemBrowserFallbackCommand(candidate, { platform, includeUserDataDir }),
+      }));
+    } catch { /* ignore unreadable candidate */ }
+  }
+  return Object.freeze({
+    candidates: Object.freeze(found),
+    snapSkipped: Object.freeze(snapSkipped),
+    note: snapSkipped.length > 0 ? snapNote : null,
+  });
 }
 
 /**
  * Detect an installed system Chromium, Chrome, or Edge binary as a lightweight
  * headless `--dump-dom` fallback when Playwright is absent. Read-only, never launches.
- * Under WSL, excludes Snap-wrapped Chromium binaries and probes Windows `/mnt/c/...` browsers.
  */
-export function detectSystemBrowser({
-  env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
-  readFileSyncFn = readFileSync, realpathSyncFn = realpathSync, procVersion = null, isWsl = null,
-} = {}) {
-  if (typeof findSystemBrowserFn === "function") {
-    try { return normalizeSystemBrowserHit(findSystemBrowserFn()); } catch { return SYSTEM_BROWSER_UNAVAILABLE; }
-  }
-  const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
-  const pathDirs = String(env?.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
-  const candidates = [];
-  const pushFromPath = (kind, names) => {
-    for (const dir of pathDirs) {
-      for (const name of names) candidates.push([kind, join(dir, name)]);
-    }
-  };
-  if (platform === "win32") {
-    pushFromPath("chromium", ["chromium.exe"]);
-    if (env?.LOCALAPPDATA) candidates.push(["chromium", join(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe")]);
-    pushFromPath("chrome", ["chrome.exe"]);
-    for (const base of [env?.PROGRAMFILES, env?.["PROGRAMFILES(X86)"], env?.LOCALAPPDATA].filter(Boolean)) {
-      candidates.push(["chrome", join(base, "Google", "Chrome", "Application", "chrome.exe")]);
-    }
-    pushFromPath("edge", ["msedge.exe"]);
-    for (const base of [env?.["PROGRAMFILES(X86)"], env?.PROGRAMFILES].filter(Boolean)) {
-      candidates.push(["edge", join(base, "Microsoft", "Edge", "Application", "msedge.exe")]);
-    }
-  } else {
-    pushFromPath("chromium", ["chromium", "chromium-browser"]);
-    if (platform === "darwin") candidates.push(["chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"]);
-    else if (platform === "linux" && env === process.env) candidates.push(["chromium", "/snap/bin/chromium"]);
-    pushFromPath("chrome", ["google-chrome", "google-chrome-stable", "chrome"]);
-    if (platform === "darwin") candidates.push(["chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]);
-    pushFromPath("edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]);
-    if (platform === "darwin") candidates.push(["edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]);
-    if (wsl) candidates.push(...WSL_WINDOWS_BROWSER_CANDIDATES);
-  }
-  const defaultExists = existsSyncFn === existsSync;
-  const snapSkipped = [];
-  for (const [kind, candidate] of candidates) {
-    try {
-      if (!existsSyncFn(candidate)) continue;
-      if (defaultExists && !statSync(candidate).isFile()) continue;
-      if (wsl && isSnapChromiumBinary(candidate, { readFileSyncFn, realpathSyncFn })) {
-        if (!snapSkipped.includes(candidate)) snapSkipped.push(candidate);
-        continue;
-      }
-      return Object.freeze({
-        available: true, kind, executable: candidate, command: systemBrowserFallbackCommand(candidate),
-        ...(snapSkipped.length > 0 ? { snapSkipped, note: WSL_SNAP_NOTE } : {}),
-      });
-    } catch { /* ignore unreadable candidate */ }
+export function detectSystemBrowser(deps = {}) {
+  const { candidates, snapSkipped, note } = detectSystemBrowserCandidates(deps);
+  if (candidates.length > 0) {
+    return Object.freeze({
+      ...candidates[0],
+      ...(snapSkipped.length > 0 ? { snapSkipped, note } : {}),
+    });
   }
   if (snapSkipped.length > 0) {
-    return Object.freeze({ ...SYSTEM_BROWSER_UNAVAILABLE, snapSkipped, note: WSL_SNAP_NOTE });
+    return Object.freeze({ ...SYSTEM_BROWSER_UNAVAILABLE, snapSkipped, note });
   }
   return SYSTEM_BROWSER_UNAVAILABLE;
 }

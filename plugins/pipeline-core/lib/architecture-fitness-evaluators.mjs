@@ -322,6 +322,14 @@ const CLASS3_SCRIPT_EXTS = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts"
 const CLASS3_MARKUP_EXTS = new Set([".html", ".htm"]);
 const CLASS3_SCRIPT_SRC = /<script\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/giu;
 const CLASS3_SKIP_DIRS = new Set([".git", "node_modules", ".claude", ".codex", ".agent-pipeline", "specs", "audit-bundles", "evidence", "backlog", "architecture"]);
+// ADR-0107 Decision 4 / ADR-0109: test and test-support files are exempt from forbidden-dependency-direction
+// against allowedDependencies while still counting analyzed edges.
+const CLASS3_TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec", "e2e"]);
+const isClass3TestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file)
+  || /(?:^|\/)test_[^/]+$/u.test(file)
+  || file.split("/").slice(0, -1).some((segment) => CLASS3_TEST_DIRECTORIES.has(segment));
+const CLASS3_TEST_SUPPORT_NAME = /\.fixture\.[^./]+$|(?:^|\/)test-[^/]+-fixture\.[^./]+$/u;
+const isClass3TestOrSupportFile = (file) => isClass3TestFile(file) || CLASS3_TEST_SUPPORT_NAME.test(file);
 
 function extractHtmlScriptSources(text) {
   const found = [];
@@ -401,7 +409,7 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
     const isMarkup = CLASS3_MARKUP_EXTS.has(ext);
     if (!isScript && !isMarkup) continue;
 
-    const relCallerPath = path.isAbsolute(filePath) ? path.relative(rootDir, fullPath).replace(/\\/g, "/") : filePath;
+    const relCallerPath = path.isAbsolute(filePath) ? path.relative(rootDir, fullPath).replace(/\\/g, "/") : filePath.replace(/\\/g, "/");
     const callerMod = resolveModuleForPath(relCallerPath, inventory);
     if (!callerMod) continue;
     touchedModules.add(callerMod.id);
@@ -415,7 +423,7 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
       const targetMod = resolveModuleForPath(relTarget, inventory);
       if (targetMod) {
         analyzedEdges += 1;
-        if (checkViolations && isScript && targetMod.id !== callerMod.id) {
+        if (checkViolations && isScript && targetMod.id !== callerMod.id && !isClass3TestOrSupportFile(relCallerPath)) {
           const allowed = callerMod.allowedDependencies || [];
           if (!allowed.includes(targetMod.id)) {
             violations.push({

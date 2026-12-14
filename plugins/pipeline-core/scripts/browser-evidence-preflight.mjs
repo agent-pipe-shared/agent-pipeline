@@ -19,124 +19,28 @@ import { createServer } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { detectSystemBrowser as baseDetectSystemBrowser, playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
+import {
+  detectSystemBrowser as baseDetectSystemBrowser,
+  detectSystemBrowserCandidates as baseDetectSystemBrowserCandidates,
+  playwrightInstallCommand,
+} from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { spawnSyncClosed } from "../lib/sync-process.mjs";
 
-const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
-const WSL_SNAP_NOTE = "WSL Snap Chromium cannot run headlessly without systemd/snapd; install non-snap Linux Chrome/Chromium or Windows Chrome/Edge under /mnt/c/...";
-const LINUX_SNAP_NOTE = "Linux Snap Chromium skipped because /run/user/<uid> is missing or unwritable in this sandbox; install non-snap Chrome/Chromium or run with writable XDG runtime dir";
-const WSL_WINDOWS_BROWSER_CANDIDATES = Object.freeze([
-  ["chrome", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"],
-  ["chrome", "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"],
-  ["edge", "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"],
-  ["edge", "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe"],
-]);
-
-function isWslHost({ env = process.env, platform = process.platform, readFileSyncFn = readFileSync, procVersion = null } = {}) {
-  if (platform !== "linux") return false;
-  if (typeof env?.WSL_DISTRO_NAME === "string" && env.WSL_DISTRO_NAME.trim() !== "") return true;
-  if (typeof env?.WSL_INTEROP === "string" && env.WSL_INTEROP.trim() !== "") return true;
-  if (typeof procVersion === "string") return /microsoft|wsl/iu.test(procVersion);
-  try { return /microsoft|wsl/iu.test(String(readFileSyncFn("/proc/version", "utf8"))); } catch { return false; }
-}
-
-function isSnapChromiumBinary(candidate, { readFileSyncFn = readFileSync, realpathSyncFn = realpathSync } = {}) {
-  if (typeof candidate !== "string" || candidate === "") return false;
-  if (candidate.startsWith("/snap/")) return true;
-  if (realpathSyncFn === realpathSync && existsSync(candidate)) {
-    try {
-      const resolved = realpathSyncFn(candidate);
-      if (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap") return true;
-    } catch {}
-  } else if (realpathSyncFn !== realpathSync) {
-    try {
-      const resolved = realpathSyncFn(candidate);
-      if (typeof resolved === "string" && (resolved.startsWith("/snap/") || resolved === "/usr/bin/snap")) return true;
-    } catch {}
-  }
-  if (/chromium/iu.test(candidate)) {
-    try {
-      const text = String(readFileSyncFn(candidate, "utf8")).slice(0, 4096);
-      if (!text.includes("\0") && /(?:\/snap\/|\bsnap\s+run\b|\bexec\s+.*snap\b)/u.test(text)) return true;
-    } catch {}
-  }
-  return false;
-}
-
-function systemBrowserCommand(executable, { platform = process.platform, userDataDir = "scratch/browser-profile" } = {}) {
-  const quoted = /\s/u.test(executable) ? `"${executable}"` : executable;
-  if (platform === "linux" && /^\/mnt\/[a-z]\/.*\.exe$/iu.test(String(executable ?? ""))) return `${quoted} --headless --disable-gpu --dump-dom <url>`;
-  const profileArg = /\s/u.test(userDataDir) ? `"--user-data-dir=${userDataDir}"` : `--user-data-dir=${userDataDir}`;
-  return `${quoted} --headless --disable-gpu ${profileArg} --dump-dom <url>`;
-}
-
-function isLinuxSnapRuntimeWritable({ accessSyncFn = accessSync, getuidFn = process.getuid } = {}) {
-  const uid = typeof getuidFn === "function" ? getuidFn() : null;
-  if (uid === null || uid === undefined || uid === "") return false;
-  try {
-    accessSyncFn(`/run/user/${uid}`, constants.W_OK | constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Collect ordered system Chromium, Chrome, or Edge candidates as a lightweight
+ * headless `--dump-dom` fallback when Playwright is absent.
+ */
+export function detectSystemBrowserCandidates(deps = {}) {
+  return baseDetectSystemBrowserCandidates({ checkSnapRuntimeWritable: true, includeUserDataDir: true, ...deps });
 }
 
 /**
  * Detect an installed system Chromium, Chrome, or Edge binary as a lightweight
- * headless `--dump-dom` fallback when Playwright is absent. Under WSL or sandboxed
- * Linux (unwritable `/run/user/<uid>`), excludes Snap-wrapped Chromium binaries and
- * prefers non-snap Linux or Windows `/mnt/c/...` browsers.
+ * headless `--dump-dom` fallback when Playwright is absent.
  */
-export function detectSystemBrowser({
-  env = process.env, platform = process.platform, existsSyncFn = existsSync, findSystemBrowserFn = null,
-  readFileSyncFn = readFileSync, realpathSyncFn = realpathSync, procVersion = null, isWsl = null,
-  accessSyncFn = accessSync, getuidFn = process.getuid,
-} = {}) {
-  if (typeof findSystemBrowserFn === "function") {
-    const hit = baseDetectSystemBrowser({ env, platform, existsSyncFn, findSystemBrowserFn });
-    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable, { platform }) }) : hit;
-  }
-  const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
-  if (platform !== "linux") {
-    const hit = baseDetectSystemBrowser({ env, platform, existsSyncFn });
-    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable, { platform }) }) : hit;
-  }
-
-  const pathDirs = String(env?.PATH ?? "").split(":").filter(Boolean);
-  const candidates = [];
-  for (const [kind, names] of [
-    ["chromium", ["chromium", "chromium-browser"]],
-    ["chrome", ["google-chrome", "google-chrome-stable", "chrome"]],
-    ["edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"]],
-  ]) {
-    for (const dir of pathDirs) for (const name of names) candidates.push([kind, join(dir, name)]);
-  }
-  if (env === process.env) candidates.push(["chromium", "/snap/bin/chromium"]);
-  if (wsl) candidates.push(...WSL_WINDOWS_BROWSER_CANDIDATES);
-
-  const defaultExists = existsSyncFn === existsSync;
-  const skipSnap = wsl || !isLinuxSnapRuntimeWritable({ accessSyncFn, getuidFn });
-  const snapNote = wsl ? WSL_SNAP_NOTE : LINUX_SNAP_NOTE;
-  const snapSkipped = [];
-  for (const [kind, candidate] of candidates) {
-    try {
-      if (!existsSyncFn(candidate)) continue;
-      if (defaultExists && !statSync(candidate).isFile()) continue;
-      if (skipSnap && isSnapChromiumBinary(candidate, { readFileSyncFn, realpathSyncFn })) {
-        if (!snapSkipped.includes(candidate)) snapSkipped.push(candidate);
-        continue;
-      }
-      return Object.freeze({
-        available: true, kind, executable: candidate, command: systemBrowserCommand(candidate, { platform }),
-        ...(snapSkipped.length > 0 ? { snapSkipped, note: snapNote } : {}),
-      });
-    } catch {}
-  }
-  if (snapSkipped.length > 0) {
-    return Object.freeze({ ...SYSTEM_BROWSER_UNAVAILABLE, snapSkipped, note: snapNote });
-  }
-  return SYSTEM_BROWSER_UNAVAILABLE;
+export function detectSystemBrowser(deps = {}) {
+  return baseDetectSystemBrowser({ checkSnapRuntimeWritable: true, includeUserDataDir: true, ...deps });
 }
 
 export const BROWSER_EVIDENCE_PREFLIGHT_SCHEMA = "pipeline.browser-evidence-preflight.v1";
@@ -286,7 +190,11 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const installSentence = install === null ? "" : ` Install command${install.pinned ? "" : " (this project pins no Playwright version)"}: ${install.command} (shown, never run).`;
   const systemBrowserFallback = deps.probeSystemBrowser === false
     ? Object.freeze({ available: false, kind: null, executable: null, command: null })
-    : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn, readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion, isWsl: deps.isWsl });
+    : detectSystemBrowser({
+      env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn,
+      readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion,
+      isWsl: deps.isWsl, accessSyncFn: deps.accessSyncFn, getuidFn: deps.getuidFn, hasSnapd: deps.hasSnapd,
+    });
   const wrapperCommand = "node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry index.html --system-browser-smoke specs/<feature>/evidence/browser-smoke-report.md";
   const preflightSystemFallback = systemBrowserFallback.available === true
     ? Object.freeze({ ...systemBrowserFallback, wrapperCommand })
@@ -655,6 +563,64 @@ function verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps = {}, exitC
   return Object.freeze({ ...unavailable("BEP-ENTRY-NOT-FOUND", `Entry file "${cleanEntry}" was not found inside smoke-dir "${smokeRel}".${rootHint}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }), status: "failed", smokeDir: smokeRel, entry: cleanEntry, exitCode });
 }
 
+function resolveSystemBrowserCandidatesForRun(deps, fallbackCandidate = null) {
+  if (typeof deps.detectSystemBrowserFn === "function") {
+    const single = deps.detectSystemBrowserFn(deps.systemBrowserDeps);
+    return { candidates: single?.available ? [single] : [], note: single?.note ?? null };
+  }
+  if (typeof deps.preflightFn === "function" && !deps.systemBrowserDeps) {
+    return { candidates: fallbackCandidate?.available ? [fallbackCandidate] : [], note: fallbackCandidate?.note ?? null };
+  }
+  const forwarded = {
+    ...(deps.env !== undefined ? { env: deps.env } : {}),
+    ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+    ...(deps.existsSyncFn !== undefined ? { existsSyncFn: deps.existsSyncFn } : {}),
+    ...(deps.readFileSyncFn !== undefined ? { readFileSyncFn: deps.readFileSyncFn } : {}),
+    ...(deps.realpathSyncFn !== undefined ? { realpathSyncFn: deps.realpathSyncFn } : {}),
+    ...(deps.procVersion !== undefined ? { procVersion: deps.procVersion } : {}),
+    ...(deps.isWsl !== undefined ? { isWsl: deps.isWsl } : {}),
+    ...(deps.accessSyncFn !== undefined ? { accessSyncFn: deps.accessSyncFn } : {}),
+    ...(deps.getuidFn !== undefined ? { getuidFn: deps.getuidFn } : {}),
+    ...(deps.hasSnapd !== undefined ? { hasSnapd: deps.hasSnapd } : {}),
+    ...(deps.systemBrowserDeps ?? {}),
+  };
+  const detected = detectSystemBrowserCandidates(forwarded);
+  if (detected.candidates.length > 0) return { candidates: [...detected.candidates], note: detected.note };
+  if (fallbackCandidate?.available) return { candidates: [fallbackCandidate], note: fallbackCandidate.note ?? null };
+  return { candidates: [], note: detected.note };
+}
+
+async function runSystemBrowserCandidates({ physicalRoot, targetUrl, candidates, spawnRunner, deps }) {
+  let last = null;
+  for (const sys of candidates) {
+    const profile = createIsolatedScratchProfile(physicalRoot, sys.executable, deps);
+    let res;
+    try {
+      const browserArgs = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", ...(profile.userDataDir ? [`--user-data-dir=${profile.userDataDir}`] : []), "--dump-dom", targetUrl];
+      try {
+        res = await Promise.resolve(spawnRunner(
+          sys.executable,
+          browserArgs,
+          { cwd: physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
+        ));
+      } catch (error) {
+        res = { status: null, error, stdout: "", stderr: String(error?.message ?? error) };
+      }
+    } finally {
+      profile.cleanup();
+    }
+    const stdout = String(res?.stdout ?? "");
+    const stderr = String(res?.stderr ?? "");
+    const passed = res?.status === 0 && !res?.error && /<html\b|<body\b/iu.test(stdout);
+    const domBytes = Buffer.byteLength(stdout, "utf8");
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(stdout);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/gu, " ").trim() : null;
+    last = { sys, res, stdout, stderr, passed, domBytes, title };
+    if (passed) return last;
+  }
+  return last;
+}
+
 /**
  * Run a bounded read-only headless Chromium smoke probe over a local static
  * directory inside `rootDir` without writing scratch scripts or inline node.
@@ -680,30 +646,15 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
   const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
   if (preflight.status !== "ready") {
     const allowFallback = (deps.allowSystemBrowserFallback === true || typeof deps.detectSystemBrowserFn === "function") && deps.probeSystemBrowser !== false;
-    const sys = allowFallback
-      ? (typeof deps.detectSystemBrowserFn === "function" ? deps.detectSystemBrowserFn(deps.systemBrowserDeps) : preflight.systemBrowserFallback)
-      : null;
-    if (!sys?.available) return preflight;
+    const { candidates } = allowFallback
+      ? resolveSystemBrowserCandidatesForRun(deps, preflight.systemBrowserFallback)
+      : { candidates: [] };
+    if (candidates.length === 0) return preflight;
     const server = await startServerFn({ dir: dirCheck.physicalSmoke });
-    const profile = createIsolatedScratchProfile(dirCheck.physicalRoot, sys.executable, deps);
     try {
       const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
-      const browserArgs = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", ...(profile.userDataDir ? [`--user-data-dir=${profile.userDataDir}`] : []), "--dump-dom", targetUrl];
-      let res;
-      try {
-        res = await Promise.resolve(spawnRunner(
-          sys.executable,
-          browserArgs,
-          { cwd: dirCheck.physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
-        ));
-      } catch (error) {
-        res = { status: null, error, stdout: "", stderr: String(error?.message ?? error) };
-      }
-      const stdout = String(res?.stdout ?? "");
-      const passed = res?.status === 0 && !res?.error && /<html\b|<body\b/iu.test(stdout);
-      const renderedDomBytes = Buffer.byteLength(stdout, "utf8");
-      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(stdout);
-      const title = titleMatch ? titleMatch[1].replace(/\s+/gu, " ").trim() : null;
+      const attempt = await runSystemBrowserCandidates({ physicalRoot: dirCheck.physicalRoot, targetUrl, candidates, spawnRunner, deps });
+      const { sys, res, passed, domBytes: renderedDomBytes, title } = attempt;
       const caveat = "static rendered DOM inspection only; Playwright interactivity unavailable";
       return Object.freeze({
         schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
@@ -728,7 +679,6 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
         exitCode: passed ? 0 : 1,
       });
     } finally {
-      profile.cleanup();
       await server.stop();
     }
   }
@@ -838,8 +788,8 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
   const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
   const missingEntry = verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps, 1);
   if (missingEntry !== null) return missingEntry;
-  const sys = (typeof deps.detectSystemBrowserFn === "function" ? deps.detectSystemBrowserFn : detectSystemBrowser)(deps.systemBrowserDeps);
-  if (!sys?.available) {
+  const { candidates, note: unavailableNote } = resolveSystemBrowserCandidatesForRun(deps);
+  if (candidates.length === 0) {
     return Object.freeze({
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
       status: "unavailable",
@@ -854,33 +804,17 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
       smokeDir: smokeRel,
       entry: cleanEntry,
       reportPath: reportCheck.rel,
-      detail: sys?.note ? `No system browser available for headless DOM smoke. ${sys.note}` : "No system Chromium, Chrome, or Edge binary was found for headless DOM smoke.",
+      detail: unavailableNote ? `No system browser available for headless DOM smoke. ${unavailableNote}` : "No system Chromium, Chrome, or Edge binary was found for headless DOM smoke.",
       exitCode: 1,
     });
   }
   const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
   const server = await startServerFn({ dir: dirCheck.physicalSmoke });
-  const profile = createIsolatedScratchProfile(dirCheck.physicalRoot, sys.executable, deps);
   try {
     const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
-    const browserArgs = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=5000", ...(profile.userDataDir ? [`--user-data-dir=${profile.userDataDir}`] : []), "--dump-dom", targetUrl];
     const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
-    let res;
-    try {
-      res = await Promise.resolve(spawnRunner(
-        sys.executable,
-        browserArgs,
-        { cwd: dirCheck.physicalRoot, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
-      ));
-    } catch (error) {
-      res = { status: null, error, stdout: "", stderr: String(error?.message ?? error) };
-    }
-    const stdout = String(res?.stdout ?? "");
-    const stderr = String(res?.stderr ?? "");
-    const passed = res?.status === 0 && !res?.error && /<html\b|<body\b/iu.test(stdout);
-    const domBytes = Buffer.byteLength(stdout, "utf8");
-    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(stdout);
-    const title = titleMatch ? titleMatch[1].replace(/\s+/gu, " ").trim() : null;
+    const attempt = await runSystemBrowserCandidates({ physicalRoot: dirCheck.physicalRoot, targetUrl, candidates, spawnRunner, deps });
+    const { sys, res, stderr, passed, domBytes, title } = attempt;
     const stderrExcerpt = stderr.replace(/\s+/gu, " ").trim().slice(0, 400);
     mkdirSync(dirname(reportCheck.absolute), { recursive: true });
     if (!isPathWithin(dirCheck.physicalRoot, realpathSync(dirname(reportCheck.absolute)))) {
@@ -929,7 +863,6 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
       exitCode: passed ? 0 : 1,
     });
   } finally {
-    profile.cleanup();
     await server.stop();
   }
 }

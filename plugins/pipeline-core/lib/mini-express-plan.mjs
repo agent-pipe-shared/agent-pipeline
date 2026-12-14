@@ -4,7 +4,7 @@
  * and enter-implementation dirty-tree commit splitting (ADR-0130 Decisions 3 & 4).
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDocumentOwnedPath, modulesWithoutAdmissibleCheck, parseArchitectureDesign } from "./architecture-design.mjs";
@@ -555,6 +555,7 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
     return { ok: false, code: "MINI-PLAN-STATE-MALFORMED", message: existing.error ?? "existing state is malformed" };
   }
   const state = existing.status === "ok" ? existing.state : null;
+  const hadActiveFeature = Boolean(state?.activeFeature?.id);
   if (state?.activeFeature?.id) {
     if (state.activeFeature.id !== input.featureId) {
       return { ok: false, code: "MINI-PLAN-ACTIVE-FEATURE-CONFLICT", message: `active feature "${state.activeFeature.id}" differs from "${input.featureId}"` };
@@ -586,14 +587,19 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
     return { ok: false, code: "MINI-PLAN-SYMLINK-REFUSED", message: "refusing to write through a symlinked specs path" };
   }
 
+  const specDir = dirname(absSpec);
+  const specDirExisted = existsSync(specDir);
   const prevSpec = existsSync(absSpec) ? readFileSync(absSpec, "utf8") : null;
   const prevPrd = existsSync(absPrd) ? readFileSync(absPrd, "utf8") : null;
   const rollbackDocs = () => {
     try { if (prevSpec === null) unlinkSync(absSpec); else writeFileSync(absSpec, prevSpec, "utf8"); } catch { /* best effort */ }
     try { if (prevPrd === null) unlinkSync(absPrd); else writeFileSync(absPrd, prevPrd, "utf8"); } catch { /* best effort */ }
+    if (!specDirExisted) {
+      try { rmdirSync(specDir); } catch { /* best effort */ }
+    }
   };
 
-  mkdirSync(dirname(absSpec), { recursive: true });
+  mkdirSync(specDir, { recursive: true });
   writeFileSync(absSpec, specMd, "utf8");
   writeFileSync(absPrd, prdMd, "utf8");
 
@@ -623,7 +629,10 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
   ]) {
     const step = runQuiet(subArgs);
     if (step.code !== 0) {
-      if (label === "set-feature") rollbackDocs();
+      rollbackDocs();
+      if (!hadActiveFeature && label !== "set-feature") {
+        runQuiet(["discard-feature", "--by", by, "--reason", `rollback failed mini-plan ${label}`]);
+      }
       return { ok: false, code: `MINI-PLAN-${label.toUpperCase()}-FAILED`, message: step.out || `${label} failed with exit ${step.code}` };
     }
   }

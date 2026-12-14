@@ -1607,3 +1607,59 @@ describe("AC-264 C105-S4 Class 9 profile-drift against materialized design-mater
     }
   });
 });
+
+describe("C107-W2 ADR-0109 Class 3 test and test-support file dependency exemption", () => {
+  it("exempts test and test-support files from forbidden-dependency-direction while preserving edge counting and non-test enforcement", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class3-test-exempt-"));
+    try {
+      const put = (rel, body) => {
+        const full = path.join(rootDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, body, "utf8");
+      };
+      const inventory = [
+        { id: "ui", ownedPaths: ["src/ui/**", "tests/**"], allowedDependencies: [] },
+        { id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [] },
+      ];
+      put("src/core/engine.mjs", "export const engine = 1;\n");
+      put("src/ui/widget.test.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t1 = engine;\n');
+      put("src/ui/widget.spec.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t2 = engine;\n');
+      put("src/ui/widget_test.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t3 = engine;\n');
+      put("src/ui/test_widget.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t4 = engine;\n');
+      put("src/ui/widget.fixture.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t5 = engine;\n');
+      put("src/ui/test-widget-fixture.mjs", 'import { engine } from "../core/engine.mjs";\nexport const t6 = engine;\n');
+      put("tests/integration.mjs", 'import { engine } from "../src/core/engine.mjs";\nexport const t7 = engine;\n');
+
+      const testOnly = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        files: [
+          "src/ui/widget.test.mjs",
+          "src/ui/widget.spec.mjs",
+          "src/ui/widget_test.mjs",
+          "src/ui/test_widget.mjs",
+          "src/ui/widget.fixture.mjs",
+          "src/ui/test-widget-fixture.mjs",
+          "tests/integration.mjs",
+          "src/core/engine.mjs",
+        ],
+      });
+      assert.equal(testOnly.outcome, OUTCOME_PASS, JSON.stringify(testOnly.violations));
+      assert.deepEqual(testOnly.violations, []);
+      assert.deepEqual(testOnly.evidence.modulesChecked, ["ui", "core"]);
+
+      put("src/ui/widget.mjs", 'import { engine } from "../core/engine.mjs";\nexport const w = engine;\n');
+      const withProdViolation = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        files: ["src/ui/widget.test.mjs", "src/ui/widget.mjs", "src/core/engine.mjs"],
+      });
+      assert.equal(withProdViolation.outcome, OUTCOME_FINDING);
+      assert.equal(withProdViolation.violations.length, 1);
+      assert.equal(withProdViolation.violations[0].ruleId, "forbidden-dependency-direction");
+      assert.match(withProdViolation.violations[0].details, /src\/ui\/widget\.mjs/u);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});

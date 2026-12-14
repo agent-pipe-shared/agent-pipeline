@@ -2019,3 +2019,46 @@ test("C107-T1: prepare-mini-plan --help prints closed JSON skeleton + Journeys/A
     assert.equal(existsSync(join(dir, "specs/c107-no-journey/spec.md")), false, "failed handoff must roll back spec.md");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("C107-W2: runPrepareMiniPlan rolls back leaked State and docs when submit-plan or present-plan fails", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { readState } = await import("./pipeline-state-core.mjs");
+  const { dir, deps } = seedExpressMiniRepo("c107-rollback", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+  try {
+    const inputRel = "scratch/c107-rollback.json";
+    writeJson(join(dir, inputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "c107-rollback",
+      title: "Rollback failed step",
+      problem: "Ensure submit-plan/present-plan failures do not leak activeFeature or spec/prd docs.",
+      paths: ["src/app.mjs"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN invoked, THE SYSTEM SHALL roll back. [not user-facing: internal state rollback]", evidence: "tests/app.test.mjs" }],
+    });
+
+    for (const failVerb of ["submit-plan", "present-plan"]) {
+      const res = express.runPrepareMiniPlan({
+        dir,
+        by: "Coordinator",
+        inputPath: inputRel,
+        deps,
+        runSubcommand: (subArgs, subDeps) => {
+          if (subArgs[0] === failVerb) return 2;
+          return runPipelineState(subArgs, subDeps);
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, `MINI-PLAN-${failVerb.toUpperCase()}-FAILED`);
+      assert.equal(existsSync(join(dir, "specs/c107-rollback/spec.md")), false, `${failVerb} failure must remove spec.md`);
+      assert.equal(existsSync(join(dir, "specs/c107-rollback/prd_c107-rollback.md")), false, `${failVerb} failure must remove prd`);
+      assert.equal(existsSync(join(dir, "specs/c107-rollback")), false, `${failVerb} failure must remove newly created spec dir`);
+      const after = readState(dir);
+      assert.equal(after.status, "ok");
+      assert.equal(after.state?.activeFeature, undefined, `${failVerb} failure must clear newly created activeFeature`);
+    }
+
+    const followUp = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(followUp.ok, true, JSON.stringify(followUp));
+    assert.equal(readState(dir).state?.activeFeature?.id, "c107-rollback");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

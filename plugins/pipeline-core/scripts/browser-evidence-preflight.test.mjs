@@ -1038,7 +1038,96 @@ test("C107-M3: browser-verifier.md clarifies --smoke-dir, --entry, --system-brow
   assert.doesNotMatch(tplText, /^## Antigravity \/ runner tool rules/mu);
 });
 
-if (completionCases.length !== 35) throw new Error("Required completion declared case count drift");
+test("C107-W2: on WSL2 with snapd socket and writable runtime dir, detectSystemBrowser admits Snap Chromium while still skipping when /run/user/<uid> is unwritable", () => {
+  const wslSnapdAllowed = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    existsSyncFn: (c) => c === "/run/snapd.socket" || c === "/snap/bin/chromium" || c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    accessSyncFn: () => {},
+    getuidFn: () => 1000,
+  });
+  assert.equal(wslSnapdAllowed.available, true);
+  assert.equal(wslSnapdAllowed.kind, "chromium");
+  assert.equal(wslSnapdAllowed.executable, "/snap/bin/chromium");
+
+  const wslSnapdUnwritable = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin:/snap/bin" },
+    platform: "linux",
+    hasSnapd: true,
+    existsSyncFn: (c) => c === "/snap/bin/chromium" || c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    accessSyncFn: () => { throw new Error("EACCES"); },
+    getuidFn: () => 1000,
+  });
+  assert.equal(wslSnapdUnwritable.available, true);
+  assert.equal(wslSnapdUnwritable.kind, "chrome");
+  assert.equal(wslSnapdUnwritable.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  assert.ok(wslSnapdUnwritable.snapSkipped.includes("/snap/bin/chromium"));
+  assert.match(wslSnapdUnwritable.note ?? "", /\/run\/user/u);
+});
+
+test("C107-W2: detectSystemBrowserCandidates orders candidates and smoke wrappers fall back to next candidate when earlier candidate returns empty DOM", async () => {
+  assert.equal(typeof bepModule.detectSystemBrowserCandidates, "function");
+  const sysDeps = {
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/snap/bin:/usr/bin" },
+    platform: "linux",
+    hasSnapd: true,
+    existsSyncFn: (c) => c === "/snap/bin/chromium" || c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    accessSyncFn: () => {},
+    getuidFn: () => 1000,
+  };
+  const collected = bepModule.detectSystemBrowserCandidates(sysDeps);
+  assert.deepEqual(
+    collected.candidates.map((c) => c.executable),
+    ["/snap/bin/chromium", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"],
+  );
+
+  const root = mkdtempSync(join(tmpdir(), "bep-multi-fallback-"));
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "index.html"), "<html><title>Multi</title><body>ok</body></html>");
+  try {
+    const triedSmoke = [];
+    const smokeRes = await bepModule.runSystemBrowserSmoke(
+      { rootDir: root, smokeDir: "dist", reportPath: "evidence/multi-smoke.md" },
+      {
+        systemBrowserDeps: sysDeps,
+        wslWinTempMount: null,
+        spawnFn: async (exe) => {
+          triedSmoke.push(exe);
+          if (exe === "/snap/bin/chromium") return { status: 0, error: null, stdout: "", stderr: "snap failed" };
+          return { status: 0, error: null, stdout: "<html><title>Multi</title><body>ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.deepEqual(triedSmoke, ["/snap/bin/chromium", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"]);
+    assert.equal(smokeRes.status, "passed");
+    assert.equal(smokeRes.code, "BEP-SYSTEM-SMOKE-PASSED");
+    assert.equal(smokeRes.browserKind, "chrome");
+    assert.ok(smokeRes.domBytes > 0);
+
+    const triedProbe = [];
+    const probeRes = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "dist", entry: "index.html" },
+      {
+        allowSystemBrowserFallback: true,
+        systemBrowserDeps: sysDeps,
+        wslWinTempMount: null,
+        spawnFn: async (exe) => {
+          if (exe === process.execPath) return { status: 0, stdout: JSON.stringify({ state: "package-missing" }) };
+          triedProbe.push(exe);
+          if (exe === "/snap/bin/chromium") return { status: 1, error: null, stdout: "", stderr: "crash" };
+          return { status: 0, error: null, stdout: "<html><body>fallback-ok</body></html>", stderr: "" };
+        },
+      },
+    );
+    assert.deepEqual(triedProbe, ["/snap/bin/chromium", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"]);
+    assert.equal(probeRes.status, "system-browser-fallback");
+    assert.equal(probeRes.code, "BEP-SYSTEM-BROWSER-FALLBACK-PASSED");
+    assert.equal(probeRes.browserKind, "chrome");
+    assert.ok(probeRes.renderedDomBytes > 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (completionCases.length !== 37) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
