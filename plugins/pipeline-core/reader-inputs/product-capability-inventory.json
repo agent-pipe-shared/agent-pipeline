@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "ab778908dd78a1377e269604bb615236e7cab278",
-    "tree": "f4d51c24ed854c5e1cf738ac3dfa8bb55de37967"
+    "commit": "b7596dfb5b62cd228f4a968b3d9a809f7c400abe",
+    "tree": "48ab9ac0af2e0f3249092b0eabbd3a6eec03acbe"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -447,6 +447,7 @@
         "verify-phase:harness/scripts/verify.mjs:design-approval-route-tests",
         "verify-phase:harness/scripts/verify.mjs:design-course-command-admission-tests",
         "verify-phase:harness/scripts/verify.mjs:design-package-parent-metadata-false-drift-pin",
+        "verify-phase:harness/scripts/verify.mjs:design-review-briefing-tests",
         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-producer-tests",
         "verify-phase:harness/scripts/verify.mjs:design-review-receipt-write-guard-tests",
         "verify-phase:harness/scripts/verify.mjs:design-size-budget-tests",
@@ -805,6 +806,8 @@
         "verify-phase:harness/scripts/verify.mjs:pin-bounded-reader-terminal-binding-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-brownfield-implementation-entry-demands-a-greenfield-design-block-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-budget-checkpoint-fires-below-the-briefed-cap-tests",
+        "verify-phase:harness/scripts/verify.mjs:pin-c106-local-close-promote-release-carry-tests",
+        "verify-phase:harness/scripts/verify.mjs:pin-c106-publication-readback-active-feature-hint-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-c75-af-wait-order-adr-decisions-and-status-line-eta-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-capability-inventory-checker-is-red-at-head-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-capture-evidence-does-not-normalize-windows-npm-launch-tests",
