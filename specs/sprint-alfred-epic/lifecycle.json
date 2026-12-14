@@ -61,6 +61,14 @@
       "retention": "retain",
       "path": "specs/sprint-alfred-epic/evidence/c106-critic-diag-0f787a9.log",
       "sha256": "11e1625786f195923f4c264d2b0369e7b74774772c4bba69f0b8dbebaaae25b1"
+    },
+    {
+      "class": "design",
+      "path": "specs/sprint-alfred-epic/design/critic-review-unit.json",
+      "sha256": "68df778c43448a97cde2d8f407102ab2e1d2b00cc6d0c8e5d078f71ca0e62e25",
+      "authority": false,
+      "mutability": "immutable",
+      "retention": "retain"
     }
   ],
   "candidate": null,
