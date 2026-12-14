@@ -292,15 +292,18 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   }
   const fs = fsOf(deps);
   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
-  // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
-  const prepared = host.prepareCriticDispatch(options, {
-    ...deps,
-    reusePacketId: (folderPath) => {
-      deps.beforeSharedWrite?.();
-      const prev = earlier(posix.basename(folderPath))?.packetId ?? null;
-      return prev !== null && isReusableRoundPacket({ root, packetId: prev, spawn: deps.spawn ?? nodeSpawn }) ? prev : null;
+  // The `critic` preparation is reused as it is; forward --model-id/--effort as --critic-model/--critic-effort so preflight enforces zone/effort routing before any packet is admitted (CL-3).
+  const prepared = host.prepareCriticDispatch(
+    { ...options, criticModel: options.criticModel ?? options.modelId, criticEffort: options.criticEffort ?? options.effort },
+    {
+      ...deps,
+      reusePacketId: (folderPath) => {
+        deps.beforeSharedWrite?.();
+        const prev = earlier(posix.basename(folderPath))?.packetId ?? null;
+        return prev !== null && isReusableRoundPacket({ root, packetId: prev, spawn: deps.spawn ?? nodeSpawn }) ? prev : null;
+      },
     },
-  });
+  );
   if (prepared.status === "commit-required") {
     const asRound = rerunAsRound(prepared, options, host);
     return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };

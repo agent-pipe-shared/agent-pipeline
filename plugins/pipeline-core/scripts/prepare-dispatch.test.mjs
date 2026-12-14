@@ -2417,3 +2417,28 @@ test("C109 (B5): prepareDesignReviewDispatch writes *.agy-request.json and emits
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C109 (CL-3): critic-round prepare forwards --model-id and --effort to preflight as --critic-model/--critic-effort and blocks before admit on CDP-CRITIC-HIGH-RISK-NO-ZONE", () => {
+  const { result, steps } = kPrepare(["--model-id", "claude-opus-5-5", "--effort", "xhigh", ...K_ROUTE]);
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? result));
+  const pf = steps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs");
+  assert.ok(pf, "preflight must be invoked");
+  assert.equal(pf.argv[pf.argv.indexOf("--critic-model") + 1], "claude-opus-5-5");
+  assert.equal(pf.argv[pf.argv.indexOf("--critic-effort") + 1], "xhigh");
+
+  const memory = memoryFs();
+  const refusedSteps = stub({
+    "critic-dispatch-preflight.mjs": no({ status: "refused", code: "CDP-CRITIC-HIGH-RISK-NO-ZONE", reason: "No critical zone touched for Opus" }, 1),
+  });
+  let admitCalled = false;
+  const refused = runPrepareDispatch(
+    ["critic-round", "prepare", ...K_BASE_FLAGS, "--model-id", "claude-opus-5-5", "--effort", "high", ...K_ROUTE],
+    { exists: memory.exists, mkdir: memory.mkdir, writeFile: memory.writeFile, rename: memory.rename, readFile: memory.readFile, env: K_ENV.claude, runCommand: refusedSteps.runCommand, admitCli: () => { admitCalled = true; return { exitCode: 0, output: { status: "admitted" } }; } },
+  );
+  const refusedPf = refusedSteps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs");
+  assert.equal(refusedPf.argv[refusedPf.argv.indexOf("--critic-model") + 1], "claude-opus-5-5");
+  assert.equal(refusedPf.argv[refusedPf.argv.indexOf("--critic-effort") + 1], "high");
+  assert.equal(refused.status, "stopped");
+  assert.equal(refused.stop.code, "CDP-CRITIC-HIGH-RISK-NO-ZONE");
+  assert.equal(admitCalled, false, "must stop before admitting any packet");
+});
