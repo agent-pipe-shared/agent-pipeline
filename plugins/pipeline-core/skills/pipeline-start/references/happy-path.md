@@ -26,6 +26,8 @@ In signature mode (default unless committed `pipeline.user.yaml` `gates.human_ap
 
 Mini express path: for a `mini` feature use `prepare-mini-plan.mjs --by <name> --input scratch/<file>.json` + `approve-plan --mini-plan-approval-request <req> --enter-implementation` (manual mini files use `prd_<id>.md` and `# | Criterion | Evidence`).
 
+Follow-up features reuse git user.name or the prior actor for --by directly; never ask the PO a separate turn to confirm protocol attribution.
+
 1. `pipeline-state.mjs set-feature --id <id> --plan-path <path>` (agent). Both flags are required.
 2. Review receipt and design course (agent): prepare the `readiness-reviewer` briefing with `prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]` (admitted in `draft` without an override; auto-fills `Ruleset-SHA`, never call `dispatch-briefing.mjs binding` in `draft`), then dispatch the read-only `pipeline-core:readiness-reviewer`, not the Critic; on Claude write its
    returned text as the report with `design-review-receipt.mjs export-report --repo <root> --out <report>` (the host-observed reviewer model,

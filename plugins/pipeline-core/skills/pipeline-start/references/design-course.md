@@ -293,3 +293,4 @@ approval evidence intact and use typed migration hints for retired machinery.
 - Require undo or explicit confirmation before destructive deletes.
 - Document in `README.md` that clearing browser data deletes local state and that `file://` origins isolate storage separately from `http://localhost`.
 - Finalize `README.md` before Critic Round 1 (avoids ending carry-forward) and run `pipeline-core:browser-verifier` for web/UI features before close.
+- Verify browser navigation, offline reload, and reload/process-restart persistence acceptance criteria against a real headless browser process (or real process restart for non-browser stores) from the first vertical slice onward — in-memory, same-process, or title-only checks do not satisfy those criteria.

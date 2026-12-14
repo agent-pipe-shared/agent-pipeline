@@ -60,3 +60,39 @@ test("the guide keeps its honesty markers and holds no host path", () => {
   assert.match(guide, /\*\*no syntax documented\*\*/u);
   assert.doesNotMatch(guide, /[A-Za-z]:[\\/]|\/home\/|\/Users\//u);
 });
+
+test("real-process browser/offline/persistence evidence rigor rule is stated in design-course.md and goldfish-task.md", () => {
+  const designCourse = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "design-course.md"), "utf8");
+  assert.match(
+    designCourse,
+    /browser navigation, offline reload, and reload\/process-restart persistence[\s\S]{0,160}real headless browser process[\s\S]{0,120}first vertical slice onward/iu,
+  );
+  assert.match(designCourse, /in-memory, same-process, or title-only checks do not satisfy those criteria/iu);
+
+  const templatePaths = [join(PLUGIN, "templates", "prompts", "goldfish-task.md")];
+  const repoTemplate = join(PLUGIN, "..", "..", "templates", "prompts", "goldfish-task.md");
+  if (existsSync(repoTemplate)) templatePaths.push(repoTemplate);
+  for (const tplPath of templatePaths) {
+    const tpl = readFileSync(tplPath, "utf8");
+    assert.match(
+      tpl,
+      /browser navigation, offline reload, and persistence-across-restart criteria[\s\S]{0,120}real browser or process restart/iu,
+    );
+    assert.match(tpl, /rather\s+than\s+in-memory,\s+same-process,\s+or\s+title-only\s+checks/iu);
+  }
+});
+
+test("follow-up --by attribution reuse rule is stated in kickoff-design.md and happy-path.md", () => {
+  const kickoff = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "kickoff-design.md"), "utf8");
+  assert.match(
+    kickoff,
+    /follow-up `mini`\/`feature` runs in an already-onboarded repository, reuse `git config user\.name`, the prior feature's recorded actor, or `Coordinator` for `--by` directly/iu,
+  );
+  assert.match(kickoff, /never ask the PO a separate turn to confirm git or protocol attribution/iu);
+
+  const guide = readFileSync(GUIDE, "utf8");
+  assert.match(
+    guide,
+    /Follow-up features reuse git user\.name or the prior actor for --by directly; never ask the PO a separate turn to confirm protocol attribution\./u,
+  );
+});

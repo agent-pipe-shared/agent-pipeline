@@ -436,6 +436,9 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
   proves the code was written, not that it works, and is NOT sufficient for
   this class of criterion. A marker check remains entirely appropriate for
   non-behavioral facts (a config value, a constant, a doc string).
+- Browser navigation, offline reload, and persistence-across-restart criteria
+  MUST be tested against a real browser or process restart rather than
+  in-memory, same-process, or title-only checks.
 - If this dispatch touches any file under `plugins/pipeline-core/`, ALSO run
   `node --test harness/scripts/check-consumer-safe-paths.test.mjs` before the
   final report — that plugin ships to consumer projects where Pipeline-source-only

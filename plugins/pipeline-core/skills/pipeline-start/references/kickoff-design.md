@@ -151,6 +151,7 @@ Never infer, silently select, or retrospectively claim a profile from the
 amount of text, an assistant's preferred route, or a model preflight. The
 profile is a PO input, not a second confirmation for an already authorized
 local onboarding transaction.
+- **Follow-up `--by` attribution:** on follow-up `mini`/`feature` runs in an already-onboarded repository, reuse `git config user.name`, the prior feature's recorded actor, or `Coordinator` for `--by` directly — never ask the PO a separate turn to confirm git or protocol attribution.
 
 **Self-check before sending the first bootstrap question:** state, to
 yourself, the full list of bootstrap questions this step needs answered —
