@@ -776,3 +776,56 @@ test("C107-W3 (1): tracked modified Critic addendum + hash-verified companion un
     assert.deepEqual(foreignEv.others, ["evidence/foreign.txt"]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("C109 (B9b/CX-2): real armWriterCommitCapability arms approve-plan W3-P2 ADR outputs and greenfield first-appearance boundary-policy.json for commit-pipeline-owned while excluding modifications to existing boundary-policy.json", async () => {
+  const { armWriterCommitCapability } = await import("../lib/writer-commit-capability.mjs");
+  const f = addendumRepo();
+  try {
+    // 1. approve-plan writes ADR + chat-selection outputs (zero protected paths) -> still persists record for commit-pipeline-owned.
+    const adrOutputs = [
+      "docs/adr/0001-offline-arch.md",
+      "docs/adr/0001-offline-arch.json",
+      "project/architecture-chat-selections/0001-offline-arch.json",
+    ];
+    for (const rel of adrOutputs) f.put(rel, `{"file":"${rel}"}\n`);
+    const armedApprove = armWriterCommitCapability({
+      rootDir: f.root,
+      writer: "pipeline-state.mjs approve-plan",
+      rerun: "node pipeline-state.mjs approve-plan",
+      files: adrOutputs.map((path) => ({ path, sha256: createHash("sha256").update(`{"file":"${path}"}\n`).digest("hex") })),
+    });
+    assert.equal(armedApprove.status, "not-needed");
+    assert.equal(typeof armedApprove.recordId, "string");
+
+    // 2. materialize-architecture creates brand-new boundary-policy.json (first appearance) + fitness-model.json.
+    const matOutputs = ["architecture/boundary-policy.json", "architecture/fitness-model.json"];
+    for (const rel of matOutputs) f.put(rel, `{"file":"${rel}"}\n`);
+    const armedMat = armWriterCommitCapability({
+      rootDir: f.root,
+      writer: "pipeline-state.mjs materialize-architecture",
+      rerun: "node pipeline-state.mjs materialize-architecture",
+      files: matOutputs.map((path) => ({ path, sha256: createHash("sha256").update(`{"file":"${path}"}\n`).digest("hex") })),
+    });
+    assert.equal(armedMat.status, "armed");
+    assert.deepEqual(armedMat.excluded, []);
+    assert.deepEqual(armedMat.protectedPaths, ["architecture/fitness-model.json"]);
+    assert.ok(armedMat.paths.includes("architecture/boundary-policy.json"));
+
+    const committed = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(committed.status, "committed", JSON.stringify(committed));
+    assert.equal(committed.untouched, undefined, `expected no untouched outputs: ${JSON.stringify(committed)}`);
+    assert.deepEqual(committed.materialized, [...adrOutputs, ...matOutputs].sort());
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+
+    // 3. Subsequent modification of already-tracked architecture/boundary-policy.json by materialize-architecture stays excluded (ADR-0096).
+    f.put("architecture/boundary-policy.json", "{\"modified\":true}\n");
+    const modArmed = armWriterCommitCapability({
+      rootDir: f.root,
+      writer: "pipeline-state.mjs materialize-architecture",
+      rerun: "node pipeline-state.mjs materialize-architecture",
+      files: [{ path: "architecture/boundary-policy.json", sha256: createHash("sha256").update("{\"modified\":true}\n").digest("hex") }],
+    });
+    assert.deepEqual(modArmed.excluded, ["architecture/boundary-policy.json"]);
+    assert.deepEqual(modArmed.paths, []);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
