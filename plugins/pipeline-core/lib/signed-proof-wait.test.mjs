@@ -806,5 +806,19 @@ test("C109-B10-HARDEN: observeProofFile verifies sibling request intentSha256 an
   } finally { rmSync(keyDir, { recursive: true, force: true }); }
 });
 
+test("C109-CL1: readOpenDecisionsForPo omits design-approval-request once matching proof exists, keeps it when absent or stale", () => {
+  const pres = presentation(C33_SUBMISSION);
+  const root = stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: pres });
+  const intentA = "a".repeat(64);
+  const intentB = "b".repeat(64);
+  const proofRel = pres.designApprovalRequestPath.replace("request-", "proof-");
+  writeFileSync(join(root, pres.designApprovalRequestPath), JSON.stringify({ schema: "pipeline.design-approval-request.v1", approvalIntent: { sha256: intentA } }));
+  assert.equal(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request").length, 1, "unsigned request stays pending");
+  writeFileSync(join(root, proofRel), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentB }));
+  assert.equal(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request").length, 1, "stale proof keeps request pending");
+  writeFileSync(join(root, proofRel), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentA }));
+  assert.deepEqual(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request"), [], "matching proof clears pending signature");
+});
+
 
 

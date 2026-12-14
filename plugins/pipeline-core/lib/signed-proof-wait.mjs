@@ -503,7 +503,12 @@ export function readOpenDecisionsForPo(root, { timeZone = undefined } = {}) {
     const tz = timeZone === undefined ? defaultTimeZone() : timeZone, { pendingPushChallenge: push, planPresentation: pres, planApproval: appr, planSubmission: sub, activeFeature } = read.state, found = [], seen = new Set(), reqPath = pres?.designApprovalRequestPath;
     if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) found.push(card("push-challenge", "push", { what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, commands: null }, push.expiresAt, tz));
     let cur = false; try { cur = activeFeature !== null && typeof activeFeature === "object" && sub !== null && typeof sub === "object" && pres?.submissionSha256 === sha256CanonicalJson(sub); } catch {}
-    if (typeof reqPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(reqPath) && !appr?.designApprovalBinding && cur) { seen.add(reqPath); found.push(card("design-approval-request", "plan", { requestPath: reqPath, what: `design approval request ${reqPath} presented, not signed yet`, commands: signCmds(root, ["--request", reqPath]), atMs: validMs(pres.presentedAt), atLabel: "presented" }, expiryOf(readJsonSafe(join(root, reqPath))), tz)); }
+    if (typeof reqPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(reqPath) && !appr?.designApprovalBinding && cur) {
+      seen.add(reqPath);
+      if (observeProofFile(root, reqPath.replace("request-", "proof-")).state !== "present") {
+        found.push(card("design-approval-request", "plan", { requestPath: reqPath, what: `design approval request ${reqPath} presented, not signed yet`, commands: signCmds(root, ["--request", reqPath]), atMs: validMs(pres.presentedAt), atLabel: "presented" }, expiryOf(readJsonSafe(join(root, reqPath))), tz));
+      }
+    }
     return [...found, ...readDirPendingCards(root, tz, seen)].slice(0, OPEN_FOR_PO_MAX);
   } catch { return null; }
 }
