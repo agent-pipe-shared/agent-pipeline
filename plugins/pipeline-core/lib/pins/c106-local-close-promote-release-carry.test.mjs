@@ -52,7 +52,7 @@ function writeFile(root, relPath, content) {
   writeFileSync(target, content);
 }
 
-test("CX-12d: local-only close with telemetry/costs.md, addenda, promote to remote-tracked, and push-threat-model passes --mode release carry-forward while post-close source edit refuses", async (t) => {
+async function setupClosedPromotedRepo(t) {
   const root = mkdtempSync(join(tmpdir(), "c106-carry-pin-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 
@@ -245,6 +245,12 @@ test("CX-12d: local-only close with telemetry/costs.md, addenda, promote to remo
   writeFile(root, "project/push-threat-model.md", "# Push Threat Model\n\nRelease verification boundary.\n");
   commitPaths(root, ["project/push-threat-model.md"], "docs(push): commit push threat model");
 
+  return { root, featureId, packetId };
+}
+
+test("CX-12d: local-only close with telemetry/costs.md, addenda, promote to remote-tracked, and push-threat-model passes --mode release carry-forward", async (t) => {
+  const { root, featureId, packetId } = await setupClosedPromotedRepo(t);
+
   // (d) Run verify-evidence-producer.mjs --mode release --out evidence/verify-release.json.
   const releaseRun = spawnSync(
     process.execPath,
@@ -256,6 +262,10 @@ test("CX-12d: local-only close with telemetry/costs.md, addenda, promote to remo
   const releaseEvidence = JSON.parse(readFileSync(join(root, "evidence/verify-release.json"), "utf8"));
   assert.equal(releaseEvidence.exitCode, 0);
   assert.equal(releaseEvidence.selection.mode, "release");
+});
+
+test("CX-12d: post-close product source edit refuses --mode release carry-forward (fail-closed)", async (t) => {
+  const { root, featureId, packetId } = await setupClosedPromotedRepo(t);
 
   // (e) Negative control: modifying a product source file after close refuses carry-forward (fail-closed).
   writeFile(root, "src/app.mjs", "export const version = 3;\n");

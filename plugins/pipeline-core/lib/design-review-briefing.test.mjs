@@ -16,12 +16,14 @@ function git(cwd, ...args) {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 }
 
-test("CX-12a: initial and delta design-review briefings include PATH HYGIENE relative-path rule, verify cleanly, and use spawnSyncClosed without raw spawnSync", () => {
+test("CX-12a: design-review-briefing uses spawnSyncClosed without raw spawnSync", () => {
   const source = readFileSync(new URL("./design-review-briefing.mjs", import.meta.url), "utf8");
   assert.equal(/\bfrom\s+["']node:child_process["']/u.test(source), false, "must not import raw spawnSync from node:child_process");
   assert.equal(/\bspawnSync\s*\(/u.test(source), false, "must not invoke raw spawnSync()");
   assert.match(source, /import\s*\{\s*spawnSyncClosed\s*\}\s*from\s*["']\.\/sync-process\.mjs["']/u);
+});
 
+test("CX-12a: initial and delta design-review briefings include PATH HYGIENE relative-path rule and verify cleanly", () => {
   const root = mkdtempSync(join(tmpdir(), "drb-hygiene-"));
   try {
     git(root, "init", "-q");
