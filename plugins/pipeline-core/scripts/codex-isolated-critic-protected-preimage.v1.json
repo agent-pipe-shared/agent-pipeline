@@ -8,7 +8,7 @@
     },
     {
       "path": "plugins/pipeline-core/agents/critic.md",
-      "rawSha256": "7f3b6675d439f50b04765fea729bcd0b8a8501e0a98f42015a3dcd28c1db85f8"
+      "rawSha256": "7d85bfe31f35eb489c00bcc0eed2242462dc0d2ecf4ea07fd608e4af4c1b5d02"
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",
@@ -32,7 +32,7 @@
     },
     {
       "path": "plugins/pipeline-core/skills/critic-review/SKILL.md",
-      "rawSha256": "b4344aa2d026aefed56a839e840ae6770da657eef431b240cf1fa4c55e1de0e6"
+      "rawSha256": "cff45918de10fc08f7e01746b7982be706bb06594c1654901d3e4569666e5646"
     },
     {
       "path": "roles/critic.md",
@@ -40,7 +40,7 @@
     },
     {
       "path": "templates/prompts/critic-review.md",
-      "rawSha256": "88c8c19e0fbc8eec0df89494238dbaa3d54a0386a377bc16b530e84540b10dd8"
+      "rawSha256": "6e22ad00e6f3efb9a60ac03e2b785272779d588c1d84344eee09c57d2dc73343"
     }
   ]
 }
