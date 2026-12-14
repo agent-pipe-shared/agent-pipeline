@@ -505,9 +505,18 @@ export function readOpenDecisionsForPo(root, { timeZone = undefined } = {}) {
     let cur = false; try { cur = activeFeature !== null && typeof activeFeature === "object" && sub !== null && typeof sub === "object" && pres?.submissionSha256 === sha256CanonicalJson(sub); } catch {}
     if (typeof reqPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(reqPath) && !appr?.designApprovalBinding && cur) {
       seen.add(reqPath);
-      if (observeProofFile(root, reqPath.replace("request-", "proof-")).state !== "present") {
-        found.push(card("design-approval-request", "plan", { requestPath: reqPath, what: `design approval request ${reqPath} presented, not signed yet`, commands: signCmds(root, ["--request", reqPath]), atMs: validMs(pres.presentedAt), atLabel: "presented" }, expiryOf(readJsonSafe(join(root, reqPath))), tz));
-      }
+      const proofPath = reqPath.replace("request-", "proof-");
+      const signed = observeProofFile(root, proofPath).state === "present";
+      found.push(card("design-approval-request", "plan", {
+        requestPath: reqPath,
+        ...(signed ? { signed: true, proofPath } : {}),
+        what: signed
+          ? `design approval request ${reqPath} SIGNED (proof present at ${proofPath}; run nextAction approve-plan — do NOT ask the PO to sign again)`
+          : `design approval request ${reqPath} presented, not signed yet`,
+        commands: signed ? null : signCmds(root, ["--request", reqPath]),
+        atMs: validMs(pres.presentedAt),
+        atLabel: "presented",
+      }, expiryOf(readJsonSafe(join(root, reqPath))), tz));
     }
     return [...found, ...readDirPendingCards(root, tz, seen)].slice(0, OPEN_FOR_PO_MAX);
   } catch { return null; }

@@ -806,18 +806,29 @@ test("C109-B10-HARDEN: observeProofFile verifies sibling request intentSha256 an
   } finally { rmSync(keyDir, { recursive: true, force: true }); }
 });
 
-test("C109-CL1: readOpenDecisionsForPo omits design-approval-request once matching proof exists, keeps it when absent or stale", () => {
+test("C109-CL1: readOpenDecisionsForPo marks design-approval-request SIGNED with commands null once matching proof exists, keeps unsigned when absent or stale", () => {
   const pres = presentation(C33_SUBMISSION);
   const root = stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: pres });
   const intentA = "a".repeat(64);
   const intentB = "b".repeat(64);
   const proofRel = pres.designApprovalRequestPath.replace("request-", "proof-");
   writeFileSync(join(root, pres.designApprovalRequestPath), JSON.stringify({ schema: "pipeline.design-approval-request.v1", approvalIntent: { sha256: intentA } }));
-  assert.equal(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request").length, 1, "unsigned request stays pending");
+  const unsigned = readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request");
+  assert.equal(unsigned.length, 1);
+  assert.match(unsigned[0].what, /presented, not signed yet/u);
+  assert.ok(unsigned[0].commands !== null);
   writeFileSync(join(root, proofRel), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentB }));
-  assert.equal(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request").length, 1, "stale proof keeps request pending");
+  const stale = readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request");
+  assert.equal(stale.length, 1);
+  assert.match(stale[0].what, /presented, not signed yet/u);
   writeFileSync(join(root, proofRel), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: intentA }));
-  assert.deepEqual(readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request"), [], "matching proof clears pending signature");
+  const signed = readOpenDecisionsForPo(root).filter((e) => e.kind === "design-approval-request");
+  assert.equal(signed.length, 1);
+  assert.equal(signed[0].signed, true);
+  assert.equal(signed[0].proofPath, proofRel);
+  assert.equal(signed[0].commands, null);
+  assert.match(signed[0].what, /SIGNED \(proof present at .*run nextAction approve-plan/u);
+  assert.doesNotMatch(signed[0].what, /not signed yet/u);
 });
 
 
