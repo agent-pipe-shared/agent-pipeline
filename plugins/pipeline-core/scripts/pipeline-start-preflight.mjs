@@ -454,8 +454,14 @@ export function observeHostSkillCatalogReadback({
  * C75 AF V4: the compact shell grammar card (lib/grammar-denials-core.mjs, generated from the guard's own table, at most 12 lines) rides beside the typed result of a session that may run the
  * full grammar (`ready`, or the soft `plugin-refresh-required`); a non-ready session runs the narrower read-only lane and gets none. Once per bootstrap; it decides no status, action or exit code.
  */
-export function grammarCardField(status) {
-  return status === "ready" || status === "plugin-refresh-required" ? { grammarCard: GRAMMAR_CARD } : {};
+export function grammarCardField(status, { platform = process.platform } = {}) {
+  if (status !== "ready" && status !== "plugin-refresh-required") return {};
+  return {
+    grammarCard: GRAMMAR_CARD,
+    ...(platform === "win32"
+      ? { windowsShellNote: "Windows host: prefer native read_file and `git grep -n` / `git ls-files`; POSIX utilities (`rg`, `grep`, `head`, `tail`) may not be installed on PowerShell." }
+      : {}),
+  };
 }
 
 /**

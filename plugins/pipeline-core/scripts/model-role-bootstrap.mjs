@@ -415,11 +415,31 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const env = dependencies.env ?? process.env;
   const hasNonInteractiveFlag = args.at(-1) === "--non-interactive";
   const coreArgs = hasNonInteractiveFlag ? args.slice(0, -1) : args;
-  const basic = coreArgs.length === 4 && coreArgs[0] === "--repo-root" && coreArgs[2] === "--runner"
-    && ["codex", "claude"].includes(coreArgs[3]);
-  const transferred = coreArgs.length === 6 && coreArgs[0] === "--repo-root" && coreArgs[2] === "--runner"
-    && ["codex", "claude", "antigravity"].includes(coreArgs[3]) && coreArgs[4] === "--host-session-id";
-  const agy = transferred && coreArgs[3] === "antigravity";
+  const parsed = { repoRoot: null, runner: null, hostSessionId: null };
+  let valid = coreArgs.length === 4 || coreArgs.length === 6;
+  for (let i = 0; valid && i < coreArgs.length; i += 2) {
+    const token = coreArgs[i];
+    const next = coreArgs[i + 1];
+    if (typeof next !== "string" || next === "" || next.startsWith("--")) { valid = false; break; }
+    if (token === "--repo-root" || token === "--root") {
+      if (parsed.repoRoot !== null) { valid = false; break; }
+      parsed.repoRoot = next;
+    } else if (token === "--runner") {
+      if (parsed.runner !== null) { valid = false; break; }
+      parsed.runner = next;
+    } else if (token === "--host-session-id") {
+      if (parsed.hostSessionId !== null) { valid = false; break; }
+      parsed.hostSessionId = next;
+    } else {
+      valid = false;
+      break;
+    }
+  }
+  const basic = valid && parsed.repoRoot !== null && parsed.hostSessionId === null
+    && ["codex", "claude"].includes(parsed.runner);
+  const transferred = valid && parsed.repoRoot !== null && parsed.hostSessionId !== null
+    && ["codex", "claude", "antigravity"].includes(parsed.runner);
+  const agy = transferred && parsed.runner === "antigravity";
   if (!basic && !transferred) {
     throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook] [--non-interactive]. Exit codes: exit 0 = ready, already recorded, or informational (a stop that leaves the V3 routing authoritative: policy required, confirmation pending, no commit yet, an unavailable catalogue); exit 1 = a stop that forbids the legacy fallback (an active model-family bootstrap that failed), or this usage error");
   }
@@ -432,7 +452,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
       return modelRoleBootstrapExitCode(diagnostic);
     }
-    const hook = observeAgyModelRoleHookSession({ rootDir: coreArgs[1], sessionId: coreArgs[5] });
+    const hook = observeAgyModelRoleHookSession({ rootDir: parsed.repoRoot, sessionId: parsed.hostSessionId });
     if (!hook.ok) {
       const diagnostic = modelRoleBootstrapCliResult(hook);
       stdoutStream.write(`${JSON.stringify(diagnostic)}\n`);
@@ -456,8 +476,8 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const interactive = forceNonInteractive ? false : (dependencies.interactive ?? tty);
   let result;
   try {
-    result = await runModelRoleBootstrapTransport({ rootDir: coreArgs[1], runner: coreArgs[3], env,
-      hostHookSessionId: transferred ? coreArgs[5] : null, interactive, isTTY: tty,
+    result = await runModelRoleBootstrapTransport({ rootDir: parsed.repoRoot, runner: parsed.runner, env,
+      hostHookSessionId: transferred ? parsed.hostSessionId : null, interactive, isTTY: tty,
       write: (text) => stderrStream.write(text),
       question: dependencies.question ?? createModelRoleBootstrapQuestion({
         interactive, isTTY: tty, input: interactive ? stdinStream : undefined, output: stdoutStream,

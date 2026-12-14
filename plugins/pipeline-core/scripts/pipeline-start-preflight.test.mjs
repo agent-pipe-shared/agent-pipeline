@@ -3745,3 +3745,13 @@ test("AC-264 C106-S2 (CX-13b): observeBootstrapFacts attaches activeFeature (and
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C109 (B8b): grammarCardField attaches windowsShellNote on win32 and stays byte-identical on posix", async () => {
+  const core = await import("../lib/grammar-denials-core.mjs");
+  const posixReady = preflightModule.grammarCardField("ready", { platform: "linux" });
+  assert.deepEqual(posixReady, { grammarCard: core.GRAMMAR_CARD });
+  const winReady = preflightModule.grammarCardField("ready", { platform: "win32" });
+  assert.deepEqual(winReady.grammarCard, core.GRAMMAR_CARD);
+  assert.match(winReady.windowsShellNote, /read_file.*git grep/u);
+  assert.deepEqual(preflightModule.grammarCardField("plugin-identity-unavailable", { platform: "win32" }), {});
+});
