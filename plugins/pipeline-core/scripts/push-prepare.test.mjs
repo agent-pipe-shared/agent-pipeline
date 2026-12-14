@@ -356,10 +356,10 @@ test("resolveVerifyRemedy (D1): resolves from the project's own calibration veri
   assert.doesNotMatch(remedy, /node custom\/verify/u);
   assert.match(remedy, /never pushed has none: do not guess one[\s\S]*pushEvidence field/u);
   assert.match(resolveVerifyRemedyPlan(FIXTURE_DIR, "evidence/security-latest.json", {}).reason, /security-scan\.mjs.*--root/u, "C23: the security remedy names the command");
-  // N24: the Critic-bound route is named (push mode refuses the carry input), including what to do with an existing output file.
+  // N24/C107-M4: the Critic-bound route is named (push mode refuses the carry input) and states in-place overwrite without shell mv/rm.
   assert.match(remedy, /VEP-CRITIC-CARRY-INPUT/u);
   assert.match(remedy, /--mode release/u);
-  assert.match(remedy, /move an existing evidence\/verify-latest\.json aside/u);
+  assert.match(remedy, /verify-evidence-producer\.mjs overwrites evidence\/verify-latest\.json in place; do not mv or rm it via shell\./u);
   const plan = resolveVerifyRemedyPlan(FIXTURE_DIR, "evidence/verify-latest.json", { verifyBase: "origin/main" });
   assert.deepEqual(plan.produce.argv.slice(-6), ["--mode", "push", "--base", "origin/main", "--out", "evidence/verify-latest.json"]);
   assert.equal(plan.produce.executableNow, true);
@@ -403,6 +403,50 @@ test("checkEvidenceFreshness (D1): remedy comes from the injected calibration re
   assert.equal(result.ok, false);
   assert.match(result.remedy, /verify-evidence-producer\.mjs.*--prepare/u);
   assert.doesNotMatch(result.remedy, /node custom\/verify/u);
+});
+
+test("C107-M4: resolveVerifyRemedy omits --prepare when consumer verify-adapter already exists on disk while preserving remedyPlan", () => {
+  for (const adapterRel of [".agent-pipeline/verify-adapter.mjs", "project/verify-adapter.mjs"]) {
+    const repoDir = mkdtempSync(join(SCRATCH, "push-prepare-adapter-"));
+    try {
+      mkdirSync(dirname(join(repoDir, adapterRel)), { recursive: true });
+      writeFileSync(join(repoDir, adapterRel), "export default {};\n");
+      const remedy = resolveVerifyRemedy(repoDir, "evidence/verify-latest.json", { verifyBase: "origin/main" });
+      assert.doesNotMatch(remedy, /--prepare/u, `${adapterRel}: must omit --prepare when adapter exists`);
+      assert.doesNotMatch(remedy, /Review and commit the generated consumer adapter/u, `${adapterRel}: must omit adapter-gen prerequisite`);
+      assert.match(remedy, /--mode push/u);
+      assert.match(remedy, /overwrites evidence\/verify-latest\.json in place; do not mv or rm it via shell\./u);
+      const plan = resolveVerifyRemedyPlan(repoDir, "evidence/verify-latest.json", { verifyBase: "origin/main" });
+      assert.equal(plan.kind, "verify-evidence-repair");
+      assert.equal(plan.prepare.argv.at(-1), "--prepare");
+      assert.equal(plan.produce.executableNow, true);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("C107-M4: checkEvidenceFreshness treats verify-evidence-bound as a Verify check (runs carry-forward and boundary validation)", () => {
+  const baseCommit = "a".repeat(40);
+  const headCommit = "b".repeat(40);
+  let carryCall = null;
+  const carried = checkEvidenceFreshness("verify-evidence-bound", "evidence/verify-latest.json", FIXTURE_DIR, headCommit, {
+    readFile: () => JSON.stringify(pushVerifyEvidence(baseCommit)),
+    promotionEnvelope: null,
+    evidenceCarriedForward: (opts) => {
+      carryCall = opts;
+      return { carried: true, reason: "DOCS-ONLY", passedOverCommits: [headCommit] };
+    },
+  });
+  assert.equal(carried.ok, true, carried.message);
+  assert.equal(carryCall?.kind, "verify", "verify-evidence-bound must query evidenceCarriedForward with kind=verify");
+  assert.match(carried.message, /docs-only carry-forward/u);
+
+  const missingSelection = checkEvidenceFreshness("verify-evidence-bound", "evidence/verify-latest.json", FIXTURE_DIR, headCommit, {
+    readFile: () => JSON.stringify({ exitCode: 0, commit: headCommit }),
+  });
+  assert.equal(missingSelection.ok, false);
+  assert.equal(missingSelection.code, "EF-NOT-PUSH-BOUNDARY");
 });
 
 test("checkPushThreatModel: absent -> ok:false with materialize remedy; present -> ok:true", () => {

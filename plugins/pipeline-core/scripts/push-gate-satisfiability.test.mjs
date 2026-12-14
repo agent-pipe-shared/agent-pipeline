@@ -22,6 +22,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { writeFileSync } from "node:fs";
+import { verifyEvidenceFixture } from "../lib/verify-selection-fixture.mjs";
 
 import {
   assessPushGateSatisfiability,
@@ -132,10 +134,44 @@ test("checkVerifyEvidenceBound: stale commit -> status stale-commit, ok:false", 
 
 test("checkVerifyEvidenceBound: fresh and bound -> status fresh-and-bound, ok:true", () => {
   const result = checkVerifyEvidenceBound(FIXTURE_DIR, HEAD, {
-    readFile: () => JSON.stringify({ exitCode: 0, commit: HEAD }),
+    readFile: () => JSON.stringify(verifyEvidenceFixture(HEAD)),
   });
   assert.equal(result.status, "fresh-and-bound");
   assert.equal(result.ok, true);
+});
+
+test("C107-M4 checkVerifyEvidenceBound: runs evidenceCarriedForward for stale-commit Verify record instead of bypassing it", () => {
+  const baseCommit = "a".repeat(40);
+  let carryKind = null;
+  const carried = checkVerifyEvidenceBound(FIXTURE_DIR, HEAD, {
+    readFile: () => JSON.stringify(verifyEvidenceFixture(baseCommit)),
+    promotionEnvelope: null,
+    evidenceCarriedForward: (opts) => {
+      carryKind = opts.kind;
+      return { carried: true, reason: "DOCS-ONLY", passedOverCommits: [HEAD] };
+    },
+  });
+  assert.equal(carryKind, "verify");
+  assert.equal(carried.ok, true);
+  assert.equal(carried.status, "fresh-and-bound");
+  assert.match(carried.message, /docs-only carry-forward/u);
+});
+
+test("C107-M4 checkVerifyEvidenceBound: refuses record lacking push-boundary selection and omits --prepare in remedy when adapter exists", () => {
+  const repoDir = mkdtempSync(join(SCRATCH, "pgs-adapter-"));
+  try {
+    mkdirSync(join(repoDir, ".agent-pipeline"), { recursive: true });
+    writeFileSync(join(repoDir, ".agent-pipeline", "verify-adapter.mjs"), "export default {};\n");
+    const result = checkVerifyEvidenceBound(repoDir, HEAD, {
+      resolveEvidenceProjectDir: (d) => d,
+      readFile: () => JSON.stringify({ exitCode: 0, commit: HEAD }),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "unknown-failure");
+    assert.doesNotMatch(result.remedy, /--prepare/u);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
 });
 
 test("checkVerifyEvidenceBound: linked-worktree candidates resolve evidence through the shared primary worktree", () => {
@@ -323,7 +359,7 @@ function greenDeps(overrides = {}) {
     resolveAuthorityArtifactPath: () => ({ exists: true, path: "project/pipeline.json" }),
     readFile: (path) => {
       if (String(path).endsWith("pipeline.json")) return JSON.stringify({ verify: "npm test" });
-      return JSON.stringify({ exitCode: 0, commit: HEAD });
+      return JSON.stringify(verifyEvidenceFixture(HEAD));
     },
     readCriticalHumanProofPolicy: () => ({ ok: true, trustAnchor: null, trustAnchors: [] }),
     parseHumanArgs: () => ({ directory: FIXTURE_DIR }),
@@ -382,7 +418,7 @@ test("assessPushGateSatisfiability: an expired HGO capability is unrelated to pu
       const name = String(path);
       if (name.endsWith("pipeline.json")) return JSON.stringify({ verify: "npm test" });
       if (name.endsWith("cap1.json")) return JSON.stringify({ status: "armed", expiresAt: "2026-08-28T09:47:32.000Z" });
-      return JSON.stringify({ exitCode: 0, commit: HEAD });
+      return JSON.stringify(verifyEvidenceFixture(HEAD));
     },
   }));
   assert.equal(result.report.satisfiable, true);

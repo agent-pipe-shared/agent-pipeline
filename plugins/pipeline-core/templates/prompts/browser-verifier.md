@@ -43,12 +43,14 @@ Browser check of the built product (Verify phase). Paths only.
 
 ## Browser detection and verification depth
 
-- Always start with `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir>` (skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
+- Always start with `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file>` (`--smoke-dir <dir>` MUST be the directory containing `{{PRODUCT_ENTRY}}`, e.g. `.` or `dist`, NEVER `scratch/` or `/tmp/`; skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
+- When Playwright is absent and `systemBrowserFallback.available` is `true`, run the shell-free wrapper `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file> --system-browser-smoke {{REPORT_PATH}}`.
 - NEVER run `command -v ... || ...` probe chains (blocked by shell grammar) and NEVER directly execute `/snap/bin/chromium` on WSL.
 - When Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions), not only a static page load; when only `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised in the report.
+- NEVER write absolute host paths (`/home/...`, `/Users/...`, `/mnt/...`, or `C:\...`) in the report — use repository-relative paths only (prevents `GUARD-EVIDENCE-HOST-PATH`).
 
-## Antigravity / runner tool rules
+## Runner tool rules
 
-- Prefer native `read_file` (with absolute `<worktree-root>/<repo-relative-path>`) for in-repo files.
+- Prefer the runner's native read tool (`Read` / `read_file`, with absolute `<worktree-root>/<repo-relative-path>` when required) for in-repo files.
 - Run at most one simple shell command per tool call (no `&&`, `;`, pipes/subshells, redirects, or inline `node -e`).
-- Write ONLY the exact `Report path:` named above (for example `specs/<feature>/evidence/browser-verifier-report.md`) via `write_file`.
+- Write ONLY the exact `Report path:` named above (for example `specs/<feature>/evidence/browser-verifier-report.md`) via the runner's native write tool (`Write` / `write_file`).

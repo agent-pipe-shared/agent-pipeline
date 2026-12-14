@@ -2,7 +2,7 @@
 // Guard module "push-prepare-cli-support" (layer 0), split out of push-prepare.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PR_MERGE_METHODS, readProjectBranchModel, resolvePrMergeBindingForPush } from "../lib/pr-merge-core.mjs";
@@ -391,14 +391,19 @@ export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
 }
 
 // N24 (PO tile answer 2026-11-01): when the push needs a Critic-bound Verify, --mode push refuses the Critic carry input (VEP-CRITIC-CARRY-INPUT).
-// The route that worked for a consumer is release mode with the same base and carry inputs and a fresh output file; the producer never overwrites.
-const CRITIC_BOUND_VERIFY_RELEASE_ROUTE = "If the push needs a Critic-bound Verify (--critic-packet-id with --critic-evidence-feature-id), --mode push refuses it (VEP-CRITIC-CARRY-INPUT): run the same command with --mode release and those Critic inputs and --out evidence/verify-latest.json instead. The producer never overwrites, so move an existing evidence/verify-latest.json aside first.";
+// The route that worked for a consumer is release mode with the same base and carry inputs, overwriting in place without shell mv/rm.
+const CRITIC_BOUND_VERIFY_RELEASE_ROUTE = "If the push needs a Critic-bound Verify (--critic-packet-id with --critic-evidence-feature-id), --mode push refuses it (VEP-CRITIC-CARRY-INPUT): run the same command with --mode release and those Critic inputs and --out evidence/verify-latest.json instead. verify-evidence-producer.mjs overwrites evidence/verify-latest.json in place; do not mv or rm it via shell.";
 
 export function resolveVerifyRemedy(dir, relPath, deps = {}) {
   const plan = resolveVerifyRemedyPlan(dir, relPath, deps);
   if (plan.kind === "manual") return plan.reason;
   const render = action => [action.executable, ...action.argv.map(value => JSON.stringify(value))].join(" ");
-  return `${render(plan.prepare)}\n${plan.prerequisite}\n${plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer."}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
+  const hasAdapter = typeof dir === "string" && dir !== ""
+    && (existsSync(join(dir, ".agent-pipeline", "verify-adapter.mjs")) || existsSync(join(dir, "project", "verify-adapter.mjs")));
+  const produceLine = plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer.";
+  return hasAdapter
+    ? `${produceLine}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`
+    : `${render(plan.prepare)}\n${plan.prerequisite}\n${produceLine}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
 }
 
 export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) {
@@ -410,12 +415,13 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
   // The verdict (which failure, in which order) comes from the shared function; this function keeps its messages, remedies and I/O.
   let promotedFrom = null;
   let promotedVia = "release-promotion-envelope";
+  const isVerify = id === "verify-evidence" || id === "verify-evidence-bound";
   const promotedByEnvelope = () => {
     const promotionPath = join(dir, RELEASE_PROMOTION_DEFAULT_PATH);
     const promotionEnvelope = deps.promotionEnvelope ?? readJson(promotionPath, deps);
     if (promotionEnvelope === null) return false;
     const validator = deps.validateReleasePromotionEnvelope ?? validateReleasePromotionEnvelope;
-    const verifyInput = id === "verify-evidence"
+    const verifyInput = isVerify
       ? evidenceInput
       : readEvidenceInput(join(dir, VERIFY_EVIDENCE_DEFAULT_PATH), deps);
     const securityInput = id === "security-evidence"
@@ -438,14 +444,14 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
   let provenance = null;
   let productPathsRefusal = null;
   const promoted = () => {
-    if (id !== "verify-evidence" && id !== "security-evidence") return false;
+    if (!isVerify && id !== "security-evidence") return false;
     if (promotedByEnvelope()) {
       promotedFrom = data.commit;
       return true;
     }
     // C72b R5: the one decision is the shared reader's (it also names the documentation-only class, R4); push preparation keeps no second copy of it.
     const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
-      root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
+      root: dir, record: data, kind: isVerify ? "verify" : "security", candidateCommit: headCommit,
     });
     if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
     if (carried.carried === true) {
@@ -462,7 +468,7 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
     return false;
   };
   const [code] = evidenceFreshnessFailureCodes({
-    data, expectedCommit: headCommit, promoted, isVerify: id === "verify-evidence",
+    data, expectedCommit: headCommit, promoted, isVerify,
     satisfiesPushBoundary: () => verifyEvidenceSatisfiesBoundary(data, "push"), firstOnly: true,
   });
   if (code === EVIDENCE_FRESHNESS_CODES.MISSING) return { id, ok: false, code, message: `${relPath} is missing or unreadable.`, remedy, remedyPlan };

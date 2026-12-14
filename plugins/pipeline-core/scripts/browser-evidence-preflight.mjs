@@ -64,8 +64,9 @@ function isSnapChromiumBinary(candidate, { readFileSyncFn = readFileSync, realpa
   return false;
 }
 
-function systemBrowserCommand(executable, userDataDir = "scratch/browser-profile") {
+function systemBrowserCommand(executable, { platform = process.platform, userDataDir = "scratch/browser-profile" } = {}) {
   const quoted = /\s/u.test(executable) ? `"${executable}"` : executable;
+  if (platform === "linux" && /^\/mnt\/[a-z]\/.*\.exe$/iu.test(String(executable ?? ""))) return `${quoted} --headless --disable-gpu --dump-dom <url>`;
   const profileArg = /\s/u.test(userDataDir) ? `"--user-data-dir=${userDataDir}"` : `--user-data-dir=${userDataDir}`;
   return `${quoted} --headless --disable-gpu ${profileArg} --dump-dom <url>`;
 }
@@ -94,12 +95,12 @@ export function detectSystemBrowser({
 } = {}) {
   if (typeof findSystemBrowserFn === "function") {
     const hit = baseDetectSystemBrowser({ env, platform, existsSyncFn, findSystemBrowserFn });
-    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable) }) : hit;
+    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable, { platform }) }) : hit;
   }
   const wsl = typeof isWsl === "boolean" ? isWsl : isWslHost({ env, platform, readFileSyncFn, procVersion });
   if (platform !== "linux") {
     const hit = baseDetectSystemBrowser({ env, platform, existsSyncFn });
-    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable) }) : hit;
+    return hit.available ? Object.freeze({ ...hit, command: systemBrowserCommand(hit.executable, { platform }) }) : hit;
   }
 
   const pathDirs = String(env?.PATH ?? "").split(":").filter(Boolean);
@@ -127,7 +128,7 @@ export function detectSystemBrowser({
         continue;
       }
       return Object.freeze({
-        available: true, kind, executable: candidate, command: systemBrowserCommand(candidate),
+        available: true, kind, executable: candidate, command: systemBrowserCommand(candidate, { platform }),
         ...(snapSkipped.length > 0 ? { snapSkipped, note: snapNote } : {}),
       });
     } catch {}
@@ -288,16 +289,11 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
     : detectSystemBrowser({ env: deps.env, platform: deps.platform, existsSyncFn: deps.existsSyncFn, findSystemBrowserFn: deps.findSystemBrowserFn, readFileSyncFn: deps.readFileSyncFn, realpathSyncFn: deps.realpathSyncFn, procVersion: deps.procVersion, isWsl: deps.isWsl });
   const wrapperCommand = "node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry index.html --system-browser-smoke specs/<feature>/evidence/browser-smoke-report.md";
   const preflightSystemFallback = systemBrowserFallback.available === true
-    ? Object.freeze({
-      ...systemBrowserFallback,
-      wrapperCommand,
-    })
+    ? Object.freeze({ ...systemBrowserFallback, wrapperCommand })
     : systemBrowserFallback;
   const systemFallbackSentence = systemBrowserFallback.available
-    ? ` System ${systemBrowserFallback.kind} headless fallback available; run shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` in PowerShell 5; direct fallback command: ${systemBrowserFallback.command}).`
-    : systemBrowserFallback.note
-      ? ` ${systemBrowserFallback.note}.`
-      : "";
+    ? ` System ${systemBrowserFallback.kind} headless fallback available; preferred shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` in PowerShell 5; direct fallback command: ${systemBrowserFallback.command}).`
+    : systemBrowserFallback.note ? ` ${systemBrowserFallback.note}.` : "";
   if (fallbackEvidence !== null) {
     return Object.freeze({
       ...installFields,
@@ -661,6 +657,15 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
   if (cleanEntry === null) {
     return unavailable("BEP-INPUT-INVALID", "entry must be a non-empty relative path inside smoke-dir", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
   }
+  const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
+  if (typeof deps.startServerFn !== "function") {
+    let entryIsFile = false;
+    try { entryIsFile = statSync(resolve(dirCheck.physicalSmoke, cleanEntry)).isFile(); } catch {}
+    if (!entryIsFile) {
+      const rootHint = existsSync(resolve(dirCheck.physicalRoot, cleanEntry)) ? ` Found ${cleanEntry} at --root; pass --smoke-dir . (the directory containing the built entry, not scratch/).` : "";
+      return Object.freeze({ ...unavailable("BEP-ENTRY-NOT-FOUND", `Entry file "${cleanEntry}" was not found inside smoke-dir "${smokeRel}".${rootHint}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }), status: "failed", smokeDir: smokeRel, entry: cleanEntry });
+    }
+  }
   const normalizedViewports = normalizeViewports(viewports);
   if (normalizedViewports === null) {
     return unavailable("BEP-INPUT-INVALID", "viewports must be 1..8 entries matching WxH (e.g. 390x844,1024x768)", { requiredEvidence: "browser-e2e", fallbackEvidence: null });
@@ -668,7 +673,6 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
   const preflightFn = typeof deps.preflightFn === "function" ? deps.preflightFn : preflightBrowserEvidence;
   const preflightDeps = typeof deps.spawnFn === "function" ? { spawnFn: deps.spawnFn } : {};
   const preflight = preflightFn({ rootDir: dirCheck.physicalRoot, requiredEvidence: "browser-e2e" }, preflightDeps);
-  const smokeRel = relative(dirCheck.physicalRoot, dirCheck.physicalSmoke).split(sep).join("/") || ".";
   const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
   const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
   if (preflight.status !== "ready") {
@@ -959,18 +963,8 @@ export function main(argv = process.argv.slice(2)) {
   const parsed = parseBrowserEvidencePreflightArgs(argv);
   if (parsed !== null && typeof parsed.smokeDir === "string") {
     const runner = typeof parsed.systemBrowserSmoke === "string"
-      ? runSystemBrowserSmoke({
-        rootDir: parsed.rootDir,
-        smokeDir: parsed.smokeDir,
-        entry: parsed.entry,
-        reportPath: parsed.systemBrowserSmoke,
-      })
-      : runBrowserSmokeProbe({
-        rootDir: parsed.rootDir,
-        smokeDir: parsed.smokeDir,
-        entry: parsed.entry,
-        viewports: parsed.viewports,
-      }, { allowSystemBrowserFallback: true });
+      ? runSystemBrowserSmoke({ rootDir: parsed.rootDir, smokeDir: parsed.smokeDir, entry: parsed.entry, reportPath: parsed.systemBrowserSmoke })
+      : runBrowserSmokeProbe({ rootDir: parsed.rootDir, smokeDir: parsed.smokeDir, entry: parsed.entry, viewports: parsed.viewports }, { allowSystemBrowserFallback: true });
     return runner.then((result) => {
       if (parsed.emitUnavailable && !["ready", "passed", "system-browser-fallback"].includes(result.status)) {
         const out = resolve(parsed.rootDir, parsed.emitUnavailable);
@@ -989,9 +983,6 @@ export function main(argv = process.argv.slice(2)) {
 
 if (isDirectInvocation(import.meta.url)) {
   const out = main();
-  if (out && typeof out.then === "function") {
-    out.then((code) => { process.exitCode = code; });
-  } else {
-    process.exitCode = out;
-  }
+  if (out && typeof out.then === "function") out.then((code) => { process.exitCode = code; });
+  else process.exitCode = out;
 }

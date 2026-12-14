@@ -940,7 +940,85 @@ test("AGY-04: on native win32, isolated scratch profile uses absolute path with 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (completionCases.length !== 32) throw new Error("Required completion declared case count drift");
+test("C107-M3: runBrowserSmokeProbe returns BEP-ENTRY-NOT-FOUND before server or Chrome launch when entry is missing in smoke-dir", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bep-entry-missing-"));
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  mkdirSync(join(root, "dist", "sub"), { recursive: true });
+  writeFileSync(join(root, "index.html"), "<html><body>root</body></html>");
+  try {
+    let spawnCalled = false;
+    const atRootHint = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "scratch", entry: "index.html" },
+      { spawnFn: () => { spawnCalled = true; return { status: 0, stdout: JSON.stringify({ state: "ready" }) }; } },
+    );
+    assert.equal(spawnCalled, false, "must refuse BEP-ENTRY-NOT-FOUND before probing Chrome");
+    assert.equal(atRootHint.status, "failed");
+    assert.equal(atRootHint.code, "BEP-ENTRY-NOT-FOUND");
+    assert.equal(atRootHint.exitCode, 2);
+    assert.equal(atRootHint.smokeDir, "scratch");
+    assert.equal(atRootHint.entry, "index.html");
+    assert.match(atRootHint.detail, /--smoke-dir \./u);
+    assert.match(atRootHint.detail, /scratch\//u);
+
+    const dirEntry = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "dist", entry: "sub" },
+      { spawnFn: () => { spawnCalled = true; return { status: 0, stdout: JSON.stringify({ state: "ready" }) }; } },
+    );
+    assert.equal(spawnCalled, false, "a directory entry is not a regular file");
+    assert.equal(dirEntry.status, "failed");
+    assert.equal(dirEntry.code, "BEP-ENTRY-NOT-FOUND");
+    assert.equal(dirEntry.exitCode, 2);
+
+    let mockedServerUsed = false;
+    const mocked = await runBrowserSmokeProbe(
+      { rootDir: root, smokeDir: "scratch", entry: "missing.html" },
+      {
+        startServerFn: async () => { mockedServerUsed = true; return { url: "http://127.0.0.1:1", stop: async () => {} }; },
+        spawnFn: () => ({ status: 0, stdout: JSON.stringify({ state: "package-missing" }) }),
+      },
+    );
+    assert.equal(mockedServerUsed, false, "unavailable Playwright without fallback still short-circuits");
+    assert.equal(mocked.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C107-M3: WSL /mnt/<drive>/*.exe direct fallback command omits broken relative --user-data-dir and prefers wrapperCommand", () => {
+  const wslWin = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin" },
+    platform: "linux",
+    existsSyncFn: (c) => c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+  });
+  assert.equal(wslWin.available, true);
+  assert.doesNotMatch(wslWin.command, /--user-data-dir/u);
+  assert.match(wslWin.command, /^"\/mnt\/c\/Program Files\/Google\/Chrome\/Application\/chrome\.exe" --headless --disable-gpu --dump-dom <url>$/u);
+
+  const root = mkdtempSync(join(tmpdir(), "bep-wsl-cmd-"));
+  try {
+    const preflight = preflightBrowserEvidence({ rootDir: root }, {
+      env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/usr/bin" },
+      platform: "linux",
+      existsSyncFn: (c) => c === "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+    });
+    assert.equal(preflight.systemBrowserFallback.available, true);
+    assert.doesNotMatch(preflight.systemBrowserFallback.command, /--user-data-dir/u);
+    assert.match(preflight.detail, /preferred/iu);
+    assert.ok(preflight.detail.indexOf(preflight.systemBrowserFallback.wrapperCommand) < preflight.detail.indexOf(preflight.systemBrowserFallback.command));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C107-M3: browser-verifier.md clarifies --smoke-dir, --entry, --system-browser-smoke, host-path prohibition, and runner-neutral tools", () => {
+  const tplText = readFileSync(new URL("../templates/prompts/browser-verifier.md", import.meta.url), "utf8");
+  assert.match(tplText, /`--smoke-dir <dir>` MUST be the directory containing `\{\{PRODUCT_ENTRY\}\}`/u);
+  assert.match(tplText, /NEVER `scratch\/` or `\/tmp\/`/u);
+  assert.match(tplText, /--entry/u);
+  assert.match(tplText, /--system-browser-smoke/u);
+  assert.match(tplText, /GUARD-EVIDENCE-HOST-PATH/u);
+  assert.match(tplText, /Read.*read_file/u);
+  assert.match(tplText, /Write.*write_file/u);
+  assert.doesNotMatch(tplText, /^## Antigravity \/ runner tool rules/mu);
+});
+
+if (completionCases.length !== 35) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
