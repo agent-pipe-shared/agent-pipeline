@@ -903,3 +903,59 @@ test("C102-W4: Antigravity envelope emits contamination-free verdict-format row 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CX-07: consumer repo without roles/critic.md resolves bare roles/critic.md pointers to pluginRoot/roles/critic.md and agent prompts forbid cat roles/critic.md", () => {
+  const consumerRoot = projectRoot("# Spec\n");
+  const sourceRoot = projectRoot("# Spec\n");
+  try {
+    mkdirSync(join(sourceRoot, "roles"), { recursive: true });
+    writeFileSync(join(sourceRoot, "roles/critic.md"), "# Critic role\n");
+
+    const customPluginRoot = "C:\\custom\\plugin\\root\\";
+    const consumerBriefing = renderCriticBriefings({
+      preflight: k2Preflight(),
+      templateText: TEMPLATE,
+      commits: [BASE, HEAD],
+      runner: "codex",
+      root: consumerRoot,
+      projectName: "p",
+      pluginRoot: customPluginRoot,
+    }).briefings[0].text;
+    assert.ok(
+      consumerBriefing.includes("C:/custom/plugin/root/roles/critic.md"),
+      "consumer repo briefing resolves bare roles/critic.md to forward-slash normalized pluginRoot/roles/critic.md",
+    );
+    assert.equal(
+      /(?<![/\w.-])roles\/critic\.md/u.test(consumerBriefing),
+      false,
+      "consumer repo briefing leaves zero bare repo-root roles/critic.md pointers",
+    );
+    assert.deepEqual(
+      dispatchFindings({ subagentType: "critic", prompt: consumerBriefing, transport: "codex" })
+        .findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")),
+      [],
+      "resolved role pointer causes zero contamination findings",
+    );
+
+    const sourceBriefing = renderCriticBriefings({
+      preflight: k2Preflight(),
+      templateText: TEMPLATE,
+      commits: [BASE, HEAD],
+      runner: "claude",
+      root: sourceRoot,
+      projectName: "p",
+      pluginRoot: customPluginRoot,
+    }).briefings[0].text;
+    assert.ok(sourceBriefing.includes("`roles/critic.md`"), "source checkout keeps repo-root roles/critic.md pointer");
+    assert.equal(sourceBriefing.includes("C:/custom/plugin/root/roles/critic.md"), false);
+
+    for (const agentFile of ["../agents/critic.md", "../agents/critic-high-risk.md"]) {
+      const text = readFileSync(fileURLToPath(new URL(agentFile, import.meta.url)), "utf8");
+      assert.match(text, /NEVER run `cat roles\/critic\.md`/u, `${agentFile}: forbids cat roles/critic.md`);
+      assert.match(text, /<plugin-root>\/roles\/critic\.md/u, `${agentFile}: directs reading <plugin-root>/roles/critic.md`);
+    }
+  } finally {
+    rmSync(consumerRoot, { recursive: true, force: true });
+    rmSync(sourceRoot, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -331,6 +332,23 @@ function obligationsPathFor(root, deps) {
   } catch { return null; }
 }
 
+const CODEX_APPLY_PATCH_RULE = "Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).";
+const GENERATOR_MARKER_RE = /\n(<!-- pipeline-briefing-generator:v1 sha256=[a-f0-9]{64} -->\n)$/u;
+
+function withCodexApplyPatchRule(rendered) {
+  const match = GENERATOR_MARKER_RE.exec(rendered.text);
+  if (!match) return rendered;
+  const body = rendered.text.slice(0, match.index + 1);
+  const marker = "\n<!-- pipeline-native-goldfish-host-commit:";
+  const idx = body.indexOf(marker);
+  const updatedBody = idx === -1
+    ? `${body.replace(/\n*$/u, "\n\n")}${CODEX_APPLY_PATCH_RULE}\n\n`
+    : `${body.slice(0, idx)}\n${CODEX_APPLY_PATCH_RULE}${body.slice(idx)}`;
+  const digest = createHash("sha256").update(updatedBody, "utf8").digest("hex");
+  const text = `${updatedBody}<!-- pipeline-briefing-generator:v1 sha256=${digest} -->\n`;
+  return { text, sha256: createHash("sha256").update(text, "utf8").digest("hex"), bodySha256: digest };
+}
+
 /** Renders the complete briefing of one closed package (PO decision D78); writes only the --out file. */
 export function buildDispatchBriefing(options, deps = {}) {
   let root;
@@ -357,7 +375,8 @@ export function buildDispatchBriefing(options, deps = {}) {
   // D196 (R4): warnings only. An estimate above the base cap with no planned grant, and one far above a single grant step.
   const estimateWarnings = estimateWarningsOf(pkg, budget);
   const lineBound = resolveBriefingLineBound(root, generated.binding?.allowedPaths ?? [], deps.boundaryPolicy);
-  const rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps), lineBound);
+  let rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps), lineBound);
+  if (pkg.runner === "codex") rendered = withCodexApplyPatchRule(rendered);
   if (options.out !== undefined) {
     const target = resolve(root, options.out);
     mkdirSync(dirname(target), { recursive: true });
@@ -370,6 +389,8 @@ export function buildDispatchBriefing(options, deps = {}) {
   // G20-63: Codex runs no PreToolUse hook for spawn_agent, so its governed admission is the prepare command, run before the call.
   const codexCall = pkg.runner !== "codex" ? null : {
     tool: "spawn_agent", agent_type: "worker",
+    recommendedWaitTimeoutMs: 240000,
+    waitNote: "Pass timeout_ms: 240000 when waiting on spawned Codex agents to avoid short-timeout wait polling loops.",
     prepare: options.out === undefined ? "write the briefing with --out scratch/<briefing>.md first, then run node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md"
       : `node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing ${options.out}`,
     message: "the spawn_agent.message that the prepare command prints, verbatim; call spawn_agent only after prepare exited 0 with status prepared",

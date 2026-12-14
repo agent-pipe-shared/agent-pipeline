@@ -7,10 +7,10 @@
  * Top-level module evaluation performs zero filesystem or process I/O.
  */
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { inspectAdrDraftBindings } from "./architecture-effective-decisions.mjs";
 import { DESIGN_REVIEW_POLICY_ROUNDS, parseDesignReviewReceipt } from "./design-review-receipt.mjs";
 import {
@@ -30,6 +30,7 @@ export {
 const SAFE_REL_PATH = /^(?![/\\])(?!.*\.\.)(?!.*\/\/)[\x21-\x7e]{1,240}$/u;
 const FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 const HEX_SHA = /^[a-f0-9]{7,40}$/iu;
+const PATH_HYGIENE_LINE = "PATH HYGIENE: Cite files using repository-relative paths only (never absolute host paths or file:// URIs) so exported reports pass pre-commit privacy checks.";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -61,10 +62,10 @@ export function hasPriorDesignReviewReceipt(root) {
 function computeDeltaDiffText(root, previousCommit, changedPaths) {
   if (changedPaths.length === 0) return "# No bound source document changed; withdrawal-only delta check.\n";
   if (typeof previousCommit === "string" && HEX_SHA.test(previousCommit)) {
-    const res = spawnSync("git", ["-C", root, "diff", "--unified=3", previousCommit, "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    const res = spawnSyncClosed("git", ["-C", root, "diff", "--unified=3", previousCommit, "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
     if (res.status === 0 && res.stdout.trim() !== "") return res.stdout;
   }
-  const fallback = spawnSync("git", ["-C", root, "diff", "--unified=3", "HEAD~1", "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  const fallback = spawnSyncClosed("git", ["-C", root, "diff", "--unified=3", "HEAD~1", "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   if (fallback.status === 0 && fallback.stdout.trim() !== "") return fallback.stdout;
   return changedPaths.map((rel) => {
     const content = readFileSync(resolve(root, rel), "utf8");
@@ -144,6 +145,7 @@ export function buildDesignReviewBriefing({
       `DELTA DIFF: ${deltaDiffPath}`,
       "",
       ...codexReadOnlyLines,
+      PATH_HYGIENE_LINE,
       `TASK FRAME: project design-readiness; round ${round}; mode delta;`,
       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
       "- **Tool budget (hard cap, first-class field):** ≤20 tool uses.",
@@ -158,6 +160,7 @@ export function buildDesignReviewBriefing({
       ...(companionPaths.length > 0 ? [`COMPANIONS: ${companionPaths.join(" ")}`] : []),
       "",
       ...codexReadOnlyLines,
+      PATH_HYGIENE_LINE,
       "TASK FRAME: project design-readiness; round 1; mode initial;",
       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
       "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",

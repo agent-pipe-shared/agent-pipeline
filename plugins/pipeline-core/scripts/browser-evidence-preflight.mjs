@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 import { detectSystemBrowser as baseDetectSystemBrowser, playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 
 const SYSTEM_BROWSER_UNAVAILABLE = Object.freeze({ available: false, kind: null, executable: null, command: null });
 const WSL_SNAP_NOTE = "WSL Snap Chromium cannot run headlessly without systemd/snapd; install non-snap Linux Chrome/Chromium or Windows Chrome/Edge under /mnt/c/...";
@@ -197,14 +198,14 @@ function unavailable(code, detail, { requiredEvidence, fallbackEvidence } = {}) 
   });
 }
 
-function probePlaywrightBrowser(rootDir, { spawnFn = spawnSync } = {}) {
+function probePlaywrightBrowser(rootDir, { spawnFn = spawnSyncClosed } = {}) {
   let result;
   try {
     result = spawnFn(process.execPath, ["-e", PLAYWRIGHT_PROBE], {
       cwd: rootDir,
       encoding: "utf8",
       shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      outputThroughFiles: true,
       timeout: 20_000,
     });
   } catch {

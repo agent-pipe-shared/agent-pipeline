@@ -4921,4 +4921,28 @@ test("C102-W4 (1): admittedShellShapesBlock warns against PowerShell 5 & and cmd
   assert.ok(text.includes("node <plugin-root>/scripts/browser-evidence-preflight.mjs --root . --smoke-dir <dir> --entry <file> --system-browser-smoke specs/<feature>/evidence/browser-smoke-report.md"));
 });
 
+test("CX-10: codex Goldfish briefing includes apply_patch relative-path rule, codexCall carries recommendedWaitTimeoutMs 240000 and polling note, and template carries relative-path rule", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const route = await codexRouteOf("duty.implement");
+  const codex = packageFixture({ runner: "codex", modelId: route.selector.value });
+  const built = runDispatchBriefing(codex.argv, depsOf(codex.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 500));
+
+  const expectedRule = "Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).";
+  assert.ok(built.text.includes(expectedRule), "codex briefing must include apply_patch relative-path rule");
+  assert.deepEqual(verifyGeneratedBriefing(built.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+  assert.equal(parseNativeGoldfishBriefing(built.text, { runners: ["claude", "codex", "antigravity"] }).ok, true);
+  assert.equal(built.dispatchCall.recommendedWaitTimeoutMs, 240000);
+  assert.match(String(built.dispatchCall.waitNote ?? ""), /polling|timeout/iu);
+
+  const claude = packageFixture({ runner: "claude" });
+  const claudeBuilt = runDispatchBriefing(claude.argv, depsOf(claude.fx));
+  assert.equal(claudeBuilt.ok, true);
+  assert.equal(claudeBuilt.text.includes("Codex apply_patch rule:"), false, "non-codex briefing omits codex apply_patch rule");
+
+  const tpl = readFileSync(new URL("../templates/prompts/goldfish-task.md", import.meta.url), "utf8");
+  assert.match(tpl, /apply_patch.*repository-relative paths.*NEVER absolute host paths/iu);
+});
+
 

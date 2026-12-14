@@ -848,7 +848,63 @@ test("C105-S2: Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE) adds explicit diagn
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
+test("CX-11: WSL Snap Chromium skip selects Windows /mnt/c/... Chrome and browser-verifier prompt/template prohibit command -v chains, /snap/bin/chromium, and enforce journey depth", () => {
+  const wslSnapSkip = detectSystemBrowser({
+    env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/snap/bin:/usr/bin" },
+    platform: "linux",
+    existsSyncFn: (c) => c === "/snap/bin/chromium" || c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+  });
+  assert.equal(wslSnapSkip.available, true);
+  assert.equal(wslSnapSkip.kind, "chrome");
+  assert.equal(wslSnapSkip.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  assert.ok(wslSnapSkip.snapSkipped.includes("/snap/bin/chromium"));
+
+  const preflightRoot = mkdtempSync(join(tmpdir(), "bep-wsl-win-chrome-"));
+  try {
+    const res = preflightBrowserEvidence({ rootDir: preflightRoot }, {
+      env: { WSL_DISTRO_NAME: "Ubuntu", PATH: "/snap/bin:/usr/bin" },
+      platform: "linux",
+      existsSyncFn: (c) => c === "/snap/bin/chromium" || c === "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    });
+    assert.equal(res.systemBrowserFallback.available, true);
+    assert.equal(res.systemBrowserFallback.executable, "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe");
+  } finally { rmSync(preflightRoot, { recursive: true, force: true }); }
+
+  const agentText = readFileSync(new URL("../agents/browser-verifier.md", import.meta.url), "utf8");
+  const tplText = readFileSync(new URL("../templates/prompts/browser-verifier.md", import.meta.url), "utf8");
+  for (const [label, text] of [["agents/browser-verifier.md", agentText], ["templates/prompts/browser-verifier.md", tplText]]) {
+    assert.match(text, /command -v/u, `${label}: prohibits command -v ... || ... probe chains`);
+    assert.match(text, /\/snap\/bin\/chromium/u, `${label}: prohibits direct execution of /snap/bin/chromium on WSL`);
+    assert.match(text, /--smoke-dir/u, `${label}: directs starting with browser-evidence-preflight.mjs --smoke-dir`);
+    assert.match(text, /synthetic test data/iu, `${label}: requires exercising vertical journeys with synthetic test data`);
+    assert.match(text, /--dump-dom/u, `${label}: requires listing unexercised interactive journeys when only --dump-dom fallback ran`);
+  }
+});
+
+test("CX-11: probePlaywrightBrowser defaults to closed-stdin spawnSyncClosed with outputThroughFiles: true while keeping spawnFn injectable", () => {
+  let receivedOpts = null;
+  const injected = preflightBrowserEvidence({ rootDir: process.cwd() }, {
+    spawnFn: (_file, _args, opts) => {
+      receivedOpts = opts;
+      return { status: 0, stdout: JSON.stringify({ state: "package-missing" }) };
+    },
+  });
+  assert.equal(injected.code, "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE");
+  assert.equal(receivedOpts.outputThroughFiles, true, "default probe options must pass outputThroughFiles: true for Codex sandbox stdout reliability");
+  assert.equal(receivedOpts.stdio, undefined, "must not pass stdio so spawnSyncClosed does not bypass outputThroughFiles");
+  assert.equal(receivedOpts.shell, false);
+
+  const readyRoot = fixture("return { close: async () => {} };");
+  try {
+    const realClosedSpawn = preflightBrowserEvidence({ rootDir: readyRoot });
+    assert.equal(realClosedSpawn.code, "BEP-BROWSER-E2E-READY");
+  } finally { rmSync(readyRoot, { recursive: true, force: true }); }
+
+  const scriptLines = readFileSync(new URL("./browser-evidence-preflight.mjs", import.meta.url), "utf8").split("\n").length;
+  assert.ok(scriptLines <= 1000, `browser-evidence-preflight.mjs must stay <= 1000 lines (got ${scriptLines})`);
+});
+
+if (completionCases.length !== 31) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

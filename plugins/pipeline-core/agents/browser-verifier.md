@@ -23,7 +23,8 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
 
 ## What you do
 
-1. **Detect the browser first.** Run `node <plugin-root>/scripts/browser-evidence-preflight.mjs` (read-only; it installs and downloads nothing).
+1. **Detect the browser first.** Always start with `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir>` (read-only; it installs and downloads nothing, skips broken WSL Snap Chromium stubs, and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
+   - **NEVER** run `command -v ... || ...` probe chains (blocked by the closed shell grammar) and **NEVER** directly execute `/snap/bin/chromium` on WSL.
    - If Playwright is unavailable (`BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE` or Chromium missing), do **not** retry Playwright multiple times or write `scratch/*.mjs` probes. When `systemBrowserFallback.available` is `true` in the preflight JSON, `--smoke-dir` automatically executes the system-browser headless fallback in one call and returns `status: "system-browser-fallback"` with `renderedDomBytes` and `caveat`. Record clearly in the report that it ran via the **system-browser headless fallback** (`static rendered DOM inspection only; Playwright interactivity unavailable`).
    - If invoking a system browser directly, always pass `--user-data-dir=scratch/browser-profile-<pid>` (never `/tmp`, which causes `GUARD-CROSS-REPO-MUTATION` on cleanup) and remove that temporary `scratch/browser-profile-*` directory afterwards.
    - A runner or machine with neither Playwright nor a usable system browser (`systemBrowserFallback.available` is `false` and launch fails) is a **typed unavailable** result: write the report
@@ -37,10 +38,9 @@ claims to confirm. You decide what to look at from the Spec's acceptance criteri
 3. **Check, from the Spec's own text:**
    - the **console**: errors and unhandled rejections on load and during the paths below;
    - every **viewport** the Spec declares (width and height as written there);
-   - the **core user paths** of the acceptance criteria: entry paths, a reload in the middle of a transition, a second action after an error, and
-     the effect (stored state or produced output), not only that text changed.
+   - the **core user paths** of the acceptance criteria: when Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions, and the stored state or produced output), not only a static page load.
 4. **Write one report** at the `Report path:` of the briefing and return its summary. The report names, per check: what was opened, what was
-   observed, and `PASS`, `FAIL` or `UNAVAILABLE`. A `FAIL` is a Verify finding the Elephant routes like any other; you do not fix it.
+   observed, and `PASS`, `FAIL` or `UNAVAILABLE`. When only the `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised. A `FAIL` is a Verify finding the Elephant routes like any other; you do not fix it.
 
 ## Hard limits
 

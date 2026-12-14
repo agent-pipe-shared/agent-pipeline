@@ -364,6 +364,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   if (batchExtras.length > 0) text = text.replace(/^(- Batch scope \(MP-07\): .*)$/mu, `$1\n${batchExtras.map((line) => `- ${line}`).join("\n")}`);
   const resolvedPluginRoot = String(pluginRoot ?? DEFAULT_PLUGIN_ROOT).replace(/\\/gu, "/").replace(/\/+$/u, "");
   text = text.replace(/<plugin-root>/gu, () => resolvedPluginRoot);
+  if (!(typeof root === "string" && root !== "" && existsSync(resolve(root, "roles/critic.md")))) {
+    text = text.replace(/(?<![/\w.-])roles\/critic\.md/gu, () => `${resolvedPluginRoot}/roles/critic.md`);
+  }
   if (/\{\{/u.test(text)) refuse("CBB-TEMPLATE-PLACEHOLDER", "an unfilled placeholder is left in the briefing");
   return { entryId: entry?.id ?? null, text, placeholders };
 }
