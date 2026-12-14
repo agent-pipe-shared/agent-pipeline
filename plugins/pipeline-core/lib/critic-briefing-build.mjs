@@ -99,6 +99,26 @@ export function criticTemplateEnvelope(templateText) {
 const shortId = (id) => String(id).slice(0, 12);
 
 const rulesetIdMemo = new Map();
+const preflightObserveMemo = new Map();
+const pluginSnapshotMemo = new Map();
+const pluginViewMemo = new Map();
+
+function memoizedPreflightObservation(root, deps) {
+  if (deps.observe !== undefined) return deps.observe({ cwd: root });
+  if (preflightObserveMemo.has(root)) return preflightObserveMemo.get(root);
+  const observed = observePipelineStartPreflight({ cwd: root });
+  preflightObserveMemo.set(root, observed);
+  return observed;
+}
+
+function memoizedPluginSnapshot(pluginRoot, deps) {
+  if (deps.snapshot !== undefined) return deps.snapshot(pluginRoot);
+  if (pluginSnapshotMemo.has(pluginRoot)) return pluginSnapshotMemo.get(pluginRoot);
+  const snap = snapshotPhysicalPluginRoot(pluginRoot);
+  pluginSnapshotMemo.set(pluginRoot, snap);
+  return snap;
+}
+
 /**
  * C72 W2-K2 (C55): the loaded ruleset id, in the order the dispatch record takes it (dispatch-briefing-support-2.mjs: loaded identity, installed identity, content hash of the loaded
  * plugin root). Never throws: no root, an unreadable observation or no source yields null, and the caller then keeps what it had. Memoised per process for the real observation (the loaded plugin is one per process), which is not cheap.
@@ -106,15 +126,17 @@ const rulesetIdMemo = new Map();
  */
 export function loadedRulesetId(root, deps = {}) {
   if (typeof root !== "string" || root === "") return null;
-  const memo = deps.observe === undefined;
+  const memo = deps.observe === undefined && deps.snapshot === undefined;
   if (memo && rulesetIdMemo.has("loaded")) return rulesetIdMemo.get("loaded");
   let id = null;
-  try { id = rulesetIdFromObservation((deps.observe ?? observePipelineStartPreflight)({ cwd: root }), { snapshot: deps.snapshot }).id; } catch { id = null; }
+  try {
+    const observed = memoizedPreflightObservation(root, deps);
+    id = rulesetIdFromObservation(observed, { snapshot: (pluginRoot) => memoizedPluginSnapshot(pluginRoot, deps) }).id;
+  } catch { id = null; }
   if (memo) rulesetIdMemo.set("loaded", id);
   return id;
 }
 
-const pluginViewMemo = new Map();
 /**
  * C74 W1 (B27): the content id of the installed plugin view the dispatching session loaded (the physical plugin root the pipeline-start observation names; the identity the Antigravity install records).
  * Never throws: no root, an unreadable observation or snapshot yields null and the envelope then has no row. Memoised per process for the real observation. `deps` ({ observe, snapshot }) is for tests.
@@ -125,8 +147,8 @@ export function loadedPluginViewId(root, deps = {}) {
   if (memo && pluginViewMemo.has("loaded")) return pluginViewMemo.get("loaded");
   let id = null;
   try {
-    const pluginRoot = (deps.observe ?? observePipelineStartPreflight)({ cwd: root })?.pluginRoot;
-    const contentSha256 = typeof pluginRoot === "string" && pluginRoot !== "" ? (deps.snapshot ?? snapshotPhysicalPluginRoot)(pluginRoot)?.contentSha256 : null;
+    const pluginRoot = memoizedPreflightObservation(root, deps)?.pluginRoot;
+    const contentSha256 = typeof pluginRoot === "string" && pluginRoot !== "" ? memoizedPluginSnapshot(pluginRoot, deps)?.contentSha256 : null;
     id = /^[a-f0-9]{64}$/u.test(String(contentSha256)) ? contentSha256 : null;
   } catch { id = null; }
   if (memo) pluginViewMemo.set("loaded", id);

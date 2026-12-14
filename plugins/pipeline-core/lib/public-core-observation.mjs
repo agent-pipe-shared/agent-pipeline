@@ -272,7 +272,7 @@ function snapshotPluginRoot(pluginRoot, afterOpen, rootCode) {
       const child = join(directory, name);
       const relativePath = [...parts, name].join("/");
       const info = physicalEntry(child, root, "SNT-A2-PLUGIN-CHANGED", { parentCanonical: true });
-      if (info.isDirectory()) visit(child, [...parts, name], physicalEntry(child, root, "SNT-A2-PLUGIN-CHANGED"));
+      if (info.isDirectory()) visit(child, [...parts, name], info);
       else if (info.isFile()) files.push(stableFile(root, child, relativePath, afterOpen, info));
       else fail("SNT-A2-PLUGIN-NONREGULAR");
     }
