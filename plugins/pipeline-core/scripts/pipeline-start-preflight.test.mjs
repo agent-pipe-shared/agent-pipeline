@@ -3358,6 +3358,26 @@ test("AGY18-P0-3: --role critic skips Elephant-only probes and scratch/worktree 
   }
 });
 
+test("C108: --role goldfish skips Elephant-only probes and housekeeping while keeping roleScope, bootstrapFacts, and nodeSandbox", () => {
+  const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const { line } = runPreflightProcess({}, ["--role", "goldfish"], { cwd: repoRoot });
+  assert.equal(line.schema, "pipeline.start-preflight.v1");
+  assert.equal(line.roleScope?.role, "goldfish");
+  assert.equal(line.bootstrapFacts?.schema, "pipeline.bootstrap-facts.v1");
+  assert.equal(typeof line.nodeSandbox?.gitSpawnable, "boolean", "goldfish keeps nodeSandbox for Codex sandbox awareness");
+  for (const omitted of [
+    "bootstrapHousekeeping",
+    "environmentReadiness",
+    "agyStartHint",
+    "hostSkillCatalog",
+    "observationGovernance",
+    "orphanSessionDescriptors",
+    "publicationReadback",
+  ]) {
+    assert.equal(Object.hasOwn(line, omitted), false, `goldfish preflight must omit ${omitted}`);
+  }
+});
+
 test("AC-264: observeCoordinatorModelDrift detects drift against pipeline.user.yaml and .claude/pipeline.yaml, honors aliases, and ignores unset env", () => {
   assert.equal(typeof preflightCoreW1i.observeCoordinatorModelDrift, "function");
   const root = mkdtempSync(join(tmpdir(), "preflight-model-drift-"));

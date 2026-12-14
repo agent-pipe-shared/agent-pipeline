@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
+import { test as focusedTest } from "node:test";
 import { execFileSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
@@ -197,3 +198,59 @@ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefine
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
 registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: 65536 });
+
+focusedTest("C108: Linux/POSIX UID-scoped /tmp/claude-<uid>/... task output is admitted for own UID and rejected for foreign UID", { skip: typeof process.getuid !== "function" }, () => {
+  const projectDir = repository();
+  const uid = process.getuid();
+  const encodedCwd = projectDir.replace(/[^A-Za-z0-9]/gu, "-");
+  const sessionId = "session-claude-uid-001";
+  const taskId = "bg-task-uid-001";
+  const uidOutputDir = join(tmpdir(), `claude-${uid}`, encodedCwd, sessionId, "tasks");
+  const uidOutputPath = join(uidOutputDir, `${taskId}.output`);
+  const foreignOutputPath = join(tmpdir(), `claude-${uid + 1}`, encodedCwd, sessionId, "tasks", `${taskId}.output`);
+  try {
+    mkdirSync(uidOutputDir, { recursive: true });
+    writeFileSync(uidOutputPath, "{\"status\":\"proof-present\"}\n", { mode: 0o644 });
+    const input = eventBinding(projectDir, { sessionId, taskId });
+    assert.equal(recordClaudeTaskOutputReadScope(input).status, "recorded");
+    const available = readClaudeTaskOutputReadScope({
+      projectDir,
+      sessionId,
+      transcriptPath: input.transcriptPath,
+      requestedPath: uidOutputPath,
+    });
+    assert.deepEqual(available, {
+      status: "available",
+      path: uidOutputPath,
+      taskId,
+      sessionId,
+      toolUseId: input.toolUseId,
+      authorizedTaskDirectory: uidOutputDir,
+    });
+    // Also works when PostToolUse recorded before the UID-scoped task directory existed on disk.
+    const lateTaskId = "bg-task-uid-late-002";
+    const lateInput = eventBinding(projectDir, { sessionId: "session-claude-uid-late-002", taskId: lateTaskId });
+    assert.equal(recordClaudeTaskOutputReadScope(lateInput).status, "recorded");
+    const lateDir = join(tmpdir(), `claude-${uid}`, encodedCwd, lateInput.sessionId, "tasks");
+    const lateFile = join(lateDir, `${lateTaskId}.output`);
+    mkdirSync(lateDir, { recursive: true });
+    writeFileSync(lateFile, "{\"status\":\"proof-present\"}\n", { mode: 0o644 });
+    assert.equal(readClaudeTaskOutputReadScope({
+      projectDir,
+      sessionId: lateInput.sessionId,
+      transcriptPath: lateInput.transcriptPath,
+      requestedPath: lateFile,
+    }).status, "available");
+    rmSync(join(tmpdir(), `claude-${uid}`, encodedCwd, lateInput.sessionId), { recursive: true, force: true });
+    // Foreign UID container stays strictly rejected fail-closed.
+    assert.equal(readClaudeTaskOutputReadScope({
+      projectDir,
+      sessionId,
+      transcriptPath: input.transcriptPath,
+      requestedPath: foreignOutputPath,
+    }).code, "CTORS-NOT-CANONICAL-SHAPE");
+  } finally {
+    rmSync(join(tmpdir(), `claude-${uid}`, encodedCwd, sessionId), { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});

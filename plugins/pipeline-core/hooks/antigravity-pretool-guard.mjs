@@ -7,33 +7,17 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { readTargetProtectedRootsAdvice, readToolScopeVerdict } from "../lib/guard/read-scope.mjs";
-import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTargetDenialText } from "../lib/guard/grammar-denials.mjs";
-import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
-import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
-import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
 import { denialsDeclareNoOverride } from "../lib/human-guard-override-denial-footer.mjs";
-import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
-import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
-import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";
-import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "../lib/guard/po-commands.mjs";
-import { commandIsGitPush } from "../lib/git-cmd.mjs";
-import { classifyGhCommand } from "../lib/gh-cmd.mjs";
-import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
 import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeBrowserVerifierWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, recordNativeChildWorktree, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
 import { extractCriticVerdict, issueCriticSourceReturnFromMessage, observeAntigravityChildModels, recordCriticObservedModel } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
-import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
-import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
-import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
 import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
-import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, recordHookChildWriteWitness, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
+import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargetRefusal, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, recordHookChildWriteWitness, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
 
-export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
+export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargetRefusal, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
 
 // 17 / C45 (systemic Windows timeout headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 120 s
 // so Windows invoke_subagent -> guard-dispatch.mjs (snapshotPhysicalPluginRoot + registry lock) never hits ETIMEDOUT and leaves a dead lock;
@@ -86,11 +70,12 @@ async function runBoundedGuard(guardName, extraArgs, { root, env, input, runner 
  * it received and where the two first differ. Never consumes or renames an artifact, never prints prompt text, and any failure returns "" so
  * the refusal keeps today's text.
  */
-function nativePromptMismatchHint(root, nativeSubagents, callShape) {
+async function nativePromptMismatchHint(root, nativeSubagents, callShape) {
   try {
     const physicalRoot = realpathSync(resolve(root));
     const commonDir = resolveGitCommonDir(physicalRoot);
     if (commonDir === null) return "";
+    const { antigravityNativeDispatchInternals } = await import("../lib/antigravity-native-dispatch-coordinator.mjs");
     const { artifactDirectory, sha256 } = antigravityNativeDispatchInternals;
     const directory = artifactDirectory(commonDir);
     const prefix = `${sha256(physicalRoot)}-`;
@@ -139,31 +124,6 @@ process.on("unhandledRejection", (reason) => {
 // verdict bottoms out in, with its single PASSIVE_READ_CREDENTIAL_ROOTS list) for directory and search
 // operands. Both resolve a relative operand against the project root and check the lexical AND the
 // physical (symlink-resolved) identity.
-// C19C-W169 (W5): the same alternative and protected-roots statement the Claude native lane prints (read-scope.mjs), on the first line's code unchanged.
-const NATIVE_READ_TARGET_DENIAL = `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
-  + `${READ_TARGET_EXACT_FILE_ADVICE}\n${readTargetProtectedRootsAdvice()}`;
-
-/** null when the target is admitted, otherwise the agent-visible denial text. */
-export function nativeReadTargetRefusal(target, projectRoot, workspaceRoots = []) {
-  if (target.malformed) return NATIVE_READ_TARGET_DENIAL;
-  // K96 (PO decision 2026-10-23, rows 6/16, M5, with M7): a credential TARGET is refused with the typed GUARD-READ-CREDENTIAL-TARGET code
-  // and its repair, the same code and classification (passive-read-policy's isCredentialReadTarget) the shell lane uses. Every other
-  // refusal below keeps its own code.
-  if (isCredentialReadTarget(target.value, {
-    rootDir: projectRoot, recursive: target.kind === "content", directoryListing: target.kind === "listing",
-  })) return nativeReadCredentialTargetDenialText().trimEnd();
-  if (target.kind === "file") {
-    const verdict = readToolScopeVerdict({ tool_name: "Read", tool_input: { file_path: target.value } }, projectRoot, {});
-    return verdict.exitCode === 0 ? null : (String(verdict.stderr).trim() || NATIVE_READ_TARGET_DENIAL);
-  }
-  const allowed = isAllowedPassiveReadTarget(target.value, {
-    rootDir: projectRoot,
-    ...(target.kind === "content" ? { recursive: true } : { directoryListing: true }),
-    additionalRecursiveRoots: workspaceRoots,
-  });
-  return allowed ? null : NATIVE_READ_TARGET_DENIAL;
-}
-
 const CRITIC_NAMES = new Set(["critic", "critic-high-risk"]);
 const isCriticName = (value) => typeof value === "string" && CRITIC_NAMES.has(bareNativeType(value).trim().toLowerCase());
 
@@ -342,6 +302,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
         ? input.workspacePaths[0]
         : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd());
       const commonDir = resolveGitCommonDir(pollRoot);
+      const { evaluateParallelWaveGate } = await import("../lib/parallel-wave-gate.mjs");
       const waveVerdict = evaluateParallelWaveGate({ commonDir });
       if (!waveVerdict.ok) deny(`BLOCKED (Antigravity parallel wave policy): ${waveVerdict.reason}`);
     }
@@ -371,7 +332,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
         });
       }
       for (const target of readTargets) {
-        const refusal = nativeReadTargetRefusal(target, readRoot, workspaceRoots);
+        const refusal = await nativeReadTargetRefusal(target, readRoot, workspaceRoots);
         // Candidate 19 (D5): the diagnostic header carries the guard code the refusal text itself names (GUARD-READ-TARGET-MISSING for a plain
         // missing project file) instead of a fixed credential-root label that read as a credential block for every refused native read.
         const innerCode = /\bGUARD-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/u.exec(refusal)?.[0];
@@ -381,6 +342,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       // skill. The shell spelling (`cat`, `sed -n`) always consumed it; the host's own native read of the same file did not, so a Critic
       // or Goldfish that read the skill natively was denied on its first shell call. The same read, the same file, the same authority.
       if (normalized.toolName === "Read" && readTargets.some((target) => isBootstrapSkillReadTarget(target.value))) {
+        const { nativeHookSessionId } = await import("../lib/native-hook-failure-memory.mjs");
         const marker = join(privateGitDir(readRoot), "agent-pipeline", "run", `session-${nativeHookSessionId(input, {})}`, "requires-bootstrap.pending");
         try { rmSync(marker, { force: true }); } catch { /* an absent marker is the normal case */ }
       }
@@ -498,7 +460,11 @@ export async function runAntigravityPreToolGuard(rawInput) {
   }
   // -----------------------------------------------------------------------
 
-  const isLifecycleTool = toolName === "Bash" && isSanctionedLifecycleCommand(command, projectRoot);
+  const isLifecycleTool = toolName === "Bash"
+    ? (await import("./guard-lifecycle-ready.mjs")).isSanctionedLifecycleCommand(command, projectRoot)
+    : false;
+
+  const { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } = await import("../lib/native-hook-failure-memory.mjs");
 
   // Agy's hook payload, not an inherited Codex environment variable, owns
   // the identity of the bootstrap lock written at PreInvocation.
@@ -521,16 +487,21 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // the agent as `chat-attributed-unattested`, with no terminal ceremony or
   // detached proof.  Do not widen this to an action-local legacy chat key --
   // that older route still requires its human-operated record.
+  const isApprovePlanCmd = toolName === "Bash" && /(?:^|\s|\/)(?:pipeline-state(?:\.mjs)?)["']?\s+approve-plan\b/u.test(command);
+  const isApprovePushCmd = toolName === "Bash" && /(?:^|\s|\/)(?:pipeline-state(?:\.mjs)?)\s+approve-push\b/u.test(command);
   let globalChatAttribution = false;
-  try {
-    const approval = readHumanApprovalMode(projectRoot, { legacyKind: "push" });
-    globalChatAttribution = approval?.mode === "chat"
-      && approval?.scope === "global"
-      && approval?.source === USER_SOURCE_PATH;
-  } catch {
-    // A malformed/unreadable policy is never a reason to relax the PO gate.
+  if (isApprovePlanCmd || isApprovePushCmd) {
+    try {
+      const { USER_SOURCE_PATH, readHumanApprovalMode } = await import("../lib/critical-human-proof-policy.mjs");
+      const approval = readHumanApprovalMode(projectRoot, { legacyKind: "push" });
+      globalChatAttribution = approval?.mode === "chat"
+        && approval?.scope === "global"
+        && approval?.source === USER_SOURCE_PATH;
+    } catch {
+      // A malformed/unreadable policy is never a reason to relax the PO gate.
+    }
   }
-  if (toolName === "Bash" && /(?:^|\s|\/)(?:pipeline-state(?:\.mjs)?)["']?\s+approve-plan\b/u.test(command)) {
+  if (isApprovePlanCmd) {
     // K153 / G9 (a): the proof-bearing route is the shared lifecycle admission's decision, not a copy of it. The PO's
     // detached signature over the approval intent sits behind `--design-approval-request <scratch request>`;
     // `isSanctionedLifecycleCommand` (the same catalogue Claude's guard consults) admits that closed argv only for the
@@ -553,22 +524,29 @@ export async function runAntigravityPreToolGuard(rawInput) {
       deny("BLOCKED (PO Gate): Agent self-approval prohibited. 'approve-plan' is an explicit Human/PO decision. You must present the PRD and Technical Specification to the user in chat and request approval. The user must approve the plan by running: pipeline-state approve-plan --by <name> (or, once the PO has signed the design-approval request, run the exact `approve-plan --design-approval-request <request>` command that inspect offers)");
     }
   }
-  if (toolName === "Bash" && /(?:^|\s|\/)(?:pipeline-state(?:\.mjs)?)\s+approve-push\b/u.test(command)) {
+  if (isApprovePushCmd) {
     if (!globalChatAttribution && !/(?:^|\s)--proof(?:\s+|=|$)/u.test(command)) {
       deny("BLOCKED (PO Gate): Agent self-approval prohibited. 'approve-push' is an explicit Human/PO decision. You must present the candidate commit and git status to the user in chat and request approval. The human operator must approve the push by running: pipeline-state approve-push --by <name> --remote <remote> --destination <destination> [--challenge <challenge>]");
     }
   }
 
-  const guardNames = toolName === "Bash"
-    ? [
+  let guardNames;
+  if (toolName === "Bash") {
+    const [{ commandIsGitPush }, { classifyGhCommand }] = await Promise.all([
+      import("../lib/git-cmd.mjs"),
+      import("../lib/gh-cmd.mjs"),
+    ]);
+    guardNames = [
       ...( /\bgit(?:\.exe)?\b/iu.test(command) ? ["guard-git.mjs"] : []),
       ...((commandIsGitPush(command) || classifyGhCommand(command).kind === "refused") ? ["guard-push.mjs"] : []),
-    ]
-    : ["Edit", "Write"].includes(toolName)
+    ];
+  } else {
+    guardNames = ["Edit", "Write"].includes(toolName)
       ? ["guard-testpath.mjs", "guard-devplan.mjs", "guard-gate-strength.mjs", "guard-handover-size.mjs", "guard-el01-tripwire.mjs"]
       : toolName === "Task" || toolName === "Agent"
         ? ["guard-dispatch.mjs"]
         : [];
+  }
 
   const canonicalPayload = JSON.stringify(antigravityGuardPayload(input, normalized, projectRoot));
 
@@ -645,6 +623,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
     await runNestedGuard(guardName, canonicalPayload, toolInput);
   }
   if ((toolName === "Task" || toolName === "Agent") && denials.length === 0 && childWorktree.status !== "governed" && !nativeChild?.attributed) {
+    const { evaluateSlicingGuard } = await import("./guard-slicing.mjs");
     const slicing = evaluateSlicingGuard({ tool_name: input?.toolCall?.name === "invoke_subagent" ? "invoke_subagent" : toolName,
       tool_input: { ...toolInput, ...(Array.isArray(normalized.nativeSubagents) ? { Subagents: normalized.nativeSubagents } : {}) },
       session_id: hookSessionId, transcript_path: typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined }, { rootDir: projectRoot });
@@ -655,18 +634,25 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // starts another `agy` process. Once the ordinary role-policy checks pass, require the whole
   // native array to match one batch prepared against this exact checkout. A policy denial
   // keeps its more useful diagnosis; a structurally valid but unprepared launch fails here.
-  const nativeContainsPipelineRole = input?.toolCall?.name === "invoke_subagent"
-    && Array.isArray(normalized.nativeSubagents)
+  let nativeContainsPipelineRole = false;
+  if (denials.length === 0 && input?.toolCall?.name === "invoke_subagent" && Array.isArray(normalized.nativeSubagents)) {
+    const { isShippedPipelineAgentType } = await import("../lib/dispatch-policy.mjs");
     // A code-writing Goldfish is admitted by the generated-briefing route above (guard-dispatch), not by a prepared one-shot artifact.
-    && normalized.nativeSubagents.some((entry) => isShippedPipelineAgentType(entry?.TypeName) && !isNativeCodeWriterType(entry?.TypeName));
+    nativeContainsPipelineRole = normalized.nativeSubagents.some((entry) => isShippedPipelineAgentType(entry?.TypeName) && !isNativeCodeWriterType(entry?.TypeName));
+  }
   if (denials.length === 0 && nativeContainsPipelineRole) {
+    const { verifyAntigravityNativeDispatch } = await import("../lib/antigravity-native-dispatch-coordinator.mjs");
     const nativeVerdict = verifyAntigravityNativeDispatch({
       root: projectRoot,
       nativeSubagents: normalized.nativeSubagents,
       callShape: normalized.nativeCallShape,
     });
     if (nativeVerdict.status !== "prepared") {
-      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code)}${nativeVerdict.code === "AGY-NATIVE-ARTIFACT-MISSING" ? `\n${nativePromptMismatchHint(projectRoot, normalized.nativeSubagents, normalized.nativeCallShape)}`.trimEnd() : ""}`);
+      const guidance = await nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code);
+      const mismatch = nativeVerdict.code === "AGY-NATIVE-ARTIFACT-MISSING"
+        ? `\n${await nativePromptMismatchHint(projectRoot, normalized.nativeSubagents, normalized.nativeCallShape)}`.trimEnd()
+        : "";
+      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${guidance}${mismatch}`);
     }
   }
 
@@ -727,8 +713,22 @@ export async function runAntigravityPreToolGuard(rawInput) {
       deny(denials.map((entry) => entry.reason).join("\n"));
     }
     if (crossRepositoryOnlyDenial) {
+      const { crossRepositoryDenialReason } = await import("../lib/current-session-artifact-export.mjs");
       deny(crossRepositoryDenialReason(denials, antigravityGuardPayload(input, normalized, projectRoot)));
     }
+
+    const [
+      { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial, humanGuardOverrideInternals },
+      { USER_SOURCE_PATH, readHumanApprovalMode },
+      { boundedCopySafeCommand, placeholder },
+      { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR },
+    ] = await Promise.all([
+      import("../lib/human-guard-override.mjs"),
+      import("../lib/critical-human-proof-policy.mjs"),
+      import("../lib/copy-safe-command.mjs"),
+      import("../lib/guard/po-commands.mjs"),
+    ]);
+    const { commandDisclosureFields } = humanGuardOverrideInternals;
 
     const pureRecovery = classifyNonLiftableGuardDenials(denials);
     if (pureRecovery !== null) {
@@ -949,9 +949,9 @@ export async function runAntigravityPreToolGuard(rawInput) {
   }
 
   if (warnings.length > 0) process.stderr.write(`${warnings.join("\n")}\n`);
-  const foreignExport = foreignAntigravityExportReason({ input, command, projectRoot, toolName });
+  const foreignExport = await foreignAntigravityExportReason({ input, command, projectRoot, toolName });
   if (foreignExport !== null) deny(foreignExport);
-  handOffAntigravityHostContext({ input, command, projectRoot, toolName });
+  await handOffAntigravityHostContext({ input, command, projectRoot, toolName });
   recordAntigravityCloseConversation({ input, command, projectRoot, toolName });
   recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir: childWorktree.status === "governed" ? dirname(dirname(childWorktree.adminDir)) : resolveGitCommonDir(projectRoot) });
   allow();

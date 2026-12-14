@@ -33,14 +33,17 @@ function physicalDirectory(path){
   const st=lstatSync(path);if(!st.isDirectory()||st.isSymbolicLink())throw Error('AT-DIRECTORY');return path;
 }
 // Bounded actual FD read, not an unbounded readFile followed by a size check.
-function file(path,limit=AGY_FILE_LIMIT){
-  physicalDirectory(resolve(path,'..'));let fd;
+// C108: size buffer to opened.size + 1 (still catches mid-read growth via AT-DRIFT without zero-filling 2 MiB per small file)
+// and allow tree() to skip redundant per-file parent physicalDirectory() calls when walk() already verified that directory.
+function file(path,limit=AGY_FILE_LIMIT,{parentVerified=false}={}){
+  if(!parentVerified)physicalDirectory(resolve(path,'..'));let fd;
   try{
     const before=lstatSync(path,{bigint:true});
     if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||before.size>BigInt(limit))throw Error('AT-FILE');
     fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));const opened=fstatSync(fd,{bigint:true});
     if(!same(before,opened))throw Error('AT-DRIFT');
-    const buf=Buffer.alloc(limit+1);let n=0,r;
+    const allocSize=Math.min(limit+1,Number(opened.size)+1);
+    const buf=Buffer.allocUnsafe(allocSize);let n=0,r;
     while(n<buf.length&&(r=readSync(fd,buf,n,buf.length-n,null))>0)n+=r;
     if(n>limit||BigInt(n)!==opened.size||!same(opened,fstatSync(fd,{bigint:true}))||!same(opened,lstatSync(path,{bigint:true})))throw Error('AT-DRIFT');
     const bytes=buf.subarray(0,n);return {bytes,sha256:hash(bytes),size:n};
@@ -52,7 +55,7 @@ function tree(root){
   const refs=[];let total=0,dirs=0;physicalDirectory(root);
   function walk(dir,prefix='',depth=0){
     if(depth>16||++dirs>512)throw Error('AT-DIRECTORY-BOUND');
-    const before=lstatSync(dir,{bigint:true});physicalDirectory(dir);
+    const before=lstatSync(dir,{bigint:true});if(depth>0)physicalDirectory(dir);
     for(const name of names(dir,AGY_TREE_FILES)){
       // Anchored names: "topology" must never be skipped because it contains "log".
       if(/^(?:\.git|auth|credentials|secrets|logs|sessions|history)$/i.test(name))throw Error('AT-PRIVATE-SURFACE');
@@ -61,7 +64,7 @@ function tree(root){
       if(st.isDirectory())walk(path,rel+'/',depth+1);
       else if(st.isFile()){
         if(refs.length>=AGY_TREE_FILES)throw Error('AT-TREE-BOUND');
-        const f=file(path,PUBLIC_FILE_LIMIT);total+=f.size;if(total>AGY_TREE_BYTES)throw Error('AT-TREE-BOUND');
+        const f=file(path,PUBLIC_FILE_LIMIT,{parentVerified:true});total+=f.size;if(total>AGY_TREE_BYTES)throw Error('AT-TREE-BOUND');
         refs.push({path:rel,sha256:f.sha256,bytes:f.size});
       }else throw Error('AT-TYPE');
     }
@@ -69,12 +72,22 @@ function tree(root){
   }
   walk(root);return {sha256:valueHash(refs),files:refs.length,bytes:total};
 }
-function candidate(root,pluginName){
+function candidateCacheKey(root,pluginName){
+  const norm=process.platform==='win32'||process.platform==='darwin'?root.toLowerCase():root;
+  return `${pluginName}\0${norm}`;
+}
+function candidate(root,pluginName,cache=null){
   try{
-    physicalDirectory(root);const m=json(join(root,'plugin.json'));
+    physicalDirectory(root);
+    const key=cache?candidateCacheKey(root,pluginName):null;
+    if(key!==null&&cache.has(key))return {...cache.get(key),root};
+    const m=json(join(root,'plugin.json'));
     if(typeof m.value?.name!=='string'||m.value.name.length>128||typeof m.value?.version!=='string'||m.value.version.length>128)throw Error('AT-MANIFEST');
-    if(m.value.name!==pluginName)return {root,status:'foreign',name:m.value.name,manifestSha256:m.sha256};
-    return {root,status:'observed',name:pluginName,version:m.value.version,manifestSha256:m.sha256,content:tree(root)};
+    const observed=m.value.name!==pluginName
+      ?{root,status:'foreign',name:m.value.name,manifestSha256:m.sha256}
+      :{root,status:'observed',name:pluginName,version:m.value.version,manifestSha256:m.sha256,content:tree(root)};
+    if(key!==null)cache.set(key,observed);
+    return observed;
   }catch{return {root,status:'unavailable'};}
 }
 // Exactly ENOENT: any other failure (ENOTDIR, EACCES, a dangling symlink that still exists as an object) is not "gone".
@@ -85,14 +98,14 @@ export const antigravityPathAbsent=absent;
 export function antigravityManagedPluginRoot(configRoot,pluginName='agent-pipeline-core'){return join(configRoot,'config','plugins',pluginName);}
 // `managedRoot` is the Pipeline-owned managed-copy location (global registry only). An entry on exactly that path whose
 // directory no longer exists is what an earlier uninstall leaves behind: a known, removable state, never an unverifiable one.
-function registry(path,pluginName,workspaceRoot=null,managedRoot=null){
+function registry(path,pluginName,workspaceRoot=null,managedRoot=null,cache=null){
   const f=optional(path);if(f.status!=='observed')return {path,status:f.status,sha256:null,entries:[]};
   if(!Array.isArray(f.value?.entries)||f.value.entries.length>128)return {path,status:'unavailable',sha256:f.sha256,entries:[]};
   const entries=f.value.entries.map((v,index)=>{
     if(typeof v?.path!=='string')return {index,status:'unavailable'};
     const root=isAbsolute(v.path)||workspaceRoot===null?v.path:resolve(workspaceRoot,v.path);
     if(!isAbsolute(v.path)&&(workspaceRoot===null||!root.startsWith(workspaceRoot+sep)))return {index,status:'unavailable'};
-    const c=candidate(root,pluginName);
+    const c=candidate(root,pluginName,cache);
     if(c.status==='unavailable'&&managedRoot!==null&&v.path===managedRoot&&absent(root))return {index,root,status:'dangling-managed'};
     // D79: a raw path that was relative is a tracked, path-free entry. The marker exists ONLY on those, so absolute observations keep their shape.
     return {index,...c,...(isAbsolute(v.path)?{}:{relative:true})};
@@ -114,13 +127,13 @@ export function antigravityWorkspaceRelativePath(workspaceRoot,root){
   if(rel===''||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))return null;
   return rel.split(sep).join('/');
 }
-export function observeAntigravityPluginTopology({configRoot,workspaceRoot,approvedSourceRoot,pluginName='agent-pipeline-core'}){
+function observeAntigravityPluginTopologyInternal({configRoot,workspaceRoot,approvedSourceRoot,pluginName='agent-pipeline-core'},candidateCache){
   if(!/^[a-z0-9][a-z0-9-]{0,79}$/.test(pluginName))throw Error('AT-NAME');
   physicalDirectory(configRoot);physicalDirectory(workspaceRoot);
-  const source=candidate(approvedSourceRoot,pluginName), managed=[];let managedStatus='observed';
+  const source=candidate(approvedSourceRoot,pluginName,candidateCache), managed=[];let managedStatus='observed';
   try{
     const root=physicalDirectory(join(configRoot,'config','plugins'));
-    for(const name of names(root,128)){const c=candidate(join(root,name),pluginName);if(c.status!=='foreign')managed.push(c);}
+    for(const name of names(root,128)){const c=candidate(join(root,name),pluginName,candidateCache);if(c.status!=='foreign')managed.push(c);}
     if(managed.some(c=>c.status!=='observed'))managedStatus='unavailable';
   }catch(e){managedStatus=e.code==='ENOENT'?'absent':'unavailable';}
   const imported=optional(join(configRoot,'config','import_manifest.json'));
@@ -131,12 +144,15 @@ export function observeAntigravityPluginTopology({configRoot,workspaceRoot,appro
     else if(!Array.isArray(imported.value?.imports)||imported.value.imports.length>128)importState.status='unavailable';
     else importState.entries=imported.value.imports.filter(e=>e?.name===pluginName).map(e=>({name:pluginName,source:typeof e.source==='string'?e.source:null}));
   }
-  const registries={global:registry(join(configRoot,'config','plugins.json'),pluginName,null,antigravityManagedPluginRoot(configRoot,pluginName)),workspace:registry(join(workspaceRoot,'.agents','plugins.json'),pluginName,workspaceRoot)};
+  const registries={global:registry(join(configRoot,'config','plugins.json'),pluginName,null,antigravityManagedPluginRoot(configRoot,pluginName),candidateCache),workspace:registry(join(workspaceRoot,'.agents','plugins.json'),pluginName,workspaceRoot,null,candidateCache)};
   const wiring=[join(configRoot,'config','hooks.json'),join(configRoot,'config','external-hooks.json'),join(workspaceRoot,'.agents','hooks.json'),join(workspaceRoot,'.agents','external-hooks.json')].map(path=>{
     const f=optional(path);return {path,status:f.status,sha256:f.sha256??null,ownership:f.status==='observed'?'unclassified':'not-observed'};
   });
   const result=freeze({schema:AGY_TOPOLOGY_SCHEMA,source,managed:{status:managedStatus,candidates:managed},importState,registries,wiring,executingPath:'unknown'});
   snapshots.set(result,{configRoot,workspaceRoot,approvedSourceRoot,pluginName,digest:valueHash(result)});return result;
+}
+export function observeAntigravityPluginTopology(args){
+  return observeAntigravityPluginTopologyInternal(args,new Map());
 }
 // Metadata plan only. Host admission/CLI invocation/atomic registry application
 // and subsequent independent observation remain separate trusted responsibilities.
@@ -184,15 +200,17 @@ export function readAntigravityPhysicalJson(path){return json(path);}
 export function antigravityTopologySha256(value){return valueHash(value);}
 export function observeAntigravityLoadedTopology({loadedPluginRoot,configRoot,workspaceRoot}){
   try{
-    const loaded=candidate(loadedPluginRoot,'agent-pipeline-core');if(loaded.status!=='observed')throw Error('AT-LOADED-UNAVAILABLE');
-    const global=registry(join(configRoot,'config','plugins.json'),'agent-pipeline-core'),workspace=registry(join(workspaceRoot,'.agents','plugins.json'),'agent-pipeline-core',workspaceRoot);
+    // C108: per-call candidate memo avoids hashing the same plugin tree 4 times within one synchronous observation while keeping every call (and reobserveAntigravityTopology) 100% fresh.
+    const candidateCache=new Map();
+    const loaded=candidate(loadedPluginRoot,'agent-pipeline-core',candidateCache);if(loaded.status!=='observed')throw Error('AT-LOADED-UNAVAILABLE');
+    const global=registry(join(configRoot,'config','plugins.json'),'agent-pipeline-core',null,null,candidateCache),workspace=registry(join(workspaceRoot,'.agents','plugins.json'),'agent-pipeline-core',workspaceRoot,null,candidateCache);
     if([global,workspace].some(r=>r.status==='unavailable'))throw Error('AT-REGISTRY-UNAVAILABLE');
     // D79: a tracked, path-free workspace entry never competes with an absolute root (the global/loaded root wins); only when every observed entry is path-free do they decide.
     const observed=r=>r.entries.filter(e=>e.status==='observed');
     const absolute=[...new Set([global,workspace].flatMap(r=>observed(r).filter(e=>e.relative!==true).map(e=>e.root)))];
     const roots=absolute.length>0?absolute:[...new Set(observed(workspace).map(e=>e.root))];
     if(roots.length!==1)throw Error('AT-REGISTRY-AMBIGUOUS');
-    const observation=observeAntigravityPluginTopology({configRoot,workspaceRoot,approvedSourceRoot:roots[0]});
+    const observation=observeAntigravityPluginTopologyInternal({configRoot,workspaceRoot,approvedSourceRoot:roots[0]},candidateCache);
     if(observation.source.status!=='observed'||observation.managed.status==='unavailable'||observation.importState.status==='unavailable')throw Error('AT-TOPOLOGY-UNAVAILABLE');
     const copies=observation.managed.candidates,imports=observation.importState.entries;
     if(copies.length>1||imports.length>1||(copies.length===1)!==(imports.length===1))throw Error('AT-MANAGED-IMPORT-AMBIGUOUS');

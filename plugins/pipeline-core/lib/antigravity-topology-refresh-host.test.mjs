@@ -299,3 +299,23 @@ focusedTest('MAC18-3: resolveAntigravityCliPath resolves symlinks to regular fil
   else process.env.PATH = savedPath;
  }
 });
+
+focusedTest('C108: per-call topology memo preserves empty-file digests and keeps reobserveAntigravityTopology 100% fresh across calls', t => {
+ const f = fixture(t);
+ writeFileSync(join(f.approvedSourceRoot, 'empty.txt'), '');
+ rmSync(f.old, { recursive: true, force: true });
+ f.put(f.imports, { imports: [{ name: 'foreign-plugin', source: 'claude' }] });
+ const first = observeAntigravityLoadedTopology({ loadedPluginRoot: f.approvedSourceRoot, configRoot: f.configRoot, workspaceRoot: f.workspaceRoot });
+ assert.equal(first.status, 'current');
+ assert.equal(first.loadedKind, 'direct');
+ assert.equal(first.loadedContentSha256, first.sourceContentSha256);
+ const obs1 = observeAntigravityPluginTopology({ configRoot: f.configRoot, workspaceRoot: f.workspaceRoot, approvedSourceRoot: f.approvedSourceRoot });
+ assert.equal(obs1.source.content.sha256, first.sourceContentSha256);
+ assert.equal(obs1.registries.global.entries[0].content.sha256, first.sourceContentSha256);
+ // Modifying a file between calls must immediately produce a new digest (never cached across calls).
+ writeFileSync(join(f.approvedSourceRoot, 'empty.txt'), 'changed\n');
+ const second = observeAntigravityLoadedTopology({ loadedPluginRoot: f.approvedSourceRoot, configRoot: f.configRoot, workspaceRoot: f.workspaceRoot });
+ assert.equal(second.status, 'current');
+ assert.notEqual(second.sourceContentSha256, first.sourceContentSha256);
+ assert.equal(second.loadedContentSha256, second.sourceContentSha256);
+});

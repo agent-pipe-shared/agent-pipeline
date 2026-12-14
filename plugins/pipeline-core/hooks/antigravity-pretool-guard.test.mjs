@@ -1497,7 +1497,8 @@ check("AC-262: Antigravity author-repair denial names who acts next next to the 
 // fixture, so this pins the adapter source: the sentence precedes the unchanged JSON route in both branches.
 check("AC-262: Antigravity external-operator-required routes print who acts next before the unchanged JSON", () => {
   const source = readFileSync(adapter, "utf8");
-  assert.match(source, /import \{[^}]*WHO_ACTS_NEXT_EXTERNAL_OPERATOR[^}]*\} from "\.\.\/lib\/guard\/po-commands\.mjs"/u);
+  // QG-04 restated (C108): WHO_ACTS_NEXT_EXTERNAL_OPERATOR is now lazy-imported from ../lib/guard/po-commands.mjs inside the denial branch so read-only calls never load 442 transitive modules; it still comes from the single shared source.
+  assert.match(source, /WHO_ACTS_NEXT_EXTERNAL_OPERATOR[\s\S]{0,400}?import\("\.\.\/lib\/guard\/po-commands\.mjs"\)/u);
   const printed = source.match(/\.\.\.\((?:planned\.status === "external-operator-required"|hostBoundary) \? \[WHO_ACTS_NEXT_EXTERNAL_OPERATOR\] : \[\]\),\n\s*"Guard recovery route:",/gu) ?? [];
   assert.equal(printed.length, 2, "both external-operator-required branches must print the sentence immediately before the route");
 });
@@ -3030,6 +3031,26 @@ check("C102-W4-MODEL-OBS: issueAntigravityCriticReturn writes observed-models.js
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(brain, { recursive: true, force: true });
+  }
+});
+
+check("C108: antigravity-pretool-guard defers heavy write/bash/dispatch modules so read-only calls stay light", () => {
+  const hookSource = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
+  const coreSource = readFileSync(join(hookDir, "antigravity-pretool-guard-core.mjs"), "utf8");
+  for (const heavy of [
+    "guard-lifecycle-ready.mjs",
+    "human-guard-override.mjs",
+    "copy-safe-command.mjs",
+    "guard/read-scope.mjs",
+    "guard-slicing.mjs",
+    "parallel-wave-gate.mjs",
+    "antigravity-native-dispatch-coordinator.mjs",
+    "guard/po-commands.mjs",
+    "guard/sanctioned-args-scripts.mjs",
+  ]) {
+    const staticRe = new RegExp(`^import\\s+[^\\n]*${heavy.replace(/[./]/gu, "\\$&")}`, "mu");
+    assert.doesNotMatch(hookSource, staticRe, `antigravity-pretool-guard.mjs must not statically import ${heavy}`);
+    assert.doesNotMatch(coreSource, staticRe, `antigravity-pretool-guard-core.mjs must not statically import ${heavy}`);
   }
 });
 

@@ -51,7 +51,7 @@ test("an absent current-session record selects only the legacy V3 route", () => 
   assert.equal(result.code, "MODEL-ROLE-SELECT-LEGACY-V3");
   assert.equal(result.modelId, undefined);
   assert.deepEqual(result.v3Route, {
-    selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "high",
+    selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "medium",
   });
 
   const registry = loadRunnerProfilesV3Registry();
@@ -83,7 +83,7 @@ test("an absent current-session record selects only the legacy V3 route", () => 
 test("a present admitted record selects the exact current-runner task model before packet sealing", () => {
   const result = selectModelRoleForTask({ ...base, makeStore: () => admittedStore() });
   assert.equal(result.ok, true);
-  assert.equal(result.modelId, "approved-worker-high");
+  assert.equal(result.modelId, "approved-worker-medium");
   assert.equal(result.taskRoute, "duty.implement");
   assert.equal(result.runner, "codex");
 });
@@ -152,7 +152,7 @@ test("a corrupt optional model-role receipt falls back visibly to V3, never usin
   assert.equal(typeof result.diagnostic, "string");
   assert.equal(result.modelId, undefined);
   assert.deepEqual(result.v3Route,
-    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "high" });
+    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "medium" });
   const missingIdentity = selectModelRoleForTask({ ...base, env: {},
     makeStore: () => { throw new Error("must not read optional store"); } });
   assert.equal(missingIdentity.status, "legacy-v3");
@@ -195,7 +195,7 @@ test("throwing optional source and stored selection preserve V3 without aborting
   assert.equal(brokenSource.diagnostic, "MODEL-ROLE-SELECT-SOURCE");
   assert.equal(brokenSource.modelId, undefined);
   assert.deepEqual(brokenSource.v3Route,
-    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "high" });
+    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "medium" });
 
   const brokenReceipt = selectModelRoleForTask({ ...base,
     makeStore: () => ({ inspect: () => ({ ok: true, status: "present" }),
@@ -205,7 +205,7 @@ test("throwing optional source and stored selection preserve V3 without aborting
   assert.equal(brokenReceipt.diagnostic, "MODEL-ROLE-SELECT-STORE-UNAVAILABLE");
   assert.equal(brokenReceipt.modelId, undefined);
   assert.deepEqual(brokenReceipt.v3Route,
-    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "high" });
+    { selector: { kind: "model-id", value: "gpt-6-luna" }, effort: "medium" });
 });
 
 test("active family selection is prepared through the shared entry and carries its immutable receipt", async () => {

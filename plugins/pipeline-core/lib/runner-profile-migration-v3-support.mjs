@@ -64,6 +64,8 @@ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
   "38ed08009ab5f2d64a7cbf50281ed6aaa68ef64f40c6587839bd22588a53ba8e",
   // C78 W4b-1: the registry before Antigravity critic_normal/critic_high_risk moved from inherit to gemini-4-neon-high/gemini-4-carbon-high and Codex critic_high_risk effort lowered from max to xhigh.
   "b5ee09457efb245b2db45e9156b10458d7ef895e6c6f23a40cb0add6f9f16617",
+  // C108: the registry before Codex implement and mechanic duties lowered from high to medium.
+  "201ac99295a961954c47dc13683b69d71fae419a9272e164401694ced650f52c",
 ]));
 
 const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({

@@ -4,17 +4,13 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { humanGuardOverrideInternals } from "../lib/human-guard-override.mjs";
-import { placeholder, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { parseGuardCommand } from "./guard-command-grammar.mjs";
 import { decodeNativeInvokeArgs } from "../lib/agy-native-goldfish.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { antigravityArtifactHostContext, antigravityArtifactLayoutIsValid, sweepAntigravityHostHandoffs, writeAntigravityHostHandoff } from "../lib/current-session-artifact-export.mjs";
 import { isAntigravityCloseCommand, recordAntigravityCloseSession } from "../lib/antigravity-close-session.mjs";
-import { TRANSCRIPT_RECOVERY_SCRIPT } from "../lib/guard/constants.mjs";
-import { resolveSanctionedScriptInvocation, sanctionedTranscriptRecoveryArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
-
-export const { commandDisclosureFields } = humanGuardOverrideInternals;
+import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTargetDenialText } from "../lib/guard/grammar-denials.mjs";
+import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 
 const DEBUG_PREFIX = "[pipeline.agy-pretool.v1]";
 
@@ -48,9 +44,10 @@ export function humanOverrideFailureFields(error) {
   };
 }
 
-export function nativeDispatchPreparationGuidance(projectRoot, code) {
+export async function nativeDispatchPreparationGuidance(projectRoot, code) {
   if (code === "AGY-NATIVE-ARTIFACT-EXISTS") return "A prepared artifact for this exact call is still valid: issue the same invoke_subagent call now instead of preparing again.";
   if (code !== "AGY-NATIVE-ARTIFACT-MISSING") return "The failure is distinct; inspect its code before preparing a replacement.";
+  const { placeholder, renderHumanCopySafeCommand } = await import("../lib/copy-safe-command.mjs");
   const action = renderHumanCopySafeCommand({
     label: "prepare native Antigravity dispatch",
     executable: process.execPath,
@@ -318,12 +315,16 @@ export function antigravityGuardPayload(input, normalized, projectRoot) {
  * runner, conversation or form writes nothing. A failure to write is a diagnostic, never a denial: the CLI then answers
  * `antigravity-host-context-unavailable`, exactly as before this handoff existed.
  */
-export function handOffAntigravityHostContext({ input, command, projectRoot, toolName }) {
+export async function handOffAntigravityHostContext({ input, command, projectRoot, toolName }) {
   if (toolName !== "Bash") return;
   try {
     sweepAntigravityHostHandoffs({ root: projectRoot });
     const host = antigravityArtifactHostContext(input);
     if (host === undefined) return;
+    const [{ TRANSCRIPT_RECOVERY_SCRIPT }, { resolveSanctionedScriptInvocation, sanctionedTranscriptRecoveryArgs }] = await Promise.all([
+      import("../lib/guard/constants.mjs"),
+      import("../lib/guard/sanctioned-args-scripts.mjs"),
+    ]);
     const invocation = resolveSanctionedScriptInvocation(command, projectRoot);
     if (invocation === null || invocation.script !== TRANSCRIPT_RECOVERY_SCRIPT) return;
     const { args } = invocation;
@@ -358,10 +359,14 @@ export function recordAntigravityCloseConversation({ input, command, projectRoot
  * says which conversation is asking. Other runners and the own conversation are untouched; without a host context
  * there is nothing to compare, and the CLI answers `antigravity-host-context-unavailable` as before.
  */
-export function foreignAntigravityExportReason({ input, command, projectRoot, toolName }) {
+export async function foreignAntigravityExportReason({ input, command, projectRoot, toolName }) {
   if (toolName !== "Bash") return null;
   const host = antigravityArtifactHostContext(input);
   if (host === undefined) return null;
+  const [{ TRANSCRIPT_RECOVERY_SCRIPT }, { resolveSanctionedScriptInvocation }] = await Promise.all([
+    import("../lib/guard/constants.mjs"),
+    import("../lib/guard/sanctioned-args-scripts.mjs"),
+  ]);
   const invocation = resolveSanctionedScriptInvocation(command, projectRoot);
   if (invocation === null || invocation.script !== TRANSCRIPT_RECOVERY_SCRIPT) return null;
   const { args } = invocation;
@@ -516,4 +521,49 @@ export function recordAntigravityChildWriteWitness({ commonDir, childId, tool, r
 /** GF16-18: Resolve child id & relative path from hook context and append admitted Edit/Write witness. */
 export function recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir }) {
   if ((childWorktree.status === "governed" || nativeChild?.attributed) && (toolName === "Edit" || toolName === "Write")) recordAntigravityChildWriteWitness({ commonDir, childId: nativeChild?.attributed?.childConversationId ?? (typeof input?.conversationId === "string" && input.conversationId ? input.conversationId : (childWorktree.status === "governed" ? childWorktree.worktreeRoot.split(/[/\\]/u).pop().replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) : null)), tool: toolName, repoRelativePath: relative(projectRoot, resolve(projectRoot, filePath)).split(sep).join("/"), outcome: "admitted" });
+}
+
+function isPathInsideRoot(candidate, root) {
+  const norm = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
+  const rel = relative(norm(root), norm(candidate));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+async function nativeReadTargetDenial() {
+  const { readTargetProtectedRootsAdvice } = await import("../lib/guard/read-scope.mjs");
+  return `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
+    + `${READ_TARGET_EXACT_FILE_ADVICE}\n${readTargetProtectedRootsAdvice()}`;
+}
+
+/** null when the target is admitted, otherwise the agent-visible denial text. */
+export async function nativeReadTargetRefusal(target, projectRoot, workspaceRoots = []) {
+  if (target.malformed) return nativeReadTargetDenial();
+  if (isCredentialReadTarget(target.value, {
+    rootDir: projectRoot, recursive: target.kind === "content", directoryListing: target.kind === "listing",
+  })) return nativeReadCredentialTargetDenialText().trimEnd();
+  if (target.kind === "file") {
+    // C108 fast path: when an existing regular file lies outside PLUGIN_ROOT and isAllowedPassiveReadTarget admits it,
+    // readToolScopeVerdict is guaranteed to return verdict(0) (pluginPath === null, scoped === true). Defer loading
+    // read-scope.mjs (~440 transitive modules) to plugin reads, missing files, WSL UNC paths, and denials.
+    if (typeof target.value === "string" && target.value.trim() !== "" && !target.value.includes("\0") && !target.value.startsWith("~")) {
+      try {
+        const lexical = resolve(projectRoot, target.value);
+        const physical = realpathSync(lexical);
+        let realPluginRoot = PLUGIN_ROOT;
+        try { realPluginRoot = realpathSync(PLUGIN_ROOT); } catch {}
+        const touchesPlugin = isPathInsideRoot(lexical, PLUGIN_ROOT) || isPathInsideRoot(physical, PLUGIN_ROOT)
+          || isPathInsideRoot(lexical, realPluginRoot) || isPathInsideRoot(physical, realPluginRoot);
+        if (!touchesPlugin && isAllowedPassiveReadTarget(target.value, { rootDir: projectRoot, recursive: true })) return null;
+      } catch { /* missing file or unresolvable path: fall through to full readToolScopeVerdict */ }
+    }
+    const { readToolScopeVerdict } = await import("../lib/guard/read-scope.mjs");
+    const verdict = readToolScopeVerdict({ tool_name: "Read", tool_input: { file_path: target.value } }, projectRoot, {});
+    return verdict.exitCode === 0 ? null : (String(verdict.stderr).trim() || await nativeReadTargetDenial());
+  }
+  const allowed = isAllowedPassiveReadTarget(target.value, {
+    rootDir: projectRoot,
+    ...(target.kind === "content" ? { recursive: true } : { directoryListing: true }),
+    additionalRecursiveRoots: workspaceRoots,
+  });
+  return allowed ? null : nativeReadTargetDenial();
 }

@@ -22,6 +22,7 @@ import { preflightBrowserEvidence } from "./browser-evidence-preflight.mjs";
 import { writeHostSkillCatalog } from "../lib/host-skill-catalog.mjs";
 import { inspectSessionAuthorityLock } from "../lib/session-authority-registry.mjs";
 import { agyRefreshSentence, observeAgyStartHint } from "../lib/agy-start-hint.mjs";
+import { observeAntigravityLoadedTopology } from "../lib/antigravity-plugin-topology.mjs";
 import {
   planOrphanDescriptorArchive,
   resolveRunnerHostPid,
@@ -620,26 +621,23 @@ export function main(options = {}) {
   // HOOKREFRESH (Rulings 67, 69, 70): role and modelRoleBootstrap are optional plain values from the async
   // process entry. With neither set this is exactly the zero-argument call it always was, and `main` stays
   // synchronous because a plain-value seam attaches synchronously.
-  const { environmentReadiness, agyStartHint, role, modelRoleBootstrap } = options ?? {};
+  const { environmentReadiness, agyStartHint, role, modelRoleBootstrap, observeAntigravityLoadedTopologyFn } = options ?? {};
   const result = observePipelineStartPreflight({
     ...(role === undefined ? {} : { role }),
     ...(modelRoleBootstrap === undefined ? {} : { runModelRoleBootstrapFn: () => modelRoleBootstrap }),
+    ...(observeAntigravityLoadedTopologyFn === undefined ? {} : { observeAntigravityLoadedTopologyFn }),
   });
-  // W7: the two housekeeping receipts used to be written to stderr as two more JSON objects, so a runner that merges
-  // stderr into the tool result showed three objects. They now ride under one named key of the single stdout document.
-  // Housekeeping never decides the exit code and a fault in it only shrinks the key.
   const bootstrapHousekeeping = {};
-  // Exactly as before, an ungoverned project (governance-activation scope) ran no housekeeping at all.
-  // AGY18-P0-3: parallel Critic dispatches skip mutating scratch/worktree housekeeping that contends on Windows locks.
-  if (result.statusScope !== "pipeline-governance-activation" && role !== "critic") {
-    try { bootstrapHousekeeping.scratchLifecycle = runBootstrapScratchLifecycle(); } catch { /* housekeeping never decides a bootstrap's exit code */ }
-    try { bootstrapHousekeeping.worktreeSweep = runBootstrapWorktreeSweep(); } catch { /* same */ }
+  const isSubagentRole = role === "critic" || role === "goldfish";
+  // AGY18-P0-3 / C108: Critic and Goldfish skip mutating scratch/worktree housekeeping (Windows lock contention).
+  if (result.statusScope !== "pipeline-governance-activation" && !isSubagentRole) {
+    try { bootstrapHousekeeping.scratchLifecycle = runBootstrapScratchLifecycle(); } catch { /* non-gating */ }
+    try { bootstrapHousekeeping.worktreeSweep = runBootstrapWorktreeSweep(); } catch { /* non-gating */ }
   }
   let closeAndPushCapability;
   try {
     closeAndPushCapability = observeCloseAndPushCapability({
-      windowsAuthorityReadiness: result.windowsAuthorityReadiness ?? null,
-      lockProbe: defaultRegistryLockProbe,
+      windowsAuthorityReadiness: result.windowsAuthorityReadiness ?? null, lockProbe: defaultRegistryLockProbe,
       ownerRouteProbe: () => ({ status: resolveRunnerHostPid() ? "ready" : "unavailable" }),
       repairScript: resolve(result.pluginRoot ?? ".", "scripts/session-authority-repair.mjs"),
     });
@@ -650,7 +648,7 @@ export function main(options = {}) {
   let windowsLongPaths = null;
   try { windowsLongPaths = observeWindowsLongPaths({ rootDir: process.cwd() }); } catch { windowsLongPaths = null; }
   let pendingSignatures = [];
-  if (result.status === "ready" || result.status === "plugin-refresh-required") {
+  if (!isSubagentRole && (result.status === "ready" || result.status === "plugin-refresh-required")) {
     try {
       const scratchDir = resolve(process.cwd(), "scratch");
       if (existsSync(scratchDir) && readdirSync(scratchDir).some((name) => PENDING_SIGNATURE_NAME.test(name))) {
@@ -661,8 +659,9 @@ export function main(options = {}) {
     } catch { pendingSignatures = []; }
   }
   const skipRoleExtras = result.statusScope === "pipeline-governance-activation" || role === "critic";
-  const orphanSessionDescriptors = skipRoleExtras ? undefined : observeOrphanSessionDescriptors({ rootDir: process.cwd() });
-  const publicationReadback = skipRoleExtras ? undefined : observePublicationReadback({ rootDir: process.cwd() });
+  const skipElephantOnlyExtras = result.statusScope === "pipeline-governance-activation" || isSubagentRole;
+  const orphanSessionDescriptors = skipElephantOnlyExtras ? undefined : observeOrphanSessionDescriptors({ rootDir: process.cwd() });
+  const publicationReadback = skipElephantOnlyExtras ? undefined : observePublicationReadback({ rootDir: process.cwd() });
   const commitPolicyNotice = skipRoleExtras ? undefined : observeCommitPolicyNotice({ rootDir: process.cwd() });
   const envelope = {
     ...result,
@@ -901,28 +900,26 @@ function observeOperatorLabel() {
 
 /** Process entry only (not exported): observe the readiness report, then hand it to the synchronous `main`. */
 async function runEntry(write, argv = process.argv.slice(2)) {
-  const role = parseRoleArgument(argv);
-  const isCritic = role === "critic";
-  const environmentReadiness = isCritic ? undefined : await observeEnvironmentReadiness();
-  const agyStartHint = isCritic ? undefined : await observeAgyStartHintField();
+  const role = parseRoleArgument(argv), isCritic = role === "critic", isSubagentRole = isCritic || role === "goldfish";
+  // C108: share one per-invocation Antigravity topology observation between agyStartHint and observePipelineStartPreflight.
+  const preObservedTopology = new Map();
+  const cachedObserveLoadedTopology = (args) => {
+    const key = `${args?.loadedPluginRoot ?? ""}\0${args?.configRoot ?? ""}\0${args?.workspaceRoot ?? ""}`;
+    if (!preObservedTopology.has(key)) preObservedTopology.set(key, observeAntigravityLoadedTopology(args));
+    return preObservedTopology.get(key);
+  };
+  const environmentReadiness = isSubagentRole ? undefined : await observeEnvironmentReadiness();
+  const agyStartHint = isSubagentRole ? undefined : await observeAgyStartHintField({ observeHint: (args) => observeAgyStartHint({ ...args, observeLoaded: cachedObserveLoadedTopology }) });
   const modelRoleBootstrap = await observeModelRoleBootstrapReadback(role);
   return main({
-    write,
+    write, observeAntigravityLoadedTopologyFn: cachedObserveLoadedTopology,
     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
     ...(agyStartHint === undefined ? {} : { agyStartHint }),
-    ...(isCritic ? {} : {
-      nodeSandbox: observeNodeSandboxProbe({ rootDir: process.cwd() }),
-      // D210: the host skill-catalog readback (the only writer of the sealed private record); absent outside an active governed repository.
-      hostSkillCatalog: observeHostSkillCatalogReadback(),
-      // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.
-      observationGovernance: observeObservationGovernance(),
-      // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
-      criticRoute: observeCriticRouteForEntry(role),
-      // C70 T (X2, G9): the browser capability, probed at most once per host key; absent outside a governed Elephant or role-less run.
-      browserCapability: observeBrowserCapabilityForEntry(role),
+    ...(isCritic ? {} : { nodeSandbox: observeNodeSandboxProbe({ rootDir: process.cwd() }) }),
+    ...(isSubagentRole ? {} : {
+      hostSkillCatalog: observeHostSkillCatalogReadback(), observationGovernance: observeObservationGovernance(),
+      criticRoute: observeCriticRouteForEntry(role), browserCapability: observeBrowserCapabilityForEntry(role),
     }),
-    // MP-04 is the Elephant's bootstrap duty (policies/model-policy.md): an absent or `elephant` role only.
-    // EL-36: the `--by` name the PO recorded once for this machine; absent means the agent asks.
     ...(role === undefined || role === "elephant" ? { subagentModelEnv: observeSubagentModelEnv(), operatorLabel: observeOperatorLabel() } : {}),
     ...(role === undefined ? {} : { role }),
     ...(modelRoleBootstrap === undefined ? {} : { modelRoleBootstrap }),

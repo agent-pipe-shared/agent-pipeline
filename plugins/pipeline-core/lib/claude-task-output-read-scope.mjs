@@ -83,13 +83,46 @@ function inside(parent, child) {
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
 }
 
+function allowedContainers() {
+  const containers = [resolve(tmpdir(), "claude")];
+  // C108: Linux/POSIX Claude Code writes background task outputs under <tmpdir>/claude-<uid>/...;
+  // admit the current user's own UID container alongside legacy <tmpdir>/claude, never another UID.
+  if (typeof process.getuid === "function") {
+    const uid = process.getuid();
+    if (Number.isInteger(uid) && uid >= 0) {
+      containers.push(resolve(tmpdir(), `claude-${uid}`));
+    }
+  }
+  return containers;
+}
+
+function canonicalPathCandidates(cwd, sessionId, taskId) {
+  const encodedCwd = cwd.replace(/[^A-Za-z0-9]/gu, "-");
+  return allowedContainers().map((container) => {
+    const authorizedTaskDirectory = resolve(container, encodedCwd, sessionId, "tasks");
+    return {
+      container,
+      authorizedTaskDirectory,
+      taskOutputPath: join(authorizedTaskDirectory, `${taskId}.output`),
+    };
+  });
+}
+
 function canonicalPaths(cwd, sessionId, taskId) {
-  const authorizedTaskDirectory = resolve(
-    tmpdir(), "claude", cwd.replace(/[^A-Za-z0-9]/gu, "-"), sessionId, "tasks",
-  );
+  const candidates = canonicalPathCandidates(cwd, sessionId, taskId);
+  if (candidates.length > 1) {
+    const [legacy, uidScoped] = candidates;
+    if ((existsSync(uidScoped.taskOutputPath) || existsSync(uidScoped.authorizedTaskDirectory))
+      && !existsSync(legacy.taskOutputPath)) {
+      return {
+        authorizedTaskDirectory: uidScoped.authorizedTaskDirectory,
+        taskOutputPath: uidScoped.taskOutputPath,
+      };
+    }
+  }
   return {
-    authorizedTaskDirectory,
-    taskOutputPath: join(authorizedTaskDirectory, `${taskId}.output`),
+    authorizedTaskDirectory: candidates[0].authorizedTaskDirectory,
+    taskOutputPath: candidates[0].taskOutputPath,
   };
 }
 
@@ -242,12 +275,14 @@ export function readClaudeTaskOutputReadScope({ projectDir, sessionId, transcrip
     ? basename(requested).slice(0, -".output".length)
     : "";
   if (!TASK_ID.test(taskId)) return absent("CTORS-NOT-TASK-OUTPUT");
-  const expectedContainer = resolve(tmpdir(), "claude");
-  const rel = relative(expectedContainer, requested);
-  const components = rel.split(sep).filter(Boolean);
-  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`) || components.length !== 4
-    || components[1] !== sessionId || components[2] !== "tasks"
-    || !/^[A-Za-z0-9-]+$/u.test(components[0])) return absent("CTORS-NOT-CANONICAL-SHAPE");
+  const matchesContainerShape = allowedContainers().some((expectedContainer) => {
+    const rel = relative(expectedContainer, requested);
+    const components = rel.split(sep).filter(Boolean);
+    return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && components.length === 4
+      && components[1] === sessionId && components[2] === "tasks"
+      && /^[A-Za-z0-9-]+$/u.test(components[0]);
+  });
+  if (!matchesContainerShape) return absent("CTORS-NOT-CANONICAL-SHAPE");
   let physicalProjectDir;
   try { physicalProjectDir = physicalDirectory(projectDir); }
   catch (error) { return unavailable(error?.message ?? "CTORS-PROJECT-DIRECTORY"); }
@@ -259,7 +294,7 @@ export function readClaudeTaskOutputReadScope({ projectDir, sessionId, transcrip
   let record;
   try { record = readBoundedPrivateRecord(recordPath); }
   catch (error) { return unavailable(error?.message ?? "CTORS-RECORD-UNAVAILABLE"); }
-  let expected;
+  let candidates;
   try {
     if (record.projectDir !== physicalProjectDir || record.sessionId !== sessionId
       || record.transcriptPath !== resolve(transcriptPath) || record.taskId !== taskId
@@ -268,21 +303,23 @@ export function readClaudeTaskOutputReadScope({ projectDir, sessionId, transcrip
     }
     const physicalCwd = physicalDirectory(record.cwd);
     if (!inside(physicalProjectDir, physicalCwd)) return unavailable("CTORS-CWD-OUTSIDE-PROJECT");
-    expected = canonicalPaths(physicalCwd, sessionId, taskId);
+    candidates = canonicalPathCandidates(physicalCwd, sessionId, taskId);
   } catch (error) {
     return unavailable(error?.message ?? "CTORS-RECORD-INVALID");
   }
-  if (record.taskOutputPath !== expected.taskOutputPath
-    || record.authorizedTaskDirectory !== expected.authorizedTaskDirectory
-    || requested !== expected.taskOutputPath) return unavailable("CTORS-PATH-MISMATCH");
-  try { assertTaskOutput(expected.taskOutputPath, expected.authorizedTaskDirectory); }
+  const recordValid = candidates.some((candidate) =>
+    record.taskOutputPath === candidate.taskOutputPath
+    && record.authorizedTaskDirectory === candidate.authorizedTaskDirectory);
+  const matched = candidates.find((candidate) => requested === candidate.taskOutputPath) ?? null;
+  if (!recordValid || matched === null) return unavailable("CTORS-PATH-MISMATCH");
+  try { assertTaskOutput(matched.taskOutputPath, matched.authorizedTaskDirectory); }
   catch (error) { return unavailable(error?.message ?? "CTORS-OUTPUT-UNAVAILABLE"); }
   return {
     status: "available",
-    path: expected.taskOutputPath,
+    path: matched.taskOutputPath,
     taskId,
     sessionId,
     toolUseId: record.toolUseId,
-    authorizedTaskDirectory: expected.authorizedTaskDirectory,
+    authorizedTaskDirectory: matched.authorizedTaskDirectory,
   };
 }
