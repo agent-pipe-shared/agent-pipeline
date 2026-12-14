@@ -3170,8 +3170,11 @@ test("C66 WP-8 the no-evidence refusal of a feature package opens with the runna
   try {
     const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: null })), "CDP-EVIDENCE-REQUIRED");
     const sha12 = fx.candidate.slice(0, 12);
-    const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
+    const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.candidate} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
     assert.ok(refusal.details.reason.startsWith(`Run this one command: ${command}`), refusal.details.reason);
+    const nonRound1 = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: "evidence/prior-critic.json" })), "CDP-EVIDENCE-REQUIRED");
+    const nonRound1Cmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
+    assert.ok(nonRound1.details.reason.startsWith(`Run this one command: ${nonRound1Cmd}`), nonRound1.details.reason);
     assert.match(refusal.details.reason, /--evidence <file>/u, "the later wording stays");
     const diagnostic = refusal.details.checks.find((check) => check.id === "diagnostic-evidence").remedy;
     assert.ok(diagnostic.includes(`critic-diagnostic-evidence.mjs --root <root> --spec specs/pkg/spec.md --log specs/pkg/evidence/critic-diagnostic-${sha12}.log --out specs/pkg/evidence/critic-diagnostic-${sha12}.json --candidate ${fx.candidate} -- <check command>`), diagnostic);
@@ -4218,6 +4221,19 @@ test("C107-M1: CDP-VERIFY-EVIDENCE-REQUIRED repair names register-feature-packag
   assert.match(err.details.repair, /evidence-only commit/iu);
   assert.match(err.details.repair, /--allow-missing-verify/u);
   assert.doesNotMatch(err.details.repair, /use that commit as the candidate/iu);
+});
+
+test("C107-W2: Round 1 CDP-EVIDENCE-REQUIRED Sentence 1 prints --base <candidate> --commit <candidate> while non-Round-1/delta prints --base <base>", () => {
+  const fx = wp8PackageFixture();
+  try {
+    const sha12 = fx.candidate.slice(0, 12);
+    const r1 = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: null })), "CDP-EVIDENCE-REQUIRED");
+    const r1Cmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.candidate} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
+    assert.ok(r1.details.reason.startsWith(`Run this one command: ${r1Cmd}`), r1.details.reason);
+    const withPrior = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: "evidence/prior-critic.json" })), "CDP-EVIDENCE-REQUIRED");
+    const deltaCmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
+    assert.ok(withPrior.details.reason.startsWith(`Run this one command: ${deltaCmd}`), withPrior.details.reason);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

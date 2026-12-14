@@ -65,7 +65,7 @@ function failureOf(commonDir, dispatch, after) {
 }
 /** The reason and stage a stop failure recorded, or null when it recorded neither. */
 function failureCause(record) {
-  const reason = record?.reason ?? record?.detail?.reason ?? null, stage = record?.stage ?? null;
+  const reason = record?.reason ?? record?.detail?.reason ?? record?.detail?.errorMessage ?? null, stage = record?.stage ?? null;
   return reason === null && stage === null ? null : { ...(reason === null ? {} : { reason }), ...(stage === null ? {} : { stage }) };
 }
 const causeText = (cause) => (cause === null ? "" : ` Cause: ${[cause.stage ? `stage ${cause.stage}` : null, cause.reason ? `reason ${cause.reason}` : null].filter(Boolean).join(", ")}.`);
@@ -128,6 +128,9 @@ function committedFromGit(commit, root, dispatch, waitedSeconds) {
     message: `The host commit is in (read from Git: ${commit.slice(0, 12)} carries "Dispatch: ${dispatch} (goldfish)" on HEAD after --after). The stop wrote no stop outcome, so its post-commit steps (the dispatch record, the registry release, the integration) are not confirmed here: read slice-queue next, and if the registry or a dependent refuses, the targeted repair is goldfish-host-commit-recover.mjs plan, then session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatch}.${followUpNote} ${CONTINUE}` } };
 }
 
+const unsafeGuidance = (code, id) => (code === "NGHR-FINAL-REPORT-UNSAFE"
+  ? ` Replace private absolute host/plugin paths (/home/..., /Users/..., C:\\Users\\...) in the hand-back with <plugin-root> or repo-relative paths (in scratch/handback-${id}.txt) before recovering.`
+  : "");
 function fromOutcome(outcome, waitedSeconds, root, record = null) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
@@ -176,14 +179,14 @@ function fromOutcome(outcome, waitedSeconds, root, record = null) {
     const { said, ...paths } = difference;
     return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, ...extra, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
   }
-  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...extra, message: `The stop finished without a recorded host commit.${causeText(cause)} Follow this recovery before committing anything by hand: ${outcome.message} Recovery line: ${recovery}`.trim() } };
+  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...extra, message: `The stop finished without a recorded host commit.${causeText(cause)}${unsafeGuidance(outcome.code, outcome.dispatchId)} Follow this recovery before committing anything by hand: ${outcome.message} Recovery line: ${recovery}`.trim() } };
 }
 
 /** C73 G1 (CX14a): a stop that left a failure record but no stop outcome (a stop the hook could not name by dispatch) still answers "not committed", with its cause and the one recovery line. */
 function fromFailureRecord(record, root, dispatch, waitedSeconds) {
   const cause = failureCause(record), recovery = recoveryLine(root, dispatch);
   return { exitCode: 1, result: { schema: RESULT_SCHEMA, status: "stop-failed", code: record.code, dispatch, waitedSeconds, commit: record.commit, ...(cause === null ? {} : { cause }), recovery,
-    message: `The stop ended and the work is not committed (${record.code}).${causeText(cause)} The stop recorded no outcome, but it left its failure record, and the hand-back when the worker returned one. Recovery line: ${recovery} -- the plan reads the recorded hand-back itself; then apply with the digest it prints. Full order: ${landingSteps(root, dispatch)}.` } };
+    message: `The stop ended and the work is not committed (${record.code}).${causeText(cause)}${unsafeGuidance(record.code, dispatch)} The stop recorded no outcome, but it left its failure record, and the hand-back when the worker returned one. Recovery line: ${recovery} -- the plan reads the recorded hand-back itself; then apply with the digest it prints. Full order: ${landingSteps(root, dispatch)}.` } };
 }
 
 // C66 S1 B: how the repair reaches the child on each runner (the runner is the prefix of the session ledger's file name).

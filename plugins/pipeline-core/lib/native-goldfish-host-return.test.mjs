@@ -344,7 +344,12 @@ const cases = [
       assert.equal(result.detail?.condition, condition, JSON.stringify(result));
     }
     // a private absolute path never travels into the durable record: refused like an unsafe report
-    assert.equal(run(["see /home/someone/work/notes.md"]).code, "NGHR-FINAL-REPORT-UNSAFE");
+    const unsafe = run(["see /home/someone/work/notes.md"]);
+    assert.equal(unsafe.code, "NGHR-FINAL-REPORT-UNSAFE");
+    assert.equal(unsafe.detail?.condition, "private-absolute-path", JSON.stringify(unsafe));
+    assert.match(unsafe.detail?.errorMessage ?? "", /<plugin-root>/u);
+    assert.match(unsafe.detail?.errorMessage ?? "", /repo-relative/u);
+    assert.equal(/[\\/\u0000-\u001f]/u.test(unsafe.detail?.errorMessage ?? ""), false, "errorMessage passes finalizer detailMessage");
     // a checkpoint is an unfinished task: it never carries follow-ups
     assert.equal(run(["x"], { outcome: "checkpoint" }, { binding, allowCheckpoint: true }).detail?.condition, "follow-ups-not-on-success");
     // a second unknown key is still refused as before

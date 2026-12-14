@@ -259,7 +259,7 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
   const shapeCondition = finalShapeCondition(value, binding, allowCheckpoint);
   if (shapeCondition !== null) return { ...fail("NGHR-FINAL-SHAPE"), detail: shapeCondition };
   // A follow-up reaches the durable dispatch record, so it is held to the report's rule on a private absolute path (a blank entry is skipped: it is dropped there).
-  try { validateDurableDispatchReportText(value.report); for (const entry of value.followUps ?? []) if (entry.trim() !== "") denyPrivateAbsolutePaths(entry, "followUps"); } catch { return fail("NGHR-FINAL-REPORT-UNSAFE"); }
+  try { validateDurableDispatchReportText(value.report); for (const entry of value.followUps ?? []) if (entry.trim() !== "") denyPrivateAbsolutePaths(entry, "followUps"); } catch { return { ...fail("NGHR-FINAL-REPORT-UNSAFE"), detail: { condition: "private-absolute-path", errorMessage: "report or followUps holds a private absolute host path; replace host or plugin paths with <plugin-root> or repo-relative paths" } }; }
   let resultSha256;
   // C18-19: the result digest binds the return WITHOUT its optional testFirst block, because the observation receipt re-derives
   // this digest from the record alone (native-goldfish-host-observation.mjs) and the record carries no testFirst block.

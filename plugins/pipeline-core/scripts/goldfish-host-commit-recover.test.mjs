@@ -16,6 +16,7 @@ import test from "node:test";
 import { isSanctionedLifecycleCommand } from "../lib/guard/command-catalogue.mjs";
 import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { apply, parseArgs } from "./goldfish-host-commit-recover.mjs";
+import { waitForHostCommit } from "./wait-host-commit.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "goldfish-host-commit-recover.mjs");
@@ -979,4 +980,53 @@ test("C78 W4-3 (PO Decision 3A): recover record route attests RED evidence when 
       else assert.match(note, /testFirstEvidence: absent; no-RED reason: recovery-landing-red-absent\./u);
     } finally { cleanup(root); }
   }
+});
+
+test("C107-W2: plan refuses GHCR-HANDBACK-PRIVATE-PATH before GHCR-READY when --handback or recordedHandback carries a private absolute path", () => {
+  const cases = [
+    ["report", { ...RETURN, report: "ran node /home/alice/plugin/scripts/verify.mjs" }, true],
+    ["followUps", { ...RETURN, followUps: ["check /Users/bob/repo/file.mjs"] }, false],
+    ["testFirst", { ...RETURN, testFirst: { red: [{ command: "node C:\\Users\\carol\\cap.mjs --out evidence/r.txt", exitCode: 1, evidencePath: "evidence/r.txt" }], greenCommand: "node --test" } }, true],
+  ];
+  for (const [field, payload, fenced] of cases) {
+    const { root, head } = fixture({ pending: false, stop: false });
+    try {
+      const text = fenced ? `\`\`\`json\n${JSON.stringify(payload)}\n\`\`\`\n` : `${JSON.stringify(payload)}\n`;
+      const flags = recordRoute(root, head, text);
+      const planned = run(root, "plan", ...flags);
+      assert.equal(planned.status, 2, `${field}: ${JSON.stringify(planned.json)}`);
+      assert.equal(planned.json.code, "GHCR-HANDBACK-PRIVATE-PATH", `${field}: ${JSON.stringify(planned.json)}`);
+      assert.equal(planned.json.status, "refused");
+      assert.match(planned.json.refusals[0].message, /private absolute/iu);
+      assert.match(planned.json.refusals[0].next, new RegExp(`scratch/handback-${DISPATCH}\\.txt`, "u"));
+      assert.match(planned.json.refusals[0].next, /<plugin-root>/u);
+      assert.match(planned.json.refusals[0].next, /--handback scratch\/handback-/u);
+    } finally { cleanup(root); }
+  }
+  const { root, head } = fixture({ stopOver: { code: "NGHR-FINAL-REPORT-UNSAFE", handback: JSON.stringify({ ...RETURN, report: "see /home/alice/notes.md" }) } });
+  try {
+    const flags = briefingOnly(root, head);
+    const planned = run(root, "plan", ...flags);
+    assert.equal(planned.status, 2, JSON.stringify(planned.json));
+    assert.equal(planned.json.code, "GHCR-HANDBACK-PRIVATE-PATH", JSON.stringify(planned.json));
+    assert.match(planned.json.handbackRefusal.repair, /<plugin-root>/u);
+    assert.match(planned.json.handbackRefusal.repair, /repo-relative/u);
+    const commitsBefore = commitCount(root);
+    const applied = run(root, "apply", ...flags, "--expect-sha256", "a".repeat(64));
+    assert.equal(applied.status, 2);
+    assert.equal(commitCount(root), commitsBefore, "apply never commits when handback has a private path");
+  } finally { cleanup(root); }
+});
+
+test("C107-W2: waitForHostCommit surfaces <plugin-root> and repo-relative path guidance for NGHR-FINAL-REPORT-UNSAFE", () => {
+  const { root } = fixture({ stopOver: { code: "NGHR-FINAL-REPORT-UNSAFE", reason: null, stage: null, detail: { condition: "private-absolute-path", errorMessage: "report or followUps holds a private absolute host path; replace host or plugin paths with <plugin-root> or repo-relative paths" } } });
+  try {
+    const common = join(root, ".git");
+    writeNativeGoldfishStopOutcome({ commonDir: common, dispatchId: DISPATCH, result: { status: "return-refused", code: "NGHR-FINAL-REPORT-UNSAFE" }, message: "not-finalized" });
+    const waited = waitForHostCommit({ root, dispatch: DISPATCH, after: "2026-11-02T09:00:00.000Z", timeoutSeconds: 1 }, { commonDir: common, now: () => 0, pause: () => {} });
+    assert.equal(waited.exitCode, 1);
+    assert.equal(waited.result.code, "NGHR-FINAL-REPORT-UNSAFE");
+    assert.match(waited.result.message, /<plugin-root>/u);
+    assert.match(waited.result.message, /repo-relative/u);
+  } finally { cleanup(root); }
 });

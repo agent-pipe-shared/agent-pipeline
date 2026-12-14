@@ -301,6 +301,7 @@ prose, matching `pipeline.native-goldfish-host-return.v1`:
 
 `changedPaths` must list the complete resulting diff, not just the files you
 intended to touch; use `outcome: "succeeded"` only when the DoD checks passed.
+- **Path hygiene in final JSON handback (`report`, `followUps`, `testFirst.*.command`):** never paste absolute host or plugin paths (`/home/...`, `/Users/...`, `C:\Users\...`); write `<plugin-root>/scripts/...` and repository-relative paths only.
 The host independently admits only those exact paths, creates one ordinary Git
 commit with hooks enabled, reads it back, stores a local host-observation, and
 publishes the v4 record last. If the marker or its binding is malformed, or the
@@ -416,6 +417,7 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
   (the briefing's `checkTimeoutSeconds` sets `--timeout`, at most 3600), the whole
   process tree is stopped, the partial output stays in the evidence file and one
   line starting `CAPTURE-TIMEOUT` is printed.
+- **Codex WSL/Linux note:** invoke `capture-evidence.mjs` directly at the host boundary (`sandbox_permissions: "require_escalated"`) to avoid sandbox `spawnSync node EPERM` retries.
 - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
   sized for the closing ceremony, not for polling (T86). Every targeted suite runs in

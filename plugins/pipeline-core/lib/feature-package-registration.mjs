@@ -850,7 +850,11 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
     if (Object.hasOwn(input, LEGACY_DELTA_INPUT_KEY) && typeof input[LEGACY_DELTA_INPUT_KEY] !== "boolean") return shapeRepair(`${LEGACY_DELTA_INPUT_KEY} is no longer supplied; if it is present it must be true or false and it is ignored`);
     // C73 G4b (1) (CX7): the id and path forms the admission demands are checked on the input here, every offender at once, so nothing is written for a request the preflight would refuse (RE-DELTA-BINDINGS-INVALID).
     const bad = deltaInputBindingProblems({ pathInvariantMap: input.pathInvariantMap, changedBehaviorClaims: input.changedBehaviorClaims });
-    if (bad.length > 0) return shapeRepair(`the supplied ids would be refused by the review admission (RE-DELTA-BINDINGS-INVALID): ${bad.map((entry) => `${entry.binding}: ${entry.problem}`).join("; ")}. Expected: ${[...new Set(bad.map((entry) => `${entry.binding} is ${entry.expected}`))].join(" | ")}. Correct ${inputPath} and run again: register-feature-package.mjs --root <root> --add-delta-request ${inputPath}. Nothing was written`);
+    if (bad.length > 0) {
+      const expected = [...new Set(bad.map((entry) => `${entry.binding} is ${entry.expected}`))].join(" | ");
+      const sample = bad.slice(0, 3).map((entry) => { const item = `${entry.binding}: ${entry.problem}`; return item.length > 120 ? `${item.slice(0, 117)}...` : item; }).join("; ") + (bad.length > 3 ? ` (+${bad.length - 3} more)` : "");
+      return shapeRepair(`the supplied ids would be refused by the review admission (RE-DELTA-BINDINGS-INVALID). Expected: ${expected} (bare token IDs such as ["AC-1", "R1"]). Offending entries: ${sample}. Correct ${inputPath} and run again: register-feature-package.mjs --root <root> --add-delta-request ${inputPath}. Nothing was written`);
+    }
     // C30d (PO report on Claude Code, 2026-11-16): `true` in impactAmbiguous turns the next round into a FULL round over the whole feature range (RE-DELTA-FALLBACK-FULL),
     // several times the size and cost of the diff round, and a registered value cannot be taken back. The consequence is therefore stated BEFORE anything is written, and the
     // verb registers it only on the Coordinator's explicit flag. No tool changes the judgment itself (D223).

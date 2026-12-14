@@ -39,6 +39,7 @@ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfis
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
 import { integratedResultCovers } from "./agy-native-integrate.mjs";
 import { retireDispatchMember } from "../lib/routine-repair.mjs";
+import { denyPrivateAbsolutePaths, validateDurableDispatchReportText } from "../lib/dispatch-record.mjs";
 
 export const PLAN_SCHEMA = "pipeline.goldfish-host-commit-recover-plan.v1";
 const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
@@ -260,6 +261,31 @@ function recordedHandback(commonDir, dispatchId) {
   return readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after }) ?? readNativeGoldfishStopHandback({ commonDir, dispatchId, after });
 }
 
+/** Pre-validate handback text for private absolute paths so apply does not commit and then fail GHCR-RECORD-FAILED. */
+function validateHandbackPrivatePaths(handbackText, dispatchId, root, options, refusals) {
+  const form = readHandbackForm(handbackText);
+  try {
+    if (form.form === "fenced-json" || form.form === "bare-json") {
+      const parsed = JSON.parse(form.bare ?? handbackText.trim());
+      if (typeof parsed.report === "string") validateDurableDispatchReportText(parsed.report);
+      else if (!Object.hasOwn(parsed, "report")) validateDurableDispatchReportText(handbackText);
+      if (parsed.followUps !== undefined) denyPrivateAbsolutePaths(parsed.followUps, "followUps");
+      if (parsed.testFirst !== undefined) denyPrivateAbsolutePaths(parsed.testFirst, "testFirst");
+    } else {
+      validateDurableDispatchReportText(handbackText);
+    }
+  } catch (error) {
+    if (error?.code === "record-private-path") {
+      const target = `scratch/handback-${dispatchId}.txt`;
+      refusals.push(refuse("GHCR-HANDBACK-PRIVATE-PATH",
+        `the hand-back contains a private absolute host path (${error.message}), so apply would fail after committing`,
+        `save the hand-back JSON to ${target} replacing absolute host/plugin paths (/home/..., /Users/..., C:\\Users\\...) with <plugin-root> or repo-relative paths, then re-run plan with --handback ${target}: ${commandLine("plan", root, { ...options, handback: target }, dispatchId)}`));
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The record route's inputs: the generated briefing (its host-commit block is the dispatch binding) and the Goldfish's returned
  * text. Both are read and digested here so that plan binds them; nothing is written. Returns null when neither flag is given.
@@ -308,6 +334,9 @@ function loadRecordInputs(root, options, refusals, commonDir = null) {
         refusals.push(refuse("GHCR-HANDBACK-FILE-EXISTS", `${rel} already holds other text than the hand-back the stop recorded, and it is never overwritten`, `pass --handback ${rel} to use that file as it is, or move it away and plan again`));
         return null;
       }
+      if (!validateHandbackPrivatePaths(recorded, block.dispatchId, root, options, refusals)) {
+        return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel, sha256: sha(recorded), form: readHandbackForm(recorded).form, recorded: true }, privatePathRefused: true };
+      }
       return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel, sha256: sha(recorded), form: readHandbackForm(recorded).form, recorded: true } };
     }
     refusals.push(refuse("GHCR-HANDBACK-REQUIRED", "the typed record binds the text the Goldfish returned",
@@ -316,7 +345,11 @@ function loadRecordInputs(root, options, refusals, commonDir = null) {
   }
   const handback = read(options.handback, "hand-back", "--handback");
   if (!handback) return null;
-  return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel: handback.rel, sha256: handback.sha256, form: readHandbackForm(handback.bytes.toString("utf8")).form } };
+  const handbackText = handback.bytes.toString("utf8");
+  if (!validateHandbackPrivatePaths(handbackText, block.dispatchId, root, options, refusals)) {
+    return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel: handback.rel, sha256: handback.sha256, form: readHandbackForm(handbackText).form }, privatePathRefused: true };
+  }
+  return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel: handback.rel, sha256: handback.sha256, form: readHandbackForm(handbackText).form } };
 }
 
 export function plan(options) {
@@ -336,13 +369,15 @@ export function plan(options) {
   try { stop = newestStopFailure(commonDir); } catch { stop = null; }
   if (!options.dispatchId && candidates.length > 1 && stop) candidates = candidates.filter((p) => p.dispatchId === stop.dispatchId);
   let dispatchId = null, candidateCommit = null, allowedRaw = null, source = null, aside = null, landedFrom = null;
-  if (inputs) {
+  if (inputs && !inputs.privatePathRefused) {
     // The briefing is the binding. Its candidate commit is advisory (other work may have moved HEAD since it was generated);
     // the head that counts is the one this plan binds, and apply refuses when it has moved since.
     dispatchId = inputs.block.dispatchId; allowedRaw = inputs.block.allowedPaths; source = "briefing";
     if (options.dispatchId && options.dispatchId !== dispatchId) {
       refusals.push(refuse("GHCR-BRIEFING-MISMATCH", "--dispatch-id differs from the dispatch id in the briefing", `drop --dispatch-id or pass the briefing of ${options.dispatchId}`));
     }
+  } else if (inputs?.privatePathRefused) {
+    dispatchId = inputs.block.dispatchId;
   } else if (options.briefing || options.handback) {
     // loadRecordInputs refused; no other source may stand in for the record route the caller asked for.
   } else if (candidates.length === 1) {
@@ -481,7 +516,10 @@ export function plan(options) {
   }
   // C73 S4b (5): a stop whose cause is a refused hand-back (no candidate commit was ever attempted, no paths) is named with its repair, so a later digest mismatch is read as what it is.
   if (stopFailure && HANDBACK_REFUSAL_CODE.test(stopFailure.code ?? "") && dispatchId) {
-    result.handbackRefusal = { code: stopFailure.code, repair: `the host commit never ran: the worker's hand-back was refused (${stopFailure.code}) and the work sits uncommitted in the tree. Save the worker's final message (the fenced or bare JSON block, as returned) to scratch/handback-${dispatchId}.txt and plan the record route again: ${commandLine("plan", root, { ...options, briefing: options.briefing ?? "<the briefing file dispatch-briefing.mjs wrote>", handback: `scratch/handback-${dispatchId}.txt` }, dispatchId)}; a hand-back refused again rewrites the stop-failure record, so plan once more right before apply` };
+    const unsafeHint = stopFailure.code === "NGHR-FINAL-REPORT-UNSAFE"
+      ? " (replacing any private absolute host/plugin paths like /home/..., /Users/..., C:\\Users\\... with <plugin-root> or repo-relative paths)"
+      : "";
+    result.handbackRefusal = { code: stopFailure.code, repair: `the host commit never ran: the worker's hand-back was refused (${stopFailure.code}) and the work sits uncommitted in the tree. Save the worker's final message (the fenced or bare JSON block, as returned)${unsafeHint} to scratch/handback-${dispatchId}.txt and plan the record route again: ${commandLine("plan", root, { ...options, briefing: options.briefing ?? "<the briefing file dispatch-briefing.mjs wrote>", handback: `scratch/handback-${dispatchId}.txt` }, dispatchId)}; a hand-back refused again rewrites the stop-failure record, so plan once more right before apply` };
   }
   if (headAdvance && !landed) result.headAdvance = headAdvance;
   if (landed) result.commit = landed;

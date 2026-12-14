@@ -1501,3 +1501,27 @@ test("C93-W2-1 (c): FPR-DELTA-INPUT-SHAPE mentions both the complete input examp
   assert.match(refused.reason, /complete input example:/u);
   assert.match(refused.reason, /--write-delta-skeleton/u);
 });
+
+test("C107-W2: RE-DELTA-BINDINGS-INVALID / FPR-DELTA-INPUT-SHAPE puts Expected: (bare token IDs such as [\"AC-1\", \"R1\"]) before a bounded sample of at most 3 entries (<= 120 chars each) with (+N more)", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
+  const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
+  const longBad = `bad description ${"x".repeat(140)}`;
+  const map = { ...Object.fromEntries(changed.map((path) => [path, ["inv-one"]])), "src/fix2.mjs": [longBad, "second bad", "third bad", "fourth bad", "fifth bad"] };
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: map }));
+  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE", JSON.stringify(refused));
+  assert.match(refused.reason, /RE-DELTA-BINDINGS-INVALID/u);
+  assert.match(refused.reason, /Expected: [^\n]*\(bare token IDs such as \["AC-1", "R1"\]\)/u);
+  assert.match(refused.reason, /\(\+2 more\)/u);
+  assert.doesNotMatch(refused.reason, /fourth bad/u);
+  assert.doesNotMatch(refused.reason, /fifth bad/u);
+  assert.ok(refused.reason.indexOf("Expected:") < refused.reason.indexOf("Offending entries:"), refused.reason);
+  const sampleSection = refused.reason.slice(refused.reason.indexOf("Offending entries:"), refused.reason.indexOf(" (+2 more)"));
+  const items = sampleSection.replace("Offending entries: ", "").split("; ");
+  assert.equal(items.length, 3, sampleSection);
+  for (const item of items) assert.ok(item.length <= 120, `item too long (${item.length}): ${item}`);
+  assert.match(refused.reason, /scratch\/delta-input\.json/u);
+  assert.match(refused.reason, /register-feature-package\.mjs --root <root> --add-delta-request/u);
+});
