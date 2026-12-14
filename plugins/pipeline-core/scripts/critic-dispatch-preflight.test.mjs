@@ -4233,6 +4233,8 @@ test("C107-W2: Round 1 CDP-EVIDENCE-REQUIRED Sentence 1 prints --base <candidate
     const withPrior = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: "evidence/prior-critic.json" })), "CDP-EVIDENCE-REQUIRED");
     const deltaCmd = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
     assert.ok(withPrior.details.reason.startsWith(`Run this one command: ${deltaCmd}`), withPrior.details.reason);
+    assert.match(r1.details.reason, /CCA-DETERMINISTIC-UNAVAILABLE/u);
+    assert.match(r1.details.reason, /prepare-dispatch\.mjs critic-round prepare --root <root> --auto --label <label> -- <check>/u);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 

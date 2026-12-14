@@ -507,7 +507,7 @@ const equal=(a,b)=>canonicalJson(a)===canonicalJson(b);
 
 const ok=value=>({ok:true,value});
 
-const refused=(error)=>({ok:false,status:error?.status??'refused',code:error?.code??'CCA-RUNTIME-READBACK'});
+const refused=(error)=>({ok:false,status:error?.status??'refused',code:error?.code??'CCA-RUNTIME-READBACK',...(error?.detail!==undefined?{detail:error.detail}:{})});
 
 function unavailable(code){const error=new CriticCourseAdmissionError(code);error.status='unavailable';throw error;}
 
@@ -731,7 +731,7 @@ function deterministic(root,commit,featureId,candidate,paths=null){const m=manif
    if(!proof)continue;
    bound={commit:value.candidate.commit,tree:value.candidate.tree};carry.push({path:artifact.path,proofSha256:sha256Canonical(proof)});}
   const observation=validateCriticDiagnostic(value,{root,candidate:bound,readArtifact:path=>{const read=registeredArtifact(root,commit,featureId,path);return read.blob.bytes;}});
-  if(observation.targeted.status!=='passed')fail('CCA-DETERMINISTIC-FAILED');entries.push({path:artifact.path,sha256:artifact.sha256});}
+  if(observation.targeted.status!=='passed')fail('CCA-DETERMINISTIC-FAILED',{path:artifact.path,logPath:typeof value?.targeted?.log?.path==='string'?value.targeted.log.path:null,targetedStatus:String(observation.targeted.status??'failed')});entries.push({path:artifact.path,sha256:artifact.sha256});}
  entries.sort((a,b)=>a.path.localeCompare(b.path));carry.sort((a,b)=>a.path.localeCompare(b.path));if(!entries.length)unavailable('CCA-DETERMINISTIC-UNAVAILABLE');if(paths && (!exactSet(paths,entries.map(e=>e.path))))fail('CCA-DETERMINISTIC-SELECTION');return {entries,carry,sha256:sha256Canonical(carry.length?{entries,carry}:entries),candidate:{commit:candidate.commit,tree:candidate.tree}};}
 
 // D51: A..B must be a bounded linear range of registered evidence-only commits; the non-evidence tree is then identical by construction and re-checked by path.
