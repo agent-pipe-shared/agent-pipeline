@@ -244,8 +244,8 @@ export function sanctionedModelRoleDispatchSelectArgs(args, root) {
 export function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
   // D41: a sole `--help` prints the evidence route; it takes no root and combines with nothing.
   if (allArgs.length === 1 && allArgs[0] === "--help") return true;
-  // C28c: a trailing `--stage` (stage exactly the printed commitPaths, never commit) combines with every root form; the form before it is judged as before.
-  const staged = allArgs.length > 2 && allArgs.at(-1) === "--stage" ? allArgs.slice(0, -1) : allArgs;
+  // C28c + C106 (CX-06): trailing `--stage` or `--commit` (C66-TI: commits ONLY result.commitPaths, refusing FPR-COMMIT-STAGED-OTHER) combines with every root form.
+  const staged = allArgs.length > 2 && (allArgs.at(-1) === "--stage" || allArgs.at(-1) === "--commit") ? allArgs.slice(0, -1) : allArgs;
   // C30J-J14: the lineage and the delta request forms take ONE trailing `--feature <feature id>` (a lowercase id of the registrar's own shape, never a path), also before `--stage`; no other verb takes it.
   const selected = staged.length >= 6 && staged.at(-2) === "--feature" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(staged.at(-1))
     && ["--add-review-lineage", "--add-delta-request", "--write-delta-skeleton"].includes(staged[2]);
@@ -871,10 +871,18 @@ function roundRangeAndRouteOk(values) {
 function sanctionedPlainFullRoundArgs(args, root) {
   const flags = readFlagsStrict(args, 2, {
     valued: ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"],
-    switches: ["--confirm-full-round"],
+    switches: ["--confirm-full-round", "--auto", "--allow-missing-verify"],
   });
-  if (flags === null || !flags.switches.has("--confirm-full-round") || flags.values.get("--root") !== root) return false;
-  const { values } = flags;
+  if (flags === null || flags.values.get("--root") !== root) return false;
+  const { values, switches } = flags;
+  if (switches.has("--auto")) {
+    return (!values.has("--spec") || C73_REL_PATH(values.get("--spec")))
+      && (!values.has("--base") || (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")))
+      && (!values.has("--candidate") || /^[a-f0-9]{40,64}$/u.test(values.get("--candidate")))
+      && ["--model-id", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"].every((flag) => !values.has(flag) || C73_IDENT.test(values.get(flag)))
+      && (!values.has("--effort") || ["low", "medium", "high", "xhigh", "max"].includes(values.get("--effort")));
+  }
+  if (!switches.has("--confirm-full-round") || switches.has("--allow-missing-verify")) return false;
   return ["--spec", "--base", "--candidate", "--model-id", "--effort"].every((flag) => values.has(flag)) && roundRangeAndRouteOk(values);
 }
 

@@ -1925,6 +1925,8 @@ check("C73-G2-CX12: reads of the plugin's skills/templates/docs and the project'
       "rg -n -C 2 needle docs/guide",
       "head -n 20 docs/state.md",
       "find docs/guide -name '*.md' -type f",
+      `rg -n needle ${pluginRoot}/scripts`,
+      `sed -n 1,20p ${pluginRoot}/lib/git-cmd.mjs`,
     ];
     for (const command of reference) assert.equal(busy(command), false, `a reference read is no probe and spends no budget: ${command}`);
     assert.equal(busy("git status --short"), false, "probe 1 of the budget");
@@ -1950,7 +1952,6 @@ check("C73-G2-CX12: reads of the plugin's skills/templates/docs and the project'
       "rg -n needle docs",
       "git status --short",
       "ls tools",
-      `rg -n needle ${pluginRoot}/scripts`,
     ];
     for (const command of stillProbes) assert.equal(busy(command), true, `still a working-tree probe over the budget: ${command}`);
     // The MEASURE of "a refusal attached to a successful prepare": a node dispatch command is never a passive probe, so the busy-poll guard cannot be what refused it.

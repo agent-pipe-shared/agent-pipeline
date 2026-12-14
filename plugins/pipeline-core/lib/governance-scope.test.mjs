@@ -13,7 +13,7 @@ import {spawnSync} from 'node:child_process';
 import {chmodSync,existsSync,linkSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
 import {tmpdir, devNull} from 'node:os';
 import {join,dirname,delimiter} from 'node:path';
-import {createGovernanceScopeController,readGovernanceEnrollmentRetirement,governanceEnrollmentRecoveryAction} from './governance-scope.mjs';
+import {createGovernanceScopeController,readGovernanceEnrollmentRetirement,governanceEnrollmentRecoveryAction,isEmptyOsTmpGitMountpoint} from './governance-scope.mjs';
 import {realpathSync} from 'node:fs';
 import {FixtureIsolationError,assertFixtureIsolated,createFixtureBase,discoverEnclosingRepository,guardController,isInside} from './test-fixture-isolation.mjs';
 import {hasCodexGitControlMount} from './codex-host-layout.mjs';
@@ -381,8 +381,25 @@ test('C80-W1-1: valid pipeline.yaml without pipeline.json and pipeline.user.v1 o
  }
 });
 
+// C106 (Codex bwrap --tmpfs /tmp/.git): only an empty non-symlink .git directory directly under os.tmpdir() is skipped as an ancestor.
+test('C106: isEmptyOsTmpGitMountpoint matches only an empty non-symlink .git directory directly under os.tmpdir() and fails closed everywhere else',t=>{
+  const f=fixture(t);
+  const dirStat={isDirectory:()=>true,isSymbolicLink:()=>false};
+  const symStat={isDirectory:()=>true,isSymbolicLink:()=>true};
+  const fileStat={isDirectory:()=>false,isSymbolicLink:()=>false};
+  const fakeTmp=f.base;
+  assert.equal(isEmptyOsTmpGitMountpoint(fakeTmp,dirStat,{tmpDir:fakeTmp,readdirFn:()=>[],realpathFn:p=>p}),true,'empty non-symlink .git under tmpdir is skipped');
+  assert.equal(isEmptyOsTmpGitMountpoint(fakeTmp,dirStat,{tmpDir:fakeTmp,readdirFn:()=>['HEAD'],realpathFn:p=>p}),false,'non-empty .git under tmpdir stays refused');
+  assert.equal(isEmptyOsTmpGitMountpoint(fakeTmp,symStat,{tmpDir:fakeTmp,readdirFn:()=>[],realpathFn:p=>p}),false,'symlink .git under tmpdir stays refused');
+  assert.equal(isEmptyOsTmpGitMountpoint(fakeTmp,fileStat,{tmpDir:fakeTmp,readdirFn:()=>[],realpathFn:p=>p}),false,'file .git under tmpdir stays refused');
+  assert.equal(isEmptyOsTmpGitMountpoint(f.root,dirStat,{tmpDir:fakeTmp,readdirFn:()=>[],realpathFn:p=>p}),false,'non-tmpdir ancestor stays refused');
+  assert.equal(isEmptyOsTmpGitMountpoint(fakeTmp,dirStat,{tmpDir:fakeTmp,readdirFn:()=>{throw new Error('EACCES');},realpathFn:p=>p}),false,'unreadable .git under tmpdir fails closed');
+  mkdirSync(join(f.root,'.git'));
+  assert.throws(()=>f.controller.planDecision({rootDir:f.root,decision:'enroll',by:'Fixture'}),error=>error.code==='GS-GIT-UNAVAILABLE'&&error.topologyDiagnostic.reason==='unsupported-existing-control');
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 34) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 35) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

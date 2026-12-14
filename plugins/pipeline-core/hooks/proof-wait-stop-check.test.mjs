@@ -424,3 +424,22 @@ test("C102-W5 (Waiter v2): gates.signature_wait off (pipeline.user.yaml and PIPE
   assert.equal(stopCodex(yamlOffRoot, [codexText(signingText(yamlOffRoot))], { sessionId: "env-on-cx", env: { PIPELINE_SIGNATURE_WAIT: "auto" } }).decision, "block");
   assert.equal(stopAntigravity(yamlOffRoot, [agyText(signingText(yamlOffRoot))], { sessionId: "env-on-ag", env: { PIPELINE_SIGNATURE_WAIT: "auto" } }).stderr.includes("[pipeline-proof-wait]"), true);
 });
+
+test("C106 CX-01: Codex 0.177.4 code_mode custom_tool_call and custom_tool_call_output close waits cleanly on escaped proof-present/awaiting-signature and hold on yielded or refused waits", () => {
+  const root = freshRoot();
+  const codexCustomCall = (input, id = "ct1", name = "exec") => ({ type: "response_item", payload: { type: "custom_tool_call", name, call_id: id, input } });
+  const codexCustomOut = (output, id = "ct1") => ({ type: "response_item", payload: { type: "custom_tool_call_output", call_id: id, output } });
+  const execWait = `const p="/opt/plugin"; await tools.exec_command({cmd:\`node \${p}/scripts/proof-wait.mjs --root "${root}" --proof ${PROOF} --timeout 570\`, yield_time_ms: 600000});`;
+  const wrappedOut = (status) => [{ type: "input_text", text: "Script completed\nWall time 5.1 seconds\nOutput:\n" }, { type: "input_text", text: JSON.stringify({ chunk_id: "55a934", exit_code: 0, output: JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status, proofPath: PROOF }) }) }];
+  const wrappedYield = [{ type: "input_text", text: "Script completed\nOutput:\n" }, { type: "input_text", text: JSON.stringify({ chunk_id: "f44a7c", wall_time_seconds: 1.0, session_id: 40609, output: "" }) }];
+  const wrappedRefusal = [{ type: "input_text", text: "Script error:\nCommand blocked by PreToolUse hook: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN" }];
+  const pollCall = codexCustomCall("text(await tools.write_stdin({session_id:40609,chars:\"\",yield_time_ms:60000}))", "ct2", "exec");
+
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait)], { sessionId: "cx-cm-1" }), {}, "custom_tool_call exec wait satisfies pending proof");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedOut("proof-present"))], { sessionId: "cx-cm-2" }), {}, "escaped proof-present closes ceremony");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedOut("awaiting-signature"))], { sessionId: "cx-cm-3" }), {}, "escaped awaiting-signature closes ceremony");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall("await tools.exec_command({cmd: dynamicWait})"), codexCustomOut(wrappedOut("proof-present"))], { sessionId: "cx-cm-4" }), {}, "escaped proof-present closes ceremony even when cmd used a variable");
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedYield)], { sessionId: "cx-cm-5" }).decision, "block", "yielded code_mode exec_command holds stop");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedYield), pollCall, codexCustomOut(wrappedOut("proof-present"), "ct2")], { sessionId: "cx-cm-6" }), {}, "polled code_mode write_stdin collecting proof-present passes");
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCustomCall(execWait), codexCustomOut(wrappedRefusal)], { sessionId: "cx-cm-7" }).decision, "block", "refused custom_tool_call wait stays pending");
+});

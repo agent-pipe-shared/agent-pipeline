@@ -506,4 +506,57 @@ test("C79 W1-2: commit-pipeline-owned.mjs --root <root> --agent is admitted, and
   }
 });
 
+test("C106 CX-04: prepare-dispatch critic-round prepare --auto is admitted with optional route/range flags, while bad flags or notReady stay refused", () => {
+  for (const args of [
+    `critic-round prepare --root ${root} --auto`,
+    `critic-round prepare --root ${root} --auto --model-id gpt-6-sol --effort high`,
+    `critic-round prepare --root ${root} --auto --confirm-full-round --allow-missing-verify --route-id r1 --adapter a1 --provider p1`,
+    `critic-round prepare --root ${root} --auto --spec specs/f/spec.md --base main --candidate ${SHA}`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), true, args);
+  }
+  for (const args of [
+    "critic-round prepare --root /elsewhere --auto",
+    `critic-round prepare --root ${root} --auto --auto`,
+    `critic-round prepare --root ${root} --auto --effort ultra`,
+    `critic-round prepare --root ${root} --auto --spec ../spec.md`,
+    `critic-round prepare --root ${root} --auto --candidate abc`,
+    `critic-round prepare --root ${root} --auto --delta --delta-input scratch/d.json --label l -- node --test x.test.mjs`,
+    `critic-round prepare --root ${root} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --confirm-full-round --allow-missing-verify`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, args);
+  }
+  assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", `critic-round prepare --root ${root} --auto`), root, { notReady: true }), false);
+});
+
+test("C106 CX-06: register-feature-package.mjs trailing --commit is admitted alongside --stage, while invalid combinations stay refused", () => {
+  for (const args of [
+    `--root ${root} --commit`,
+    `--root ${root} --add-review-unit --commit`,
+    `--root ${root} --add-diagnostic-evidence specs/f/evidence/d.json --commit`,
+    `--root ${root} --add-review-lineage --packet ${"b".repeat(32)} --commit`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("register-feature-package.mjs", args), root), true, args);
+  }
+  for (const args of [
+    "--root /elsewhere --commit",
+    `--root ${root} --commit --stage`,
+    `--root ${root} --stage --commit`,
+    `--root ${root} --commit extra`,
+    `--commit --root ${root}`,
+  ]) {
+    assert.equal(isSanctionedLifecycleCommand(node("register-feature-package.mjs", args), root), false, args);
+  }
+});
+
+test("C106 AGY-G1: resume-hint consume and query admit both --root/--session-id flag orders and refuse invalid values", () => {
+  for (const verb of ["consume", "query"]) {
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --root ${root} --session-id sess-1`), root), true, `${verb} root-first`);
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --session-id sess-1 --root ${root}`), root), true, `${verb} session-first`);
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --session-id bad;id --root ${root}`), root), false, `${verb} bad session`);
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --session-id sess-1 --root /elsewhere`), root), false, `${verb} wrong root`);
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --session-id sess-1 --root ${root} extra`), root), false, `${verb} extra arg`);
+  }
+});
+
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

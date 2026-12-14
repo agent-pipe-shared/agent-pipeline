@@ -3,9 +3,9 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {execFileSyncClosed} from './sync-process.mjs';
 import {fileURLToPath} from 'node:url';
-import {constants,closeSync,fchmodSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,readSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
+import {constants,closeSync,fchmodSync,fstatSync,fsyncSync,ftruncateSync,lstatSync,mkdirSync,openSync,readdirSync,readSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
 import {dirname,isAbsolute,join,parse,resolve,sep} from 'node:path';
-import {homedir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {discoverRepository} from './worktree-lifecycle.mjs';
 import {hasCodexGitControlMount} from './codex-host-layout.mjs';
 import {createRequire} from 'node:module';
@@ -94,6 +94,15 @@ function readOnlyTopologyOptions(value){
   return {...value};
 }
 import { normalizeWin32DriveLetter } from "./path-spelling.mjs";
+// C106 (Codex Linux bwrap --tmpfs /tmp/.git): skip ONLY an empty non-symlink .git directory directly under os.tmpdir() when walking ancestors above a non-git start directory.
+export function isEmptyOsTmpGitMountpoint(ancestor,control,{tmpDir=tmpdir(),readdirFn=readdirSync,realpathFn=realpathSync}={}){
+  if(!control||control.isSymbolicLink()||!control.isDirectory())return false;
+  const norm=p=>normalizeWin32DriveLetter(resolve(p));
+  let realTmp=norm(tmpDir);
+  try{realTmp=norm(realpathFn(tmpDir));}catch{}
+  if(norm(ancestor)!==norm(tmpDir)&&norm(ancestor)!==realTmp)return false;
+  try{return readdirFn(join(ancestor,'.git')).length===0;}catch{return false;}
+}
 function physicalContext(rootDir,topologyOptions){
   if(typeof rootDir!=='string'||rootDir.length===0||/[\x00-\x1f]/.test(rootDir))fail('GS-ROOT');
   const start=normalizeWin32DriveLetter(resolve(rootDir));physical(start,{directory:true});
@@ -105,6 +114,7 @@ function physicalContext(rootDir,topologyOptions){
     let ancestor=start,ancestorDepth=0;
     const unavailable=(reason,errno=null)=>{throw Object.assign(new Error('GS-GIT-UNAVAILABLE'),{code:'GS-GIT-UNAVAILABLE',ownedGitTopology:true,cause:boundedGitFailureCause(gitError),topologyDiagnostic:{reason,errno:typeof errno==='string'?errno:null,gitCode:typeof gitError.code==='string'?gitError.code:null,gitReportsNotRepository:/not a git repository/.test(gitError.message??''),boundary:ancestor===start?'selected-root':ancestor===parse(ancestor).root?'filesystem-root':'ancestor',ancestorDepth}});};
     while(true){let control;try{control=lstatSync(join(ancestor,'.git'));}catch(e){if(e.code!=='ENOENT')unavailable('control-stat-unavailable',e.code);}if(control){
+      if(ancestor!==start&&isEmptyOsTmpGitMountpoint(ancestor,control)){const parent=dirname(ancestor);if(parent===ancestor)break;ancestor=parent;ancestorDepth+=1;continue;}
       // This exact native host layout has no local Git authority. Never write
       // its control mount or classify an arbitrary broken Git tree as absent.
       if(!hasCodexGitControlMount(ancestor))unavailable('unsupported-existing-control');

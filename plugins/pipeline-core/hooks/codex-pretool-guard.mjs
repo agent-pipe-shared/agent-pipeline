@@ -466,7 +466,7 @@ function isReferenceRead(command, projectRoot, boundPaths = []) {
     if (shape.pattern === true && !listing) operands = operands.slice(1);
   }
   if (operands.length === 0) return false;
-  const roots = [join(PLUGIN_ROOT, "skills"), join(PLUGIN_ROOT, "templates"), join(PLUGIN_ROOT, "docs"), join(projectRoot, "docs")].map(physicalPath);
+  const roots = [join(PLUGIN_ROOT, "skills"), join(PLUGIN_ROOT, "templates"), join(PLUGIN_ROOT, "docs"), join(PLUGIN_ROOT, "scripts"), join(PLUGIN_ROOT, "lib"), join(projectRoot, "docs")].map(physicalPath);
   const bound = boundPaths.filter((path) => typeof path === "string" && path !== "").map((path) => physicalPath(resolve(projectRoot, path)));
   return operands.every((operand) => {
     if (operand.startsWith("~")) return false;

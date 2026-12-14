@@ -1444,13 +1444,13 @@ check(
     writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "lifecycle.json"), '{"schema":"pipeline.feature-package.v1"}\n');
     writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "design", "critic-review-unit.json"), '{"schema":"pipeline.critic-review-unit.v1"}\n');
     writeFileSync(join(OPEN_DIR, "src", "app.js"), "export const v = 1;\n");
-    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs", "src"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    spawnSync("git", ["-C", OPEN_DIR, "commit", "-q", "-m", "feat: initial candidate"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gitIn(OPEN_DIR)("add", "--", "specs", "src");
+    gitIn(OPEN_DIR)("commit", "-q", "-m", "feat: initial candidate");
     const candidateOid = candidateOf(OPEN_DIR).commit;
     // Commit one diagnostic evidence commit on top of candidate (HEAD is 1 evidence commit ahead).
     writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "evidence", "diag.json"), "{}\n");
-    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs/feat-alpha/evidence/diag.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    spawnSync("git", ["-C", OPEN_DIR, "commit", "-q", "-m", "chore(evidence): diagnostic"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gitIn(OPEN_DIR)("add", "--", "specs/feat-alpha/evidence/diag.json");
+    gitIn(OPEN_DIR)("commit", "-q", "-m", "chore(evidence): diagnostic");
 
     const packetId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const packetDir = join(OPEN_DIR, ".git", "agent-pipeline", "critic-packets", packetId);
@@ -1465,7 +1465,7 @@ check(
 
     // 1. Product commit while packet is claimed -> BLOCKED with GG-CRITIC-ROUND-OPEN.
     writeFileSync(join(OPEN_DIR, "src", "app.js"), "export const v = 2;\n");
-    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "src/app.js"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gitIn(OPEN_DIR)("add", "--", "src/app.js");
     check(
       "GG-C105-OPEN-1 block product commit while claimed Critic packet sits on candidate + evidence-only HEAD",
       'git commit -m "fix(app): fix finding before finalizing critic"',
@@ -1475,7 +1475,7 @@ check(
 
     // 2. Evidence-only / admin commit via explicit pathspec while packet is claimed -> ALLOWED.
     writeFileSync(join(OPEN_DIR, "specs", "feat-alpha", "evidence", "note.json"), '{"ok":true}\n');
-    spawnSync("git", ["-C", OPEN_DIR, "add", "--", "specs/feat-alpha/evidence/note.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    gitIn(OPEN_DIR)("add", "--", "specs/feat-alpha/evidence/note.json");
     check(
       "GG-C105-OPEN-2 allow evidence-only commit while claimed Critic packet is open",
       'git commit -m "chore(evidence): record note" -- specs/feat-alpha/evidence/note.json',

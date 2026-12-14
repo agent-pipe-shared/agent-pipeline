@@ -22,9 +22,9 @@ const BLOCKED_LIMIT = 50;
 const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u;
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
 
-const YIELDED_RUNNING = /\bProcess running with session ID(?:\s+(\d+))?\b/u;
-const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b|"status"\s*:\s*"refused"/u;
-const DONE_STATUS = /"status"\s*:\s*"(?:proof-present|awaiting-signature)"/u;
+const YIELDED_RUNNING = /\bProcess running with session ID(?:\s+(\d+))?\b|(?:\\{0,3}")chunk_id(?:\\{0,3}")\s*:[^\n]{0,160}?(?:\\{0,3}")session_id(?:\\{0,3}")\s*:\s*(\d+)/u;
+const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b|(?:\\{0,3}")status(?:\\{0,3}")\s*:\s*(?:\\{0,3}")refused(?:\\{0,3}")/u;
+const DONE_STATUS = /(?:\\{0,3}")status(?:\\{0,3}")\s*:\s*(?:\\{0,3}")(?:proof-present|awaiting-signature)(?:\\{0,3}")/u;
 const KEY_DIRECTORY_PROOF_NAME = /^proof-([a-f0-9]{64})\.json$/u;
 const CRITICAL_PROOF_KIND = /^critical-([a-z0-9-]+)-proof-/u;
 const MERGED_PURPOSE_PATTERN = Object.freeze({
@@ -152,11 +152,16 @@ function assistantTextShowsSigningCommand(text, proofPath, tokens = null) {
 }
 
 function codexCallDetails(args) {
+  if (typeof args !== "string") return { command: "", sessionId: null, isWriteStdin: false };
   try {
     const p = JSON.parse(args);
     const v = p?.command ?? p?.cmd;
-    return { command: Array.isArray(v) ? v.map((x) => String(x ?? "")).join(" ") : (typeof v === "string" ? v : ""), sessionId: p?.session_id != null ? String(p.session_id) : null };
-  } catch { return { command: typeof args === "string" ? args : "", sessionId: null }; }
+    return { command: Array.isArray(v) ? v.map((x) => String(x ?? "")).join(" ") : (typeof v === "string" ? v : ""), sessionId: p?.session_id != null ? String(p.session_id) : null, isWriteStdin: false };
+  } catch {
+    const sid = /write_stdin\s*\(\s*\{[^}]*\bsession_id\s*:\s*["'`]?(\d+)["'`]?/u.exec(args)?.[1] ?? null;
+    const cmdMatch = /\b(?:cmd|command)\s*:\s*([`"'])([^\n]*?proof-wait\.mjs[^\n]*?)\1/u.exec(args);
+    return { command: cmdMatch ? cmdMatch[2] : args, sessionId: sid, isWriteStdin: sid !== null };
+  }
 }
 
 function eventsFromRecord(runner, record, index) {
@@ -168,11 +173,11 @@ function eventsFromRecord(runner, record, index) {
     if (p.type === "message" && p.role === "assistant") {
       return (Array.isArray(p.content) ? p.content : []).filter((part) => typeof part?.text === "string").map((part) => ({ type: "assistant_text", text: part.text }));
     }
-    if (p.type === "function_call") {
-      const { command, sessionId } = codexCallDetails(p.arguments);
-      return [{ type: "tool_call", id: String(p.call_id ?? `cx-${index}`), name: String(p.name ?? ""), command, sessionId }];
+    if (p.type === "function_call" || p.type === "custom_tool_call") {
+      const { command, sessionId, isWriteStdin } = codexCallDetails(p.arguments ?? p.input);
+      return [{ type: "tool_call", id: String(p.call_id ?? `cx-${index}`), name: isWriteStdin ? "write_stdin" : String(p.name ?? ""), command, sessionId }];
     }
-    if (p.type === "function_call_output") {
+    if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       return [{ type: "tool_result", id: String(p.call_id ?? ""), text: typeof p.output === "string" ? p.output : toolResultText(p.output?.content ?? p.output), isError: false }];
     }
     return [];
@@ -319,7 +324,8 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
         const name = waitIds.get(ev.id) ?? yieldedSessions.get(writeStdinSessions.get(ev.id));
         const entry = name ? proofs.get(name) : undefined;
         if (entry !== undefined) {
-          if (yieldMatch[1]) yieldedSessions.set(yieldMatch[1], name);
+          const yieldedSid = yieldMatch[1] ?? yieldMatch[2];
+          if (yieldedSid) yieldedSessions.set(yieldedSid, name);
           if (entry.waitId === ev.id || writeStdinSessions.has(ev.id)) { entry.state = "shown"; entry.waitId = null; }
         }
         continue;

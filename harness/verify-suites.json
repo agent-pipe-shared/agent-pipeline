@@ -5598,6 +5598,24 @@
       },
       "invariantPinned": "ADR-0131 closed GitHub PR-merge executor enforces publication gates, combined/standalone authorization, single-use replay consumption, atomic --match-head-commit merge, remote-only branch delete, and readback (C103, AC-264)",
       "nonOverlapNote": "Executor CLI prepare/execute lifecycle cases; pr-merge-core-tests pins leaf validation and disclosure helpers"
+    },
+    {
+      "name": "design-review-briefing-tests",
+      "file": "plugins/pipeline-core/lib/design-review-briefing.test.mjs",
+      "invariantPinned": "Design-review briefing generator injects PATH HYGIENE lines without contamination, re-stamps generator digests, and routes git diff spawns through spawnSyncClosed (C106-S3 CX-12a, AC-264)",
+      "nonOverlapNote": "Unique unit suite for plugins/pipeline-core/lib/design-review-briefing.mjs"
+    },
+    {
+      "name": "pin-c106-local-close-promote-release-carry-tests",
+      "file": "plugins/pipeline-core/lib/pins/c106-local-close-promote-release-carry.test.mjs",
+      "invariantPinned": "End-to-end pin for local-only feature close (telemetry/costs.md + disposition addenda) followed by repository-mode-promote --to remote-tracked and release Verify carry-forward without VEP-CVL-CARRY-CONTENT-CHANGED, with negative product-change control (C106-S4 CX-12d, AC-264)",
+      "nonOverlapNote": "Unique E2E integration pin bridging close-feature, repository-mode-promote, and verify-evidence-producer --mode release"
+    },
+    {
+      "name": "pin-c106-publication-readback-active-feature-hint-tests",
+      "file": "plugins/pipeline-core/lib/pins/c106-publication-readback-active-feature-hint.test.mjs",
+      "invariantPinned": "Confirmed publication-readback CLI output attaches fail-open activeFeatureCloseHint when an active feature remains open and omits it when closed, non-confirmed, failed, or malformed (C106-S2 CX-13a, AC-264)",
+      "nonOverlapNote": "Unique CLI pin for publication-readback activeFeatureCloseHint; publication-readback-tests covers core readback chain logic"
     }
   ]
 }
