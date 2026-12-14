@@ -3390,3 +3390,32 @@ test("AGY-06: formatCriticBoundVerifyRemedy prepends carry-forward instruction a
   assert.match(openRemedy, /^run node \$\{PIPELINE_PLUGIN_ROOT\}\/scripts\/critic-dispatch-preflight\.mjs/u);
   assert.doesNotMatch(openRemedy, /[\r\n]/u);
 });
+
+test("C109 (CX-7): resolveVerifyRemedy prints exact Critic-bound release verify command for a closed feature after repository-mode-promote", () => {
+  const dir = mkdtempSync(join(tmpdir(), "c109-cx7-remedy-"));
+  try {
+    const packetId = "a".repeat(32);
+    const lifecycleId = "b".repeat(64);
+    mkdirSync(join(dir, ".git", "agent-pipeline", "critic-verify-lifecycle"), { recursive: true });
+    mkdirSync(join(dir, "project"), { recursive: true });
+    mkdirSync(join(dir, "specs", "feat-closed", "evidence"), { recursive: true });
+    writeFileSync(join(dir, "project", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: null,
+      closedFeatures: [{ id: "feat-closed", closedAt: "2026-12-14T22:00:00Z" }],
+    }));
+    writeFileSync(join(dir, "specs", "feat-closed", "evidence", "audit-request.json"), JSON.stringify({
+      criticVerifyLifecycleId: lifecycleId,
+    }));
+    writeFileSync(join(dir, ".git", "agent-pipeline", "critic-verify-lifecycle", `${lifecycleId}.json`), JSON.stringify({
+      critic: { packetId },
+    }));
+    const remedy = resolveVerifyRemedy(dir, "evidence/verify-latest.json", {
+      spawn: () => ({ status: 0, stdout: ".git\n", stderr: "" }),
+    });
+    assert.match(remedy, new RegExp(`"--mode" "release" "--critic-packet-id" "${packetId}" "--critic-evidence-feature-id" "feat-closed" "--out" "evidence/verify-latest\\.json"`, "u"));
+    assert.doesNotMatch(remedy, /--prepare|Finish the feature close first/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
