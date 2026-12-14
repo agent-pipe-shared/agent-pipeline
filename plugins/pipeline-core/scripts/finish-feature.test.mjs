@@ -1311,10 +1311,11 @@ test("CGF-21: closed-local names the Critic-bound push Verify with the packet of
     assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 400));
     assert.deepEqual(done.pushEvidence.argv.slice(1), ["--root", f.root, "--mode", "release", "--critic-packet-id", f.packetId, "--critic-evidence-feature-id", "feature-abc", "--out", "evidence/verify-latest.json"]);
     assert.match(done.pushEvidence.argv[0], /verify-evidence-producer\.mjs$/u);
-    assert.doesNotMatch(done.pushEvidence.note, /aside/u);
+    assert.doesNotMatch(done.pushEvidence.note, /overwrites|aside/u);
     mkdirSync(join(f.root, "evidence"), { recursive: true }); writeFileSync(join(f.root, "evidence/verify-latest.json"), "{}\n");
     const again = oneShotClose(resumed, { runCommand: f.runner });
-    assert.match(again.pushEvidence.note, /move the existing evidence\/verify-latest\.json aside/u);
+    assert.match(again.pushEvidence.note, /overwrites evidence\/verify-latest\.json in place; do not mv or rm it via shell/u);
+    assert.doesNotMatch(again.pushEvidence.note, /aside/u);
     assert.deepEqual(forbidden(f.calls), []);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

@@ -34,7 +34,7 @@ export function pushEvidenceStepOf({ root, criticPacketId, closedId, packetOfAud
   if (packet === null) return {};
   const out = "evidence/verify-latest.json";
   const argv = [verifyProducer, "--root", root, "--mode", "release", "--critic-packet-id", packet, "--critic-evidence-feature-id", closedId, "--out", out];
-  const aside = existsSync(resolve(root, out)) ? ` The producer never overwrites, so first move the existing ${out} aside.` : "";
+  const aside = existsSync(resolve(root, out)) ? ` verify-evidence-producer.mjs overwrites ${out} in place; do not mv or rm it via shell.` : "";
   return { pushEvidence: { executable: "node", argv, command: `node ${argv.join(" ")}`, note: `Before push-init: this produces the Critic-bound Verify the push gate reads, at the current HEAD.${aside}` } };
 }
 
