@@ -11,7 +11,9 @@ USAGE (Elephant)
    configured `read` duty tier as `Model`). It is not a gate and not a Critic.
    Codex: the `browser-verifier` custom agent (workspace-write sandbox) is
    projected. On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.
-2. PATHS ONLY. Name the product entry, the Spec and the report path. Never add a
+2. PATHS ONLY. Name the product entry, the Spec, the report path, and the concrete
+   `{{PLUGIN_ROOT}}` directory (never leave `<plugin-root>` literal, or the verifier
+   cannot locate `browser-evidence-preflight.mjs` without a blocked search). Never add a
    claims-to-verify list, a hunt list, an expectation or a characterisation of the
    implementation: the dispatch guard refuses them like a Critic's
    (DISPATCH-CONTAMINATION-*). The Spec's acceptance criteria and declared
@@ -40,11 +42,13 @@ Browser check of the built product (Verify phase). Paths only.
 - Write scope: {{REPORT_PATH}}
 - Model/effort for this run: {{MODEL_ID}} / {{EFFORT}}
 - Tool budget: {{TOOL_BUDGET}}
+- Plugin root (for browser-evidence-preflight.mjs): {{PLUGIN_ROOT}}
 
 ## Browser detection and verification depth
 
-- Always start with `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file>` (`--smoke-dir <dir>` MUST be the directory containing `{{PRODUCT_ENTRY}}`, e.g. `.` or `dist`, NEVER `scratch/` or `/tmp/`; skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
-- When Playwright is absent and `systemBrowserFallback.available` is `true`, run the shell-free wrapper `node <plugin-root>/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file> --system-browser-smoke {{REPORT_PATH}}`.
+- Always start with `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file>` (`--smoke-dir <dir>` MUST be the directory containing `{{PRODUCT_ENTRY}}`, e.g. `.` or `dist`, NEVER `scratch/` or `/tmp/`; skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
+- When Playwright is absent and `systemBrowserFallback.available` is `true`, run the shell-free wrapper `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file> --system-browser-smoke {{REPORT_PATH}}`.
+- NEVER run `find /` or `find ~` to locate `browser-evidence-preflight.mjs` (blocked by the read guard); use the `Plugin root` path above.
 - NEVER run `command -v ... || ...` probe chains (blocked by shell grammar) and NEVER directly execute `/snap/bin/chromium` on WSL.
 - When Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions), not only a static page load; when only `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised in the report.
 - NEVER write absolute host paths (`/home/...`, `/Users/...`, `/mnt/...`, or `C:\...`) in the report — use repository-relative paths only (prevents `GUARD-EVIDENCE-HOST-PATH`).
