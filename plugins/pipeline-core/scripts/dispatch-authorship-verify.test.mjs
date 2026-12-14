@@ -1306,3 +1306,27 @@ test("C31-M6 documentation contract: a Critic verdict JSON example carries every
   for (const key of ["findings", "deliberately_not_flagged", "trajectory_verdict", "trajectory_evidence", "briefing_violations", "pass"]) assert.ok(key in verdict, key);
   for (const f of verdict.findings) for (const key of ["gap", "risk", "severity", "evidence", "spec_ref"]) assert.ok(key in f, key);
 });
+
+test("AGY-07: stage-0 commits containing only Pipeline Critic addenda evidence are exempt from the 10-path cap while mixed commits remain oversized", () => {
+  const addenda14 = Array.from({ length: 7 }, (_, i) => [
+    `evidence/critic-disposition-evidence-S${i + 1}.md`,
+    `evidence/dispatch-critic-addendum-S${i + 1}.json`,
+  ]).flat();
+  const passVerdict = verifyCommit(
+    "f88f001",
+    commit({ message: "chore(pipeline): commit Critic addenda\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true\n", paths: addenda14 }),
+  );
+  assert.equal(passVerdict.verdict, VERDICT.pass);
+  assert.equal(passVerdict.classification, "elephant-direct-declared");
+  assert.equal(passVerdict.pathCount, 14);
+  assert.match(passVerdict.reason, /exempt as Pipeline Critic addenda evidence \(no path cap\)/u);
+
+  const mixed14 = [...addenda14.slice(0, 13), "src/app.mjs"];
+  const mixedVerdict = verifyCommit(
+    "f88f002",
+    commit({ message: "chore(pipeline): mixed commit\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true\n", paths: mixed14 }),
+  );
+  assert.equal(mixedVerdict.verdict, VERDICT.unverifiable);
+  assert.equal(mixedVerdict.classification, "elephant-direct-oversized");
+  assert.equal(mixedVerdict.pathCount, 14);
+});

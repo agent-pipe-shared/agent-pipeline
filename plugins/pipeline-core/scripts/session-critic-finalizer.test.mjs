@@ -4729,3 +4729,141 @@ test("C102-W4-MODEL-OBS: runModelRoleBootstrap surfaces observationDetailCode an
   assert.equal(policyPresent.observationDetailCode, "MODEL-ROLE-AGY-EXECUTABLE-UNAVAILABLE");
   assert.match(policyPresent.observationRepairHint ?? "", /trusted-tool-roots\.json/u);
 });
+
+test("AGY-03a: bootstrap-abort returns do not issue source-return.json or lock retry while real FAIL verdicts still issue", async () => {
+  const { isBootstrapAbortReturn, issueCriticSourceReturnFromMessage } = await import("../lib/critic-source-return.mjs");
+  const { PACKET_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, bindingsFor, canonicalJson: packetCanonicalJson, recordBody, sha256: packetSha256 } = await import("../lib/critic-packet-preflight-read.mjs");
+  assert.equal(typeof isBootstrapAbortReturn, "function");
+
+  function openAgyPacketFixture() {
+    const root = mkdtempSync(join(tmpdir(), "agy03a-"));
+    git(root, ["init", "-q", "-b", "main"]);
+    const commonDir = join(root, ".git");
+    const apDir = join(commonDir, "agent-pipeline");
+    const controlRoot = join(apDir, "critic-packets");
+    const packetId = "9".repeat(32);
+    const packetDir = join(controlRoot, packetId);
+    mkdirSync(packetDir, { recursive: true, mode: 0o700 });
+    chmodSync(apDir, 0o700);
+    chmodSync(controlRoot, 0o700);
+    chmodSync(packetDir, 0o700);
+    const packet = {
+      schema: PACKET_SCHEMA,
+      packetId,
+      diffPaths: [],
+      governance: {},
+      route: { runner: "antigravity", adapter: "session-functional-equivalent" },
+      request: {
+        sessionBinding: {
+          schema: SESSION_PACKET_BINDING_SCHEMA,
+          sessionId: "session-agy03a",
+          preflightSha256: "a".repeat(64),
+          assurance: "functional-equivalent-read-only; OS isolation not asserted",
+          freshContext: true,
+          historyInherited: false,
+          mayDelegate: false,
+        },
+      },
+    };
+    packet.bindings = bindingsFor(packet);
+    const packetDigest = packetSha256(packetCanonicalJson(packet));
+    const put = (name, value) => writeFileSync(join(packetDir, name), packetCanonicalJson(value), { mode: 0o600 });
+    put("packet.json", packet);
+    put("state.json", recordBody(packet, 2, "0".repeat(64), "claimed", {}, new Date().toISOString()));
+    put("claim.json", { packetDigest, timestamp: new Date().toISOString() });
+    put("session-admission.json", { packetId, packetDigest, sessionId: "session-agy03a" });
+    return { root, commonDir, packetId, packetDir };
+  }
+
+  // 1. Plain bootstrap-abort on Antigravity: no source-return.json, no refusal, retry PASS succeeds
+  const fx1 = openAgyPacketFixture();
+  try {
+    const abortRes = issueCriticSourceReturnFromMessage({
+      commonDir: fx1.commonDir,
+      runner: "antigravity",
+      text: "Bootstrap failure: preflight timed out before reading diff.",
+      child: "agy-child-1",
+      stepIdx: 1,
+    });
+    assert.equal(abortRes.status, "bootstrap-abort-not-issued");
+    assert.equal(abortRes.refuse, undefined);
+    assert.equal(existsSync(join(fx1.packetDir, "source-return.json")), false);
+
+    const retryPass = issueCriticSourceReturnFromMessage({
+      commonDir: fx1.commonDir,
+      runner: "antigravity",
+      text: `Done.\n\n\`\`\`json\n${JSON.stringify({ findings: [], deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "verified diff", briefing_violations: [], pass: true })}\n\`\`\`\n`,
+      child: "agy-child-2",
+      stepIdx: 1,
+    });
+    assert.equal(retryPass.status, "issued");
+    assert.equal(existsSync(join(fx1.packetDir, "source-return.json")), true);
+  } finally { rmSync(fx1.root, { recursive: true, force: true }); }
+
+  // 2. Dummy-JSON bootstrap-abort on Antigravity + SubagentStop: no source-return.json, retry PASS succeeds
+  const fx2 = openAgyPacketFixture();
+  try {
+    const dummyVerdict = {
+      findings: [],
+      deliberately_not_flagged: [],
+      trajectory_verdict: "not verifiable",
+      trajectory_evidence: "Bootstrap failure: preflight aborted before inspection",
+      briefing_violations: [],
+      pass: false,
+    };
+    const dummyAbort = issueCriticSourceReturnFromMessage({
+      commonDir: fx2.commonDir,
+      runner: "antigravity",
+      text: `\`\`\`json\n${JSON.stringify(dummyVerdict)}\n\`\`\`\n`,
+      child: "agy-child-dummy",
+      stepIdx: 1,
+    });
+    assert.equal(dummyAbort.status, "bootstrap-abort-not-issued");
+    assert.equal(existsSync(join(fx2.packetDir, "source-return.json")), false);
+
+    const stopAbort = issueCriticSourceReturn({
+      commonDir: fx2.commonDir,
+      runner: "claude",
+      input: {
+        hook_event_name: "SubagentStop",
+        agent_type: "critic",
+        agent_id: "claude-child-abort",
+        last_assistant_message: "Bootstrap failure: preflight unavailable",
+      },
+    });
+    assert.equal(stopAbort.status, "bootstrap-abort-not-issued");
+    assert.equal(existsSync(join(fx2.packetDir, "source-return.json")), false);
+
+    const retryPass = issueCriticSourceReturnFromMessage({
+      commonDir: fx2.commonDir,
+      runner: "antigravity",
+      text: `\`\`\`json\n${JSON.stringify({ findings: [], deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "verified diff", briefing_violations: [], pass: true })}\n\`\`\`\n`,
+      child: "agy-child-retry",
+      stepIdx: 1,
+    });
+    assert.equal(retryPass.status, "issued");
+    assert.equal(existsSync(join(fx2.packetDir, "source-return.json")), true);
+  } finally { rmSync(fx2.root, { recursive: true, force: true }); }
+
+  // 3. Real non-bootstrap FAIL verdict still issues source-return.json
+  const fx3 = openAgyPacketFixture();
+  try {
+    const realFail = {
+      findings: [{ gap: "missing check", risk: "regression", severity: "major", evidence: "a.mjs:1", spec_ref: "AC-1" }],
+      deliberately_not_flagged: ["style"],
+      trajectory_verdict: "consistent",
+      trajectory_evidence: "inspected diff",
+      briefing_violations: [],
+      pass: false,
+    };
+    const res = issueCriticSourceReturnFromMessage({
+      commonDir: fx3.commonDir,
+      runner: "antigravity",
+      text: `\`\`\`json\n${JSON.stringify(realFail)}\n\`\`\`\n`,
+      child: "agy-child-fail",
+      stepIdx: 1,
+    });
+    assert.equal(res.status, "issued");
+    assert.equal(existsSync(join(fx3.packetDir, "source-return.json")), true);
+  } finally { rmSync(fx3.root, { recursive: true, force: true }); }
+});

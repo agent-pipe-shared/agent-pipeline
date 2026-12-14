@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
-import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, isReusableRoundPacket, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { readSliceQueueSource, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
@@ -218,7 +218,14 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const fs = fsOf(deps);
   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
   // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
-  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => { deps.beforeSharedWrite?.(); return earlier(posix.basename(folderPath))?.packetId ?? null; } });
+  const prepared = host.prepareCriticDispatch(options, {
+    ...deps,
+    reusePacketId: (folderPath) => {
+      deps.beforeSharedWrite?.();
+      const prev = earlier(posix.basename(folderPath))?.packetId ?? null;
+      return prev !== null && isReusableRoundPacket({ root, packetId: prev, spawn: deps.runCommand ?? nodeSpawn }) ? prev : null;
+    },
+  });
   if (prepared.status === "commit-required") {
     const asRound = rerunAsRound(prepared, options, host);
     return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };
@@ -409,7 +416,7 @@ export function closeCriticRound(options, deps, host) {
     if (!commitPaths.includes(path)) commitPaths.push(path);
   }
   return finished(host, state, commitPaths,
-    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
 
 const CLI_SINGLE_FLAGS = new Map([

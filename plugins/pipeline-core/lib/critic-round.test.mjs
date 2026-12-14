@@ -1393,3 +1393,81 @@ test("C102-W3-CRITIC-VERIFY-GATE: critic-round-cli parses --allow-missing-verify
   assert.equal(seen[0].allowMissingVerify, true);
   assert.equal(res.result.stop.code, "E2E-CAPTURED-ALLOW-MISSING");
 });
+
+test("AGY-02: isReusableRoundPacket and prepareCriticRound do not reuse consumed or released packets while keeping claimed and uncreated packets reusable", async () => {
+  const mod = await lib();
+  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  assert.equal(typeof mod.isReusableRoundPacket, "function");
+  const fx = fixture("antigravity");
+  try {
+    const uncreatedId = "7".repeat(32);
+    assert.equal(mod.isReusableRoundPacket({ root: fx.root, packetId: uncreatedId }), true);
+    assert.equal(mod.isReusableRoundPacket({ root: fx.root, packetId: PACKET_ID }), true);
+
+    const seenReused = [];
+    const probeHost = {
+      usageRepair: () => "usage",
+      stopped: (_v, _s, info) => ({ status: "stopped", stop: info }),
+      outcome: (v, s, extra = {}) => ({ verb: v, status: s, ...extra }),
+      criticArgv: () => ["critic"],
+      prepareCriticDispatch: (_opts, deps) => {
+        seenReused.push(deps.reusePacketId("scratch/critic-briefing/f-agy02"));
+        return { status: "stopped", stop: { code: "AGY02-PROBE" } };
+      },
+    };
+    const options = { root: fx.root, spec: "specs/f/spec.md", base: "1".repeat(40), candidate: "2".repeat(40), modelId: "flash", effort: "high", routeId: "session-critic", adapter: "session-functional-equivalent", provider: "google" };
+    const deps = { env: { ANTIGRAVITY_AGENT: "1" } };
+
+    mod.writeRoundState(fx.root, "f-agy02", round({ packetId: PACKET_ID, runner: "antigravity" }));
+    prepareCriticRound(options, deps, probeHost);
+    assert.equal(seenReused.at(-1), PACKET_ID, "claimed packet in round.json is reused");
+
+    // Released packet must NOT be reused
+    mkdirSync(join(fx.controlRoot, "released", PACKET_ID), { recursive: true });
+    assert.equal(mod.isReusableRoundPacket({ root: fx.root, packetId: PACKET_ID }), false);
+    prepareCriticRound(options, deps, probeHost);
+    assert.equal(seenReused.at(-1), null, "released packet in round.json is NOT reused");
+
+    // Consumed packet (not in released/) must NOT be reused
+    rmSync(join(fx.controlRoot, "released", PACKET_ID), { recursive: true, force: true });
+    const packet = JSON.parse(readFileSync(join(fx.packetDir, "packet.json"), "utf8"));
+    fx.put("state.json", recordBody(packet, 3, "0".repeat(64), "consumed", {}, new Date().toISOString()));
+    assert.equal(mod.isReusableRoundPacket({ root: fx.root, packetId: PACKET_ID }), false);
+    prepareCriticRound(options, deps, probeHost);
+    assert.equal(seenReused.at(-1), null, "consumed packet in round.json is NOT reused");
+  } finally { cleanup(fx); }
+});
+
+test("AGY-03b: closeCriticRound exposes verdictPass and findingsCount in finished outcome", async () => {
+  const mod = await lib();
+  const { closeCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const host = {
+    usageRepair: () => "usage",
+    stopped: (_verb, step, info) => ({ status: "stopped", step, code: info.code, reason: info.reason }),
+    outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+  };
+
+  for (const [label, v, expectedPass, expectedCount] of [
+    ["pass", verdict({ pass: true, findings: [] }), true, 0],
+    ["fail", verdict({ pass: false, findings: [{ gap: "g", risk: "r", severity: "major", evidence: "a.mjs:1", spec_ref: "AC-1" }, { gap: "g2", risk: "r2", severity: "minor", evidence: "b.mjs:2", spec_ref: "AC-2" }] }), false, 2],
+  ]) {
+    const fx = fixture("codex");
+    try {
+      assert.equal(issue(fx, v).status, "issued");
+      mkdirSync(join(fx.root, "scratch"), { recursive: true });
+      writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID, verdictPath: "scratch/out-verdict.json" }));
+      mod.writeRoundState(fx.root, "f-agy03b", round({ packetId: PACKET_ID, requestPath: "scratch/req.json" }));
+      const res = closeCriticRound(
+        { root: fx.root, folder: "f-agy03b" },
+        {
+          recordedOutcome: () => null,
+          finalizeCli: () => ({ exitCode: 0, output: { status: "completed", paths: ["evidence/critic-lineage.json"] } }),
+        },
+        host,
+      );
+      assert.equal(res.finalized, true, `${label}: ${JSON.stringify(res)}`);
+      assert.equal(res.verdictPass, expectedPass, label);
+      assert.equal(res.findingsCount, expectedCount, label);
+    } finally { cleanup(fx); }
+  }
+});

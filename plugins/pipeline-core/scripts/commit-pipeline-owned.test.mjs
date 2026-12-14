@@ -11,7 +11,7 @@ import test from "node:test";
 import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
 import { commitPipelineOwned, materializedCommitGroups } from "./commit-pipeline-owned.mjs";
 import { observeCleanCandidate } from "./po-approval-request.mjs";
-import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
+import { classifyDirtyTree, cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
 import { sha256Canonical } from "../lib/review-economy.mjs";
 import { WRITER_COMMIT_SCHEMA, writerCommitMac } from "../lib/protected-test-paths.mjs";
 
@@ -659,4 +659,33 @@ test("C75 AI V10: the materialization commit groups keep a deleted draft and its
   assert.deepEqual(groups.flat().sort(), paths);
   assert(groups.every((group) => group.length <= 10));
   for (let i = 0; i < 4; i += 1) assert.equal(groups.filter((group) => group.includes(`docs/adr/draft-p${i}.json`) || group.includes(`docs/adr/materialized/draft-p${i}.json`)).length, 1, `pair ${i} is in one commit`);
+});
+
+test("AGY-01: approve-plan writer arms W3-P2 paths for commit-pipeline-owned and classifyDirtyTree while non-W3-P2 paths stay ignored", () => {
+  const f = addendumRepo();
+  try {
+    const w3p2 = [
+      "architecture/boundary-policy.json",
+      "docs/adr/0001-sample-decision.json",
+      "docs/adr/0001-sample-decision.md",
+      "project/architecture-chat-selections/0001-sample-decision.json",
+    ].sort();
+    for (const path of w3p2) f.put(path, `{"path":"${path}"}\n`);
+    armMaterialized(f, w3p2, { writer: "pipeline-state.mjs approve-plan" });
+    const classified = classifyDirtyTree(f.run("status", "--porcelain=v1", "--untracked-files=all"), f.root, { withMaterialized: true });
+    assert.deepEqual(classified.owned.sort(), w3p2);
+    assert.deepEqual(classified.others, []);
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.deepEqual(done.materialized, w3p2);
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+
+    // Non-W3-P2 path armed by approve-plan stays ignored / foreign
+    f.put("architecture/non-w3p2.json", "{}\n");
+    armMaterialized(f, ["architecture/non-w3p2.json"], { writer: "pipeline-state.mjs approve-plan" });
+    const foreignClassified = classifyDirtyTree(f.run("status", "--porcelain=v1", "--untracked-files=all"), f.root, { withMaterialized: true });
+    assert.deepEqual(foreignClassified.owned, []);
+    assert.deepEqual(foreignClassified.others, ["architecture/non-w3p2.json"]);
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]).status, "nothing-to-commit");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

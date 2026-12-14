@@ -57,6 +57,11 @@ function featurePackageFileOwned(root, path) {
  * never imports a script, so the shared home is here). A record that cannot be read or authenticated, a symlink and an edited file grant nothing.
  */
 const MATERIALIZE_WRITER = "pipeline-state.mjs materialize-architecture";
+export const APPROVE_PLAN_WRITER = "pipeline-state.mjs approve-plan";
+export const isW3P2ApprovePlanPath = (path) =>
+  path === "architecture/boundary-policy.json"
+  || /^docs\/adr\/\d{4}-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u.test(path)
+  || /^project\/architecture-chat-selections\/\d{4}-[a-z0-9][a-z0-9-]*\.json$/u.test(path);
 
 /**
  * C75 AI (V10): materialize-architecture moves the signed ADR drafts to docs/adr/materialized (lib/architecture-prospective-materialization.mjs materializedDraftPath, which this mirrors). The new copy
@@ -90,8 +95,14 @@ function materializedOutputPaths(root, paths, spawn = spawnSync) {
     for (const name of readdirSync(store).filter((entry) => entry.endsWith(".json")).sort()) {
       try {
         const record = JSON.parse(readFileSync(join(store, name), "utf8"));
-        if (record?.schema !== WRITER_COMMIT_SCHEMA || record.writer !== MATERIALIZE_WRITER || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
-        for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+        const isMaterialize = record?.writer === MATERIALIZE_WRITER;
+        const isApprovePlan = record?.writer === APPROVE_PLAN_WRITER;
+        if (record?.schema !== WRITER_COMMIT_SCHEMA || (!isMaterialize && !isApprovePlan) || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
+        for (const entry of record.entries) {
+          if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "") && (isMaterialize || isW3P2ApprovePlanPath(entry.path))) {
+            armed.add(`${entry.path}\0${entry.sha256}`);
+          }
+        }
       } catch { /* a record that cannot be read or authenticated grants nothing */ }
     }
     const written = paths.filter((path) => {

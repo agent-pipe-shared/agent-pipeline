@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
-import { classifyDirtyTree, deletedMovedDrafts, movedDraftTarget, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+import { APPROVE_PLAN_WRITER, classifyDirtyTree, deletedMovedDrafts, isW3P2ApprovePlanPath, movedDraftTarget, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
 import { ignoredAddendumWithCompanions } from "../lib/writer-commit-capability.mjs";
 import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "../lib/protected-test-paths.mjs";
 import { sha256Canonical } from "../lib/review-economy.mjs";
@@ -118,8 +118,14 @@ export function materializationOutputPaths(root, paths, spawn = spawnSync) {
     for (const name of readdirSync(store).filter((entry) => entry.endsWith(".json")).sort()) {
       try {
         const record = JSON.parse(readFileSync(join(store, name), "utf8"));
-        if (record?.schema !== WRITER_COMMIT_SCHEMA || record.writer !== MATERIALIZE_WRITER || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
-        for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+        const isMaterialize = record?.writer === MATERIALIZE_WRITER;
+        const isApprovePlan = record?.writer === APPROVE_PLAN_WRITER;
+        if (record?.schema !== WRITER_COMMIT_SCHEMA || (!isMaterialize && !isApprovePlan) || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
+        for (const entry of record.entries) {
+          if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "") && (isMaterialize || isW3P2ApprovePlanPath(entry.path))) {
+            armed.add(`${entry.path}\0${entry.sha256}`);
+          }
+        }
       } catch { /* a record that cannot be read or authenticated grants nothing */ }
     }
     const written = paths.filter((path) => {

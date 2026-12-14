@@ -72,6 +72,20 @@ function openAdmittedPackets(controlRoot, runner, nowMs) {
 }
 
 /**
+ * AGY-03: true only when a Critic child aborted on bootstrap/preflight before performing a review (either plain `Bootstrap failure:` with no verdict JSON, or a dummy
+ * `pass: false` / zero-findings / `trajectory_verdict: "not verifiable"` JSON accompanied by a bootstrap/preflight failure signal). Real FAIL verdicts always return false.
+ */
+export function isBootstrapAbortReturn(text, verdict) {
+  if (verdict === null) return /^\s*(?:>\s*)?Bootstrap failure:/im.test(String(text ?? ""));
+  return verdict.pass === false
+    && Array.isArray(verdict.findings) && verdict.findings.length === 0
+    && Array.isArray(verdict.deliberately_not_flagged) && verdict.deliberately_not_flagged.length === 0
+    && verdict.trajectory_verdict === "not verifiable"
+    && (/^\s*(?:>\s*)?Bootstrap failure:/im.test(String(text ?? ""))
+      || /\bbootstrap\s+fail(?:ure|ed)\b|\bpreflight\b.*\b(?:timed?\s*out|failed|abort)/iu.test(String(verdict.trajectory_evidence ?? "")));
+}
+
+/**
  * Issue the Source return record for a Critic subagent stop, or answer why none was issued. Never throws, never blocks the stop.
  * @param {{ commonDir: string, runner: "claude"|"codex", input: object, nowMs?: number, readHandbackFn?: (input: object) => ({ok: boolean, message?: string}) }} request
  */
@@ -89,6 +103,10 @@ export function issueCriticSourceReturn({ commonDir, runner, input, nowMs = Date
     if (verdict === null && typeof readHandbackFn === "function") {
       const handback = readHandbackFn(input);
       if (handback?.ok === true) { verdict = extractCriticVerdict(handback.message); returned = handback.message; }
+    }
+    if (isBootstrapAbortReturn(returned, verdict)) {
+      writeStopNote({ commonDir, runner, nowMs, agentType: input.agent_type, status: "bootstrap-abort-not-issued", reason: "Critic returned a bootstrap-failure abort without issuing a verdict" });
+      return { status: "bootstrap-abort-not-issued" };
     }
     const child = childDigest(input.agent_id);
     const result = issueForVerdict({ commonDir, runner, verdict, nowMs, child });
@@ -239,6 +257,7 @@ export function issueCriticSourceReturnFromMessage({ commonDir, runner, text, no
     if (!MESSAGE_RUNNERS.has(runner)) return { status: "not-applicable" };
     if (typeof commonDir !== "string" || commonDir === "") return { status: "unavailable" };
     const verdict = extractCriticVerdict(text);
+    if (isBootstrapAbortReturn(text, verdict)) return { status: "bootstrap-abort-not-issued" };
     const contradiction = verdict === null ? null : verdictPassContradiction(verdict);
     const digest = childDigest(child);
     const result = verdict === null || contradiction !== null ? noVerdictFromMessage({ commonDir, runner, nowMs, child, stepIdx }) : issueForVerdict({ commonDir, runner, verdict, nowMs, child: digest });

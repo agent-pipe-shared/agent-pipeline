@@ -41,6 +41,7 @@ export const ELEPHANT_STAGE0_ID = "stage-0";
  * minting a PASS on a diff of any size for the price of one self-written trailer line.
  */
 export const ELEPHANT_STAGE0_MAX_PATHS = 10;
+const CRITIC_ADDENDA_PATH_RE = /^evidence\/(?:critic-disposition-evidence|dispatch-critic-addendum)-[A-Za-z0-9._-]+\.(?:md|json)$/u;
 
 /**
  * D52: the paths a `Checkpoint-Act: elephant` commit may touch. ONE constant, read by both
@@ -338,7 +339,10 @@ export function verifyCommit(sha, deps) {
     const miniExempt = dispatch.id === ELEPHANT_STAGE0_ID
       && typeof deps.repoRoot === "string" && deps.repoRoot !== ""
       && isApprovedMiniImplementationDir(deps.repoRoot);
-    if (!miniExempt && elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
+    const addendaExempt = dispatch.id === ELEPHANT_STAGE0_ID
+      && elephantPaths.length > 0
+      && elephantPaths.every((path) => CRITIC_ADDENDA_PATH_RE.test(path));
+    if (!miniExempt && !addendaExempt && elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
       return result(
         sha,
         VERDICT.unverifiable,
@@ -347,11 +351,16 @@ export function verifyCommit(sha, deps) {
         { taskId: dispatch.id, pathCount: elephantPaths.length },
       );
     }
+    const exemptionReason = miniExempt
+      ? "exempt under approved mini profile (no path cap)"
+      : addendaExempt
+        ? "exempt as Pipeline Critic addenda evidence (no path cap)"
+        : `within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}`;
     return result(
       sha,
       VERDICT.pass,
       "elephant-direct-declared",
-      `declared Elephant-direct (\`${dispatch.raw}\`) in the sanctioned form, ${elephantPaths.length} path(s), ${miniExempt ? "exempt under approved mini profile (no path cap)" : `within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}`}; no dispatch record expected. "Disclosed" and "judgment-light" stay unchecked`,
+      `declared Elephant-direct (\`${dispatch.raw}\`) in the sanctioned form, ${elephantPaths.length} path(s), ${exemptionReason}; no dispatch record expected. "Disclosed" and "judgment-light" stay unchecked`,
       { taskId: dispatch.id, pathCount: elephantPaths.length },
     );
   }

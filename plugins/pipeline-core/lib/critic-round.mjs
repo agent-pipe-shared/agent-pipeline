@@ -117,8 +117,28 @@ const accept = (verdict, origin, callerAuthored, extra = {}) => ({ ok: true, ver
 
 function controlRootOf(root, spawn) {
   const common = spawn("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8" });
-  if (common.status !== 0) return null;
+  if (common?.status !== 0) return null;
   return join(resolve(root, String(common.stdout).trim()), "agent-pipeline", "critic-packets");
+}
+
+/**
+ * AGY-02: true only when `packetId` is still an active round packet (`prepared` or `claimed`), or not yet created on disk (keeps in-memory tests working) / no git control dir.
+ * Released, consumed, result-recorded, or unreadable packets return false so `round.json` never pins a retired packetId across rounds.
+ */
+export function isReusableRoundPacket({ root, packetId, spawn = spawnSync } = {}) {
+  if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) return false;
+  try {
+    const controlRoot = controlRootOf(root, spawn);
+    if (controlRoot === null) return true;
+    if (nodeFs.existsSync(join(controlRoot, "released", packetId))) return false;
+    const packetDir = join(controlRoot, packetId);
+    if (!nodeFs.existsSync(packetDir)) return true;
+    const { packet } = packetContext(controlRoot, packetId, { allowLegacyPreAssurance: true });
+    const state = currentState(packetDir, packet);
+    return state.phase === "prepared" || state.phase === "claimed";
+  } catch {
+    return false;
+  }
 }
 
 function fromMessageFile({ root, messageFile, fs }) {
