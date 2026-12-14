@@ -1,6 +1,6 @@
 ---
 name: critic-review
-description: "Independent, diff-scoped Critic review of one finished piece of work. Started without a Spec path and a fixed diff range it refuses at once, before any bootstrap or git command, and names scripts/critic-dispatch-preflight.mjs as the command to run first. Pass PATHS/REFS ONLY - the Critic constructs its own input (git diff, spec, guardrails, evidence) and never accepts prose context. Runs by default as a fresh-context read-only session subagent; two-phase protocol - adversarial hunt, then evidence-gated honest report. Runner-native isolation is an optional explicit escalation."
+description: "Independent, diff-scoped Critic review of one finished piece of work. NEVER invoke this skill directly via the Skill tool on Claude Code (a forked Skill carries no parent Agent toolUseId and fails guard-dispatch-budget with agent-meta-binding-invalid): prepare every round with prepare-dispatch.mjs critic-round prepare and spawn pipeline-core:critic via the Agent tool. Pass PATHS/REFS ONLY - the Critic constructs its own input (git diff, spec, guardrails, evidence) and never accepts prose context. Runs by default as a fresh-context read-only session subagent; two-phase protocol - adversarial hunt, then evidence-gated honest report. Runner-native isolation is an optional explicit escalation."
 disable-model-invocation: false
 argument-hint: "<spec-path> <fixed-candidate-diff-range> [guardrail-path ...] [evidence:<path> ...] [sha:<ruleset-sha>] [project:<name>] [verdict:yes|no] [assurance:runner-native:<evidence>|functional-equivalent-read-only]"
 context: fork
@@ -9,7 +9,7 @@ agent: pipeline-core:critic
 
 # critic-review — independent review run (standard stage)
 
-> **Top guard:** `critic-review` is invoked only from `prepare-dispatch.mjs critic` with an exact Spec path and commit range (never a session ID or prose), failing fast before reading files.
+> **Top guard:** Do NOT invoke this skill directly via the `Skill` tool on Claude Code (a forked Skill carries no parent `Agent` `toolUseId` and fails budget enforcement with `agent-meta-binding-invalid`). Prepare every round with `prepare-dispatch.mjs critic-round prepare` (or `prepare-dispatch.mjs critic`) and spawn `pipeline-core:critic` through the `Agent` tool with an exact Spec path and commit range (never a session ID or prose).
 
 **Arguments gate (first step, before the bootstrap line, any State read or any git command):** the arguments received are `$ARGUMENTS`. If they hold fewer than two whitespace-delimited tokens — no Spec path, or no fixed diff range — print exactly one line, `dispatch defect: missing {{FIELD}}; run scripts/critic-dispatch-preflight.mjs first, its packet-ready result carries the Spec path and the fixed range`, naming each absent field (`{{SPEC_PATH}}`, `{{DIFF_RANGE}}`) in place of `{{FIELD}}`, and STOP. That line replaces the §2 bootstrap confirmation: print nothing else, read no file, run no command, start no dispatch. The caller runs `scripts/critic-dispatch-preflight.mjs` against the fixed base and candidate before this skill; this gate only catches a start without its arguments.
 
@@ -53,7 +53,7 @@ binds that evidence to the session packet instead.
 
 **Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
 
-**One route per review:** either start this skill (forked, `context: fork`) with the Spec path and the fixed range, or prepare and spawn the Critic by hand through the round route above; never both for the same review (a forked skill plus a hand-prepared Critic spends two Critics on one batch).
+**One route per review:** always prepare and spawn the Critic through the round route above (`prepare-dispatch.mjs critic-round prepare` + direct `Agent` call of `pipeline-core:critic` — never invoke this skill directly via the `Skill` tool on Claude Code, and never start two Critics on one batch).
 
 The canonical before/after commands are:
 
