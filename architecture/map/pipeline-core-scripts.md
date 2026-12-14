@@ -123,3 +123,12 @@ The contract files are listed in the front matter above; their descriptions are 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
 - `node --test plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs` (the declared layer graph on the live tree)
+
+## Recent Contract Updates (C103-C106)
+
+- `plugins/pipeline-core/scripts/pr-merge-executor.mjs`: adds ADR-0131 PR-merge executor CLI aligned with `guard-push` admission and Waiter v2 readback.
+- `plugins/pipeline-core/scripts/finish-feature.mjs` & `plugins/pipeline-core/scripts/close-coordinator.mjs`: enforce explicit `--open-check` validation (`ONESHOT-OPEN-CHECK-INVALID`), isolated close addenda/overrides, and C106 audit/telemetry close fixes.
+- `plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs`, `plugins/pipeline-core/scripts/session-critic-finalizer.mjs` & `plugins/pipeline-core/scripts/verify-evidence-producer.mjs`: add `prepare-dispatch.mjs critic-round prepare --auto` alignment, Class 9 profile-drift measurement, and C105–C106 Critic lifecycle/evidence updates.
+- `plugins/pipeline-core/scripts/publication-readback.mjs` & `plugins/pipeline-core/scripts/browser-evidence-preflight.mjs`: add fail-open `activeFeatureCloseHint` and isolated WSL/Win32 browser smoke profiles.
+- `plugins/pipeline-core/scripts/pipeline-start-preflight.mjs`, `plugins/pipeline-core/scripts/onboarding-init.mjs`, `plugins/pipeline-core/scripts/bootstrap-trust-recovery.mjs`, `plugins/pipeline-core/scripts/model-role-bootstrap.mjs` & `plugins/pipeline-core/scripts/model-role-dispatch-select.mjs`: route child spawns through `spawnSyncClosed` closed-stdin hygiene and apply `repository-mode-promote.mjs` Windows path normalization.
+- `plugins/pipeline-core/scripts/check-private-identifiers.mjs`, `plugins/pipeline-core/scripts/architecture-fitness.mjs`, `plugins/pipeline-core/scripts/architecture-adoption.mjs`, `plugins/pipeline-core/scripts/dispatch-record-write.mjs`, `plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs` & `plugins/pipeline-core/scripts/agy-host-observed-finalize.mjs`: reflect C104–C106 scanner, fitness/adoption, and host-commit finalizer refinements.

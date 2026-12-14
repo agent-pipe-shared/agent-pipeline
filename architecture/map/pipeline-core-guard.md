@@ -38,3 +38,8 @@ The contract files are listed in the front matter above; their descriptions are 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
 - `node --test plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs` (the declared layer graph on the live tree)
+
+## Recent Contract Updates (C103-C106)
+
+- `plugins/pipeline-core/lib/guard/shell-grammar.mjs`: adds sanctioned admission for ADR-0131 `pr-merge-executor.mjs`, `register-feature-package.mjs --commit`, `prepare-dispatch.mjs critic-round prepare --auto`, `resume-hint.mjs consume|query` flag-order parity, and proven read-only search commands.
+- `plugins/pipeline-core/lib/guard/po-commands.mjs`: renders Waiter v2 PO signing and approval commands with consistent copy-safe formatting across runners.

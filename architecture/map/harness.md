@@ -93,3 +93,9 @@ New item-delivery suites append to the declarative registry and assign each Veri
 surface once to deterministic-verification. Existing suite policies can grow only
 through exact previous-policy digest-bound monotone augmentations. Earlier
 registrations, qualifications and deferred legacy migration reasons remain intact.
+
+## Recent Contract Updates (C103-C106)
+
+- `harness/verify-suites.json`: appends C103–C106 Verify suite registrations covering `pr-merge-*`, `guard-push-gh-read-search`, `design-review-briefing`, and `pin-c106-*` regression pins.
+- `harness/config/verify-case-completion-augmentations.v1.json`: records monotone, digest-bound case-completion augmentation extensions across C103–C106 without altering prior rows.
+- `harness/scripts/verify.mjs` & `harness/scripts/check-verify-suite-append.mjs`: synchronize C106 verify inventory, VCR01 counts, and C105 `verify-suite-history-recovery.json` witness recording.

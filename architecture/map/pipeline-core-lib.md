@@ -302,3 +302,12 @@ Entry points declared by C75:
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
 - `node --test plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs` (the declared layer graph on the live tree)
+
+## Recent Contract Updates (C103-C106)
+
+- `plugins/pipeline-core/lib/pr-merge-core.mjs` & `plugins/pipeline-core/lib/publication-readback-core.mjs`: implement ADR-0131 PR-merge authorization and publication readback helpers.
+- `plugins/pipeline-core/lib/critic-course-admission.mjs`, `plugins/pipeline-core/lib/critic-round.mjs`, `plugins/pipeline-core/lib/critic-briefing-build.mjs` & `plugins/pipeline-core/lib/critic-source-return.mjs`: add C104–C106 carry-forward admission for `finish-feature` `telemetry/costs.md`, `repository-mode-promote` 1-token commits, and delta-split Critic handling.
+- `plugins/pipeline-core/lib/governance-scope.mjs`: enforces fail-closed empty `os.tmpdir()/.git` ancestor skip for Linux `bwrap` sandboxes.
+- `plugins/pipeline-core/lib/signed-proof-wait.mjs` & `plugins/pipeline-core/lib/close-acceptance-record.mjs`: support Waiter v2 (`gates.signature_wait`) and localized acceptance card updates.
+- `plugins/pipeline-core/lib/dispatch-record.mjs`, `plugins/pipeline-core/lib/agy-host-commit-admission.mjs` & `plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs`: preserve `push-prepare-core.mjs` Windows `core.sshCommand`, `spawnSyncClosed` closed-stdin hygiene, and C106 host-commit/finalizer fixes.
+- `plugins/pipeline-core/lib/finish-feature-close-messages.mjs`, `plugins/pipeline-core/lib/guard-command-grammar-core.mjs` & `plugins/pipeline-core/lib/mini-express-plan.mjs`: reflect C104–C106 close UX, grammar core, and mini-plan contract updates.

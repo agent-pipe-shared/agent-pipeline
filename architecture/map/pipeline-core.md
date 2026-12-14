@@ -271,3 +271,9 @@ and companion suites bind controlled Source execution and registry evidence;
 proposed decisions remain proposed, and original architecture-design case policy
 and assertions remain retained. This qualification supplies no real PO approval
 or native host attestation.
+
+## Recent Contract Updates (C103-C106)
+
+- `plugins/pipeline-core/install-agy.mjs`: synchronizes Antigravity runner-view projection (`agy-runner-view`) and workspace-local settings and receipt handling across C103–C106.
+- Vendored prompts and templates (`critic-review.md`, `browser-verifier.md`, `agent-obligations.md`): updated for parity across runners, Critic delta/role paths, and Windows/WSL shell obligations.
+- Cross-runner Windows/WSL parity: aligns Antigravity, Codex (`0.177.4`), and Claude hooks, closed-stdin child spawns, and path normalization without widening trust boundaries.
