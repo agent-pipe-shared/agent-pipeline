@@ -1254,3 +1254,116 @@ test("C102-W2 (Codex Z.97): audit with --session matching the live session retur
   });
 });
 
+test("C106-S4 CX-14 (codex 0.177.4): depth-1 and depth-2 subagent rollouts with id !== session_id and input_text array spawn outputs recover without child-segment-not-found while non-subagent id/session_id conflicts stay rejected", () => {
+  withExportFixture(({ project, codexHome }) => {
+    const rootId = "10101010-1111-4111-8111-111111111111";
+    const child1Id = "20202020-2222-4222-8222-222222222222";
+    const child2Id = "30303030-3333-4333-8333-333333333333";
+    const badRootId = "40404040-4444-4444-8444-444444444444";
+    const badSubId = "50505050-5555-4555-8555-555555555555";
+    const dir = join(codexHome, "sessions", "2026", "09");
+    mkdirSync(dir, { recursive: true });
+    const writeRollout = (name, rows) => writeFileSync(join(dir, name), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+
+    writeRollout(`rollout-2026-09-01T10-00-00-${rootId}.jsonl`, [
+      { timestamp: stamp("10:00:00"), type: "session_meta", payload: { id: rootId, cwd: project } },
+      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c1", arguments: "{}" } },
+      { timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: [{ type: "input_text", text: JSON.stringify({ agent_id: child1Id, nickname: "worker-1" }) }] } },
+      tokenCount(stamp("10:00:30"), 120),
+    ]);
+
+    // Depth-1 subagent: Codex 0.177.4 writes child's own UUID in `id` and root's UUID in `session_id`.
+    writeRollout(`rollout-2026-09-01T10-00-03-${child1Id}.jsonl`, [
+      {
+        timestamp: stamp("10:00:03"),
+        type: "session_meta",
+        payload: {
+          id: child1Id,
+          session_id: rootId,
+          parent_thread_id: rootId,
+          thread_source: "subagent",
+          cwd: project,
+          source: { subagent: { thread_spawn: { parent_thread_id: rootId, depth: 1, agent_path: "/root/worker1", agent_role: "goldfish-implementor" } } },
+        },
+      },
+      { timestamp: stamp("10:00:04"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:00:05"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c2", arguments: "{}" } },
+      { timestamp: stamp("10:00:06"), type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: JSON.stringify({ agent_id: child2Id }) } },
+      tokenCount(stamp("10:00:20"), 60),
+    ]);
+
+    // Depth-2 subagent: `id` is child2Id, `session_id` is still rootId, `parent_thread_id` is child1Id.
+    writeRollout(`rollout-2026-09-01T10-00-06-${child2Id}.jsonl`, [
+      {
+        timestamp: stamp("10:00:06"),
+        type: "session_meta",
+        payload: {
+          id: child2Id,
+          session_id: rootId,
+          parent_thread_id: child1Id,
+          thread_source: "subagent",
+          cwd: project,
+          source: { subagent: { thread_spawn: { parent_thread_id: child1Id, depth: 2, agent_path: "/root/worker1/explorer2", agent_role: "explorer" } } },
+        },
+      },
+      tokenCount(stamp("10:00:15"), 25),
+    ]);
+
+    // Negative control 1: non-subagent root session with conflicting `id` vs `session_id` must still be rejected.
+    writeRollout(`rollout-2026-09-01T10-00-08-${badRootId}.jsonl`, [
+      { timestamp: stamp("10:00:08"), type: "session_meta", payload: { id: badRootId, session_id: "conflicting-root-id", cwd: project } },
+      tokenCount(stamp("10:00:09"), 10),
+    ]);
+
+    // Negative control 2: subagent rollout with genuine `id` vs `thread_id` conflict must still be rejected.
+    writeRollout(`rollout-2026-09-01T10-00-10-${badSubId}.jsonl`, [
+      {
+        timestamp: stamp("10:00:10"),
+        type: "session_meta",
+        payload: {
+          id: badSubId,
+          session_id: rootId,
+          thread_id: "conflicting-thread-id",
+          parent_thread_id: rootId,
+          thread_source: "subagent",
+          cwd: project,
+          source: { subagent: { thread_spawn: { parent_thread_id: rootId, depth: 1, agent_path: "/root/bad", agent_role: "worker" } } },
+        },
+      },
+    ]);
+
+    const env = { CODEX_HOME: codexHome };
+    const rootExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: rootId, env });
+    assert.equal(rootExport.status, "available", JSON.stringify(rootExport));
+    assert.equal(rootExport.unknownChildren, 0, JSON.stringify(rootExport));
+    assert.equal(rootExport.incompleteReasons.includes("child-segment-not-found"), false, JSON.stringify(rootExport.incompleteReasons));
+    assert.equal(rootExport.completeness, "complete", JSON.stringify(rootExport.incompleteReasons));
+    assert.deepEqual(rootExport.childSessions.map((c) => c.childId), [child1Id]);
+    assert.equal(rootExport.childSessions[0].spawnDepth, 1);
+    assert.equal(rootExport.childSessions[0].agentType, "goldfish-implementor");
+    assert.equal(rootExport.childSessions[0].startTurnIndex, 0);
+    assert.equal(rootExport.childSessions[0].endTurnIndex, 0);
+    assert.equal(rootExport.childSessions[0].usage.status, "available");
+
+    const child1Export = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: child1Id, env });
+    assert.equal(child1Export.status, "available", JSON.stringify(child1Export));
+    assert.equal(child1Export.unknownChildren, 0, JSON.stringify(child1Export));
+    assert.equal(child1Export.incompleteReasons.includes("child-segment-not-found"), false, JSON.stringify(child1Export.incompleteReasons));
+    assert.equal(child1Export.completeness, "complete", JSON.stringify(child1Export.incompleteReasons));
+    assert.deepEqual(child1Export.childSessions.map((c) => c.childId), [child2Id]);
+    assert.equal(child1Export.childSessions[0].spawnDepth, 2);
+    assert.equal(child1Export.childSessions[0].agentType, "explorer");
+    assert.equal(child1Export.childSessions[0].usage.status, "available");
+
+    const listed = recovery.listRunnerTranscripts({ rootDir: project, runner: "codex", excludeSession: "current-session", env });
+    assert.equal(listed.status, "available");
+    assert.deepEqual(listed.sessions.map((s) => s.sessionId).sort(), [rootId, child1Id, child2Id].sort());
+
+    const badRootExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: badRootId, env });
+    assert.equal(badRootExport.status, "unavailable");
+    const badSubExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: badSubId, env });
+    assert.equal(badSubExport.status, "unavailable");
+  });
+});
+

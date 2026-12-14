@@ -45,11 +45,7 @@ export function codexAgentPath(value) {
     && SAFE_AGENT_PATH.test(value) && !value.split("/").includes("..") ? value : null;
 }
 
-export function parseCodexSpawnOutput(rawOutput) {
-  let value = rawOutput;
-  if (typeof value === "string") {
-    try { value = JSON.parse(value); } catch { return null; }
-  }
+function parseCodexSpawnOutputObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const id = [value.thread_id, value.session_id, value.agent_id]
     .find((candidate) => typeof candidate === "string" && !candidate.startsWith("/") && SAFE_ID.test(candidate)) ?? null;
@@ -58,6 +54,32 @@ export function parseCodexSpawnOutput(rawOutput) {
     : (typeof value.agent_id === "string" && value.agent_id.startsWith("/") ? value.agent_id : null);
   const agentPath = codexAgentPath(rawPath);
   return id === null && agentPath === null ? null : { id, agentPath };
+}
+
+export function parseCodexSpawnOutput(rawOutput) {
+  let value = rawOutput;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (Array.isArray(value)) {
+    const texts = [];
+    for (const item of value) {
+      const text = typeof item === "string"
+        ? item
+        : (item && typeof item === "object" && !Array.isArray(item) && typeof item.text === "string" ? item.text : null);
+      if (text === null) continue;
+      texts.push(text);
+      try {
+        const parsed = parseCodexSpawnOutputObject(JSON.parse(text));
+        if (parsed !== null) return parsed;
+      } catch { /* ignore non-JSON item */ }
+    }
+    if (texts.length > 1) {
+      try { return parseCodexSpawnOutputObject(JSON.parse(texts.join("\n"))); } catch { return null; }
+    }
+    return null;
+  }
+  return parseCodexSpawnOutputObject(value);
 }
 
 export function unavailable(runner, reason) {
@@ -269,12 +291,26 @@ export function readTranscriptBytes(filePath) {
   }
 }
 
+function isSubagentSessionMeta(meta) {
+  for (const obj of [meta, meta?.payload]) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+    if (obj.source?.subagent !== null && typeof obj.source?.subagent === "object" && !Array.isArray(obj.source.subagent)) return true;
+    if (obj.thread_source === "subagent") return true;
+    if (typeof obj.parent_thread_id === "string" && obj.parent_thread_id.trim() !== "") return true;
+  }
+  return false;
+}
+
 function directSessionIds(meta) {
   const ids = [];
+  const subagent = isSubagentSessionMeta(meta);
   for (const obj of [meta, meta.payload]) {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
-    if (typeof obj.id === "string" && obj.id.trim() !== "") ids.push(obj.id);
+    const hasId = typeof obj.id === "string" && obj.id.trim() !== "";
+    if (hasId) ids.push(obj.id);
     for (const key of SESSION_ID_KEYS) {
+      // In Codex 0.177.4, subagent rollouts record their own UUID in `id` and the root/parent session UUID in `session_id`.
+      if (subagent && hasId && (key === "session_id" || key === "sessionId")) continue;
       if (typeof obj[key] === "string" && obj[key].trim() !== "") ids.push(obj[key]);
     }
   }
