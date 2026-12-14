@@ -56,9 +56,10 @@ export const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand
 
 // C35: uniform bounded proof-wait readback for feature acceptance and SBOM override scratch proofs (subjectSha256 null because their proof filenames already bind intentSha256.slice(0, 16) and their request schemas are feature-acceptance / sbom-override rather than critical-action).
 // C73 S5a: `gapLine` (the report-only quality gaps the signature accepts, lib/close-quality-readback.mjs) leads the poNow sentence, so the signing command stays its last lines; the details-only copy (signAndWaitPair) is unchanged.
-export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) => {
+export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null, extraNotice = null) => {
   const wait = awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
-  return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
+  const prefix = [typeof extraNotice === "string" && extraNotice.trim() !== "" ? extraNotice.trim() : null, gapLine === null ? null : `Report-only quality gaps, ${gapLine}.`].filter((line) => line !== null);
+  return prefix.length === 0 ? wait : { ...wait, poNow: `${prefix.join("\n")}\n${wait.poNow}` };
 };
 
 // C102-W5 (Signature Waiter v2): default `auto` vs `off` chat-reply order; never names `proof-wait.mjs --proof` (C80-W4-4B D3) and keeps `with its signing command block(s)` (C93-W2-3B GAP-9b).

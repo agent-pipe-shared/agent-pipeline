@@ -8,7 +8,7 @@ import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
-import { featureStatusVocabulary, isValidAcceptanceNote, readAcceptanceRecord } from "./close-acceptance-record.mjs";
+import { featureStatusVocabulary, isValidAcceptanceNote, readAcceptanceRecord, validateOneShotOpenChecks } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
 import { featureRangeBase, isEvidencePath, parseCommitPaths } from "./close-commit-split.mjs";
 import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
@@ -273,14 +273,27 @@ export function writeGateChangesRecord({ root, evidenceDir, listGateChanges }) {
 
 // PO Decision 1A: require either a browser-verifier report or an explicit browser/device --open-check before offering acceptance for a web/UI feature.
 const BROWSER_OPEN_CHECK = /\b(?:browser|chrome|firefox|safari|webkit|playwright|chromium|android|ios|tablet|mobile|device|ger[aä]te?|headless)\b/iu;
-export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
-  if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
-  if ((browserOpen?.browserProduct === true && browserOpen?.browserCapabilityState !== "ready") || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
+function browserVerifyGapStopMessage({ featureId, rerunCommand }) {
   return {
     code: "ONESHOT-BROWSER-VERIFY-UNACCOUNTED",
     reason: `This feature changed web/UI product files, no feature-scoped browser-verifier report exists under specs/${featureId}/evidence/, and no explicit browser/device open check was declared.`,
     repair: `Either (1) run the browser-verifier subagent and write its report to specs/${featureId}/evidence/browser-verifier-report.md, then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
   };
+}
+export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
+  if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
+  if ((browserOpen?.browserProduct === true && browserOpen?.browserCapabilityState !== "ready") || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
+  return browserVerifyGapStopMessage({ featureId, rerunCommand });
+}
+export function earlyOpenChecksAndBrowserStop({ root, featureId, runner, openChecks, browserOpenFn, rerunText, alreadyHasAcceptance }) {
+  const openCheckValidation = validateOneShotOpenChecks(openChecks);
+  if (!openCheckValidation.ok) return { stage: "acceptance", code: openCheckValidation.code, reason: openCheckValidation.reason, repair: `${openCheckValidation.repair} ${rerunText}` };
+  if (alreadyHasAcceptance) return null;
+  if (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c)))) return null;
+  if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
+  const browserOpen = typeof browserOpenFn === "function" ? browserOpenFn() : undefined;
+  if (browserOpen?.browserProduct === true && browserOpen?.browserCapabilityState !== "ready") return null;
+  return { stage: "acceptance", ...browserVerifyGapStopMessage({ featureId, rerunCommand: rerunText }) };
 }
 
 const cleanCell = (value, fallback) => { const s = String(value ?? "").replace(/[\r\n\t|]+/gu, " ").replace(/\s+/gu, " ").trim(); return s === "" ? fallback : s; };

@@ -2,7 +2,9 @@
 // Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
 // C72b C1 (C28) adds the documentation path classes and the push preparation chain below; both are pure.
 import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
 import { resolveRecordedKeyPath, sshIdentityCommand } from "./git-cmd-core.mjs";
 import { readPushTransport } from "./machine-plane.mjs";
@@ -201,3 +203,63 @@ export function formatCriticBoundVerifyRemedy({ bases = [], closedFeatureIds = [
   const registered = safeBases.map((row) => ` Feature ${row.featureId} has a registered Critic course through round ${row.lastRegisteredRound}: its preflight base is ${row.lastRegisteredCandidate} (the last registered round's candidate), not the merge base (CCA-PARENT); add --spec specs/${row.featureId}/spec.md and the course selectors of the CCA-PARENT repair.`).join("");
   return `${closedPrefix}run node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-dispatch-preflight.mjs --base ${first} --candidate HEAD (a late-added review unit may use that merge base as its first base), then Verify that exact candidate.${registered} The --evidence file must be a Verify evidence of mode critic: the Verify evidence must be of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <file>); push-mode or security evidence is refused (CDP-EVIDENCE-SCHEMA, CDP-EVIDENCE-MODE). If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE. If the bound Critic verdict is FAIL with only minor findings, the route that lets Verify bind it is the PO's signed residual acceptance, not another Critic round: node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet <packet-id> (a major finding of past authorship that no commit can correct needs --reason-class uncorrectable-past-authorship, a blocker is never accepted; see the close-feature skill).`;
 }
+
+const CRITICAL_PROOF_PATH_RE = /^scratch\/critical-([a-z-]+)-proof-([a-f0-9]+)\.json$/u;
+const CRITICAL_MIRROR_ROLES = Object.freeze(["request", "proof", "authority", "signer"]);
+const HEX64_RE = /^[a-f0-9]{64}$/u;
+
+function regularFileInScratch(scratchDir, fileName) {
+  const target = join(scratchDir, fileName);
+  try {
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+    return dirname(realpathSync(target)) === scratchDir ? target : null;
+  } catch { return null; }
+}
+
+function scratchSlotOccupied(path) {
+  try { lstatSync(path); return true; } catch (error) { return error?.code !== "ENOENT"; }
+}
+
+/** Fail-open archiving of stale `scratch/critical-<kind>-*-<fp>.json` mirror files when preparing a new subject. */
+export function archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256 } = {}) {
+  try {
+    if (typeof root !== "string" || root === "" || typeof subjectSha256 !== "string" || !HEX64_RE.test(subjectSha256)) return { archived: [] };
+    const normalizedProof = typeof proofPath === "string" ? proofPath.replaceAll("\\", "/") : "";
+    const match = CRITICAL_PROOF_PATH_RE.exec(normalizedProof);
+    if (!match) return { archived: [] };
+    const [, kind, fp] = match;
+    const rootReal = realpathSync(resolve(root));
+    const scratchCandidate = join(rootReal, "scratch");
+    const scratchStat = lstatSync(scratchCandidate);
+    if (!scratchStat.isDirectory() || scratchStat.isSymbolicLink()) return { archived: [] };
+    const scratchDir = realpathSync(scratchCandidate);
+    if (regularFileInScratch(scratchDir, `critical-${kind}-proof-${fp}.json`) === null) return { archived: [] };
+
+    let oldSubject = null;
+    const requestFile = regularFileInScratch(scratchDir, `critical-${kind}-request-${fp}.json`);
+    if (requestFile !== null) {
+      try {
+        const req = JSON.parse(readFileSync(requestFile, "utf8"));
+        if (req?.action?.subjectSha256 === subjectSha256) return { archived: [] };
+        if (typeof req?.action?.subjectSha256 === "string" && HEX64_RE.test(req.action.subjectSha256)) oldSubject = req.action.subjectSha256;
+      } catch { oldSubject = null; }
+    }
+    const oldTag = oldSubject !== null ? oldSubject.slice(0, 12) : "stale";
+    const archived = [];
+    for (const role of CRITICAL_MIRROR_ROLES) {
+      const src = regularFileInScratch(scratchDir, `critical-${kind}-${role}-${fp}.json`);
+      if (src === null) continue;
+      let destName = `critical-${kind}-prev-${oldTag}-${role}-${fp}.json`;
+      let n = 1;
+      while (scratchSlotOccupied(join(scratchDir, destName))) {
+        destName = `critical-${kind}-prev-${oldTag}-${role}-${fp}-${n}.json`;
+        n += 1;
+      }
+      renameSync(src, join(scratchDir, destName));
+      archived.push(`scratch/${destName}`);
+    }
+    return { archived };
+  } catch { return { archived: [] }; }
+}
+

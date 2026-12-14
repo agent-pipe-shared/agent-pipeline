@@ -765,3 +765,23 @@ test("C107-W2 (2): acceptance-push banner and inferSignatureActionKind distingui
   assert.ok(fields.poNow.includes("Record final PO acceptance for the feature and authorize pushing the close commits to the bound target."));
 });
 
+test("C107-W3-PUSH-CLOSE-ERGO: pushPrepareWaitGuidance includes awaitSignature.waitAction verbatim and --subject when valid 64-hex subjectSha256 is given", () => {
+  const subject = "a".repeat(64);
+  const proofPath = "scratch/critical-push-proof-0123456789ab.json";
+  const withSubject = signedProofWait.pushPrepareWaitGuidance({ mode: "auto", proofPath, seconds: 570, subjectSha256: subject });
+  for (const line of withSubject.stderrLines) assert.ok(line.length <= 72, `line exceeds 72 cols (${line.length}): ${line}`);
+  assert.match(withSubject.hint, /awaitSignature\.waitAction verbatim/u);
+  assert.ok(withSubject.hint.includes(`--subject ${subject}`), `expected --subject ${subject} in hint: ${withSubject.hint}`);
+
+  const withoutSubject = signedProofWait.pushPrepareWaitGuidance({ mode: "auto", proofPath, seconds: 570 });
+  assert.match(withoutSubject.hint, /awaitSignature\.waitAction verbatim/u);
+  assert.doesNotMatch(withoutSubject.hint, /--subject/u);
+
+  const invalidSubject = signedProofWait.pushPrepareWaitGuidance({ mode: "auto", proofPath, seconds: 570, subjectSha256: "not-a-sha" });
+  assert.doesNotMatch(invalidSubject.hint, /--subject/u);
+
+  const offWithSubject = signedProofWait.pushPrepareWaitGuidance({ mode: "off", proofPath, seconds: 570, subjectSha256: subject });
+  assert.doesNotMatch(offWithSubject.hint, /--subject/u);
+});
+
+

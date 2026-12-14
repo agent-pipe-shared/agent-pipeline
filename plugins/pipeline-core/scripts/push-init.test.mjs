@@ -2605,3 +2605,121 @@ test("C105-S2: precondition-unmet without --checkpoint includes --checkpoint hin
   }
 });
 
+test("C107-W3-PUSH-CLOSE-ERGO (1): archiveStaleCriticalPushMirrors archives stale mirrors without overwrite, preserves same-subject mirrors, and skips symlinks", async () => {
+  const { existsSync, symlinkSync } = await import("node:fs");
+  const { archiveStaleCriticalPushMirrors } = await import("../lib/push-prepare-core.mjs");
+  assert.equal(typeof archiveStaleCriticalPushMirrors, "function");
+
+  const fp = "0123456789ab";
+  const oldSubj = "1".repeat(64);
+  const newSubj = "2".repeat(64);
+  const proofPath = `scratch/critical-push-proof-${fp}.json`;
+
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    // Absent proof -> no-op
+    assert.deepEqual(archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj }), { archived: [] });
+    // Non-matching proofPath / invalid subject -> no-op
+    assert.deepEqual(archiveStaleCriticalPushMirrors({ root, proofPath: "scratch/other-proof.json", subjectSha256: newSubj }), { archived: [] });
+    assert.deepEqual(archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: "short" }), { archived: [] });
+
+    const roles = ["request", "proof", "authority", "signer"];
+    const writeMirror = (subj) => {
+      writeFileSync(join(root, `scratch/critical-push-request-${fp}.json`), JSON.stringify({ action: { subjectSha256: subj } }));
+      writeFileSync(join(root, `scratch/critical-push-proof-${fp}.json`), JSON.stringify({ proofFor: subj }));
+      writeFileSync(join(root, `scratch/critical-push-authority-${fp}.json`), JSON.stringify({ authFor: subj }));
+      writeFileSync(join(root, `scratch/critical-push-signer-${fp}.json`), JSON.stringify({ signerFor: subj }));
+    };
+
+    // Idempotent for same subject
+    writeMirror(newSubj);
+    assert.deepEqual(archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj }), { archived: [] });
+    for (const r of roles) assert.equal(existsSync(join(root, `scratch/critical-push-${r}-${fp}.json`)), true);
+
+    // Stale subject -> renames all 4 to critical-push-prev-<oldTag>-<role>-<fp>.json
+    writeMirror(oldSubj);
+    const first = archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj });
+    assert.equal(first.archived.length, 4);
+    for (const r of roles) {
+      assert.equal(existsSync(join(root, `scratch/critical-push-${r}-${fp}.json`)), false);
+      assert.equal(existsSync(join(root, `scratch/critical-push-prev-${oldSubj.slice(0, 12)}-${r}-${fp}.json`)), true);
+    }
+
+    // Collision -> adds -${n} suffix without overwriting earlier archive
+    writeMirror(oldSubj);
+    writeFileSync(join(root, `scratch/critical-push-proof-${fp}.json`), JSON.stringify({ proofFor: "second-stale" }));
+    const second = archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj });
+    assert.equal(second.archived.length, 4);
+    assert.equal(JSON.parse(readFileSync(join(root, `scratch/critical-push-prev-${oldSubj.slice(0, 12)}-proof-${fp}.json`), "utf8")).proofFor, oldSubj);
+    const suffixedProof = second.archived.find((p) => p.includes("-proof-") && /-\d+\.json$/u.test(p));
+    assert.ok(suffixedProof, `expected numbered archive path in ${JSON.stringify(second.archived)}`);
+    assert.equal(JSON.parse(readFileSync(join(root, suffixedProof), "utf8")).proofFor, "second-stale");
+
+    // Corrupt/missing request -> oldTag 'stale', symlink authority skipped, symlink proof skipped
+    writeFileSync(join(root, "scratch/target.json"), "{}");
+    symlinkSync(join(root, "scratch/target.json"), join(root, `scratch/critical-push-proof-${fp}.json`));
+    assert.deepEqual(archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj }), { archived: [] });
+    rmSync(join(root, `scratch/critical-push-proof-${fp}.json`));
+
+    writeFileSync(join(root, `scratch/critical-push-proof-${fp}.json`), JSON.stringify({ proofFor: "no-req" }));
+    symlinkSync(join(root, "scratch/target.json"), join(root, `scratch/critical-push-authority-${fp}.json`));
+    const noReq = archiveStaleCriticalPushMirrors({ root, proofPath, subjectSha256: newSubj });
+    assert.equal(noReq.archived.length, 1);
+    assert.ok(noReq.archived[0].includes(`critical-push-prev-stale-proof-${fp}.json`), JSON.stringify(noReq.archived));
+    assert.equal(existsSync(join(root, `scratch/critical-push-authority-${fp}.json`)), true, "symlink must not be archived");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C107-W3-PUSH-CLOSE-ERGO (2): drivePushInit archives stale push mirror before signature-required, places awaitSignature before signatureCommand in compact stdout, and includes --subject in humanGate", async () => {
+  const { existsSync } = await import("node:fs");
+  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
+  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
+  const { formatPushInitStdout } = await import("./push-init.mjs");
+
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const fp = "0123456789ab";
+    const oldSubj = "1".repeat(64);
+    writeFileSync(join(root, `scratch/critical-push-request-${fp}.json`), JSON.stringify({ action: { subjectSha256: oldSubj } }));
+    writeFileSync(join(root, `scratch/critical-push-proof-${fp}.json`), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: "a".repeat(64) }));
+    writeFileSync(join(root, `scratch/critical-push-authority-${fp}.json`), JSON.stringify({ schema: "a" }));
+    writeFileSync(join(root, `scratch/critical-push-signer-${fp}.json`), JSON.stringify({ signer: "old" }));
+
+    const res = drivePushInit({
+      rootDir: root,
+      by: "tester",
+      remote: "origin",
+      destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(),
+      prepareDeps: prepareDepsAllGreen(),
+      pushPrepareReport: (...args) => {
+        const prepared = real(...args);
+        prepared.report.awaitSignature = awaitSignatureFields({
+          root,
+          proofPath: `scratch/critical-push-proof-${fp}.json`,
+          subjectSha256: prepared.report.subjectSha256,
+          signCommand: "node sign-this",
+        });
+        return prepared;
+      },
+    });
+    assert.equal(res.outcome, "signature-required");
+    assert.equal(existsSync(join(root, `scratch/critical-push-proof-${fp}.json`)), false, "stale proof must be archived");
+    assert.equal(existsSync(join(root, `scratch/critical-push-prev-${oldSubj.slice(0, 12)}-proof-${fp}.json`)), true);
+    assert.match(res.humanGate, /awaitSignature\.waitAction verbatim/u);
+    assert.ok(res.humanGate.includes(`--subject ${res.subjectSha256}`), `expected --subject in humanGate: ${res.humanGate}`);
+
+    const compact = formatPushInitStdout(res, { root, ready: true, thresholdBytes: 64 });
+    const keys = Object.keys(compact);
+    assert.ok(keys.includes("awaitSignature") && keys.includes("signatureCommand"));
+    assert.ok(keys.indexOf("awaitSignature") < keys.indexOf("signatureCommand"), `expected awaitSignature before signatureCommand in ${JSON.stringify(keys)}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+

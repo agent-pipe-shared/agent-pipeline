@@ -378,10 +378,11 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
 }
 
 /** Compact wait guidance shared by `push-prepare.mjs` (<= 72 col stderr lines) and `push-init.mjs` (`humanGate` hint). */
-export function pushPrepareWaitGuidance({ mode = DEFAULT_SIGNATURE_WAIT_MODE, proofPath = null, seconds = PROOF_WAIT_DEFAULT_SECONDS } = {}) {
+export function pushPrepareWaitGuidance({ mode = DEFAULT_SIGNATURE_WAIT_MODE, proofPath = null, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null } = {}) {
   const waitMode = mode === "off" ? "off" : DEFAULT_SIGNATURE_WAIT_MODE;
   const targetProof = typeof proofPath === "string" && proofPath.trim() !== "" ? proofPath.trim() : "report.awaitSignature.proofPath";
   const yieldMs = (Number(seconds) + 30) * 1000;
+  const waitActionText = isProofSubjectSha256(subjectSha256) ? `awaitSignature.waitAction verbatim (including --subject ${subjectSha256})` : "awaitSignature.waitAction verbatim";
   if (waitMode === "off") {
     return {
       stderrLines: [
@@ -403,7 +404,7 @@ export function pushPrepareWaitGuidance({ mode = DEFAULT_SIGNATURE_WAIT_MODE, pr
       '("Signature detected — verifying proof and continuing.") and',
       "run approve-push.",
     ],
-    hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim as your final visible message after starting waitAction (Claude Code run_in_background: true; Antigravity run_command with WaitMsBeforeAsync: 500), or on Codex emit awaitSignature.poNow verbatim in assistant commentary first then run waitAction as one foreground exec_command (yield_time_ms >= ${yieldMs}; ${seconds}s window). Never ask the PO to paste back the proof file (nothing to paste back). Once proof-present arrives at ${targetProof}, emit one short visible status line to the PO ("Signature detected — verifying proof and continuing.") before running approve-push. ${PROOF_WAIT_GIVE_UP}`,
+    hint: `Write awaitSignature.poNow (both POSIX and PowerShell commands) verbatim as your final visible message after starting ${waitActionText} (Claude Code run_in_background: true; Antigravity run_command with WaitMsBeforeAsync: 500), or on Codex emit awaitSignature.poNow verbatim in assistant commentary first then run awaitSignature.waitAction verbatim as one foreground exec_command (yield_time_ms >= ${yieldMs}; ${seconds}s window). Never ask the PO to paste back the proof file (nothing to paste back). Once proof-present arrives at ${targetProof}, emit one short visible status line to the PO ("Signature detected — verifying proof and continuing.") before running approve-push. ${PROOF_WAIT_GIVE_UP}`,
   };
 }
 

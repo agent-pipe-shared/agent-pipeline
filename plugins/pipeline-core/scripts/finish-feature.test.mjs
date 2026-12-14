@@ -7244,3 +7244,88 @@ test("C107-W2-TRANSCRIPT-PERF: oneShotClose reuses cached telemetry-run-summary.
     }
   } finally { rmSync(g.root, { recursive: true, force: true }); }
 });
+
+test("C107-W3-PUSH-CLOSE-ERGO (3): earlyOpenChecksAndBrowserStop stops on invalid openChecks and unaccounted browser UI changes before result-bootstrap and critic-addenda", async () => {
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof closeMsgs.earlyOpenChecksAndBrowserStop, "function");
+
+  let lazyCalled = 0;
+  const invalid = closeMsgs.earlyOpenChecksAndBrowserStop({
+    root: "/tmp/unused",
+    featureId: "feature-abc",
+    runner: () => ({ status: 0, stdout: "" }),
+    openChecks: ["x".repeat(201)],
+    browserOpenFn: () => { lazyCalled += 1; return {}; },
+    rerunText: "rerun-cmd",
+    alreadyHasAcceptance: false,
+  });
+  assert.equal(invalid?.code, "ONESHOT-OPEN-CHECK-INVALID");
+  assert.equal(lazyCalled, 0, "browserOpenFn must not be called when openChecks validation fails");
+
+  const alreadyAccepted = closeMsgs.earlyOpenChecksAndBrowserStop({
+    root: "/tmp/unused",
+    featureId: "feature-abc",
+    runner: () => ({ status: 0, stdout: "" }),
+    openChecks: null,
+    browserOpenFn: () => { lazyCalled += 1; return {}; },
+    rerunText: "rerun-cmd",
+    alreadyHasAcceptance: true,
+  });
+  assert.equal(alreadyAccepted, null);
+  assert.equal(lazyCalled, 0);
+
+  // Integration: continuity with unbound Result + addendaWritten + HTML file stops BEFORE result-bootstrap, critic-addenda, and verify-candidate
+  const uiBootstrap = oneShotFixture({ continuity: true, resultBound: false, addendaWritten: true, acceptance: false });
+  try {
+    commitFile(uiBootstrap, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const resBrowser = oneShotClose(uiBootstrap.input, { runCommand: uiBootstrap.runner });
+    assert.equal(resBrowser.status, "stopped", JSON.stringify(resBrowser).slice(0, 400));
+    assert.equal(resBrowser.stop.code, "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+    assert.equal(uiBootstrap.calls.some((c) => c.includes("continuity-result-bootstrap-plan")), false, `must stop before result-bootstrap: ${JSON.stringify(uiBootstrap.calls)}`);
+    assert.equal(uiBootstrap.calls.includes("verify-evidence-producer.mjs"), false, "must stop before verify-candidate");
+    assert.equal(resBrowser.stages?.includes("critic-addenda") ?? false, false, "must stop before critic-addenda");
+    assert.equal(resBrowser.stages?.includes("result-bootstrap") ?? false, false, "must stop before result-bootstrap");
+
+    const resInvalid = oneShotClose({ ...uiBootstrap.input, openChecks: ["x".repeat(201)] }, { runCommand: uiBootstrap.runner });
+    assert.equal(resInvalid.status, "stopped");
+    assert.equal(resInvalid.stop.code, "ONESHOT-OPEN-CHECK-INVALID");
+    assert.equal(uiBootstrap.calls.some((c) => c.includes("continuity-result-bootstrap-plan")), false);
+  } finally { rmSync(uiBootstrap.root, { recursive: true, force: true }); }
+});
+
+test("C107-W3-PUSH-CLOSE-ERGO (4): closeSignatureWait prepends extraNotice before gapLine and merged acceptance-push stop places PUSH-TARGET-OCCUPIED at front of repair and poNow", async () => {
+  const { closeSignatureWait } = await import("./finish-feature-support.mjs");
+  const fourArg = closeSignatureWait("/repo", "scratch/acceptance-push-proof-0123456789abcdef.json", "node sign-cmd", "README skeleton");
+  const fiveNull = closeSignatureWait("/repo", "scratch/acceptance-push-proof-0123456789abcdef.json", "node sign-cmd", "README skeleton", null);
+  assert.deepEqual(fiveNull, fourArg, "4-arg and 5-arg null extraNotice must stay byte-identical");
+  const fiveNotice = closeSignatureWait("/repo", "scratch/acceptance-push-proof-0123456789abcdef.json", "node sign-cmd", "README skeleton", "Warning: remote occupied.");
+  assert.ok(fiveNotice.poNow.startsWith("Warning: remote occupied.\nReport-only quality gaps, README skeleton.\n"), fiveNotice.poNow);
+
+  const sigDe = signatureFixture({ continuity: true, language: "de" });
+  try {
+    mkdirSync(join(sigDe.root, "specs/feature-abc"), { recursive: true });
+    writeFileSync(join(sigDe.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(sigDe.root, "specs/feature-abc/spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user closes, THE SYSTEM SHALL verify. | unit |\n");
+    writeFileSync(join(sigDe.root, "project/push-threat-model.md"), "# Threat\n");
+    writeFileSync(join(sigDe.root, "README.md"), "# App\n");
+    writeFileSync(join(sigDe.root, "pipeline.user.yaml"), "repositoryMode: remote-tracked\ngates:\n  human_approval: signature\n");
+    const st = JSON.parse(readFileSync(join(sigDe.root, STATE_PATH), "utf8"));
+    writeFileSync(join(sigDe.root, STATE_PATH), `${JSON.stringify({
+      ...st,
+      activeFeature: { ...st.activeFeature, planPath: "specs/feature-abc/prd.md" },
+    })}\n`);
+    sigDe.git("add", "-A");
+    sigDe.git("commit", "-q", "-m", "setup de merged");
+    sigDe.git("remote", "add", "origin", "https://example.invalid/origin.git");
+    const curBranch = sigDe.git("symbolic-ref", "--short", "HEAD").trim();
+    sigDe.git("config", `branch.${curBranch}.remote`, "origin");
+    sigDe.git("config", `branch.${curBranch}.merge`, "refs/heads/main");
+
+    const stopped = oneShotClose(sigDe.input, { runCommand: sigDe.runner, checkRemoteDestinationFn: () => "f".repeat(40) });
+    assert.equal(stopped.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    assert.equal(stopped.pushTargetOccupiedAdvisory?.code, "PUSH-TARGET-OCCUPIED");
+    assert.equal(stopped.stop.repair.startsWith(stopped.pushTargetOccupiedAdvisory.notice), true, `expected PUSH-TARGET-OCCUPIED at front of repair: ${stopped.stop.repair.slice(0, 200)}`);
+    assert.equal(stopped.awaitSignature.poNow.startsWith(stopped.pushTargetOccupiedAdvisory.notice), true, `expected PUSH-TARGET-OCCUPIED at front of poNow: ${stopped.awaitSignature.poNow.slice(0, 200)}`);
+  } finally { rmSync(sigDe.root, { recursive: true, force: true }); }
+});
+

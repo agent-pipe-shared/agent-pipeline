@@ -127,6 +127,7 @@ import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } f
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { pushPrepareWaitGuidance } from "../lib/signed-proof-wait.mjs";
+import { archiveStaleCriticalPushMirrors } from "../lib/push-prepare-core.mjs";
 import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
 import { resolveAuditStore } from "../lib/audit-store-resolve.mjs";
 import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
@@ -861,6 +862,7 @@ function drivePushInitCore({
   // header comment "THE SIGNATURE BOUNDARY". `executedByDriver: false` is not merely a label:
   // there is no code path above this line, or below it, that spawns or imports
   // po-human-approval.mjs.
+  archiveStaleCriticalPushMirrors({ root, proofPath: prepare.report.awaitSignature?.proofPath, subjectSha256: prepare.report.subjectSha256 });
   return {
     schema: SCHEMA, root, by, remote, destination, base, outcome: "signature-required", steps, ...noticeFields,
     ...buildSignatureRequiredFields(prepare),
@@ -876,7 +878,7 @@ function buildSignatureRequiredFields(prepare) {
     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` ${pushPrepareWaitGuidance({ mode: prepare.report.awaitSignature.signatureWaitMode, proofPath: prepare.report.awaitSignature.proofPath }).hint}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` ${pushPrepareWaitGuidance({ mode: prepare.report.awaitSignature.signatureWaitMode, proofPath: prepare.report.awaitSignature.proofPath, subjectSha256: prepare.report.subjectSha256 }).hint}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
     signatureCommand: {
       executedByDriver: false,
       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),
@@ -924,7 +926,7 @@ export function formatPushInitStdout(payload, { root, ready, fullOutput = false,
     ...(payload.code === undefined ? {} : { code: payload.code }),
     ...(payload.nextAction === undefined ? {} : { nextAction: payload.nextAction }),
   };
-  for (const key of ["by", "remote", "destination", "humanApproval", "subjectSha256", "prMerge", "prMergeFollowOn", "signatureCommand", "awaitSignature", "humanGate", "gitPushLine", "approvePushLines", "pushAction", "mergedFollowUp", "verifiedCommit", "headCommit", "followOn", "readback", "error", "criticCoverageAdvisory", "notices", "runbook"]) {
+  for (const key of ["by", "remote", "destination", "humanApproval", "subjectSha256", "prMerge", "prMergeFollowOn", "awaitSignature", "signatureCommand", "humanGate", "gitPushLine", "approvePushLines", "pushAction", "mergedFollowUp", "verifiedCommit", "headCommit", "followOn", "readback", "error", "criticCoverageAdvisory", "notices", "runbook"]) {
     if (payload[key] !== undefined) compact[key] = payload[key];
   }
   if (Array.isArray(payload.checks)) {
