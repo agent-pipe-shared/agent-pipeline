@@ -7176,3 +7176,71 @@ test("AGY-05: finish-feature stops upfront on ONESHOT-OPEN-CHECK-INVALID before 
     assert.equal(bounded.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
   } finally { rmSync(sig.root, { recursive: true, force: true }); }
 });
+
+test("C107-W2-TRANSCRIPT-PERF: oneShotClose reuses cached telemetry-run-summary.json before falling back to telemetryRunFacts", () => {
+  const withCachedTelemetry = (f, makeLifecycleId) => (exe, argv) => {
+    const out = f.runner(exe, argv);
+    if (argv[0]?.endsWith("close-coordinator.mjs") && argv[1] === "inspect" && out.status === 0) {
+      const parsed = JSON.parse(out.stdout);
+      const lc = argv[argv.indexOf("--lifecycle") + 1];
+      const evidenceDir = parsed.evidenceDirectory;
+      mkdirSync(evidenceDir, { recursive: true });
+      writeFileSync(join(evidenceDir, "telemetry-run-summary.json"), JSON.stringify({
+        schema: "pipeline.close-telemetry-run-cache.v1",
+        lifecycleId: makeLifecycleId(lc),
+        runner: "codex",
+        countingRule: "c75-ag-v1",
+        sessions: 4,
+        toolCalls: 42,
+        guardRefusals: 1,
+        scriptStops: 2,
+        tokens: { input: 100, output: 50, cacheWrite: 0, cacheRead: 10 },
+        activeMs: 12000,
+        completeness: "complete",
+        incompleteReasons: [],
+      }));
+      return { status: 0, stdout: JSON.stringify({ ...parsed, identity: { ...parsed.identity, lifecycleId: lc } }), stderr: "" };
+    }
+    return out;
+  };
+
+  const f = oneShotFixture();
+  try {
+    const savedEnv = { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    process.env.CODEX_HOME = join(f.root, "empty-codex");
+    process.env.CLAUDE_CONFIG_DIR = join(f.root, "empty-claude");
+    try {
+      const done = oneShotClose(f.input, { runCommand: withCachedTelemetry(f, (lc) => lc) });
+      assert.equal(done.status, "commit-required", JSON.stringify(done).slice(0, 400));
+      assert.deepEqual(done.telemetryRun, {
+        runner: "codex",
+        countingRule: "c75-ag-v1",
+        sessions: 4,
+        toolCalls: 42,
+        guardRefusals: 1,
+        scriptStops: 2,
+        tokens: { input: 100, output: 50, cacheWrite: 0, cacheRead: 10 },
+        activeMs: 12000,
+        completeness: "complete",
+      });
+    } finally {
+      if (savedEnv.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedEnv.CODEX_HOME;
+      if (savedEnv.CLAUDE_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedEnv.CLAUDE_CONFIG_DIR;
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const g = oneShotFixture();
+  try {
+    const savedEnv = { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    process.env.CODEX_HOME = join(g.root, "empty-codex");
+    process.env.CLAUDE_CONFIG_DIR = join(g.root, "empty-claude");
+    try {
+      const done = oneShotClose(g.input, { runCommand: withCachedTelemetry(g, () => "other-lifecycle") });
+      assert.equal(done.status, "commit-required", JSON.stringify(done).slice(0, 400));
+      assert.equal(Object.hasOwn(done, "telemetryRun"), false, "mismatched lifecycleId cache must fall back to telemetryRunFacts");
+    } finally {
+      if (savedEnv.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedEnv.CODEX_HOME;
+      if (savedEnv.CLAUDE_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedEnv.CLAUDE_CONFIG_DIR;
+    }
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});

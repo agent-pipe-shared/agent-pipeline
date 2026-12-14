@@ -223,52 +223,66 @@ function claudeProjectCandidates({ rootDir, excludeSession, env = process.env, h
   return { candidates, boundReached, projectDirectory };
 }
 
+const batchCacheOf = (options) => (options?.auditBatchCache instanceof Map ? options.auditBatchCache : null);
+
+function cachedMeta(cache, filePath, projectIdentity, cwdMatcher) {
+  if (cache === null) return candidateMetadata(filePath, projectIdentity, cwdMatcher);
+  let map = cache.get("meta");
+  if (map === undefined) { map = new Map(); cache.set("meta", map); }
+  if (!map.has(filePath)) map.set(filePath, candidateMetadata(filePath, projectIdentity, cwdMatcher));
+  return map.get(filePath);
+}
+
 function exportCandidates(options, sessionId = null) {
-  // Codex, Antigravity and unknown runners resolve through the Codex adapter, which types every non-Codex
-  // runner as `runner-transcript-source-unavailable`; only Claude has a second adapter.
-  if (options.runner === CLAUDE_RUNNER) return claudeProjectCandidates(options);
-  if (sessionId === null) return priorProjectMatchingCandidates(options);
-  const found = priorProjectMatchingCandidates({ ...options, allowEmpty: true });
-  if (found.unavailable) return found;
+  const cache = batchCacheOf(options);
+  if (options.runner === CLAUDE_RUNNER) {
+    if (cache === null) return claudeProjectCandidates(options);
+    const key = `claude:${options.rootDir}:${options.includeCurrent ? 1 : 0}:${options.excludeSession ?? ""}`;
+    if (!cache.has(key)) cache.set(key, claudeProjectCandidates(options));
+    return cache.get(key);
+  }
+  let found;
+  if (cache === null) found = priorProjectMatchingCandidates(sessionId === null ? options : { ...options, allowEmpty: true });
+  else {
+    if (!cache.has("prior")) cache.set("prior", priorProjectMatchingCandidates({ ...options, allowEmpty: true }));
+    const hit = cache.get("prior");
+    found = !hit.unavailable && sessionId === null && hit.candidates.length === 0 && !options.allowEmpty ? { unavailable: unavailable(options.runner, "no-prior-project-matching-transcript") } : hit;
+  }
+  if (sessionId === null || found.unavailable) return found;
   const indexed = withCodexNameIndex(found, options, sessionId);
   return indexed.candidates.length === 0 ? { unavailable: unavailable(options.runner, "no-prior-project-matching-transcript") } : indexed;
 }
 
 /** C29 (C1): include older segments named for `sessionId` beyond the newest-first candidate bound. */
 function withCodexNameIndex(found, options, sessionId) {
-  const sessionsDirectory = resolveCodexSessionsDirectory(options.env ?? process.env, options.homedirFn ?? homedir);
-  const root = realDirectory(options.rootDir);
-  if (sessionsDirectory === null || root === null || sessionId === options.excludeSession) return found;
-  const state = {};
-  const limit = options.limits?.maxNameIndexFiles ?? MAX_NAME_INDEX_FILES;
-  const nameIndex = { paths: regularJsonlFiles(sessionsDirectory, limit, state), complete: false };
-  nameIndex.complete = state.boundReached !== true;
-  const projectIdentity = repositoryPathIdentityOrSelf(root);
+  if (sessionId === options.excludeSession) return found;
+  const cache = batchCacheOf(options);
+  let entry = cache?.get("nameIndex");
+  if (entry === undefined) {
+    const sessionsDirectory = resolveCodexSessionsDirectory(options.env ?? process.env, options.homedirFn ?? homedir), root = realDirectory(options.rootDir);
+    if (sessionsDirectory === null || root === null) entry = null;
+    else {
+      const state = {}, limit = options.limits?.maxNameIndexFiles ?? MAX_NAME_INDEX_FILES;
+      entry = { nameIndex: { paths: regularJsonlFiles(sessionsDirectory, limit, state), complete: state.boundReached !== true }, projectIdentity: repositoryPathIdentityOrSelf(root) };
+    }
+    if (cache !== null) cache.set("nameIndex", entry);
+  }
+  if (entry === null) return found;
+  const { nameIndex, projectIdentity } = entry;
   const known = new Set(found.candidates.map((candidate) => candidate.filePath));
   const added = namedFor(nameIndex, sessionId).filter((filePath) => !known.has(filePath))
-    .map((filePath) => candidateMetadata(filePath, projectIdentity, found.cwdMatcher))
+    .map((filePath) => cachedMeta(cache, filePath, projectIdentity, found.cwdMatcher))
     .filter((candidate) => candidate !== null && candidate.sessionId === sessionId);
-  // The bound stays reached unless the name walk is whole AND every file beyond the bound names its own session (a UUID
-  // suffix): only then can no unopened file be a segment of this session. Same sorted walk, so the first maxCandidates paths
-  // are exactly the ones the candidate enumeration saw.
   const beyond = nameIndex.paths.slice(options.limits?.maxCandidates ?? MAX_CANDIDATES);
-  // A child may be known only through its own parent_thread_id (no agent id in the parent). It cannot predate its parent, so
-  // every rollout file beyond the bound that sorts after the session's oldest segment is opened and authenticated as well.
   const sessionNames = [...found.candidates.filter((candidate) => candidate.sessionId === sessionId), ...added]
     .map((candidate) => basename(candidate.filePath)).filter((name) => CODEX_ROLLOUT_NAME.test(name)).sort();
-  const oldest = sessionNames[0] ?? null;
-  const addedPaths = new Set(added.map((candidate) => candidate.filePath));
+  const oldest = sessionNames[0] ?? null, addedPaths = new Set(added.map((candidate) => candidate.filePath));
   const later = oldest === null ? [] : beyond
     .filter((filePath) => !known.has(filePath) && !addedPaths.has(filePath) && CODEX_ROLLOUT_NAME.test(basename(filePath)) && basename(filePath) > oldest)
-    .map((filePath) => candidateMetadata(filePath, projectIdentity, found.cwdMatcher))
+    .map((filePath) => cachedMeta(cache, filePath, projectIdentity, found.cwdMatcher))
     .filter((candidate) => candidate !== null && candidate.sessionId !== options.excludeSession);
   const resolved = nameIndex.complete && oldest !== null && beyond.every((filePath) => CODEX_ROLLOUT_NAME.test(basename(filePath)));
-  return {
-    ...found,
-    candidates: [...found.candidates, ...added, ...later],
-    boundReached: found.boundReached === true && !resolved,
-    nameIndex,
-  };
+  return { ...found, candidates: [...found.candidates, ...added, ...later], boundReached: found.boundReached === true && !resolved, nameIndex };
 }
 
 const CODEX_ROLLOUT_NAME = /^rollout-.+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/iu;
@@ -521,13 +535,11 @@ function claudeChildSessions({ projectDirectory, sessionId, records, turnView, p
  */
 const namedFor = (index, id) => (index === null || typeof id !== "string" || !SAFE_ID.test(id) ? [] : index.paths.filter((path) => basename(path).endsWith(`-${id}.jsonl`)));
 
+const TOOL_PAYLOAD_TYPES = new Set(["function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"]);
+
 /** Codex child sessions: project-authenticated candidates whose own session_meta names `sessionId` as the spawning parent. */
-function codexChildSessions({ found, sessionId, records, turnView, projectIdentity }) {
-  const spawnedIds = new Set();
-  const spawnedRefs = new Map();
-  const spawnCalls = new Map();
-  const nonSpawnCalls = new Set();
-  const spawnOutputs = new Map();
+function codexChildSessions({ found, sessionId, records, turnView, projectIdentity, cache = null }) {
+  const spawnedIds = new Set(), spawnedRefs = new Map(), spawnCalls = new Map(), nonSpawnCalls = new Set(), spawnOutputs = new Map();
   records.forEach((row, index) => {
     const payload = row?.type === "response_item" && isObject(row.payload) ? row.payload : null;
     if (payload === null) return;
@@ -546,7 +558,7 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
   });
   const listed = new Set((found?.candidates ?? []).map((candidate) => candidate.filePath));
   const located = [...spawnedIds].flatMap((id) => namedFor(found?.nameIndex ?? null, id)).filter((filePath) => !listed.has(filePath))
-    .map((filePath) => candidateMetadata(filePath, projectIdentity, found?.cwdMatcher)).filter((candidate) => candidate !== null);
+    .map((filePath) => cachedMeta(cache, filePath, projectIdentity, found?.cwdMatcher)).filter((candidate) => candidate !== null);
   const candidates = [...(found?.candidates ?? []), ...located];
   const spawned = candidates.filter((candidate) => candidate.spawn?.parentId === sessionId && candidate.sessionId !== sessionId);
   const byChild = new Map();
@@ -557,18 +569,24 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
   const outsideChildren = missing.filter((ref) => ref.id !== null && namedFor(found?.nameIndex ?? null, ref.id).length > 0).length;
   const observedMissing = Math.max(0, spawnCalls.size - byChild.size - outsideChildren);
   const unknownChildren = Math.max(missing.length - outsideChildren, observedMissing);
+  let toolPayloads = null;
+  const getToolPayloads = () => {
+    if (toolPayloads !== null) return toolPayloads;
+    toolPayloads = [];
+    for (let index = 0; index < records.length; index += 1) {
+      const payload = records[index]?.type === "response_item" && isObject(records[index].payload) ? records[index].payload : null;
+      if (payload !== null && TOOL_PAYLOAD_TYPES.has(payload.type)) toolPayloads.push({ index, text: JSON.stringify(payload) });
+    }
+    return toolPayloads;
+  };
   const spanOf = (childId, childAgentPath) => {
     const output = spawnOutputs.get(childId) ?? (childAgentPath ? spawnOutputs.get(childAgentPath) : undefined);
     if (output === undefined) return { start: null, end: null };
     const startRecord = spawnCalls.get(output.callId) ?? output.index;
     let lastRecord = output.index;
-    records.forEach((row, index) => {
-      const payload = row?.type === "response_item" && isObject(row.payload) ? row.payload : null;
-      if (payload !== null && ["function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"].includes(payload.type) && index > lastRecord) {
-        const text = JSON.stringify(payload);
-        if (text.includes(childId) || (childAgentPath !== null && text.includes(childAgentPath))) lastRecord = index;
-      }
-    });
+    for (const entry of getToolPayloads()) {
+      if (entry.index > lastRecord && (entry.text.includes(childId) || (childAgentPath !== null && entry.text.includes(childAgentPath)))) lastRecord = entry.index;
+    }
     return { start: turnView.turnAt[startRecord], end: turnView.turnAt[lastRecord] };
   };
   const flags = { rejected: 0, boundReached: false, skippedRecords: false, nested: false, unknownChildren, outsideChildren };
@@ -580,14 +598,17 @@ function codexChildSessions({ found, sessionId, records, turnView, projectIdenti
         const bytes = readStableFile(segment.filePath);
         if (candidateMetadata(segment.filePath, projectIdentity, found?.cwdMatcher)?.sessionId !== childId) throw new Error("segment-identity-changed");
         const summary = childTranscriptSummary(CODEX_RUNNER, [bytes]);
-        return { bytes, mtimeMs: statSync(segment.filePath).mtimeMs, filePath: segment.filePath, firstMs: recordTimestampMs(summary.records[0]), spawn: segment.spawn };
+        return { bytes, mtimeMs: statSync(segment.filePath).mtimeMs, filePath: segment.filePath, firstMs: recordTimestampMs(summary.records[0]), spawn: segment.spawn, summary };
       }).sort(compareSegments);
-      const chunks = [];
-      for (const segment of read) {
-        if (chunks.length > 0 && chunks[chunks.length - 1].at(-1) !== 10) chunks.push(Buffer.from("\n"));
-        chunks.push(segment.bytes);
+      let summary = read[0].summary;
+      if (read.length > 1) {
+        const chunks = [];
+        for (const segment of read) {
+          if (chunks.length > 0 && chunks[chunks.length - 1].at(-1) !== 10) chunks.push(Buffer.from("\n"));
+          chunks.push(segment.bytes);
+        }
+        summary = childTranscriptSummary(CODEX_RUNNER, chunks);
       }
-      const summary = childTranscriptSummary(CODEX_RUNNER, chunks);
       if (summary.transcript.unparsedLineCount > 0) flags.skippedRecords = true;
       const childAgentPath = read.find((segment) => segment.spawn?.agentPath)?.spawn?.agentPath ?? null;
       children.push(childEntry(childId, read[0].spawn.role, read[0].spawn.depth, spanOf(childId, childAgentPath), summary));
@@ -603,7 +624,7 @@ function childProvenance({ runner, sessionId, found, options, records, turnView 
   if (root === null) return typedChildren("child-storage-unavailable");
   const projectIdentity = repositoryPathIdentityOrSelf(root);
   if (runner === CLAUDE_RUNNER) return claudeChildSessions({ projectDirectory: found.projectDirectory, sessionId, records, turnView, projectIdentity });
-  if (runner === CODEX_RUNNER) return codexChildSessions({ found, sessionId, records, turnView, projectIdentity });
+  if (runner === CODEX_RUNNER) return codexChildSessions({ found, sessionId, records, turnView, projectIdentity, cache: batchCacheOf(options) });
   return typedChildren("child-storage-unavailable");
 }
 
@@ -685,7 +706,7 @@ export function exportRunnerTranscript({ sessionId, ...options } = {}) {
   if (runner === ANTIGRAVITY_RUNNER) return exportAntigravityTranscript(sessionId, options);
   const conflict = claimedSessionConflict(options);
   if (conflict !== null) return conflict;
-  const taken = snapshotSession(runner, sessionId, options);
+  const taken = snapshotSession(runner, sessionId, { ...options, auditBatchCache: undefined });
   if (taken.unavailable) return taken.unavailable;
   return describeExport({ runner, sessionId, snapshots: taken.snapshots, options, found: taken.found });
 }
@@ -701,14 +722,16 @@ function snapshotSession(runner, sessionId, options) {
   if (matches.length === 0 || currentRoot === null) return failed();
   const projectIdentity = repositoryPathIdentityOrSelf(currentRoot);
   const authenticate = (filePath) => (runner === CLAUDE_RUNNER ? claudeCandidateMetadata : (path, id) => candidateMetadata(path, id, found?.cwdMatcher))(filePath, projectIdentity);
+  const useBatchCache = batchCacheOf(options) !== null;
   let snapshots;
   try {
     snapshots = snapshotExportSegments({
       segments: matches,
       sessionId,
       authenticate,
-      refreshedPaths: () => (exportCandidates(options, sessionId).candidates ?? [])
-        .filter((candidate) => candidate.sessionId === sessionId).map((candidate) => candidate.filePath),
+      refreshedPaths: useBatchCache
+        ? () => matches.map((candidate) => candidate.filePath)
+        : () => (exportCandidates(options, sessionId).candidates ?? []).filter((candidate) => candidate.sessionId === sessionId).map((candidate) => candidate.filePath),
     });
   } catch { return failed(); }
   return { snapshots, found };
@@ -751,13 +774,19 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
   const env = options.env ?? process.env;
   let runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
   let agy = null;
+  const cache = batchCacheOf(options);
+  const getAgy = () => {
+    if (cache === null) return antigravityListing({ ...options, env });
+    if (!cache.has("agy")) cache.set("agy", antigravityListing({ ...options, env }));
+    return cache.get("agy");
+  };
   if (runner === null) {
     // GF16-7: auto-resolve antigravity when an Antigravity brain directory has matching sessions for this project.
-    const probe = antigravityListing({ ...options, env });
+    const probe = getAgy();
     if (!probe?.unavailable) { runner = ANTIGRAVITY_RUNNER; agy = probe; }
     else return unavailable("unknown", "runner-not-resolvable");
   } else if (runner === ANTIGRAVITY_RUNNER) {
-    agy = antigravityListing({ ...options, env });
+    agy = getAgy();
   }
   if (agy?.unavailable) return agy.unavailable;
   if (agy === null && runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
@@ -784,16 +813,17 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
   }
   const taken = agy === null ? snapshotSession(runner, sessionId, scoped) : snapshotAntigravityConversation(sessionId, agy.conversations);
   if (taken.unavailable) return auditLiveSessionUnavailableRepair(taken.unavailable, { runner, sessionId, current, rootDir: options.rootDir });
-  const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
-  const segments = taken.snapshots.map((snapshot) => {
+  const parsedOut = {};
+  const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found, out: parsedOut });
+  const mergedRecords = parsedOut.records ?? taken.snapshots.map((snapshot) => {
     const { records } = parseJsonLinesCounted(snapshot.bytes);
     const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
     return { records, firstMs: stamps.length > 0 ? stamps[0] : null, mtimeMs: snapshot.identity.mtimeMs, filePath: snapshot.segment.filePath };
-  }).sort(compareSegments);
-  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines },
-    Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
+  }).sort(compareSegments).flatMap((segment) => segment.records);
+  const childRecords = Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : [];
+  const digest = auditDigest(runner, mergedRecords, { fromLine, maxLines }, childRecords);
   // C75 AG: the one counting rule (calls by id, guard refusals and script stops apart, net time on the merged main and child timeline), computed from the raw records here, where the child records are in hand.
-  digest.summary.counting = countingFacts(runner, segments.flatMap((segment) => segment.records), Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
+  digest.summary.counting = countingFacts(runner, mergedRecords, childRecords);
   const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
     .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp, usage: child.usage })) : described.childSessions;
   return {
@@ -802,40 +832,31 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
       completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children,
       // C75-C (R-22): what the rollout's own session_meta records about this session (a child, and the agent role it names); only for Codex, whose digest records no role otherwise.
       // Antigravity: the same two facts from the listing (the descriptor of the parent that spawned it).
-      ...(runner === CODEX_RUNNER ? { sessionRole: (({ child, role }) => ({ child, agentType: role }))(codexRolloutRole(segments.flatMap((segment) => segment.records))) }
+      ...(runner === CODEX_RUNNER ? { sessionRole: (({ child, role }) => ({ child, agentType: role }))(codexRolloutRole(mergedRecords)) }
         : agy === null ? {} : { sessionRole: agy.conversations.find((entry) => entry.conversationId === sessionId).role }) },
     window: digest.window, records: digest.records,
   };
 }
 
 /** The data-minimised description of one authenticated session: merged-segment counts, turns, child provenance and usage. */
-function describeExport({ runner, sessionId, snapshots, options, found }) {
+function describeExport({ runner, sessionId, snapshots, options, found, out = null }) {
   const parsed = snapshots.map((snapshot) => {
-    // Optional seam ceiling: only the whole lines inside the ceiling are described; the digest and length
-    // still identify the whole file, and the export is marked partial instead of failing or truncating silently.
     const ceiling = options.limits?.maxSegmentBytes;
     const overCeiling = Number.isSafeInteger(ceiling) && ceiling >= 0 && snapshot.bytes.length > ceiling;
-    const described = overCeiling
-      ? snapshot.bytes.subarray(0, snapshot.bytes.subarray(0, ceiling).lastIndexOf(10) + 1)
-      : snapshot.bytes;
+    const described = overCeiling ? snapshot.bytes.subarray(0, snapshot.bytes.subarray(0, ceiling).lastIndexOf(10) + 1) : snapshot.bytes;
     const { records, unparsedLineCount } = parseJsonLinesCounted(described);
     const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
     return {
-      records,
-      unparsedLineCount,
-      overCeiling,
-      filePath: snapshot.segment.filePath,
-      mtimeMs: snapshot.identity.mtimeMs,
-      sha256: createHash("sha256").update(snapshot.bytes).digest("hex"),
-      byteLength: snapshot.bytes.length,
-      firstMs: stamps.length > 0 ? stamps[0] : null,
-      lastMs: stamps.length > 0 ? stamps[stamps.length - 1] : null,
+      records, unparsedLineCount, overCeiling, filePath: snapshot.segment.filePath, mtimeMs: snapshot.identity.mtimeMs,
+      sha256: createHash("sha256").update(snapshot.bytes).digest("hex"), byteLength: snapshot.bytes.length,
+      firstMs: stamps.length > 0 ? stamps[0] : null, lastMs: stamps.length > 0 ? stamps[stamps.length - 1] : null,
     };
   });
   parsed.sort(compareSegments);
   const firsts = parsed.map((segment) => segment.firstMs).filter((ms) => ms !== null);
   const lasts = parsed.map((segment) => segment.lastMs).filter((ms) => ms !== null);
   const mergedRecords = parsed.flatMap((segment) => segment.records);
+  if (out !== null && !parsed.some((segment) => segment.overCeiling)) out.records = mergedRecords;
   const turnView = describeTurns(runner, mergedRecords);
   const children = childProvenance({ runner, sessionId, found, options, records: mergedRecords, turnView });
   const incompleteReasons = [
@@ -845,38 +866,20 @@ function describeExport({ runner, sessionId, snapshots, options, found }) {
     ...children.incompleteReasons,
   ];
   return {
-    schema: SCHEMA,
-    status: "available",
-    runner,
-    sessionId,
-    // Totals below are only totals of what was read: a consumer must read this field with them.
-    completeness: incompleteReasons.length === 0 ? "complete" : "partial",
-    incompleteReasons,
-    // Two different claims: the metadata (candidate set, children) is whole, and every event was actually read. A byte ceiling
-    // or a skipped line leaves digests and counts valid for the whole file but events unread, so only the second flag drops.
+    schema: SCHEMA, status: "available", runner, sessionId,
+    completeness: incompleteReasons.length === 0 ? "complete" : "partial", incompleteReasons,
     metadataComplete: !incompleteReasons.some((reason) => reason === "candidate-bound-reached" || children.incompleteReasons.includes(reason)),
     eventsComplete: !incompleteReasons.some((reason) => reason === "records-skipped" || reason === "byte-ceiling"),
-    // A list when the runner records its children (empty when none), otherwise a typed reason; never a guess.
-    childSessions: children.value,
-    // C29 (C1): children the session spawned whose own session file was not found; complete needs 0.
-    unknownChildren: children.unknownChildren ?? 0,
-    outsideChildren: children.outsideChildren ?? 0,
-    turns: turnView.turns,
-    effort: extractRunnerEffort(runner, mergedRecords, children.value),
-    segmentCount: parsed.length,
-    segmentOrder: EXPORT_SEGMENT_ORDER,
+    childSessions: children.value, unknownChildren: children.unknownChildren ?? 0, outsideChildren: children.outsideChildren ?? 0,
+    turns: turnView.turns, effort: extractRunnerEffort(runner, mergedRecords, children.value),
+    segmentCount: parsed.length, segmentOrder: EXPORT_SEGMENT_ORDER,
     recordCount: parsed.reduce((total, segment) => total + segment.records.length, 0),
     unparsedLineCount: parsed.reduce((total, segment) => total + segment.unparsedLineCount, 0),
     firstTimestamp: isoOrNull(firsts.length > 0 ? Math.min(...firsts) : null),
     lastTimestamp: isoOrNull(lasts.length > 0 ? Math.max(...lasts) : null),
     segments: parsed.map((segment, ordinal) => ({
-      ordinal,
-      sha256: segment.sha256,
-      byteLength: segment.byteLength,
-      recordCount: segment.records.length,
-      unparsedLineCount: segment.unparsedLineCount,
-      firstTimestamp: isoOrNull(segment.firstMs),
-      lastTimestamp: isoOrNull(segment.lastMs),
+      ordinal, sha256: segment.sha256, byteLength: segment.byteLength, recordCount: segment.records.length,
+      unparsedLineCount: segment.unparsedLineCount, firstTimestamp: isoOrNull(segment.firstMs), lastTimestamp: isoOrNull(segment.lastMs),
     })),
     usage: extractRunnerUsage(runner, mergedRecords),
   };

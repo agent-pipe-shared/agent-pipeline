@@ -948,11 +948,12 @@ export function buildRunSummary(runner, list, entries, options = {}) {
  */
 export function runSummaryOfAudit(audit, base, childCap) {
   try {
-    const list = audit(base);
+    const batchBase = base !== null && typeof base === "object" ? { ...base, auditBatchCache: new Map() } : base;
+    const list = audit(batchBase);
     if (list.status !== "available") return { status: "unavailable", reason: list.reason ?? "audit-unavailable" };
     // One digest per session, folded to its units at once so a long run never holds every record list at the same time.
     const entries = list.sessions.map((session) => {
-      const digest = audit({ ...base, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
+      const digest = audit({ ...batchBase, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
       return digest.status === "available" ? runUnitsOfDigest(list.runner, digest, childCap) : { unavailable: digest.reason ?? "audit-unavailable" };
     });
     const run = buildRunSummary(list.runner, list, entries);

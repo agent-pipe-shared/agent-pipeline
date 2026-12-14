@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditFixture } from "./feature-close-audit-test-fixture.mjs";
 import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
@@ -244,4 +244,44 @@ test("C91-2b1: extractStatePhaseTimings populates runFacts.phases from project/p
     reason: null,
   });
   assert.equal(manifest3.phases.find(p => p.phase === "Design/Plan").reason, "phase-timing-not-supplied");
+});
+
+test("C107-W2-TRANSCRIPT-PERF: executeFeatureCloseAudit caches telemetry-run-summary.json (0o600) and readCloseTelemetryRunCache validates schema, lifecycleId, and symlink safety", async t => {
+  assert.equal(typeof executor.readCloseTelemetryRunCache, "function", "readCloseTelemetryRunCache must be exported");
+  const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+  const input = { options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, readRunFacts: root => executor.closeRunFacts(root, { audit: readableAudit, env: {} }) };
+  const first = await executeFeatureCloseAudit(input);
+  assert.equal(first.status, "verified-pending-close", JSON.stringify(first));
+  const evidenceDirectory = join(f.root, ".git/agent-pipeline/publication-close/close-fixture/evidence");
+  const cachePath = join(evidenceDirectory, "telemetry-run-summary.json");
+  assert.equal(existsSync(cachePath), true, "telemetry-run-summary.json should be written beside feature-close-audit.json");
+  assert.equal(statSync(cachePath).mode & 0o777, 0o600);
+  const raw = JSON.parse(readFileSync(cachePath, "utf8"));
+  assert.equal(raw.schema, "pipeline.close-telemetry-run-cache.v1");
+  assert.equal(raw.lifecycleId, "close-fixture");
+
+  const cached = executor.readCloseTelemetryRunCache(evidenceDirectory, "close-fixture");
+  assert.deepEqual(cached, {
+    runner: "claude",
+    countingRule: null,
+    sessions: 1,
+    toolCalls: 2,
+    guardRefusals: null,
+    scriptStops: null,
+    tokens: { input: 11, output: 7, cacheWrite: 3, cacheRead: 5 },
+    activeMs: null,
+    completeness: "complete",
+  });
+  assert.equal(executor.readCloseTelemetryRunCache(evidenceDirectory, "wrong-lifecycle"), null);
+  assert.equal(executor.readCloseTelemetryRunCache(join(f.root, "missing"), "close-fixture"), null);
+  assert.equal(executor.readCloseTelemetryRunCache(undefined, "close-fixture"), null);
+
+  // Symlinked cache file must be refused.
+  const f2 = auditFixture(t), plan2 = await planFeatureCloseAudit(f2.options);
+  await executeFeatureCloseAudit({ options: f2.options, lifecycleId: "close-fixture", expectedPlanSha256: plan2.planSha256, activate: true });
+  const ev2 = join(f2.root, ".git/agent-pipeline/publication-close/close-fixture/evidence");
+  const outside = join(f2.root, "outside-cache.json");
+  writeFileSync(outside, readFileSync(cachePath));
+  symlinkSync(outside, join(ev2, "telemetry-run-summary.json"));
+  assert.equal(executor.readCloseTelemetryRunCache(ev2, "close-fixture"), null);
 });

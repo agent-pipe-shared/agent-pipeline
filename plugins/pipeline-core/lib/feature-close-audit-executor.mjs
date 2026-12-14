@@ -86,12 +86,55 @@ export async function closeRunFacts(root, { audit, env = process.env } = {}) {
 
 /** C75 AJ: the open items of the build receipt are kept privately beside the feature-close receipt (best effort, create-only), so a replay and the one-shot close can name them. */
 export const BUNDLE_OPEN_ITEMS_FILE = "bundle-open-items.json";
+export const TELEMETRY_RUN_SUMMARY_FILE = "telemetry-run-summary.json";
+const TELEMETRY_RUN_CACHE_SCHEMA = "pipeline.close-telemetry-run-cache.v1";
 function keepOpenItems(evidenceDirectory, items) {
   if (items.length === 0) return;
   try { const fd = openSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "wx", 0o600); try { writeFileSync(fd, `${JSON.stringify({ openItems: items })}\n`); fsyncSync(fd); } finally { closeSync(fd); } } catch { /* an open item is never a gate */ }
 }
 export function readKeptOpenItems(evidenceDirectory) {
   try { const items = JSON.parse(readFileSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "utf8")).openItems; return Array.isArray(items) ? items.filter((item) => typeof item === "string").slice(0, 20) : []; } catch { return []; }
+}
+function keepTelemetryRunSummary(evidenceDirectory, lifecycleId, runFacts) {
+  if (!isPlainObject(runFacts) || !isPlainObject(runFacts.ledger) || !isPlainObject(runFacts.ledger.total)) return;
+  const { runner = runFacts.runner, total, completeness, incompleteReasons, countingRule = null, sessionsRead } = runFacts.ledger;
+  if (typeof runner !== "string" || runner === "" || sessionsRead === 0 || !Number.isSafeInteger(total.sessions) || total.sessions <= 0) return;
+  const payload = {
+    schema: TELEMETRY_RUN_CACHE_SCHEMA, lifecycleId, runner, countingRule,
+    sessions: total.sessions, toolCalls: total.toolCalls, guardRefusals: total.guardRefusals, scriptStops: total.scriptStops,
+    tokens: total.tokens, activeMs: total.activeMs, completeness,
+    incompleteReasons: Array.isArray(incompleteReasons) ? incompleteReasons : [],
+  };
+  try {
+    const fd = openSync(join(evidenceDirectory, TELEMETRY_RUN_SUMMARY_FILE), "wx", 0o600);
+    try { writeFileSync(fd, `${JSON.stringify(payload)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  } catch { /* best-effort cache, never a gate */ }
+}
+export function readCloseTelemetryRunCache(evidenceDirectory, lifecycleId) {
+  try {
+    if (typeof evidenceDirectory !== "string" || evidenceDirectory === "" || typeof lifecycleId !== "string" || lifecycleId === "") return null;
+    const cachePath = join(evidenceDirectory, TELEMETRY_RUN_SUMMARY_FILE);
+    const st = lstatSync(cachePath);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
+    if (!isPlainObject(parsed) || parsed.schema !== TELEMETRY_RUN_CACHE_SCHEMA || parsed.lifecycleId !== lifecycleId) return null;
+    if (typeof parsed.runner !== "string" || parsed.runner === "" || !Number.isSafeInteger(parsed.sessions) || parsed.sessions <= 0) return null;
+    if (typeof parsed.completeness !== "string" || !Array.isArray(parsed.incompleteReasons)) return null;
+    return {
+      runner: parsed.runner,
+      countingRule: parsed.countingRule ?? null,
+      sessions: parsed.sessions,
+      toolCalls: parsed.toolCalls ?? null,
+      guardRefusals: parsed.guardRefusals ?? null,
+      scriptStops: parsed.scriptStops ?? null,
+      tokens: parsed.tokens ?? null,
+      activeMs: parsed.activeMs ?? null,
+      completeness: parsed.completeness,
+      ...(parsed.incompleteReasons.length === 0 ? {} : { incompleteReasons: parsed.incompleteReasons }),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {}, readRunFacts = closeRunFacts, buildBundle = buildAuditBundle } = {}) {
@@ -101,7 +144,7 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
   const plan = await planFeatureCloseAudit(options);
   if (!["build-required", "reuse-verified"].includes(plan.status)) return { ...plan, featureClosed: false };
   if (plan.planSha256 !== expectedPlanSha256) return blocked("FCA-PLAN-DRIFT", "Re-plan the exact candidate, package and policy; nothing was written.");
-  let receiptPath; let openItems = [];
+  let receiptPath; let openItems = []; let runFacts;
   try {
     const root = realpathSync(resolve(options.repositoryRoot));
     const git = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
@@ -133,7 +176,7 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
       // (never in the plan, the manifest or the receipt), and a range that cannot be read is typed unavailable and never stops the build.
       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
       // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
-      let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
+      try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
       const statePhases = extractStatePhaseTimings(root, options.featureId);
       if (Object.keys(statePhases).length > 0) {
         if (runFacts === undefined) runFacts = { phases: statePhases };
@@ -164,6 +207,7 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
     try { writeFileSync(fd, `${canonicalizeJson({ plan, receipt })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
     syncPublicationCloseDirectory(evidenceDirectory);
     keepOpenItems(evidenceDirectory, openItems);
+    keepTelemetryRunSummary(evidenceDirectory, lifecycleId, runFacts);
     fault("after-receipt");
     return { status: "verified-pending-close", featureClosed: false, receiptPath, receipt, receiptSha256: verified.receiptSha256, ...(openItems.length === 0 ? {} : { openItems }) };
   } catch (error) {

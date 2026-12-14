@@ -2596,3 +2596,19 @@ test("C102-W4: buildTimeline computes per-turn questionWaitMs (question-window m
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("C107-W2-TRANSCRIPT-PERF: runSummaryOfAudit passes a shared auditBatchCache Map without mutating caller base", async () => {
+  const { runSummaryOfAudit } = await import("../lib/usage-ledger-core.mjs");
+  const digest = { status: "available", summary: { recordCount: 2, toolCallCount: 1, toolsByName: {}, refusalsByCode: {}, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:05"), completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [] }, records: [] };
+  const base = { rootDir: "/work", env: {} };
+  const seen = [];
+  const audit = (options) => {
+    seen.push(options.auditBatchCache);
+    return options.sessionId === undefined ? { status: "available", runner: "codex", total: 2, sessions: [{ sessionId: "s1" }, { sessionId: "s2" }] } : digest;
+  };
+  const done = runSummaryOfAudit(audit, base, 100);
+  assert.equal(done.status, "available");
+  assert.equal(Object.hasOwn(base, "auditBatchCache"), false);
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every((c) => c instanceof Map && c === seen[0]));
+});

@@ -8,7 +8,8 @@ import { dirtyEntriesOf, readmeSkeletonOpen } from "../lib/close-own-output.mjs"
 import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
 import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { readKeptOpenItems } from "../lib/feature-close-audit-executor.mjs";
+import { readCloseTelemetryRunCache, readKeptOpenItems } from "../lib/feature-close-audit-executor.mjs";
+export { readCloseTelemetryRunCache };
 import { publicationClosePaths } from "../lib/publication-close-journal-core.mjs";
 // C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
 import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";

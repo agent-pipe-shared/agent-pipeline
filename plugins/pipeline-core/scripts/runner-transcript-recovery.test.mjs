@@ -14,6 +14,7 @@ import { listRunnerTranscripts, main, readRunnerTranscript, recoverRunnerTranscr
 import * as recovery from "./runner-transcript-recovery.mjs";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { runSummaryOfAudit } from "../lib/usage-ledger-core.mjs";
 
 function transcript(path, { cwd, sessionId, entries = [], malformed = false } = {}) {
   mkdirSync(join(path, "sessions", "2026", "09"), { recursive: true });
@@ -1364,6 +1365,140 @@ test("C106-S4 CX-14 (codex 0.177.4): depth-1 and depth-2 subagent rollouts with 
     assert.equal(badRootExport.status, "unavailable");
     const badSubExport = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: badSubId, env });
     assert.equal(badSubExport.status, "unavailable");
+  });
+});
+
+test("C107-W2-TRANSCRIPT-PERF: runSummaryOfAudit uses batch candidate cache for O(1) directory scans while preserving live segment authentication", () => {
+  withExportFixture(({ fixture, project, foreign }) => {
+    const home = join(fixture, "home");
+    const codexSessions = join(home, ".codex", "sessions", "2026", "09");
+    mkdirSync(codexSessions, { recursive: true });
+    const sessionIds = Array.from({ length: 6 }, (_, i) => `11111111-1111-4111-8111-11111111110${i}`);
+    for (const [i, id] of sessionIds.entries()) {
+      const target = join(codexSessions, `rollout-2026-09-01T10-0${i}-00-${id}.jsonl`);
+      writeFileSync(target, `${[
+        JSON.stringify({ timestamp: stamp(`10:0${i}:00`), type: "session_meta", payload: { id, cwd: project } }),
+        JSON.stringify({ timestamp: stamp(`10:0${i}:01`), type: "event_msg", payload: { type: "task_started" } }),
+        JSON.stringify(tokenCount(stamp(`10:0${i}:05`), 10 + i)),
+      ].join("\n")}\n`);
+    }
+    writeFileSync(join(codexSessions, "rollout-2026-09-01T09-00-00-99999999-9999-4999-8999-999999999999.jsonl"),
+      `${JSON.stringify({ timestamp: stamp("09:00:00"), type: "session_meta", payload: { id: "99999999-9999-4999-8999-999999999999", cwd: foreign } })}\n`);
+
+    let homeCalls = 0;
+    const seenCaches = [];
+    const auditSpy = (opts) => {
+      seenCaches.push(opts.auditBatchCache);
+      return recovery.auditRunnerTranscripts(opts);
+    };
+    const codexRes = runSummaryOfAudit(auditSpy, { rootDir: project, runner: "codex", env: {}, homedirFn: () => { homeCalls += 1; return home; } }, 100);
+    assert.equal(codexRes.status, "available", JSON.stringify(codexRes));
+    assert.equal(codexRes.run.sessionsRead, 6);
+    assert.equal(seenCaches.length, 7);
+    assert.ok(seenCaches.every((entry) => entry instanceof Map && entry === seenCaches[0]), "every call in batch shares one auditBatchCache Map");
+    assert.ok(homeCalls <= 2, `Codex batch directory resolution should be O(1) (<=2 calls), got ${homeCalls}`);
+
+    // Claude multi-session batch also resolves session directory once (O(1)).
+    const claudeIds = Array.from({ length: 6 }, (_, i) => `claude-batch-${i}`);
+    for (const [i, id] of claudeIds.entries()) {
+      claudeSegment(join(home, ".claude"), project, `${id}.jsonl`, [
+        claudeUser(id, project, stamp(`11:0${i}:00`)),
+        { type: "assistant", sessionId: id, cwd: project, timestamp: stamp(`11:0${i}:05`), message: { id: `m-${i}`, role: "assistant", model: "claude-sonnet-5-5", usage: { input_tokens: 5, output_tokens: 2 }, content: [] } },
+      ]);
+    }
+    let claudeHomeCalls = 0;
+    const claudeRes = runSummaryOfAudit(recovery.auditRunnerTranscripts, { rootDir: project, runner: "claude", env: {}, homedirFn: () => { claudeHomeCalls += 1; return home; } }, 100);
+    assert.equal(claudeRes.status, "available", JSON.stringify(claudeRes));
+    assert.equal(claudeRes.run.sessionsRead, 6);
+    assert.equal(claudeHomeCalls, 1, `Claude batch directory scan should run once, got ${claudeHomeCalls}`);
+
+    // Security invariant: tampering a segment to a symlink after batch list still fails closed during snapshotExportSegments.
+    const victimId = sessionIds[0];
+    const victimPath = join(codexSessions, `rollout-2026-09-01T10-00-00-${victimId}.jsonl`);
+    const forgedOutside = join(fixture, "outside-forged.jsonl");
+    writeFileSync(forgedOutside, readFileSync(victimPath));
+    const tamperedAudit = (opts) => {
+      if (opts.sessionId === victimId) {
+        rmSync(victimPath);
+        symlinkSync(forgedOutside, victimPath);
+      }
+      return recovery.auditRunnerTranscripts(opts);
+    };
+    const tampered = runSummaryOfAudit(tamperedAudit, { rootDir: project, runner: "codex", env: { CODEX_HOME: join(home, ".codex") } }, 100);
+    assert.equal(tampered.status, "available");
+    assert.equal(tampered.run.sessionsRead, 5, "symlinked segment must still be rejected by live lstatSync/authenticate");
+    assert.ok(tampered.run.incompleteReasons.includes("session-unavailable:requested-session-unavailable"));
+
+    // Standalone exportRunnerTranscript must ignore any passed auditBatchCache and perform live refreshedPaths.
+    const standalone = recovery.exportRunnerTranscript({
+      rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: sessionIds[1],
+      env: { CODEX_HOME: join(home, ".codex") }, auditBatchCache: new Map([["codexPrior", { candidates: [], boundReached: false }]]),
+    });
+    assert.equal(standalone.status, "available", "standalone exportRunnerTranscript must not use auditBatchCache");
+  });
+});
+
+test("C107-W2-TRANSCRIPT-PERF: codexChildSessions reuses single-segment summary, pre-scans spanOf payloads, and auditRunnerTranscripts parses snapshots once", () => {
+  withExportFixture(({ project, codexHome }) => {
+    const parentId = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+    const child1Id = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+    const child2Id = "cccccccc-3333-4333-8333-cccccccccccc";
+    const child3Id = "dddddddd-4444-4444-8444-dddddddddddd";
+    const dir = join(codexHome, "sessions", "2026", "09");
+    mkdirSync(dir, { recursive: true });
+    const writeRollout = (name, rows) => writeFileSync(join(dir, name), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+
+    writeRollout(`rollout-2026-09-01T10-00-00-${parentId}.jsonl`, [
+      { timestamp: stamp("10:00:00"), type: "session_meta", payload: { id: parentId, cwd: project } },
+      { timestamp: stamp("10:00:01"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:00:02"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c1", arguments: "{}" } },
+      { timestamp: stamp("10:00:03"), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: JSON.stringify({ thread_id: child1Id, agent_path: "/root/w1" }) } },
+      { timestamp: stamp("10:00:04"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c2", arguments: "{}" } },
+      { timestamp: stamp("10:00:05"), type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: JSON.stringify({ thread_id: child2Id }) } },
+      { timestamp: stamp("10:00:06"), type: "response_item", payload: { type: "function_call", name: "spawn_agent", call_id: "c3", arguments: "{}" } },
+      { timestamp: stamp("10:00:07"), type: "response_item", payload: { type: "function_call_output", call_id: "c3", output: JSON.stringify({ thread_id: child3Id }) } },
+      { timestamp: stamp("10:01:00"), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: stamp("10:01:05"), type: "response_item", payload: { type: "custom_tool_call", call_id: "ct1", input: "wait /root/w1" } },
+      { timestamp: stamp("10:01:06"), type: "response_item", payload: { type: "function_call_output", call_id: "c3-wait", output: JSON.stringify({ status: "done", id: child3Id }) } },
+      tokenCount(stamp("10:01:10"), 150),
+    ]);
+
+    writeRollout(`rollout-2026-09-01T10-00-03-${child1Id}.jsonl`, [
+      { timestamp: stamp("10:00:03"), type: "session_meta", payload: { id: child1Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "goldfish-deep", agent_path: "/root/w1" } } } } },
+      tokenCount(stamp("10:00:20"), 40),
+    ]);
+    writeRollout(`rollout-2026-09-01T10-00-05-${child2Id}.jsonl`, [
+      { timestamp: stamp("10:00:05"), type: "session_meta", payload: { id: child2Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "explorer" } } } } },
+      tokenCount(stamp("10:00:25"), 20),
+    ]);
+    // Multi-segment child3: 2 segments sorted by first timestamp
+    writeRollout(`rollout-2026-09-01T10-00-07-${child3Id}.jsonl`, [
+      { timestamp: stamp("10:00:07"), type: "session_meta", payload: { id: child3Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "critic" } } } } },
+    ]);
+    writeRollout(`rollout-2026-09-01T10-00-30-${child3Id}.jsonl`, [
+      { timestamp: stamp("10:00:30"), type: "session_meta", payload: { id: child3Id, cwd: project, source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_role: "critic" } } } } },
+      tokenCount(stamp("10:00:35"), 55),
+    ]);
+
+    const env = { CODEX_HOME: codexHome };
+    const exported = recovery.exportRunnerTranscript({ rootDir: project, runner: "codex", excludeSession: "current-session", sessionId: parentId, env });
+    assert.equal(exported.status, "available", JSON.stringify(exported));
+    const c1 = exported.childSessions.find((c) => c.childId === child1Id);
+    const c2 = exported.childSessions.find((c) => c.childId === child2Id);
+    const c3 = exported.childSessions.find((c) => c.childId === child3Id);
+    assert.deepEqual([c1.startTurnIndex, c1.endTurnIndex], [0, 1]);
+    assert.deepEqual([c2.startTurnIndex, c2.endTurnIndex], [0, 0]);
+    assert.deepEqual([c3.startTurnIndex, c3.endTurnIndex], [0, 1]);
+    assert.equal(c3.transcript.recordCount, 3);
+    assert.equal(c1.usage.counters.input_tokens, 40);
+    assert.equal(c3.usage.counters.input_tokens, 55);
+
+    const audited = auditRun(["--root", project, "--runner", "codex", "--session", parentId], env);
+    assert.equal(audited.status, "available", JSON.stringify(audited));
+    assert.equal(audited.summary.turnCount, 2);
+    assert.equal(audited.summary.childSessions.length, 3);
+    assert.deepEqual(audited.summary.sessionRole, { child: false, agentType: null });
+    assert.equal(audited.summary.counting.countingRule, "c75-ag-v1");
   });
 });
 
