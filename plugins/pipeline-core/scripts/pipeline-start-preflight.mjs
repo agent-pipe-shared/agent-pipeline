@@ -35,7 +35,7 @@ import { WSL_FRESHNESS_BOUNDARY_ID } from "./ruleset-freshness.mjs";
 import { runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
 import { resolveActiveRunner } from "../lib/pipeline-start-preflight-plugin-core.mjs";
 import { SCHEMA, observePipelineStartPreflight } from "../lib/pipeline-start-preflight-observe-core.mjs";
-import { MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE, modelRoleBootstrapField } from "../lib/pipeline-start-preflight-core.mjs";
+import { MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE, modelRoleBootstrapField, readActiveFeatureBootstrapSummary } from "../lib/pipeline-start-preflight-core.mjs";
 export {
   observeDutyNotRuntimeLive,
   installedPipelineIdentity,
@@ -158,11 +158,12 @@ export function observeBootstrapFacts({ rootDir = process.cwd(), status = null, 
     facts.calibration.file = "project/pipeline.json";
     facts.calibration.sha256 = sha256Hex(bytes);
   } catch { calibration = null; }
-  if (calibration === null || typeof calibration !== "object") return facts;
+  const attachActiveFeature = () => { const summary = readActiveFeatureBootstrapSummary(root, read, facts.calibration.handover !== null); return summary === null ? facts : { ...facts, ...summary }; };
+  if (calibration === null || typeof calibration !== "object") return attachActiveFeature();
   facts.calibration.project = typeof calibration.project === "string" ? calibration.project : null;
   facts.verify = { available: typeof calibration.verify === "string" && calibration.verify.trim() !== "" };
   const handover = typeof calibration.handover === "string" && !isAbsolute(calibration.handover) && !calibration.handover.split(/[\\/]/u).includes("..") ? calibration.handover : null;
-  if (handover === null) return facts;
+  if (handover === null) return attachActiveFeature();
   try {
     const bytes = read(resolve(root, handover));
     const head = bytes.toString("utf8").split("\n").slice(0, 60).join("\n");
@@ -172,7 +173,7 @@ export function observeBootstrapFacts({ rootDir = process.cwd(), status = null, 
     facts.calibration.handoverSha256 = sha256Hex(bytes);
     facts.calibration.handoverDate = labelled ? labelled[1] : dates.length > 0 ? dates.sort().at(-1) : null;
   } catch { /* the handover path stays null: unreadable is reported, not guessed */ }
-  return facts;
+  return attachActiveFeature();
 }
 
 /**

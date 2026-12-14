@@ -758,7 +758,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
 
 // C73 S4a: the flags a verb takes besides its SINGLE_FLAGS entries (repeated or switch flags); the parser and its unknown-flag refusal read this one table.
 const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence", "--range-gap-backfill", "--allow-missing-verify"];
-const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], wave: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": [...CRITIC_EXTRA_FLAGS, "--delta", "--commit", "--confirm-full-round"], "critic-fill": ["--fill"], "design-review": ["--companion"],
+const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], wave: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": [...CRITIC_EXTRA_FLAGS, "--delta", "--commit", "--confirm-full-round", "--auto"], "critic-fill": ["--fill"], "design-review": ["--companion"],
   "critic-round close": ["--allow-caller-authored-fallback", "--stage", "--release"] };
 
 // C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
@@ -917,6 +917,7 @@ export function parsePrepareDispatchArgv(argv) {
     if (flagKey === "critic-round prepare" && flag === "--delta") { options.delta = true; continue; }
     if (flagKey === "critic-round prepare" && flag === "--commit") { options.commit = true; continue; }
     if (flagKey === "critic-round prepare" && flag === "--confirm-full-round") { options.confirmFullRound = true; continue; }
+    if (flagKey === "critic-round prepare" && flag === "--auto") { options.auto = true; continue; }
     if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
     if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
@@ -945,7 +946,7 @@ export function parsePrepareDispatchArgv(argv) {
   if (options.packages.length === 1) options.packagePath = options.packages[0];
   if (options.packages.length > 1 && options.out !== undefined) return { error: "--out names one briefing and is refused with several --package files (each briefing defaults to scratch/<package name>.briefing.md)" };
   // C71-P: a call without --root also names the other flags its verb requires, so one refusal lists them all (the verb's own checks stay as the library's backstop).
-  if (options.root === undefined) return { error: ["--root <root> is missing", ...requiredFlagFindings(flagKey, { ...Object.fromEntries(Object.entries(SINGLE_FLAGS[flagKey] ?? {}).map(([flag, key]) => [flag, options[key]])), "--package": options.packages[0] })].join("; ") };
+  if (options.root === undefined) return { error: ["--root <root> is missing", ...(flagKey === "critic-round prepare" && options.auto === true ? [] : requiredFlagFindings(flagKey, { ...Object.fromEntries(Object.entries(SINGLE_FLAGS[flagKey] ?? {}).map(([flag, key]) => [flag, options[key]])), "--package": options.packages[0] }))].join("; ") };
   return { options: { ...options, root: resolve(options.root) } };
 }
 

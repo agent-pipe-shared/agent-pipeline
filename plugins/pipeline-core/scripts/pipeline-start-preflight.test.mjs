@@ -3672,3 +3672,56 @@ test("C102-W4 (4): pipeline-start SKILL.md documents Dispatch: stage-0 (elephant
   assert.match(skill, /Dispatch: stage-0 \(elephant\)/u);
   assert.match(skill, /Dispatch: stage-0 \(elephant\)[^\n]*mini/u);
 });
+
+test("AC-264 C106-S2 (CX-13b): observeBootstrapFacts attaches activeFeature (and activeFeatureNotice when handover present) and adds no extra keys when closed", async () => {
+  const core = await import("../lib/pipeline-start-preflight-core.mjs");
+  assert.equal(typeof core.readActiveFeatureBootstrapSummary, "function");
+
+  const root = mkdtempSync(join(tmpdir(), "c106-s2-bf-"));
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "project/pipeline.json"), JSON.stringify({ project: "demo", handover: "docs/state.md", verify: "npm test" }));
+    writeFileSync(join(root, "docs/state.md"), "# Handover\nLast updated: 2026-12-10\n");
+
+    // 1. No pipeline-state.json -> no extra keys
+    const noState = preflightModule.observeBootstrapFacts({ rootDir: root, status: "ready" });
+    assert.equal(Object.hasOwn(noState, "activeFeature"), false);
+    assert.equal(Object.hasOwn(noState, "activeFeatureNotice"), false);
+
+    // 2. Active feature closed -> no extra keys
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({ activeFeature: null, planApproved: false }));
+    const closed = preflightModule.observeBootstrapFacts({ rootDir: root, status: "ready" });
+    assert.equal(Object.hasOwn(closed, "activeFeature"), false);
+    assert.equal(Object.hasOwn(closed, "activeFeatureNotice"), false);
+
+    // 3. Active feature open with handover present -> activeFeature + activeFeatureNotice
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-active", phase: "implementation" },
+      planApproved: true,
+    }));
+    const withHandover = preflightModule.observeBootstrapFacts({ rootDir: root, status: "ready" });
+    assert.deepEqual(withHandover.activeFeature, { id: "feat-active", phase: "implementation", planApproved: true });
+    assert.match(withHandover.activeFeatureNotice ?? "", /activeFeature/u);
+    assert.match(withHandover.activeFeatureNotice ?? "", /docs\/state\.md/u);
+
+    // 4. Active feature open without handover -> activeFeature only, no activeFeatureNotice
+    rmSync(join(root, "docs/state.md"));
+    const withoutHandover = preflightModule.observeBootstrapFacts({ rootDir: root, status: "ready" });
+    assert.deepEqual(withoutHandover.activeFeature, { id: "feat-active", phase: "implementation", planApproved: true });
+    assert.equal(Object.hasOwn(withoutHandover, "activeFeatureNotice"), false);
+
+    // 5. Fallback to .claude/pipeline-state.json
+    rmSync(join(root, "project/pipeline-state.json"));
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude/pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-legacy", phase: "design" },
+      planApproved: false,
+    }));
+    const legacy = preflightModule.observeBootstrapFacts({ rootDir: root, status: "ready" });
+    assert.deepEqual(legacy.activeFeature, { id: "feat-legacy", phase: "design", planApproved: false });
+    assert.equal(Object.hasOwn(legacy, "activeFeatureNotice"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

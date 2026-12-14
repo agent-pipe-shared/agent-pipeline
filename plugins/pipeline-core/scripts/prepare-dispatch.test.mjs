@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2209,4 +2209,81 @@ test("C105-S3B: critic-round prepare fills unfilled taskId deterministically, em
         && err.details.checks.some((c) => c.id === "one-command-route" && /critic-round prepare --root <root> --auto --model-id <model>/u.test(c.remedy)),
     );
   } finally { rmSync(fxRoot, { recursive: true, force: true }); }
+});
+
+test("C106-S2 (CX-04): prepare-dispatch admits --auto on critic-round prepare, skips spec/base/candidate in missing-root check, and refuses --auto on critic and critic-round close", () => {
+  const parsedAuto = parsePrepareDispatchArgv(["critic-round", "prepare", "--root", ROOT, "--auto", "--model-id", "claude-sonnet-4-6"]);
+  assert.equal(parsedAuto.error, undefined);
+  assert.equal(parsedAuto.options.auto, true);
+
+  const missingRootAuto = parsePrepareDispatchArgv(["critic-round", "prepare", "--auto"]);
+  assert.equal(missingRootAuto.error, "--root <root> is missing");
+
+  const refusedCritic = runPrepareDispatch(["critic", "--root", ROOT, "--auto"]);
+  assert.equal(refusedCritic.status, "stopped");
+  assert.equal(refusedCritic.stop.code, "PREP-ARGUMENT");
+  assert.match(refusedCritic.stop.reason, /unknown flag --auto/u);
+
+  const refusedClose = runPrepareDispatch(["critic-round", "close", "--root", ROOT, "--folder", "abc", "--auto"]);
+  assert.equal(refusedClose.status, "stopped");
+  assert.equal(refusedClose.stop.code, "PREP-ARGUMENT");
+  assert.match(refusedClose.stop.reason, /unknown flag --auto/u);
+
+  // End-to-end: critic-round prepare --auto derives inputs and reaches prepareCriticDispatch cleanly.
+  const repo = mkdtempSync(join(tmpdir(), "c106-prep-auto-"));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    git("init", "-q");
+    git("config", "user.name", "T");
+    git("config", "user.email", "t@example.invalid");
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    mkdirSync(join(repo, "specs/feat-auto/evidence"), { recursive: true });
+    writeFileSync(join(repo, "specs/feat-auto/spec.md"), "# Spec\n");
+    writeFileSync(join(repo, ".claude/pipeline-state.json"), JSON.stringify({ activeFeature: { id: "feat-auto" }, planSubmission: { featureId: "feat-auto", specPath: "specs/feat-auto/spec.md" } }));
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(repo, "specs/feat-auto/lifecycle.json"), JSON.stringify({
+      schema: "pipeline.feature-package.v1",
+      feature: { id: "feat-auto", rigor: 1 },
+      state: "approved",
+      baseCommit: base,
+      artifacts: [],
+    }));
+    writeFileSync(join(repo, "specs/feat-auto/evidence/verify.json"), JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic" }));
+    git("add", "-A");
+    git("commit", "-qm", "cand");
+    const head = git("rev-parse", "HEAD").stdout.trim();
+    const memory = memoryFs();
+    const steps = stub({
+      "critic-dispatch-preflight.mjs": () => ok({
+        ...kPreflight(),
+        base: { commit: base, tree: "2".repeat(40) },
+        candidate: { commit: head, tree: "3".repeat(40) },
+        dispatch: { ...kPreflight().dispatch, reviewerInput: { ...kPreflight().dispatch.reviewerInput, baseCommit: base, candidateCommit: head, specPath: "specs/feat-auto/spec.md", guardrailPaths: [], evidencePaths: ["specs/feat-auto/evidence/verify.json"] } },
+      }),
+      "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }),
+      "git rev-list": { status: 0, stdout: `${head}\n`, stderr: "" },
+      "git rev-parse": { status: 0, stdout: `${head}\n`, stderr: "" },
+    });
+    const res = runPrepareDispatch(
+      ["critic-round", "prepare", "--root", repo, "--auto", "--model-id", "claude-sonnet-4-6", "--effort", "xhigh", "--route-id", "session-critic", "--adapter", "session-functional-equivalent", "--provider", "anthropic"],
+      {
+        exists: (p) => memory.exists(p) || existsSync(p),
+        mkdir: memory.mkdir,
+        writeFile: memory.writeFile,
+        rename: memory.rename,
+        readFile: (p, enc) => (memory.exists(p) ? memory.readFile(p, enc) : readFileSync(p, enc)),
+        env: K_ENV.claude,
+        runCommand: (exe, argv) => (exe === "git" ? spawnSync("git", ["-C", repo, ...argv], { encoding: "utf8" }) : steps.runCommand(exe, argv)),
+        admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }),
+      },
+    );
+    assert.equal(res.status, "ready", JSON.stringify(res));
+    const preflightCall = steps.calls.find((c) => c.key === "critic-dispatch-preflight.mjs");
+    assert.ok(preflightCall);
+    assert.equal(preflightCall.argv[preflightCall.argv.indexOf("--spec") + 1], "specs/feat-auto/spec.md");
+    assert.equal(preflightCall.argv[preflightCall.argv.indexOf("--base") + 1], base);
+    assert.equal(preflightCall.argv[preflightCall.argv.indexOf("--candidate") + 1], head);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });

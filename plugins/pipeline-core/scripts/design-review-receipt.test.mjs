@@ -1103,3 +1103,34 @@ test("C81-W1-ADR: auto-attaches bound ADR companions when prospective-chat-selec
   const expected = [draftJson, draftMd, designDoc, manifest, selection].sort();
   assert.deepEqual(run.json.autoAttachedCompanions, expected);
 }));
+
+test("C106-S2 (CX-17b): identical re-run at existing outPath exits 0 with status already-recorded without modifying file, while differing or invalid outputs fail closed with DRC-OUT-EXISTS", withRepo((repo) => {
+  const first = runMain(baseArgv(repo), CLAUDE, { now });
+  assert.equal(first.code, 0, first.stderr);
+  const originalBytes = readFileSync(join(repo, RECEIPT1));
+  const originalSha = sha(originalBytes);
+
+  // Re-run with a later clock timestamp and no --overwrite-uncommitted: semantic fields match -> already-recorded
+  const later = runMain(baseArgv(repo), CLAUDE, { now: () => new Date("2026-12-20T12:00:00.000Z") });
+  assert.equal(later.code, 0, later.stderr);
+  assert.equal(later.json.ok, true);
+  assert.equal(later.json.status, "already-recorded");
+  assert.equal(later.json.path, RECEIPT1);
+  assert.equal(later.json.sha256, originalSha);
+  assert.equal(later.json.message, "identical design review receipt already exists; nothing was changed");
+  assert.deepEqual(readFileSync(join(repo, RECEIPT1)), originalBytes, "file on disk must remain byte-identical");
+
+  // Different semantic content (e.g. modified Spec) -> DRC-OUT-EXISTS
+  writeFileSync(join(repo, SPEC), "# Spec\n\nchanged spec content\n");
+  const different = runMain(baseArgv(repo), CLAUDE, { now: () => new Date("2026-12-20T12:00:00.000Z") });
+  assert.equal(different.code, 2);
+  assert.equal(different.json.code, "DRC-OUT-EXISTS");
+  assert.deepEqual(readFileSync(join(repo, RECEIPT1)), originalBytes);
+
+  // Invalid/non-receipt file at outPath -> DRC-OUT-EXISTS
+  writeFileSync(join(repo, RECEIPT2), "not json\n");
+  const invalid = runMain(baseArgv(repo, { out: RECEIPT2 }), CLAUDE, { now });
+  assert.equal(invalid.code, 2);
+  assert.equal(invalid.json.code, "DRC-OUT-EXISTS");
+  assert.equal(readFileSync(join(repo, RECEIPT2), "utf8"), "not json\n");
+}));

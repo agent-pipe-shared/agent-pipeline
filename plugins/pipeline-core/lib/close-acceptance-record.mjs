@@ -28,6 +28,8 @@ export const CLOSED_BLOCK_BEGIN = "<!-- pipeline:closed-state:begin -->";
 export const CLOSED_BLOCK_END = "<!-- pipeline:closed-state:end -->";
 /** The standing open check: what a close can never observe about the product. Always part of the list the human is asked about. */
 export const STANDING_OPEN_CHECK = "any manual or real-device check of the product, which this close does not run";
+export const STANDING_OPEN_CHECK_DE = "manuelle Prüfung oder Echtgerätetest des Produkts, die dieser Abschluss nicht ausführt";
+const EXPLICIT_DEVICE_CHECK_RE = /\b(?:echtger[aä]t[\p{L}\p{N}_]*|real[- ]?device|tablet|manuelle\s+ger[aä]tepr[uü]fung)\b/iu;
 const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
 const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const fallbackPath = (featureId) => `specs/${featureId}/evidence/human-acceptance.md`;
@@ -37,12 +39,19 @@ const lines = (text) => String(text).split(/\r?\n/u);
  * The checks the human is told are still open: the ones the caller named, then (C75 L2 R-16) the browser/device check of a browser product whose browser capability
  * is not `ready` (named with its owner, never silently passed), then the standing one. A caller that does not pass `browser` gets exactly the list of before.
  */
-export function openChecksOf(named, { browserProduct = false, browserCapabilityState, browserEvidenceUnproven = false, owner = "the product owner" } = {}) {
+export function openChecksOf(named, { browserProduct = false, browserCapabilityState, browserEvidenceUnproven = false, owner, language = "en" } = {}) {
+  const de = language === "de";
+  const defaultOwner = de ? "Product Owner" : "the product owner";
+  const cleanOwner = String(owner ?? defaultOwner).replace(/\s+/gu, " ").trim().slice(0, 80) || defaultOwner;
   const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
   const browser = browserProduct === true && (browserCapabilityState !== "ready" || browserEvidenceUnproven === true)
-    ? [`browser/device check of the product is not run here (browser capability: ${browserCapabilityState ?? "unobserved"}); owner: ${String(owner).replace(/\s+/gu, " ").trim().slice(0, 80) || "the product owner"}`]
+    ? [de
+        ? `Browser-/Geräteprüfung des Produkts wird hier nicht ausgeführt (Browser-Fähigkeit: ${browserCapabilityState ?? "unobserved"}); Zuständig: ${cleanOwner}`
+        : `browser/device check of the product is not run here (browser capability: ${browserCapabilityState ?? "unobserved"}); owner: ${cleanOwner}`]
     : [];
-  return [...own, ...browser, STANDING_OPEN_CHECK];
+  const hasExplicitDeviceCheck = own.some((entry) => EXPLICIT_DEVICE_CHECK_RE.test(entry));
+  const includeStanding = !(hasExplicitDeviceCheck && (browser.length > 0 || de));
+  return [...own, ...browser, ...(includeStanding ? [de ? STANDING_OPEN_CHECK_DE : STANDING_OPEN_CHECK] : [])];
 }
 
 /**
@@ -468,7 +477,7 @@ export function acceptanceClosureClassification({ openChecks = [], acceptedOpenC
   }
   for (const raw of (Array.isArray(openChecks) ? openChecks : [])) {
     const check = typeof raw === "string" ? raw.trim() : "";
-    if (check === "" || check === STANDING_OPEN_CHECK || coveredDescriptions.has(check)) continue;
+    if (check === "" || check === STANDING_OPEN_CHECK || check === STANDING_OPEN_CHECK_DE || coveredDescriptions.has(check)) continue;
     if (resolvedIds.has(check)) resolvedManualChecks.push({ id: check, description: check, informationalOnly: true, releaseBlocking: false, status: "resolved" });
     else openManualChecks.push({ id: check, description: check, owner: "", targetDate: "", informationalOnly: true, releaseBlocking: false });
   }

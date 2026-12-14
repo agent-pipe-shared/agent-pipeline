@@ -344,3 +344,29 @@ export function observeCoordinatorModelDrift({ rootDir, runner, env = process.en
     message: `Notice: declared coordinator model (${declaredModel}, from ${source}) differs from observed session model (${observedModel}); host runtime does not enforce coordinator model routing automatically.`,
   };
 }
+
+/**
+ * Fail-open reader for active feature summary in bootstrap facts; returns null when no feature is open or state is unreadable.
+ */
+export function readActiveFeatureBootstrapSummary(root, read = readFileSync, handoverPresent = false) {
+  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    try {
+      const raw = read(resolve(root, ...rel.split("/")));
+      const state = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+      const id = state?.activeFeature?.id;
+      if (typeof id === "string" && id.trim() !== "") {
+        const featureId = id.trim();
+        const phase = typeof state.activeFeature?.phase === "string" && state.activeFeature.phase.trim() !== ""
+          ? state.activeFeature.phase.trim()
+          : null;
+        const planApproved = state?.planApproved === true;
+        return {
+          activeFeature: { id: featureId, phase, planApproved },
+          ...(handoverPresent ? { activeFeatureNotice: `Pipeline State's activeFeature ("${featureId}") takes precedence over any older docs/state.md handover summary.` } : {}),
+        };
+      }
+      return null;
+    } catch { /* fail-open, try fallback */ }
+  }
+  return null;
+}

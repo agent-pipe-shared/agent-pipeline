@@ -44,11 +44,45 @@ function readHandoverRefreshHint(root) {
   }
 }
 
+function readActiveFeatureCloseHint(root) {
+  for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    try {
+      const statePath = join(root, ...rel.split("/"));
+      if (!existsSync(statePath)) continue;
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      const id = state?.activeFeature?.id;
+      if (typeof id === "string" && id.trim() !== "") {
+        const featureId = id.trim();
+        const phase = typeof state.activeFeature?.phase === "string" && state.activeFeature.phase.trim() !== ""
+          ? state.activeFeature.phase.trim()
+          : null;
+        return {
+          active: true,
+          featureId,
+          phase,
+          nextStep: `Active feature "${featureId}" is still open in Pipeline State after remote publication readback; close it with finish-feature.mjs --one-shot before starting a new feature or mini plan (otherwise prepare-mini-plan/set-feature refuses with MINI-PLAN-ACTIVE-FEATURE-CONFLICT).`,
+        };
+      }
+      return null;
+    } catch { /* fail-open, try fallback */ }
+  }
+  return null;
+}
+
 export function recordPublicationReadback(input, deps = {}) {
   const recorded = recordPublicationReadbackCore(input, deps);
   if (recorded.exitCode !== 0 || recorded.result?.status !== "confirmed") return recorded;
   const handoverRefresh = readHandoverRefreshHint(input.root);
-  return handoverRefresh === null ? recorded : { ...recorded, result: { ...recorded.result, handoverRefresh } };
+  const activeFeatureCloseHint = readActiveFeatureCloseHint(input.root);
+  if (handoverRefresh === null && activeFeatureCloseHint === null) return recorded;
+  return {
+    ...recorded,
+    result: {
+      ...recorded.result,
+      ...(handoverRefresh === null ? {} : { handoverRefresh }),
+      ...(activeFeatureCloseHint === null ? {} : { activeFeatureCloseHint }),
+    },
+  };
 }
 
 export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, nonInteractiveLsRemoteEnv };

@@ -7043,3 +7043,104 @@ test("C105-S1 (1,2): addenda auto-commit carries GIT-03 trailers, pushEvidenceAu
     rmSync(isoRoot, { recursive: true, force: true });
   }
 });
+
+test("C106-S2 (CX-16): German acceptance localization, STANDING_OPEN_CHECK_DE filtering, observePushTargetOccupiedAdvisory, and compactOneShotResult advisory preservation", async () => {
+  const { STANDING_OPEN_CHECK_DE, writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
+  const closeMsgs = await import("../lib/finish-feature-close-messages.mjs");
+  const { compactOneShotResult, oneShotStdout, recordAcceptanceOpenItems } = await import("./finish-feature-support.mjs");
+  assert.equal(typeof closeMsgs.observePushTargetOccupiedAdvisory, "function");
+
+  // 1. STANDING_OPEN_CHECK_DE filtered out in recordAcceptanceOpenItems
+  const backlogRoot = mkdtempSync(join(tmpdir(), "c106-de-backlog-"));
+  try {
+    mkdirSync(join(backlogRoot, "backlog/items"), { recursive: true });
+    mkdirSync(join(backlogRoot, "docs"), { recursive: true });
+    mkdirSync(join(backlogRoot, "specs/feature-de"), { recursive: true });
+    writeFileSync(join(backlogRoot, "docs/state.md"), "# State\n");
+    writeAcceptanceRecord({ root: backlogRoot, featureId: "feature-de", record: { candidate: "a".repeat(40), answer: "ja", openChecks: [STANDING_OPEN_CHECK_DE] } });
+    recordAcceptanceOpenItems({ root: backlogRoot, featureId: "feature-de", handoverPath: "docs/state.md", created: "2026-12-14" });
+    assert.deepEqual(readdirSync(join(backlogRoot, "backlog/items")), [], "STANDING_OPEN_CHECK_DE must not create an open-minor-ochk item");
+  } finally { rmSync(backlogRoot, { recursive: true, force: true }); }
+
+  // 2. observePushTargetOccupiedAdvisory unit checks
+  const occRepo = realpathSync(mkdtempSync(join(tmpdir(), "c106-occ-")));
+  try {
+    const oGit = (...args) => execFileSync("git", ["-C", occRepo, ...args], { encoding: "utf8" }).trim();
+    const oRun = (args) => spawnSync("git", ["-C", occRepo, ...args], { encoding: "utf8" });
+    oGit("init", "-q", "-b", "main");
+    oGit("config", "user.name", "Test");
+    oGit("config", "user.email", "test@example.invalid");
+    writeFileSync(join(occRepo, "a.txt"), "1\n");
+    oGit("add", "a.txt");
+    oGit("commit", "-qm", "c1");
+    const c1 = oGit("rev-parse", "HEAD");
+    writeFileSync(join(occRepo, "a.txt"), "2\n");
+    oGit("add", "a.txt");
+    oGit("commit", "-qm", "c2");
+    const c2 = oGit("rev-parse", "HEAD");
+    oGit("checkout", "-q", "--orphan", "other");
+    writeFileSync(join(occRepo, "b.txt"), "other\n");
+    oGit("add", "b.txt");
+    oGit("commit", "-qm", "other");
+    const other = oGit("rev-parse", "HEAD");
+
+    assert.equal(closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: null, runGit: oRun }), null);
+    assert.equal(closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: () => null, runGit: oRun }), null);
+    assert.equal(closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: () => c2, runGit: oRun }), null);
+    assert.equal(closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: () => c1, runGit: oRun }), null, "fast-forward upstream ancestor should not warn");
+
+    const fallbackAdv = closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "fallback", remoteCommitFn: () => c1, runGit: oRun });
+    assert.ok(fallbackAdv !== null, "fallback destination occupied by earlier commit must warn");
+    assert.match(fallbackAdv.notice, /--push-destination refs\/heads\/<new-branch>/u);
+
+    const divergedAdv = closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: () => other, runGit: oRun });
+    assert.ok(divergedAdv !== null, "diverged remote commit must warn");
+    assert.match(divergedAdv.notice, /--push-destination refs\/heads\/<new-branch>/u);
+  } finally { rmSync(occRepo, { recursive: true, force: true }); }
+
+  // 3. German merged signature stop + pushTargetOccupiedAdvisory wiring
+  const sigDe = signatureFixture({ continuity: true, language: "de" });
+  try {
+    mkdirSync(join(sigDe.root, "specs/feature-abc"), { recursive: true });
+    writeFileSync(join(sigDe.root, "specs/feature-abc/prd.md"), "# PRD\n");
+    writeFileSync(join(sigDe.root, "specs/feature-abc/spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN a user closes, THE SYSTEM SHALL verify. | unit |\n");
+    writeFileSync(join(sigDe.root, "project/push-threat-model.md"), "# Threat\n");
+    writeFileSync(join(sigDe.root, "README.md"), "# App\n");
+    writeFileSync(join(sigDe.root, "pipeline.user.yaml"), "repositoryMode: remote-tracked\ngates:\n  human_approval: signature\n");
+    const st = JSON.parse(readFileSync(join(sigDe.root, STATE_PATH), "utf8"));
+    writeFileSync(join(sigDe.root, STATE_PATH), `${JSON.stringify({
+      ...st,
+      activeFeature: { ...st.activeFeature, planPath: "specs/feature-abc/prd.md" },
+    })}\n`);
+    sigDe.git("add", "-A");
+    sigDe.git("commit", "-q", "-m", "setup de merged");
+    const baseHead = sigDe.git("rev-parse", "HEAD").trim();
+    sigDe.git("remote", "add", "origin", "https://example.invalid/origin.git");
+    sigDe.git("config", "branch.master.remote", "origin");
+    sigDe.git("config", "branch.master.merge", "refs/heads/main");
+    // Ensure a branch ref exists if branch is main instead of master
+    const curBranch = sigDe.git("symbolic-ref", "--short", "HEAD").trim();
+    sigDe.git("config", `branch.${curBranch}.remote`, "origin");
+    sigDe.git("config", `branch.${curBranch}.merge`, "refs/heads/main");
+
+    // Diverged remote commit injected via checkRemoteDestinationFn
+    const fakeRemoteCommit = "f".repeat(40);
+    const stopped = oneShotClose(sigDe.input, { runCommand: sigDe.runner, checkRemoteDestinationFn: () => fakeRemoteCommit });
+    assert.equal(stopped.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const testListText = stopped.testList.join("\n");
+    assert.match(testListText, /der Abschluss hat den Kandidaten-Verify vor der Frage ausgeführt und er war grün/u);
+    assert.ok(testListText.includes(STANDING_OPEN_CHECK_DE), testListText);
+    assert.ok(stopped.pushTargetOccupiedAdvisory, "expected pushTargetOccupiedAdvisory on merged stop");
+    assert.match(stopped.stop.repair, /--push-destination refs\/heads\/<new-branch>/u);
+    assert.notEqual(baseHead, fakeRemoteCommit);
+
+    // compactOneShotResult & oneShotStdout preserve both advisories
+    const withAdvisories = { ...stopped, readmeFreshnessAdvisory: "Advisory: verify README.md" };
+    const compacted = compactOneShotResult(withAdvisories);
+    assert.equal(compacted.readmeFreshnessAdvisory, "Advisory: verify README.md");
+    assert.deepEqual(compacted.pushTargetOccupiedAdvisory, stopped.pushTargetOccupiedAdvisory);
+    const stdoutObj = oneShotStdout(sigDe.root, withAdvisories, false);
+    assert.equal(stdoutObj.readmeFreshnessAdvisory, "Advisory: verify README.md");
+    assert.deepEqual(stdoutObj.pushTargetOccupiedAdvisory, stopped.pushTargetOccupiedAdvisory);
+  } finally { rmSync(sigDe.root, { recursive: true, force: true }); }
+});

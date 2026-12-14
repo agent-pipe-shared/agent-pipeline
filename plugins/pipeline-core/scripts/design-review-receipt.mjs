@@ -37,7 +37,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 
 import { redactResidualHostPaths, redactText } from "../lib/capture-evidence-core.mjs";
-import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+import { canonical } from "../lib/po-approval-proof.mjs";
 import { consumeDesignReviewObservation, designReviewObservationDir, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
 import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -240,7 +241,7 @@ function isCommittedInGitHead(repoReal, outPath) {
 }
 
 /** Resolve the output location: a new file (or an uncommitted draft when overwriteUncommitted is true) in an existing directory inside the repository. */
-function resolveOutput(repoReal, outPath, specPath = null, { createParent = false, overwriteUncommitted = false } = {}) {
+function resolveOutput(repoReal, outPath, specPath = null, { createParent = false, overwriteUncommitted = false, allowIdempotentExisting = false } = {}) {
   const absolute = join(repoReal, ...outPath.split("/"));
   try {
     const existing = lstatSync(absolute);
@@ -251,6 +252,13 @@ function resolveOutput(repoReal, outPath, specPath = null, { createParent = fals
       if (!isCommittedInGitHead(repoReal, outPath)) {
         return { ok: true, absolute, overwrite: true };
       }
+    }
+    if (allowIdempotentExisting && !existing.isSymbolicLink() && existing.isFile() && isInside(repoReal, realpathSync(absolute))) {
+      try {
+        const existingBytes = readFileSync(absolute);
+        const parsed = parseDesignReviewReceipt(existingBytes);
+        if (parsed.ok) return { ok: true, absolute, existingReceipt: parsed.receipt, existingSha256: sha256Of(existingBytes) };
+      } catch { /* unreadable/invalid falls through to DRC-OUT-EXISTS */ }
     }
     return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again${overwriteUncommitted ? " (file is committed in git HEAD)" : " (or pass --overwrite-uncommitted when the existing file is an uncommitted draft)"}`);
   } catch (error) {
@@ -274,6 +282,15 @@ function resolveOutput(repoReal, outPath, specPath = null, { createParent = fals
 }
 
 const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+const SEMANTIC_RECEIPT_FIELDS = [
+  "schema", "featureId", "kind", "round", "verdict",
+  "sources", "report", "openFindingIds", "withdrawnFindingIds", "previousReceiptSha256",
+];
+function sameSemanticReceipt(left, right) {
+  const pick = (r) => Object.fromEntries(SEMANTIC_RECEIPT_FIELDS.filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
+  return canonical(pick(left)) === canonical(pick(right));
+}
 
 function redactExportedReport(text, repoReal, repoArg, homeDir) {
   let redacted = redactText(text, repoReal, homeDir);
@@ -390,14 +407,16 @@ export function createReceiptFromDisk(input, deps = {}) {
     return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory");
   }
 
-  const output = resolveOutput(repoReal, request.outPath, request.specPath, { overwriteUncommitted: request.overwriteUncommitted === true });
+  const output = resolveOutput(repoReal, request.outPath, request.specPath, { overwriteUncommitted: request.overwriteUncommitted === true, allowIdempotentExisting: request.overwriteUncommitted !== true });
   if (!output.ok) return output;
+  const outExistsRefusal = () => refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again (or pass --overwrite-uncommitted when the existing file is an uncommitted draft)`);
+  const failOrOutExists = (failure) => (output.existingReceipt !== undefined ? outExistsRefusal() : failure);
 
   // C31a: the PRD, Spec and companion bytes come from the working tree, or from the named commit when --sources-at is given.
   let readSource = (path, role) => readBound(repoReal, path, role);
   if (sourcesAtRef !== null) {
     const resolved = resolveSourcesAt(repoReal, sourcesAtRef);
-    if (!resolved.ok) return resolved;
+    if (!resolved.ok) return failOrOutExists(resolved);
     readSource = (path, role) => readBoundAt(repoReal, resolved.commit, path, role);
   }
 
@@ -410,24 +429,24 @@ export function createReceiptFromDisk(input, deps = {}) {
   let specBytes = null;
   for (const [key, role, path] of [["prd", "PRD", request.prdPath], ["spec", "Spec", request.specPath]]) {
     const read = readSource(path, role);
-    if (!read.ok) return read;
+    if (!read.ok) return failOrOutExists(read);
     sources[key] = { path, sha256: sha256Of(read.bytes) };
     if (key === "spec") specBytes = read.bytes;
   }
   sources.companions = [];
   for (const path of effectiveCompanions) {
     const read = readSource(path, "companion");
-    if (!read.ok) return read;
+    if (!read.ok) return failOrOutExists(read);
     sources.companions.push({ path, sha256: sha256Of(read.bytes) });
   }
   const reportRead = readBound(repoReal, request.reportPath, "report");
-  if (!reportRead.ok) return reportRead;
+  if (!reportRead.ok) return failOrOutExists(reportRead);
   // D64: a sanitized report. The unpublished original is read only to derive its digest; the receipt binds both digests.
   let originalSha256 = null;
   let splitBytes = reportRead.bytes;
   if (originalReportPath !== null) {
     const originalRead = readBound(repoReal, originalReportPath, "original report");
-    if (!originalRead.ok) return originalRead;
+    if (!originalRead.ok) return failOrOutExists(originalRead);
     originalSha256 = sha256Of(originalRead.bytes);
     splitBytes = originalRead.bytes;
   }
@@ -438,6 +457,7 @@ export function createReceiptFromDisk(input, deps = {}) {
   try { splitText = new TextDecoder("utf-8", { fatal: true }).decode(splitBytes); } catch { splitText = null; }
   const split = splitText === null ? { ok: true } : checkOpenFindingsAgainstReport(splitText, openFindingIds);
   if (!split.ok) {
+    if (output.existingReceipt !== undefined) return outExistsRefusal();
     const parts = [];
     // C31a/GF16-34: name the report line and section each id was read from, plus an exact example fix.
     const reportLines = designReviewReportLines(splitText);
@@ -457,7 +477,7 @@ export function createReceiptFromDisk(input, deps = {}) {
   let previous = null;
   if (previousPath !== null) {
     const previousRead = readBound(repoReal, previousPath, "previous receipt");
-    if (!previousRead.ok) return previousRead;
+    if (!previousRead.ok) return failOrOutExists(previousRead);
     previous = { path: previousPath, bytes: previousRead.bytes };
   }
 
@@ -465,11 +485,11 @@ export function createReceiptFromDisk(input, deps = {}) {
   // A receipt says a review read these bytes, so a report already bound to other bytes in this folder cannot be bound again.
   const reused = priorReceiptOfReport(repoReal, request.outPath, sha256Of(reportRead.bytes), sources);
   if (reused !== null) {
-    return refuse("DRC-REPORT-REUSED", `the report ${request.reportPath} is already bound to different PRD or Spec bytes by ${reused}. A report describes what its review read: run the review again for the current bytes, write a new report, and pass the earlier receipt with --previous for a delta round.`);
+    return failOrOutExists(refuse("DRC-REPORT-REUSED", `the report ${request.reportPath} is already bound to different PRD or Spec bytes by ${reused}. A report describes what its review read: run the review again for the current bytes, write a new report, and pass the earlier receipt with --previous for a delta round.`));
   }
 
   const runner = detectRunner(env);
-  if (runner === null) return refuse("DRC-NO-RUNNER", "no runner signal in the environment (CLAUDECODE, ANTIGRAVITY_AGENT, AI_AGENT=antigravity, CODEX_SESSION_ID or CODEX_THREAD_ID); the reviewer runner is never supplied by hand");
+  if (runner === null) return failOrOutExists(refuse("DRC-NO-RUNNER", "no runner signal in the environment (CLAUDECODE, ANTIGRAVITY_AGENT, AI_AGENT=antigravity, CODEX_SESSION_ID or CODEX_THREAD_ID); the reviewer runner is never supplied by hand"));
   // D247: the reviewer observation. A fallback receipt names its own route and carries none (no dispatch was observed). On
   // Claude the host's record of the readiness-reviewer dispatch is found by the digest of the returned text, which is the
   // report (its unpublished original when sanitized); found, it is stamped in and gives `reviewer.model`. Otherwise, and on a
@@ -504,8 +524,9 @@ export function createReceiptFromDisk(input, deps = {}) {
     const replacingUncommittedTarget = request.overwriteUncommitted === true
       && claimed === request.outPath
       && !isCommittedInGitHead(repoReal, request.outPath);
-    if (claimed !== null && !replacingUncommittedTarget) {
-      return refuse("DRC-OBSERVATION-REPLAYED", `the host observation of this review text (${returnedSha256.slice(0, 12)}...) already stamps ${claimed}. ${replayRoute}`);
+    const idempotentSameTarget = output.existingReceipt !== undefined && claimed === request.outPath;
+    if (claimed !== null && !replacingUncommittedTarget && !idempotentSameTarget) {
+      return failOrOutExists(refuse("DRC-OBSERVATION-REPLAYED", `the host observation of this review text (${returnedSha256.slice(0, 12)}...) already stamps ${claimed}. ${replayRoute}`));
     }
     if (record === null) reviewerObservation = { assurance: DESIGN_REVIEW_UNOBSERVED_ASSURANCE, modelsUsed: [], resultSha256: null };
     else {
@@ -532,6 +553,7 @@ export function createReceiptFromDisk(input, deps = {}) {
     ...(reviewerObservation === undefined ? {} : { reviewerObservation }),
   });
   if (!created.ok) {
+    if (output.existingReceipt !== undefined) return outExistsRefusal();
     if (created.code === "DRR-QUESTION-NOT-BLOCKING") {
       return refuse(created.code, "design review receipt refused: DRR-QUESTION-NOT-BLOCKING: a DESIGN-QUESTION-* or QUESTION-* identifier is a non-blocking question, never a blocking finding that holds the design (C37); move questions under \"Questions:\" and pass only genuine blocking finding IDs via --open-finding.");
     }
@@ -572,6 +594,21 @@ export function createReceiptFromDisk(input, deps = {}) {
       return refuse(created.code, `design review receipt refused: DRR-SHAPE: --feature ${JSON.stringify(request.featureId.slice(0, 80))} is not a valid feature id (a lowercase letter, then up to 63 lowercase letters, digits or hyphens; ^[a-z][a-z0-9-]{0,63}$). Use the id the State's activeFeature carries; an id that starts with a digit is refused from candidate 28e on already by set-feature.`);
     }
     return refuse(created.code, `design review receipt refused: ${created.code}`);
+  }
+
+  if (output.existingReceipt !== undefined) {
+    if (sameSemanticReceipt(created.receipt, output.existingReceipt)) {
+      return {
+        ok: true,
+        alreadyRecorded: true,
+        status: "already-recorded",
+        path: request.outPath,
+        sha256: output.existingSha256,
+        receipt: output.existingReceipt,
+        message: "identical design review receipt already exists; nothing was changed",
+      };
+    }
+    return outExistsRefusal();
   }
 
   // D247: the observation is bound to the PRD and Spec of its first receipt, so it cannot stamp a review of other bytes in any folder.
@@ -792,6 +829,22 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
     if (!result.ok) return refused(result);
     const staged = parsed.request.stage ? stageReceiptFiles(parsed.request, result) : null;
     if (staged !== null && !staged.ok) return refused(staged);
+    if (result.alreadyRecorded === true) {
+      write(`${JSON.stringify({
+        ok: true,
+        schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA,
+        status: "already-recorded",
+        path: result.path,
+        sha256: result.sha256,
+        kind: result.receipt.kind,
+        round: result.receipt.round,
+        verdict: result.receipt.verdict,
+        reviewedAt: result.receipt.reviewedAt,
+        message: result.message,
+        ...(staged === null ? {} : { staged: staged.paths, commitCommand: staged.commitCommand }),
+      })}\n`);
+      return 0;
+    }
     write(`${JSON.stringify({
       schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA,
       status: "created",

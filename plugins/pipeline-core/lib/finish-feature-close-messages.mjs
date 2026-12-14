@@ -15,6 +15,8 @@ import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, read
 import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-session-descriptor.mjs";
 import { readProjectBranchModel } from "./pr-merge-core.mjs";
+import { remoteCommit } from "./push-prepare-core.mjs";
+import { spawnSyncClosed } from "./sync-process.mjs";
 
 // C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
 // Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
@@ -419,4 +421,33 @@ export function autoCommitCloseOutputsDetailed({ runner, root, paths, message, f
 }
 export function autoCommitCloseOutputs(options) {
   return autoCommitCloseOutputsDetailed(options).ok;
+}
+
+/** Fail-open read-only check whether the remote destination already holds a different commit requiring confirmation or a new branch. */
+export function observePushTargetOccupiedAdvisory({ root, remote, destination, candidateHead, destinationSource = null, remoteCommitFn = undefined, runGit = null } = {}) {
+  try {
+    if (remoteCommitFn === null) return null;
+    if (typeof root !== "string" || root === "" || typeof remote !== "string" || remote === "" || typeof destination !== "string" || destination === "" || typeof candidateHead !== "string" || !/^[0-9a-f]{40,64}$/iu.test(candidateHead)) return null;
+    const resolveRemote = typeof remoteCommitFn === "function" ? remoteCommitFn : remoteCommit;
+    const remoteHead = resolveRemote(root, remote, destination);
+    if (typeof remoteHead !== "string" || !/^[0-9a-f]{40,64}$/iu.test(remoteHead) || remoteHead.toLowerCase() === candidateHead.toLowerCase()) return null;
+    const git = typeof runGit === "function"
+      ? runGit
+      : (args) => spawnSyncClosed("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
+    const isAncestor = git(["merge-base", "--is-ancestor", remoteHead, candidateHead])?.status === 0;
+    if (isAncestor && destinationSource !== "fallback") return null;
+    const reason = !isAncestor
+      ? `remote ${remote} ${destination} already holds ${remoteHead.slice(0, 12)}, which is not an ancestor of candidate ${candidateHead.slice(0, 12)}`
+      : `remote ${remote} ${destination} (fallback destination) already holds ${remoteHead.slice(0, 12)} (!= candidate ${candidateHead.slice(0, 12)})`;
+    return {
+      code: "PUSH-TARGET-OCCUPIED",
+      remote,
+      destination,
+      remoteCommit: remoteHead,
+      candidateHead,
+      destinationSource: destinationSource ?? null,
+      isAncestor,
+      notice: `Warning: ${reason}. Confirm with the PO or rerun with --push-destination refs/heads/<new-branch> before signing.`,
+    };
+  } catch { return null; }
 }

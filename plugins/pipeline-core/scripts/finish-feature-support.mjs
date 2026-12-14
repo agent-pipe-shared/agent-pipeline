@@ -25,7 +25,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
-import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, boundedCriterionText, createMergedAcceptanceRequest, fallbackPublicationPushTarget, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, MERGED_ACCEPTANCE_REQUEST_SCHEMA, MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, STANDING_OPEN_CHECK_DE, acceptanceDecisionDigest, acceptedDecisionDigests, boundedCriterionText, createMergedAcceptanceRequest, fallbackPublicationPushTarget, isValidAcceptanceNote, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
@@ -89,7 +89,7 @@ export const undecidedTriageOpenItem = (root) => undecidedDismissalSentence(prop
 export function recordAcceptanceOpenItems({ root, featureId, handoverPath, created = new Date().toISOString().slice(0, 10) }) {
   const hasHandover = existsSync(resolve(root, handoverPath));
   if (!hasHandover && !existsSync(resolve(root, "backlog"))) return;
-  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)); // a dismissal line is signed content, not a pending manual check (C72 W1-F1)
+  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && check !== STANDING_OPEN_CHECK_DE && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)); // a dismissal line is signed content, not a pending manual check (C72 W1-F1)
   const entries = minorsFromOpenChecks({ featureId, checks });
   if (entries.length > 0) { if (hasHandover) recordOpenMinors({ root, handoverPath, entries }); writeMinorBacklogItems({ root, entries, reportPath: null, created }); }
   const rows = standingDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) });
@@ -271,7 +271,8 @@ export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMod
     if (ref === null || !ref.startsWith("refs/heads/")) return null;
     const branch = ref.slice("refs/heads/".length); const remotes = (git(["remote"]) ?? "").split(/\r?\n/u).filter(Boolean);
     let remote = overrideRemote ?? git(["config", "--get", `branch.${branch}.remote`]); let destination = overrideDest ?? git(["config", "--get", `branch.${branch}.merge`]);
-    if (remote === null || destination === null) { const fb = fallbackPublicationPushTarget(root, runGit); if (fb !== null) { remote = remote ?? fb.remote; destination = destination ?? fb.destination; } }
+    let destinationSource = overrideDest !== null ? "flag" : destination !== null ? "upstream" : null;
+    if (remote === null || destination === null) { const fb = fallbackPublicationPushTarget(root, runGit); if (fb !== null) { remote = remote ?? fb.remote; if (destination === null) { destination = fb.destination; destinationSource = "fallback"; } } }
     if (remote === null && overrideDest !== null && remotes.length === 1) remote = remotes[0];
     if (remote === null || destination === null || !/^[A-Za-z0-9._][A-Za-z0-9._-]{0,79}$/u.test(remote) || !/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination) || !remotes.includes(remote)) return null;
     const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
@@ -283,7 +284,7 @@ export function mergedAcceptanceFacts({ root, candidate, planPath, repositoryMod
       seen.add(row.id); rows.push({ id: row.id, text: boundedCriterionText(row.text, row.id) });
     }
     if (rows.length === 0 || rows.length > 30) return null;
-    return { remote, destination, threatModel: { path: PUSH_THREAT_MODEL_DEFAULT_PATH, sha256: sha256Hex(threatModel) }, planSha256: sha256Hex(plan), specSha256: sha256Hex(spec),
+    return { remote, destination, destinationSource, threatModel: { path: PUSH_THREAT_MODEL_DEFAULT_PATH, sha256: sha256Hex(threatModel) }, planSha256: sha256Hex(plan), specSha256: sha256Hex(spec),
       start: { path: "README.md", sha256: sha256Hex(readme) }, criteria: { specSha256: sha256Hex(spec), ids: rows.map((row) => row.id), rows } };
   } catch { return null; }
 }

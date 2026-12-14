@@ -427,3 +427,38 @@ test("C102-W1 (Codex P1 #4): criteria text cap is 600 chars with word-boundary e
   });
   assert.equal(req601, null, "601-char criterion text must be refused");
 });
+
+test("C106-S2 (CX-16a): STANDING_OPEN_CHECK_DE, German openChecksOf localization, redundant standing check suppression, and acceptanceClosureClassification", async () => {
+  const mod = await import("./close-acceptance-record.mjs");
+  assert.equal(mod.STANDING_OPEN_CHECK_DE, "manuelle Prüfung oder Echtgerätetest des Produkts, die dieser Abschluss nicht ausführt");
+
+  // German standing line and German browser/device line with default German owner
+  assert.deepEqual(openChecksOf(["eigener Punkt"], { language: "de" }), ["eigener Punkt", mod.STANDING_OPEN_CHECK_DE]);
+  assert.deepEqual(
+    openChecksOf([], { language: "de", browserProduct: true, browserCapabilityState: "unavailable" }),
+    ["Browser-/Geräteprüfung des Produkts wird hier nicht ausgeführt (Browser-Fähigkeit: unavailable); Zuständig: Product Owner", mod.STANDING_OPEN_CHECK_DE],
+  );
+  assert.deepEqual(
+    openChecksOf([], { language: "de", browserProduct: true, browserCapabilityState: "unavailable", owner: "Max" }),
+    ["Browser-/Geräteprüfung des Produkts wird hier nicht ausgeführt (Browser-Fähigkeit: unavailable); Zuständig: Max", mod.STANDING_OPEN_CHECK_DE],
+  );
+
+  // Suppress redundant generic standing line when explicit manual/real-device/tablet check is present AND (browser.length > 0 || language === 'de')
+  assert.deepEqual(openChecksOf(["Echtgerätetest auf iPad"], { language: "de" }), ["Echtgerätetest auf iPad"]);
+  assert.deepEqual(openChecksOf(["Tablet-Prüfung steht aus"], { language: "de", browserProduct: true, browserCapabilityState: "unavailable" }), [
+    "Tablet-Prüfung steht aus",
+    "Browser-/Geräteprüfung des Produkts wird hier nicht ausgeführt (Browser-Fähigkeit: unavailable); Zuständig: Product Owner",
+  ]);
+  assert.deepEqual(openChecksOf(["real-device check on iPhone"], { browserProduct: true, browserCapabilityState: "unavailable" }), [
+    "real-device check on iPhone",
+    "browser/device check of the product is not run here (browser capability: unavailable); owner: the product owner",
+  ]);
+
+  // English non-browser behavior stays 100% unchanged
+  assert.deepEqual(openChecksOf(["real device check"]), ["real device check", STANDING_OPEN_CHECK]);
+
+  // acceptanceClosureClassification recognizes STANDING_OPEN_CHECK_DE as standing (complete)
+  const deClosure = mod.acceptanceClosureClassification({ openChecks: [mod.STANDING_OPEN_CHECK_DE] });
+  assert.equal(deClosure.functionalAcceptance, "complete");
+  assert.deepEqual(deClosure.openManualChecks, []);
+});
