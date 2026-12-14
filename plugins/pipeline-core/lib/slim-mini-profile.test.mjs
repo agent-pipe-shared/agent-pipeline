@@ -2062,3 +2062,91 @@ test("C107-W2: runPrepareMiniPlan rolls back leaked State and docs when submit-p
     assert.equal(readState(dir).state?.activeFeature?.id, "c107-rollback");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("C107-W3 (4): runPrepareMiniPlan emits non-blocking readmeAdvisory iff README.md exists, is omitted from paths, and criteria include a user-facing criterion", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const expectedAdvisory = "README.md exists in this repository and is omitted from paths while user-facing criteria are planned; update README.md (or add it to paths) before Critic/Close if user-facing behavior changes (non-blocking).";
+
+  // (a) README.md absent -> no advisory
+  {
+    const { dir, deps } = seedExpressMiniRepo("c107-readme-absent", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+    try {
+      const inputRel = "scratch/input.json";
+      writeJson(join(dir, inputRel), {
+        schema: express.MINI_PLAN_INPUT_SCHEMA,
+        featureId: "c107-readme-absent",
+        title: "No README repo",
+        problem: "Verify readmeAdvisory is omitted when README.md is absent.",
+        paths: ["src/app.mjs"],
+        tests: ["tests/app.test.mjs"],
+        criteria: [{ id: "AC-1", text: "WHEN user clicks Save, THE SYSTEM SHALL save. Journeys: click Save; reload. Asserts: saved state.", evidence: "tests/app.test.mjs" }],
+      });
+      const res = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.payload.readmeAdvisory, undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  // (b) README.md present + user-facing criterion + README.md omitted -> emits readmeAdvisory
+  {
+    const { dir, deps } = seedExpressMiniRepo("c107-readme-present", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+    try {
+      writeText(join(dir, "README.md"), "# Demo\n");
+      const inputRel = "scratch/input.json";
+      writeJson(join(dir, inputRel), {
+        schema: express.MINI_PLAN_INPUT_SCHEMA,
+        featureId: "c107-readme-present",
+        title: "README present omitted",
+        problem: "Verify readmeAdvisory is emitted when README.md exists and is omitted.",
+        paths: ["src/app.mjs"],
+        tests: ["tests/app.test.mjs"],
+        criteria: [{ id: "AC-1", text: "WHEN user clicks Save, THE SYSTEM SHALL save. Journeys: click Save; reload. Asserts: saved state.", evidence: "tests/app.test.mjs" }],
+      });
+      const res = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.payload.readmeAdvisory, expectedAdvisory);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  // (c) README.md present + all criteria tagged [not user-facing: ...] -> no advisory
+  {
+    const { dir, deps } = seedExpressMiniRepo("c107-readme-nonuf", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+    try {
+      writeText(join(dir, "README.md"), "# Demo\n");
+      const inputRel = "scratch/input.json";
+      writeJson(join(dir, inputRel), {
+        schema: express.MINI_PLAN_INPUT_SCHEMA,
+        featureId: "c107-readme-nonuf",
+        title: "Non user-facing only",
+        problem: "Verify readmeAdvisory is omitted when all criteria are not user-facing.",
+        paths: ["src/app.mjs"],
+        tests: ["tests/app.test.mjs"],
+        criteria: [{ id: "AC-1", text: "WHEN invoked, THE SYSTEM SHALL update internal state. [not user-facing: internal plumbing]", evidence: "tests/app.test.mjs" }],
+      });
+      const res = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.payload.readmeAdvisory, undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  // (d) README.md present + README.md included in paths -> no advisory
+  {
+    const { dir, deps } = seedExpressMiniRepo("c107-readme-included", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+    try {
+      writeText(join(dir, "README.md"), "# Demo\n");
+      const inputRel = "scratch/input.json";
+      writeJson(join(dir, inputRel), {
+        schema: express.MINI_PLAN_INPUT_SCHEMA,
+        featureId: "c107-readme-included",
+        title: "README included in paths",
+        problem: "Verify readmeAdvisory is omitted when README.md is already in paths.",
+        paths: ["src/app.mjs", "README.md"],
+        tests: ["tests/app.test.mjs"],
+        criteria: [{ id: "AC-1", text: "WHEN user clicks Save, THE SYSTEM SHALL save. Journeys: click Save; reload. Asserts: saved state.", evidence: "tests/app.test.mjs" }],
+      });
+      const res = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.payload.readmeAdvisory, undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

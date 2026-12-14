@@ -821,3 +821,24 @@ test("C78 W4-3 (PO Decision 3A): land-wave attests RED evidence when present and
     }
   } finally { cleanup(root); }
 });
+
+test("C107-W3 (2): LW-MANIFEST-INVALID preserves original error, includes exact 1-line JSON manifest schema example, and names --dispatch alternative", () => {
+  const { root } = fixture(["A"]);
+  try {
+    const schemaExample = '{"schema":"pipeline.land-wave-manifest.v1","members":[{"dispatchId":"<id>","briefing":"scratch/<briefing>.md","branch":"<branch>"}]}';
+    write(root, "scratch/wave.json", "{not json");
+    const badJson = plan(root);
+    assert.equal(badJson.status, 2);
+    assert.equal(badJson.json.refusals[0].code, "LW-MANIFEST-INVALID");
+    assert.match(badJson.json.refusals[0].message, /^the manifest is not JSON/u);
+    assert.ok(badJson.json.refusals[0].message.includes(schemaExample), badJson.json.refusals[0].message);
+    assert.ok(badJson.json.refusals[0].message.includes("or pass --dispatch <id> (repeatable) instead of --wave"), badJson.json.refusals[0].message);
+
+    write(root, "scratch/wave.json", JSON.stringify({ schema: "wrong", members: [] }));
+    const badSchema = plan(root);
+    assert.equal(badSchema.json.refusals[0].code, "LW-MANIFEST-INVALID");
+    assert.match(badSchema.json.refusals[0].message, /^the manifest needs schema pipeline\.land-wave-manifest\.v1/u);
+    assert.ok(badSchema.json.refusals[0].message.includes(schemaExample));
+    assert.ok(badSchema.json.refusals[0].message.includes("or pass --dispatch <id> (repeatable) instead of --wave"));
+  } finally { cleanup(root); }
+});

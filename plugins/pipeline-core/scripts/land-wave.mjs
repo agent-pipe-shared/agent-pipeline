@@ -240,6 +240,8 @@ function classify({ root, commonDir, member, running }) {
   return done("unknown", `no stop outcome, no running dispatch and no branch: inspect the tree, then ${recover("plan")}`);
 }
 
+const MANIFEST_SCHEMA_EXAMPLE = `{"schema":"${MANIFEST_SCHEMA}","members":[{"dispatchId":"<id>","briefing":"scratch/<briefing>.md","branch":"<branch>"}]}`;
+
 export function plan({ root: rootInput, wave, dispatch = null }) {
   // `root` and `details` (each member's classification and facts) are for `apply`; the printed plan (render) names neither.
   const result = (status, extra = {}) => ({ schema: PLAN_SCHEMA, status, waveSha256: null, head: null, members: [], refusals: [], root: null, details: [], ...extra });
@@ -252,7 +254,12 @@ export function plan({ root: rootInput, wave, dispatch = null }) {
   const derived = Array.isArray(dispatch) && dispatch.length > 0;
   const file = derived ? null : readInside(root, wave, "manifest", "scratch/");
   const manifest = derived ? { members: resolveDispatchMembers(root, commonDir, dispatch) } : file.error ? { error: file.error } : parseManifest(file.bytes);
-  if (manifest.error) return result("refused", { head: headSha, refusals: [refusal("LW-MANIFEST-INVALID", null, manifest.error)] });
+  if (manifest.error) {
+    return result("refused", {
+      head: headSha,
+      refusals: [refusal("LW-MANIFEST-INVALID", null, `${manifest.error}. Expected JSON schema: ${MANIFEST_SCHEMA_EXAMPLE} — or pass --dispatch <id> (repeatable) instead of --wave`)],
+    });
+  }
 
   const ids = new Set(manifest.members.map((m) => m.dispatchId));
   // Running dispatches outside the wave whose latest stop is not a budget checkpoint (a checkpointed child awaits a decision and executes nothing).

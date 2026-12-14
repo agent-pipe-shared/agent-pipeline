@@ -4945,4 +4945,27 @@ test("CX-10: codex Goldfish briefing includes apply_patch relative-path rule, co
   assert.match(tpl, /apply_patch.*repository-relative paths.*NEVER absolute host paths/iu);
 });
 
+test("C107-W3 (3): antigravityPathRuleParagraph appends SKILL.md first-tool-call read and Windows PowerShell 5 single-command hygiene while keeping existing prefix and non-antigravity empty", async () => {
+  const { antigravityPathRuleParagraph, verifyGeneratedBriefing } = await buildLib();
+  const { runDispatchBriefing } = await lib();
+  const { registeredFunctionalTaskRoutes } = await import("../lib/model-role-route-source.mjs");
+  const para = antigravityPathRuleParagraph("antigravity");
+  assert.match(para, /^Antigravity path rule \(read before your first tool call\): native file tools \(`read_file`, `write_file`, `edit_file`\) accept ABSOLUTE `<worktree-root>\/<repo-relative-path>` paths only; shell commands run in `<worktree-root>` with repo-relative paths\. Set a `run_command` notification timeout so a hung test cannot hold the session\./u);
+  assert.match(para, /skills\/pipeline-start\/SKILL\.md.*read_file.*first tool call/iu);
+  assert.match(para, /agent-obligations\.md/u);
+  assert.match(para, /before any `run_command`/u);
+  assert.match(para, /Windows PowerShell 5.*one simple command per `run_command` call/iu);
+  assert.ok(para.includes("Get-Content ... | Measure-Object"), para);
+  assert.equal(antigravityPathRuleParagraph("claude"), "");
+  assert.equal(antigravityPathRuleParagraph("codex"), "");
+
+  const route = registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === "duty.implement");
+  const { fx, argv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity" });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.ok(built.text.includes(para.trim()), "full Antigravity briefing includes updated paragraph");
+  assert.deepEqual(verifyGeneratedBriefing(built.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+  assert.equal(parseNativeGoldfishBriefing(built.text, { runners: ["claude", "codex", "antigravity"] }).ok, true);
+});
+
 

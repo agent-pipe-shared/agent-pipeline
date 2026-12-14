@@ -761,7 +761,9 @@ function addedTestCasesSentence(pkg, allowedPaths) {
 
 export function antigravityPathRuleParagraph(runner) {
   if (runner !== "antigravity") return "";
-  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE `<worktree-root>/<repo-relative-path>` paths only; shell commands run in `<worktree-root>` with repo-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session.\n\n";
+  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE `<worktree-root>/<repo-relative-path>` paths only; shell commands run in `<worktree-root>` with repo-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session. "
+    + "Read the installed plugin's `skills/pipeline-start/SKILL.md` with `read_file` as your very first tool call (alongside `agent-obligations.md`) before any `run_command`, `write_file`, or `edit_file` so the session bootstrap barrier is consumed cleanly. "
+    + "On Windows PowerShell 5, run one simple command per `run_command` call without pipes, chains, or cmdlet pipelines (`|`, `&&`, `;`, `&`, `Get-Content ... | Measure-Object`).\n\n";
 }
 
 // C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.

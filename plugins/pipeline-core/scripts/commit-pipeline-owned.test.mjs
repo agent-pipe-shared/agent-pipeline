@@ -689,3 +689,90 @@ test("AGY-01: approve-plan writer arms W3-P2 paths for commit-pipeline-owned and
     assert.equal(commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]).status, "nothing-to-commit");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("C107-W3 (1): tracked modified Critic addendum + hash-verified companion under evidence/ are committed; tampered, deleted, symlinked, or unrelated evidence files refuse", () => {
+  const f = addendumRepo();
+  try {
+    const addendumPath = "evidence/dispatch-critic-addendum-RND-1.json";
+    const companionPath = "evidence/critic-disposition-evidence-RND-1.md";
+    const round1Text = "# Round 1\n\nNeeds fix.\n";
+    const round1Sha = createHash("sha256").update(round1Text).digest("hex");
+    f.put(companionPath, round1Text);
+    f.put(addendumPath, f.addendum("RND-1", {
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "RND-1", candidateCommit: "a".repeat(40), path: companionPath, sha256: round1Sha },
+    }));
+    f.run("add", "-f", "--", addendumPath, companionPath);
+    f.run("commit", "-q", "-m", "seed tracked round 1 addendum");
+
+    // Round 2 overwrites both tracked files on disk with matching hash.
+    const round2Text = "# Round 2\n\nApproved.\n";
+    const round2Sha = createHash("sha256").update(round2Text).digest("hex");
+    f.put(companionPath, round2Text);
+    f.put(addendumPath, f.addendum("RND-1", {
+      round: 2,
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "RND-1", candidateCommit: "b".repeat(40), path: companionPath, sha256: round2Sha },
+    }));
+    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+    assert.deepEqual(dry.addenda, [companionPath, addendumPath]);
+    const committed = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(committed.status, "committed", JSON.stringify(committed));
+    assert.deepEqual(committed.addenda, [companionPath, addendumPath]);
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit");
+
+    // Round 3 updates only the addendum JSON while companion stays unmodified in HEAD.
+    f.put(addendumPath, f.addendum("RND-1", {
+      round: 3,
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "RND-1", candidateCommit: "c".repeat(40), path: companionPath, sha256: round2Sha },
+    }));
+    const r3 = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(r3.status, "committed", JSON.stringify(r3));
+    assert.deepEqual(r3.addenda, [addendumPath]);
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+
+    // Tampered tracked companion (hash mismatch) refuses with CPO-ADDENDUM-EVIDENCE.
+    f.put(companionPath, "tampered bytes\n");
+    f.put(addendumPath, f.addendum("RND-1", {
+      round: 4,
+      criticEvidence: { schema: "pipeline.critic-evidence.v1", taskId: "RND-1", candidateCommit: "d".repeat(40), path: companionPath, sha256: round2Sha },
+    }));
+    const tampered = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(tampered.status, "refused", JSON.stringify(tampered));
+    assert.equal(tampered.code, "CPO-ADDENDUM-EVIDENCE");
+    assert.deepEqual(tampered.missing, [companionPath]);
+
+    // Deleted tracked companion refuses with CPO-ADDENDUM-EVIDENCE.
+    rmSync(join(f.root, companionPath));
+    const deletedComp = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(deletedComp.status, "refused", JSON.stringify(deletedComp));
+    assert.equal(deletedComp.code, "CPO-ADDENDUM-EVIDENCE");
+    assert.deepEqual(deletedComp.missing, [companionPath]);
+
+    // Symlinked companion refuses with CPO-ADDENDUM-EVIDENCE.
+    symlinkSync("../other.txt", join(f.root, companionPath));
+    const symlinked = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(symlinked.status, "refused", JSON.stringify(symlinked));
+    assert.equal(symlinked.code, "CPO-ADDENDUM-EVIDENCE");
+    assert.deepEqual(symlinked.missing, [companionPath]);
+
+    // Deleted tracked addendum stays in blocking -> CPO-FOREIGN-CHANGES.
+    f.run("checkout", "--", companionPath);
+    rmSync(join(f.root, addendumPath));
+    const deletedAddendum = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(deletedAddendum.status, "refused", JSON.stringify(deletedAddendum));
+    assert.equal(deletedAddendum.code, "CPO-FOREIGN-CHANGES");
+    assert.ok(deletedAddendum.others.includes(addendumPath));
+
+    // Unrelated tracked modified file under evidence/ stays in blocking -> CPO-FOREIGN-CHANGES.
+    f.run("checkout", "--", addendumPath);
+    f.put("evidence/foreign.txt", "seed\n");
+    f.run("add", "-f", "--", "evidence/foreign.txt");
+    f.run("commit", "-q", "-m", "seed foreign evidence");
+    f.put("evidence/foreign.txt", "modified\n");
+    const foreignEv = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(foreignEv.status, "refused", JSON.stringify(foreignEv));
+    assert.equal(foreignEv.code, "CPO-FOREIGN-CHANGES");
+    assert.deepEqual(foreignEv.others, ["evidence/foreign.txt"]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

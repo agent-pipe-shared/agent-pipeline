@@ -215,10 +215,23 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   const untracked = new Set(porcelainPaths(status.stdout.split("\n").filter((line) => line.startsWith("?? ")).join("\n")));
   const blocking = others.filter((path) => !untracked.has(path));
   const untouched = others.filter((path) => untracked.has(path));
-  if (blocking.length) {
+  const isTrackedInHead = (path) => isSuccessfulSpawn(git(["cat-file", "-e", `HEAD:${path}`]));
+  const refuseAddendumEvidence = (missing) => {
+    const missingPaths = missing.map((entry) => entry.companion ?? entry.addendum);
+    return { status: "refused", code: "CPO-ADDENDUM-EVIDENCE", reason: `Critic addendum references missing or mismatched evidence (${missingPaths.join(", ")}). Restore the matching evidence file before committing.`, owned, missing: missingPaths };
+  };
+  // Tracked-dirty Critic addenda (Round 2+ rewrites) and their hash-verified companions under evidence/ are verified on disk before blocking check.
+  const blockingSet = new Set(blocking);
+  const trackedAddendumResult = blocking.length > 0
+    ? ignoredAddendumWithCompanions(root, blocking, { isTrackedInHead: (path) => !blockingSet.has(path) && isTrackedInHead(path) })
+    : { paths: [], missing: [] };
+  if (trackedAddendumResult.missing.length) return refuseAddendumEvidence(trackedAddendumResult.missing);
+  const trackedAddendaSet = new Set(trackedAddendumResult.paths);
+  const remainingBlocking = blocking.filter((path) => !trackedAddendaSet.has(path));
+  if (remainingBlocking.length) {
     const left = untouched.length ? { untouched } : {};
-    const recovery = foreignChangesRepair(status.stdout, blocking);
-    return { status: "refused", code: "CPO-FOREIGN-CHANGES", reason: `${foreignChangesReason(blocking)}${recovery === undefined ? "" : ` ${recovery}`}`, others: blocking, owned, ...(recovery === undefined ? {} : { repair: recovery }), ...left };
+    const recovery = foreignChangesRepair(status.stdout, remainingBlocking);
+    return { status: "refused", code: "CPO-FOREIGN-CHANGES", reason: `${foreignChangesReason(remainingBlocking)}${recovery === undefined ? "" : ` ${recovery}`}`, others: remainingBlocking, owned, ...(recovery === undefined ? {} : { repair: recovery }), ...left };
   }
   const evidence = manifestEvidence(root, owned, untracked, git);
   if (evidence.refusal) {
@@ -231,15 +244,11 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   const carried = evidence.carried.filter((path) => !owned.includes(path));
   // C72 W4-S3 (C25) + C91-7 (X2): the ignored files of the closed writer-output list (Critic addenda) plus each addendum's hash-verified criticEvidence companion, staged atomically with add -f.
   const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "evidence"]);
-  const isTrackedInHead = (path) => isSuccessfulSpawn(git(["cat-file", "-e", `HEAD:${path}`]));
   const addendumResult = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string"
     ? ignoredAddendumWithCompanions(root, ignored.stdout.split("\0").filter(Boolean), { isTrackedInHead })
     : { paths: [], missing: [] };
-  if (addendumResult.missing.length) {
-    const missingPaths = addendumResult.missing.map((entry) => entry.companion ?? entry.addendum);
-    return { status: "refused", code: "CPO-ADDENDUM-EVIDENCE", reason: `Critic addendum references missing or mismatched untracked evidence (${missingPaths.join(", ")}). Restore the matching evidence file before committing.`, owned, missing: missingPaths };
-  }
-  const addenda = addendumResult.paths;
+  if (addendumResult.missing.length) return refuseAddendumEvidence(addendumResult.missing);
+  const addenda = [...new Set([...trackedAddendumResult.paths, ...addendumResult.paths])].sort();
   const rest = untouched.filter((path) => !carried.includes(path) && !addenda.includes(path));
   const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}), ...(materialized.length ? { materialized } : {}) };
   if (!owned.length && !addenda.length && !materialized.length) return { status: "nothing-to-commit", owned: [], ...left };

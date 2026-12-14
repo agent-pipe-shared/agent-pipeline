@@ -676,6 +676,12 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
     nextStep = "Obtain PO chat confirmation for the presented PRD/Spec, then run approveCommand with the PO's name.";
   }
 
+  const hasUserFacingCriterion = input.criteria.some((c) => !/\[not user-facing:\s*(?!\{\{|<)\S[^\]]*\]/iu.test(c.text));
+  const includesReadme = input.paths.some((p) => p.replace(/\\/gu, "/") === "README.md");
+  const readmeAdvisory = hasUserFacingCriterion && existsSync(join(root, "README.md")) && !includesReadme
+    ? "README.md exists in this repository and is omitted from paths while user-facing criteria are planned; update README.md (or add it to paths) before Critic/Close if user-facing behavior changes (non-blocking)."
+    : undefined;
+
   return {
     ok: true,
     payload: {
@@ -693,6 +699,7 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
       signaturePurpose,
       approveCommand,
       nextStep,
+      ...(readmeAdvisory === undefined ? {} : { readmeAdvisory }),
     },
   };
 }
