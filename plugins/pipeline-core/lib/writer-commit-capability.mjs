@@ -135,6 +135,16 @@ function repoRootOf(rootDir, spawn) {
   return realpathSync(top.stdout.trim());
 }
 
+function isFirstAppearanceInGitHistory(root, relPath, spawn) {
+  const res = spawn("git", ["log", "-1", "--format=%H", "--", relPath], { cwd: root, encoding: "utf8", timeout: 15000 });
+  return res?.status === 0 && typeof res.stdout === "string" && res.stdout.trim() === "";
+}
+
+const isApprovePlanAdrOutputPath = (path) =>
+  path === "architecture/boundary-policy.json"
+  || /^docs\/adr\/\d{4}-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u.test(path)
+  || /^project\/architecture-chat-selections\/\d{4}-[a-z0-9][a-z0-9-]*\.json$/u.test(path);
+
 /**
  * Arms the commit of `files` (`{ path, sha256 }`: the exact paths and bytes the writer just wrote). Returns
  * `{ status: "armed" | "not-needed", id, paths, protectedPaths, excluded, message, steps }`; throws an Error with `.code` and
@@ -169,15 +179,20 @@ export function armWriterCommitCapability({ rootDir, writer, rerun, files, nowMs
     try { gate = gateStrengthRuleFor(file.path, root); } catch { gate = null; }
     // ADR-0096: a writer the closed map names (`materialize-architecture` for GS-17, `approve-plan` for GS-16) may arm its own output, only for the gate ids the map lists for it. Arming is not admission: for GS-16 the hook still
     // admits the staged bytes only when they equal the current design-approved rewrite of the tracked policy (C72 W5-A); every other gate-strength path stays excluded here and keeps the human-guard override.
+    // C109 (B9b/CX-2): greenfield first appearance of architecture/boundary-policy.json (never appeared in git history) is free under ADR-0096; include it in `armed` (not `protectedPaths`) so commit-pipeline-owned.mjs commits it with the materialization output instead of stranding it in `untouched`.
     const ownGate = gate !== null && writerGateIds.includes(gate.id);
-    if ((gate && !ownGate) || (rule && (staticIds.has(rule.id) || rule.id === "PB-BASELINE-UNAVAILABLE"))) { excluded.push(file.path); continue; }
+    const firstAppearanceGs16 = gate?.id === "GS-16"
+      && writer === "pipeline-state.mjs materialize-architecture"
+      && isFirstAppearanceInGitHistory(root, file.path, spawn);
+    if ((gate && !ownGate && !firstAppearanceGs16) || (rule && (staticIds.has(rule.id) || rule.id === "PB-BASELINE-UNAVAILABLE"))) { excluded.push(file.path); continue; }
     armed.push(file);
     if (rule || ownGate) protectedPaths.push(file.path);
   }
   const paths = armed.map((file) => file.path).sort();
   const message = commitSubject(writer);
   const result = { status: "not-needed", paths, protectedPaths: protectedPaths.sort(), excluded: excluded.sort(), message, steps: writerCommitSteps(paths, message), writer, rerun };
-  if (protectedPaths.length === 0) return { ...result, reason: "no-protected-path" };
+  const recordApprovePlanOutputs = writer === "pipeline-state.mjs approve-plan" && armed.some((file) => isApprovePlanAdrOutputPath(file.path));
+  if (protectedPaths.length === 0 && !recordApprovePlanOutputs) return { ...result, reason: "no-protected-path" };
   const store = writerCommitStoreDir(root, { spawn });
   if (store === null) throw writerCommitError("WC-STORE", "the git common directory could not be resolved", `rerun the writer: ${rerun}`);
   const common = resolve(store, "..", "..");
@@ -197,6 +212,7 @@ export function armWriterCommitCapability({ rootDir, writer, rerun, files, nowMs
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(temporary, file);
+  if (protectedPaths.length === 0) return { ...result, reason: "no-protected-path", recordId: id };
   return { ...result, status: "armed", id };
 }
 

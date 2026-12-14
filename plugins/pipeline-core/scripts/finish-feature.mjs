@@ -677,6 +677,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
         let reportedDirty = false;
         try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
+        if (reportedDirty && !dirtyAtStart.some((entry) => entry.path === verifyPath) && existsSync(resolve(root, verifyPath))) { try { rmSync(resolve(root, verifyPath), { force: true }); } catch { /* best-effort */ } }
         const route = reportedDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(again)}` }) : null;
         if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, route);
         return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so

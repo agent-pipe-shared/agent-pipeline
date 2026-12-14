@@ -329,7 +329,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     shapeProblems.push({ field: "pathInvariantMap", problem: `must be an object that maps a changed path to a list of invariant id strings, for example ${DELTA_INPUT_SHAPE}` });
   }
   for (const key of Object.keys(values)) if (!INPUT_KEYS.includes(key)) shapeProblems.push({ field: key, problem: `is not a key of the delta input (allowed: ${INPUT_KEYS.join(", ")})` });
-  if (Object.hasOwn(values, "changedBehaviorClaims") && !(Array.isArray(values.changedBehaviorClaims) && values.changedBehaviorClaims.length > 0 && values.changedBehaviorClaims.every((claim) => typeof claim === "string" && claim !== ""))) shapeProblems.push({ field: "changedBehaviorClaims", problem: "must be a non-empty array of strings when given (it is derived from the invariant ids otherwise)" });
+  if (Object.hasOwn(values, "changedBehaviorClaims") && !(Array.isArray(values.changedBehaviorClaims) && values.changedBehaviorClaims.length > 0 && values.changedBehaviorClaims.every((claim) => typeof claim === "string" && claim !== ""))) shapeProblems.push({ field: "changedBehaviorClaims", problem: "must be a non-empty array of bare criterion/invariant IDs (e.g. [\"AC-1\"]) when given, or omit this key to auto-derive it from pathInvariantMap" });
   if (Object.hasOwn(values, "trustBoundaryChanged") && typeof values.trustBoundaryChanged !== "boolean") shapeProblems.push({ field: "trustBoundaryChanged", problem: "must be true or false when present (it is ignored)" });
   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
   if (shapeProblems.length > 0) {
