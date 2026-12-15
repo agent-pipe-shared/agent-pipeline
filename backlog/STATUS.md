@@ -184,6 +184,7 @@
 | pipeline.budget-guard-test-suite-silent-pass | closed | defect | pipeline | nova-b | 2026-09-06 | — | Nova B -- guard-dispatch-budget.test.mjs imports its module at the test file's own module scope. If that guard's entrypoint gate ever regresses to an unconditional top-level body, the import calls process.exit at module-evaluation time and node --test reports the whole file as ONE PASSING TEST with no assertion having run. The sibling suite guard-dispatch.test.mjs had the identical shape and it was removed in e4aeb8fe; this one was on that package's no-go list and was carried forward in a commit message body, which is not a tracked mitigation. |
 | pipeline.calibration-twins-should-have-one-canonical-writer-and-a-derived-copy | closed | workflow-improvement | pipeline | nova-b | 2026-09-13 | — | Nova B — two tracked calibration authorities multiply review/signature work and make a small configuration repair look like two unrelated protected changes. |
 | pipeline.candidate-22-open-follow-ups | closed | defect | pipeline | alfred | 2026-11-09 | — | — |
+| pipeline.candidate-assurance-matrix-strict-regulated-and-gitlab-mr | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.candidate11-follow-ups | open | workflow-improvement | pipeline | batman | 2026-10-30 | — | — |
 | pipeline.canonical-verify-evidence-path | closed | workflow-improvement | pipeline | — | 2026-08-18 | — | — |
 | pipeline.canonical-worktree-lifecycle | closed | defect | pipeline | — | 2026-07-19 | — | Sentinel recovery baseline; no completion claim. |
@@ -373,6 +374,7 @@
 | pipeline.documentation-information-architecture | deferred | workflow-improvement | pipeline | — | 2026-07-19 | — | Sentinel recovery baseline; deferred per PO triage 2026-08-23. |
 | pipeline.documenting-the-maxturns-cliff-did-not-stop-dispatches-falling-off-it | closed | defect | pipeline | nova-b | 2026-09-02 | — | — |
 | pipeline.domain-scanner-findings-need-reproduction-before-remedy | open | workflow-improvement | pipeline | none | 2026-10-23 | — | — |
+| pipeline.dora-multi-signer-separation-of-duties | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.draft-guard-blocks-the-sanctioned-recovery-wrappers | closed | defect | pipeline | alfred | 2026-10-26 | — | — |
 | pipeline.draft-phase-blocks-commit-and-unstage-of-po-concept-files | open | defect | pipeline | none | 2026-10-18 | — | — |
 | pipeline.draft-phase-guard-blocks-mandatory-bootstrap-preflight | closed | defect | pipeline | alfred | 2026-10-03 | — | — |
@@ -386,6 +388,7 @@
 | pipeline.elephant-writes-production-code-directly-without-a-goldfish-dispatch | closed | defect | pipeline | — | 2026-08-09 | 2026-08-16 | — |
 | pipeline.empty-trust-anchors-admit-any-self-made-key-at-the-design-approval-boundary | closed | defect | pipeline | alfred | 2026-10-09 | 2026-10-31 | — |
 | pipeline.enforce-kickoff-po-questions | open | workflow-improvement | pipeline | nightwing | 2026-08-21 | — | — |
+| pipeline.enterprise-key-management-and-idp-signing | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.entry-point-reachability-check-substring-matches-whole-source-files | closed | defect | pipeline | nova-b | 2026-09-03 | — | Nova B — the reachability check decides whether a guard admits a script by testing whether the guard's source text contains the script's stem anywhere, comments included. A comment citing an evidence file whose name happens to contain a script stem is read as an admission. |
 | pipeline.epic-file-contract-has-no-drift-check | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
 | pipeline.every-dispatch-pays-a-bootstrap-receipt-detour | closed | defect | pipeline | alfred | 2026-10-05 | — | — |
@@ -403,6 +406,7 @@
 | pipeline.expired-critic-packet-holds-the-round-slot | open | defect | pipeline | batman | 2026-10-30 | — | — |
 | pipeline.expires-at-rejects-a-non-round-trip-timestamp-and-the-doc-says-otherwise | closed | defect | pipeline | alfred | 2026-08-27 | — | — |
 | pipeline.explicit-final-acceptance-gate | closed | workflow-improvement | pipeline | — | 2026-08-18 | — | — |
+| pipeline.external-attestation-and-ticket-binding | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.external-public-json-cross-drive-windows-paths-are-not-recognized-as-outside-the-project-root | closed | defect | pipeline | — | 2026-08-17 | — | — |
 | pipeline.external-reference-adapter-has-no-typed-response-to-an-unreachable-external-system | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
 | pipeline.fanout-ledger-spawns-powershell-on-every-stop-on-windows | closed | defect | pipeline | alfred | 2026-10-06 | — | — |
@@ -608,6 +612,7 @@
 | pipeline.kickoff-untracked-files-missing-from-commits | closed | defect | pipeline | — | 2026-08-21 | — | — |
 | pipeline.language-selection-scope-is-unclear-and-arrives-too-late | closed | workflow-improvement | pipeline | — | 2026-08-09 | 2026-08-16 | — |
 | pipeline.large-files-are-too-complex-for-agents-to-change-safely | open | requirement | pipeline | none | 2026-10-19 | — | — |
+| pipeline.lean-feature-route-and-compact-approval-ux | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.ledger-backed-plan-and-push-authority-absent-on-merged-base | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.ledger-commit-discipline-rules-live-only-in-checkpoint-prose | closed | workflow-improvement | pipeline | alfred | 2026-08-27 | — | — |
 | pipeline.ledger-drift-classification-has-no-reachability-cutoff | closed | defect | pipeline | — | 2026-08-16 | — | — |
@@ -864,6 +869,7 @@
 | pipeline.release-evidence-promotion-repeats-full-qualification | closed | requirement | pipeline | nova-b | 2026-09-17 | — | — |
 | pipeline.release-preflight-cli-base-commit-not-peeled | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.release-preflight-has-a-builder-but-no-cli | closed | defect | pipeline | — | 2026-08-06 | 2026-09-06 | — |
+| pipeline.remote-ci-evidence-verification-action | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.remote-side-enforcement-is-the-last-instance | open | requirement | pipeline | nightwing | 2026-08-28 | — | — |
 | pipeline.reopen-design-invites-the-edit-that-ends-the-session | closed | defect | pipeline | — | 2026-08-09 | 2026-08-12 | — |
 | pipeline.reopened-approved-plan-blocks-po-acknowledgement | closed | defect | pipeline | alfred | 2026-09-27 | — | — |
@@ -1040,6 +1046,7 @@
 | pipeline.trust-mismatch-names-neither-key-nor-directory | closed | defect | pipeline | — | 2026-08-08 | 2026-09-07 | — |
 | pipeline.trust-policy-exact-key-shape-refuses-a-third-field-and-blames-the-key | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
 | pipeline.trust-policy-shape-disagreement-between-sign-intent-and-verify-po-approval-proof | closed | defect | pipeline | — | 2026-08-17 | — | — |
+| pipeline.turnkey-candidate-auditor-dossier | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
 | pipeline.twin-manifest-files-can-drift-without-detection | closed | defect | pipeline | nightwing | 2026-08-28 | — | — |
 | pipeline.two-guard-hook-test-files-unregistered-in-verify | closed | defect | pipeline | — | 2026-08-19 | — | — |
 | pipeline.two-guards-block-an-unrelated-file-via-substring-name-matching | closed | defect | pipeline | — | 2026-08-17 | — | — |
@@ -1113,7 +1120,7 @@
 
 ## Counts
 
-- open: 176
+- open: 183
 - in_progress: 0
 - closed: 914
 - rejected: 3

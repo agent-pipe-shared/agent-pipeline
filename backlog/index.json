@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "c200a3f7191d381edcfdbede4c8456ee9327cd34a33155b3438b774768e252c3"
+    "transitionHead": "5f3152db92add0492e58cb2a16fe50fe80db9db3b35dd22e9a46d3e00db459fc"
   },
   "counts": {
-    "open": 176,
+    "open": 183,
     "in_progress": 0,
     "closed": 914,
     "rejected": 3,
@@ -2369,6 +2369,16 @@
       "closureRepository": "self",
       "closureCommit": "dd7fa80c5c894c2e800846d15f3c29291dcf863b",
       "closureEvidence": "specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md"
+    },
+    {
+      "id": "pipeline.candidate-assurance-matrix-strict-regulated-and-gitlab-mr",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
     },
     {
       "id": "pipeline.candidate11-follow-ups",
@@ -4909,6 +4919,16 @@
       "sprint": "none"
     },
     {
+      "id": "pipeline.dora-multi-signer-separation-of-duties",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
+    },
+    {
       "id": "pipeline.draft-guard-blocks-the-sanctioned-recovery-wrappers",
       "status": "closed",
       "type": "defect",
@@ -5077,6 +5097,16 @@
       "source": "Manual observation during sprint_agy kickoff testing (Rune_Test1_Agy_060_59)",
       "deferred": true,
       "sprint": "nightwing"
+    },
+    {
+      "id": "pipeline.enterprise-key-management-and-idp-signing",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
     },
     {
       "id": "pipeline.entry-point-reachability-check-substring-matches-whole-source-files",
@@ -5304,6 +5334,16 @@
       "closureRepository": "self",
       "closureCommit": "9ae28dad3f6c9c41833e7d629fa3d1d73872d2a2",
       "closureEvidence": "backlog/items/2026-08-18-explicit-final-acceptance-gate.md"
+    },
+    {
+      "id": "pipeline.external-attestation-and-ticket-binding",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
     },
     {
       "id": "pipeline.external-public-json-cross-drive-windows-paths-are-not-recognized-as-outside-the-project-root",
@@ -8055,6 +8095,16 @@
       "created": "2026-10-19",
       "source": "PO request (2026-10-19): find the large files that are too complex for agents and split them later",
       "deferred": false,
+      "sprint": "none"
+    },
+    {
+      "id": "pipeline.lean-feature-route-and-compact-approval-ux",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
       "sprint": "none"
     },
     {
@@ -11447,6 +11497,16 @@
       "closureEvidence": "plugins/pipeline-core/scripts/release-preflight-cli.mjs"
     },
     {
+      "id": "pipeline.remote-ci-evidence-verification-action",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
+    },
+    {
       "id": "pipeline.remote-side-enforcement-is-the-last-instance",
       "status": "open",
       "type": "requirement",
@@ -13767,6 +13827,16 @@
       "closureRepository": "self",
       "closureCommit": "4c2f04cbe1e926f9aaeb0e8a598a28465ab528c4",
       "closureEvidence": "backlog/items/2026-08-17-trust-policy-shape-disagreement-between-sign-intent-and-verify-po-approval-proof.md"
+    },
+    {
+      "id": "pipeline.turnkey-candidate-auditor-dossier",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-12-15",
+      "source": "Post-0.7 product-fit and market comparison against Candidate 111 multi-runner greenfield analyses (PO instruction, 2026-12-15: capture as post-0.7 backlog items, nothing for 0.7.0)",
+      "deferred": true,
+      "sprint": "none"
     },
     {
       "id": "pipeline.twin-manifest-files-can-drift-without-detection",
