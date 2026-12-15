@@ -439,11 +439,12 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
     if (!checkViolations && analyzedEdges > 0) break;
   }
 
-  // CL-7: classic-script browser apps declare cross-module <script src> edges in owned HTML entry points
-  // that may sit outside candidatePaths on a multi-module follow-up (e.g. mini plan touching core + shell JS).
+  // CL-7 + C110-CX109-3: classic-script browser apps declare cross-module <script src> edges in owned HTML entry points
+  // or inline owned source files via an owned single-file build/bundle script that may sit outside candidatePaths on a multi-module follow-up.
   if (!checkViolations && candidatePaths.length > 0 && touchedModules.size >= 2 && analyzedEdges === 0) {
     const scannedSet = new Set(scanFiles.map((p) => (path.isAbsolute(p) ? path.relative(rootDir, p) : p).replace(/\\/g, "/")));
-    for (const filePath of discoverOwnedSourceFiles(rootDir, inventory)) {
+    const allOwned = discoverOwnedSourceFiles(rootDir, inventory);
+    for (const filePath of allOwned) {
       if (!CLASS3_MARKUP_EXTS.has(path.extname(filePath)) || scannedSet.has(filePath)) continue;
       const fullPath = path.join(rootDir, filePath);
       let content;
@@ -454,6 +455,38 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
         if (targetMod && touchedModules.has(targetMod.id)) analyzedEdges += 1;
       }
       if (analyzedEdges > 0) break;
+    }
+    if (analyzedEdges === 0) {
+      const touchedOwnedFiles = new Map();
+      for (const owned of allOwned) {
+        const mod = resolveModuleForPath(owned, inventory);
+        if (mod && touchedModules.has(mod.id)) touchedOwnedFiles.set(owned, mod.id);
+      }
+      for (const filePath of allOwned) {
+        if (!CLASS3_SCRIPT_EXTS.has(path.extname(filePath)) || scannedSet.has(filePath)) continue;
+        const callerMod = resolveModuleForPath(filePath, inventory);
+        const fullPath = path.join(rootDir, filePath);
+        let content;
+        try { content = fs.readFileSync(fullPath, "utf8"); } catch { continue; }
+        const matchedModules = new Set();
+        const tryRef = (raw) => {
+          const clean = raw.replace(/\\/gu, "/").replace(/^\.\//u, "");
+          if (touchedOwnedFiles.has(clean)) { matchedModules.add(touchedOwnedFiles.get(clean)); return; }
+          const resolved = path.relative(rootDir, path.resolve(path.dirname(fullPath), raw)).replace(/\\/gu, "/");
+          if (touchedOwnedFiles.has(resolved)) matchedModules.add(touchedOwnedFiles.get(resolved));
+        };
+        for (const m of content.matchAll(/["'`]([^"'`\r\n]{3,240})["'`]/gu)) {
+          if (m[1].includes("/") || m[1].includes("\\")) tryRef(m[1]);
+        }
+        for (const m of content.matchAll(/\b(?:join|resolve)\s*\(([^()\r\n]{3,240})\)/gu)) {
+          const parts = [...m[1].matchAll(/["'`]([^"'`\r\n]+)["'`]/gu)].map((p) => p[1]);
+          if (parts.length >= 2) tryRef(parts.join("/"));
+        }
+        if (matchedModules.size >= 2 || (callerMod && [...matchedModules].some((id) => id !== callerMod.id))) {
+          analyzedEdges += matchedModules.size;
+          break;
+        }
+      }
     }
   }
 
