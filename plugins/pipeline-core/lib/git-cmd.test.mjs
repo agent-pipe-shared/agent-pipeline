@@ -1109,6 +1109,20 @@ recordQ12Table("Q12-X: PUSH-NEXT-TO-HEREDOC-CANDIDATE", true, Q12X_PUSH_NEXT_TO_
   record("R20-ID-6  the named form tokenizes to one -c option whose value is the exact identity", JSON.stringify(tokenizeArgv(named)) === JSON.stringify(["git", "-c", `core.sshCommand=${identity}`, "push", "origin", "HEAD:refs/heads/x"]), `tokens=${JSON.stringify(tokenizeArgv(named))}`);
 }
 
+// ---- C110-CX109-4: single read-only `gh api .../git/... --jq '...'` is not a git push candidate while chained/mutating/subshell shapes stay candidates ----
+recordQ12Table("C110-CX109-4-READONLY-GH-API-PLAIN", false, [
+  [`gh api repos/owner/repo/git/matching-refs/heads/main --jq 'map(select(.ref == "refs/heads/main"))'`, "read-only GET gh api /git/ endpoint with single-quoted jq parens is no git push"],
+  [`gh api -X GET repos/owner/repo/git/refs/heads -q '.[] | select(.ref)'`, "explicit -X GET with -q filter is no git push"],
+  [`gh api --paginate 'repos/owner/repo/git/matching-refs/heads/main?per_page=10' --jq 'length'`, "single-quoted query-string endpoint with --paginate is no git push"],
+]);
+recordQ12Table("C110-CX109-4-GH-API-STAYS-CANDIDATE", true, [
+  [`gh api repos/owner/repo/git/matching-refs/heads/main --jq 'select(.ref)' && git push origin main`, "chained git push after gh api stays a push candidate"],
+  [`gh api repos/owner/repo/git/refs --jq "$(git push origin main)"`, "command substitution in double-quoted jq stays a push candidate"],
+  [`gh api repos/owner/repo/git/refs --jq 'select(.ref)' | sh`, "piped into shell stays a push candidate"],
+  [`gh api repos/owner/repo/git/refs -X POST -f ref=refs/heads/x --jq 'select(.ref)'`, "mutating POST gh api stays a candidate"],
+  [`gh api graphql -f query='mutation { git }'`, "graphql mutation naming git stays a candidate"],
+]);
+
 // ---- Summary ------------------------------------------------------------------------------
 const total = pass + failures.length;
 console.log(`\n${pass}/${total} cases passed.`);
