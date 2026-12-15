@@ -509,3 +509,21 @@ test("C107-M2: background proof-wait started BEFORE poNow in Turn 1 prevents fal
   const agyBlocked = stopAntigravity(root, agyRefused, { sessionId: "m2-ag-refused" });
   assert.equal(agyBlocked.stderr.includes("[pipeline-proof-wait]"), true, agyBlocked.stderr);
 });
+
+test("C110-W5-1: repeating verbatim poNow in final_answer (or same-proof PO reminder turn) after awaiting-signature passes without second wait, while new proof or next-turn push still waits", () => {
+  const root = freshRoot();
+  const codexUser = (v) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: v }] } });
+  const timedOut = codexOut(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: PROOF }));
+  const turn1 = [codexUser("approve"), codexText(signingText(root)), codexCall(waitFor(root)), timedOut, codexText(signingText(root))];
+  assert.deepEqual(stopCodex(root, turn1, { sessionId: "w5-1-same-turn" }), {}, "same-turn final_answer repeat passes");
+  assert.deepEqual(stopCodex(root, [...turn1, codexUser("where is the command?"), codexText(signingText(root))], { sessionId: "w5-1-same-proof-t2" }), {}, "same-proof repeat in Turn 2 passes without second wait");
+  const otherReq = signingText(root).replace(REQUEST, "scratch/design-approval-request-fedcba987654.json");
+  assert.equal(stopCodex(root, [...turn1, codexUser("next feature"), codexText(otherReq)], { sessionId: "w5-1-new-proof-t2" }).decision, "block", "new proof in Turn 2 still requires wait");
+
+  const critText = `node "${PO_HUMAN_APPROVAL_SCRIPT}" authorize-critical --repo-root "${root}" --kind push`;
+  const critTimedOut = codexOut(JSON.stringify({ status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: P1_PROOF }));
+  const critTurn1 = [codexUser("push"), codexText(critText), codexCall(p1Wait(root)), critTimedOut, codexText(critText)];
+  assert.deepEqual(stopCodex(root, critTurn1, { sessionId: "w5-1-crit-same-turn" }), {}, "critical repeat in same-turn final_answer passes");
+  assert.equal(stopCodex(root, [...critTurn1, codexUser("push next"), codexText(critText)], { sessionId: "w5-1-crit-next-turn" }).decision, "block", "new turn critical kind without proof filename still requires wait");
+});
+

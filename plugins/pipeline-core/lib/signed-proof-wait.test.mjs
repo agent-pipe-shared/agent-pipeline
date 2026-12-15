@@ -831,5 +831,17 @@ test("C109-CL1: readOpenDecisionsForPo marks design-approval-request SIGNED with
   assert.doesNotMatch(signed[0].what, /not signed yet/u);
 });
 
+test("C110-W5-1: Codex awaiting-signature route keeps verbatim poNow in final_answer without second wait, and Claude route forbids Reading /tmp/.../tasks/*.output", () => {
+  const route = signedProofWait.CODEX_WAIT_ROUTE(570, "auto");
+  assert.match(route, /awaiting-signature[\s\S]*ALWAYS include the complete verbatim poNow[\s\S]*final_answer[\s\S]*do NOT start a second wait/u);
+  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/design-approval-proof-0123456789abcdef.json" });
+  assert.match(fields.afterSigning, /do NOT Read \/tmp\/\.\.\.\/tasks\/\*\.output \(blocked by GUARD-READ-TARGET\)/u);
+  const timedOut = waitForSignedProof({ root: "/p", proof: "scratch/design-approval-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+  assert.equal(timedOut.status, "awaiting-signature");
+  assert.ok(timedOut.repair.includes(signedProofWait.PROOF_WAIT_GIVE_UP));
+  assert.match(timedOut.repair, /Codex, where final_answer folds earlier commentary[\s\S]*without starting a second wait/u);
+});
+
+
 
 
