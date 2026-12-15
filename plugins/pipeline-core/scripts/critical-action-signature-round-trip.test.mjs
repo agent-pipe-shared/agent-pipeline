@@ -982,3 +982,57 @@ test("C22B consumer leg: release-preflight -- the line prepareReleasePreflightAu
   assert.equal(record.consent.status, "approved");
   assert.equal(record.consent.decisionId, readJson(signed.externalPaths.request).approvalIntent.sha256, "the consent is derived from the verified proof");
 });
+
+test("C110-B1+B3 consumer leg: render-signing-request --kind residual-acceptance signs via authorize-critical, approve-residual-acceptance consumes the mirrored proof (including --root), and residualAcceptanceVerifiedForPacket verifies a PASSED round with open minors", () => {
+  const keys = keyDirectory();
+  const home = fixtureDir("home");
+  const repoRoot = fixtureRepository(consumerFiles({
+    "README.md": "fixture\n",
+    "pipeline.user.yaml": 'schema: "pipeline.user.v1"\ngates:\n  push_approval: "signature"\n',
+    "project/critical-human-proof.json": JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v1", requiredKinds: ["push"], trustAnchor: keys.authority }),
+    "project/pipeline-state.json": JSON.stringify({
+      schema: "pipeline.state.v0", planApproved: true,
+      activeFeature: { id: FEATURE_ID, planPath: STATE_PLAN_PATH, phase: "implementation" },
+      planApproval: { poGateAuthority: { planSha256: sha256("plan"), specSha256: sha256("spec") } },
+      continuity: { authority: { sealed: true, prd: { path: STATE_PLAN_PATH, sha256: sha256("plan") }, spec: { path: STATE_SPEC_PATH, sha256: sha256("spec") } } },
+    }, null, 2),
+  }));
+  const head = { commit: gitOut(repoRoot, "rev-parse", "HEAD"), tree: gitOut(repoRoot, "rev-parse", "HEAD^{tree}") };
+  const packetId = "c".repeat(32);
+  const findings = [{ severity: "minor", gap: "photo sweep retry race", risk: "orphan blob", evidence: "src/board.js:42", spec_ref: "AC-15" }];
+  const receipt = { schema: "pipeline.session-critic-receipt.v1", reviewPass: true, findingCount: 1, packetId, candidate: head };
+  const consumed = { packet: { packetId, candidate: head }, receipt };
+  const readers = { readConsumedCandidateReceiptFn: () => consumed, readOpenFindingsFn: () => findings };
+  const render = runPipelineStateVerb(["render-signing-request", "--root", repoRoot, "--kind", "residual-acceptance", "--critic-packet", packetId], { dir: repoRoot, home, keys, dependencies: readers });
+  assert.equal(render.code, 0, describeRun(render));
+  const printed = JSON.parse(render.lines.at(-1));
+  assert.deepEqual([printed.status, printed.readOnly, printed.mutation, printed.verb], ["signature-required", true, false, "render-signing-request"]);
+  assert.equal(typeof printed.poNow, "string");
+  assert.ok(Array.isArray(printed.waitAction?.argv) && printed.waitAction.argv.some((a) => String(a).includes("critical-accept-residual-critic-findings-proof-")), "waitAction watches the residual mirror proof");
+  const signed = runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => head, ...readers } });
+  assert.equal(signed.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
+  const recordArgv = printed.recordCommand.argv.slice(1).map((a) => (a === "<the-name-the-PO-gives>" ? "Andre" : a));
+  const recorded = runPipelineStateVerb([recordArgv[0], "--root", repoRoot, ...recordArgv.slice(1)], { dir: repoRoot, home, keys, dependencies: readers });
+  assert.equal(recorded.code, 0, describeRun(recorded));
+  assert.match(recorded.stdout, /Residual acceptance recorded by "Andre"/u);
+  const commonDir = join(repoRoot, ".git");
+  const prevEnv = process.env[PO_APPROVAL_DIRECTORY_ENV];
+  process.env[PO_APPROVAL_DIRECTORY_ENV] = keys.directory;
+  try {
+    const readBoundPassed = () => ({ packet: consumed.packet, critic: receipt, criticReceiptSha256: residualAcceptanceSubject({ receipt, findings }).criticReceiptSha256, residual: null });
+    assert.equal(residualAcceptanceVerifiedForPacket(
+      { gitCommonDir: commonDir, projectDir: repoRoot, criticPacketId: packetId },
+      { readConsumedCandidateReceiptFn: () => consumed, readBoundFn: readBoundPassed, readOpenFindingsFn: () => findings },
+    ), true, "passed round with 1 minor + valid signed residual acceptance verifies true");
+    assert.equal(residualAcceptanceVerifiedForPacket(
+      { gitCommonDir: commonDir, projectDir: repoRoot, criticPacketId: packetId },
+      { readConsumedCandidateReceiptFn: () => consumed, readBoundFn: readBoundPassed, readOpenFindingsFn: () => [{ ...findings[0], gap: "different finding" }] },
+    ), false, "mismatched open findings must NOT verify");
+    assert.equal(residualAcceptanceVerifiedForPacket(
+      { gitCommonDir: commonDir, projectDir: repoRoot, criticPacketId: packetId },
+      { readConsumedCandidateReceiptFn: () => consumed, readBoundFn: readBoundPassed, loadFn: () => null },
+    ), false, "missing private acceptance record must NOT verify");
+  } finally {
+    if (prevEnv === undefined) delete process.env[PO_APPROVAL_DIRECTORY_ENV]; else process.env[PO_APPROVAL_DIRECTORY_ENV] = prevEnv;
+  }
+});
