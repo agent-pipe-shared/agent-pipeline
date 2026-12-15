@@ -1698,4 +1698,48 @@ describe("C109 (CL-7) Class 3 classic-script HTML entry fallback for multi-modul
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
   });
+
+  it("C110-CX109-3: analyzes owned single-file bundler script references (literal paths and path.join) when HTML has no <script src> tags, and stays unavailable for unrelated scripts", () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-class3-bundler-fallback-"));
+    try {
+      const put = (rel, body) => {
+        const full = path.join(rootDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, body, "utf8");
+      };
+      const inventory = [
+        { id: "storage", ownedPaths: ["src/storage/**"], allowedDependencies: [] },
+        { id: "chores", ownedPaths: ["src/chores/**"], allowedDependencies: ["storage"] },
+        { id: "build", ownedPaths: ["tools/**"], allowedDependencies: ["storage", "chores"] },
+      ];
+      put("src/storage/index.js", "window.App = { store: {} };\n");
+      put("src/chores/index.js", "window.App.chores = {};\n");
+      put("tools/noop.mjs", "console.log('unrelated helper');\n");
+
+      const unrelatedOnly = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        candidatePaths: ["src/storage/index.js", "src/chores/index.js"],
+      });
+      assert.equal(unrelatedOnly.outcome, OUTCOME_UNAVAILABLE, "unrelated script without references keeps Class 3 unavailable");
+
+      put("tools/build.mjs", "import { readFileSync } from 'node:fs';\nconst files = ['src/storage/index.js', 'src/chores/index.js'];\nexport const out = files.map((f) => readFileSync(f, 'utf8'));\n");
+      const withLiteralBundler = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        candidatePaths: ["src/storage/index.js", "src/chores/index.js"],
+      });
+      assert.equal(withLiteralBundler.outcome, OUTCOME_PASS, JSON.stringify(withLiteralBundler));
+
+      put("tools/build.mjs", "import { join } from 'node:path';\nconst a = join(root, 'src', 'storage', 'index.js');\nconst b = join(root, 'src', 'chores', 'index.js');\n");
+      const withJoinBundler = evaluateDependencyDirectionCycles({
+        rootDir,
+        inventory,
+        candidatePaths: ["src/storage/index.js", "src/chores/index.js"],
+      });
+      assert.equal(withJoinBundler.outcome, OUTCOME_PASS, JSON.stringify(withJoinBundler));
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 });
