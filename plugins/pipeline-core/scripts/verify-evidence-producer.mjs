@@ -554,11 +554,22 @@ export function findReusableProductReceipt({ root, commit, tree, command, allowF
   } catch { return null; }
 }
 
+const CLOSE_METADATA_REUSE_SPEC_RE = /^specs\/[a-z][a-z0-9-]{2,63}\/(?:evidence\/|lifecycle\.json$|acceptance\.md$|result\.md$)/u;
+function isTriageOrCloseMetadataPath(p) {
+  return p === "project/security-triage-receipts.json"
+    || p === "project/pipeline-state.json"
+    || p === "docs/state.md"
+    || p === "telemetry/costs.md"
+    || p.startsWith("backlog/")
+    || p.startsWith("audit-bundles/")
+    || CLOSE_METADATA_REUSE_SPEC_RE.test(p);
+}
+
 export function resolveTriageOnlyReuseAncestor(root, startedCommit, policySha256ForCommit) {
   try {
     const parentCommit = git(root, ["rev-parse", "--verify", `${startedCommit}~1`]);
     const changed = git(root, ["diff", "--name-only", "-z", `${parentCommit}..${startedCommit}`, "--"]).split("\0").filter(Boolean);
-    if (changed.length === 0 || !changed.every((p) => p === "project/security-triage-receipts.json" || p.startsWith("backlog/"))) return null;
+    if (changed.length === 0 || !changed.every(isTriageOrCloseMetadataPath)) return null;
     const parentTree = git(root, ["rev-parse", "--verify", `${parentCommit}^{tree}`]);
     const parentPolicySha256 = typeof policySha256ForCommit === "function" ? policySha256ForCommit(parentCommit) : null;
     return { commit: parentCommit, tree: parentTree, policySha256: parentPolicySha256 };

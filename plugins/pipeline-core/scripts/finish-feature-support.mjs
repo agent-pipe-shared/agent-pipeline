@@ -37,6 +37,7 @@ import { assessMiniCloseCriticEligibility } from "../lib/publication-review-requ
 import { buildMiniCriticChoiceStop, isMiniCriticWaiverDisposition } from "../lib/close-critic-disposition.mjs";
 import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
+import { collectRigorJournalEntry } from "../lib/rigor-lifecycle.mjs";
 
 const HERE = new URL(".", import.meta.url);
 export const COORDINATOR = fileURLToPath(new URL("./close-coordinator.mjs", HERE));
@@ -986,4 +987,15 @@ export function seedTelemetryCostsHeader(root) {
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, TELEMETRY_COSTS_SEED, { encoding: "utf8", flag: "wx" });
   return true;
+}
+
+/** C112 (AGY111-2): read-only pre-close architecture-fitness preview when rigorHistory has no fitness entry for featureId yet. */
+export function previewPreCloseRigorEntries(root, state, featureId) {
+  try {
+    if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return [];
+    const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
+    if (history.some((entry) => entry?.body?.featureId === featureId && entry.body.fitnessProjection !== null && entry.body.fitnessProjection !== undefined)) return [];
+    const entry = collectRigorJournalEntry({ rootDir: root, state, boundary: "pre-close", selectedProfile: state?.planSubmission?.profile ?? "feature" });
+    return entry?.body?.fitnessProjection !== null && entry?.body?.fitnessProjection !== undefined ? [entry] : [];
+  } catch { return []; }
 }
