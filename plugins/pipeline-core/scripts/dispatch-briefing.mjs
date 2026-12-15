@@ -332,7 +332,7 @@ function obligationsPathFor(root, deps) {
   } catch { return null; }
 }
 
-const CODEX_APPLY_PATCH_RULE = "Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).";
+const CODEX_APPLY_PATCH_RULE = 'Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).\nCodex sandbox rule: run node --test, capture-evidence.mjs, and browser-evidence-preflight.mjs with sandbox_permissions: "require_escalated" on the first attempt (the restricted sandbox blocks nested spawnSync and 127.0.0.1 loopback sockets with EPERM).';
 const GENERATOR_MARKER_RE = /\n(<!-- pipeline-briefing-generator:v1 sha256=[a-f0-9]{64} -->\n)$/u;
 
 function withCodexApplyPatchRule(rendered) {

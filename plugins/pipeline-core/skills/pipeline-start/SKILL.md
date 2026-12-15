@@ -32,7 +32,7 @@ file only when a field you need is not on the line.
 For `pipeline-governance-inactive`, ask the human once whether this project
 should use the Pipeline. That question lists in short what agreeing
 installs and activates, git hooks included, by relaying `consentQuestion.text` verbatim, never paraphrased, no question of your own first. Only after an affirmative answer, execute the exact
-read-only `onboarding-init.mjs` command in `nextAction`, then run `consentRecordAction`. When an escalation review asks why a
+read-only `onboarding-init.mjs` command in `nextAction` (on Codex: with `sandbox_permissions: "require_escalated"`), then run `consentRecordAction`. When an escalation review asks why a
 covered action runs, give its `escalationJustification` line verbatim; the
 design approval, push, release and any human-guard override are never covered.
 A decline: record it once with `declineRecordAction`, then work natively at once (no gate, no Goldfish, no repeat question). That question also carries the Advisor
@@ -80,7 +80,8 @@ Temporary files go only in the repository's `scratch/`, never host temp or
    preflight, verbatim, never hand-constructed from memory. For a project
    that is not yet ready, that action names the guided driver,
    `onboarding-init.mjs --root <root> [--runner <runner>] [--step-cap <n>]`
-   (`scripts/onboarding-init.mjs`) -- it walks the whole onboarding chain
+   (`scripts/onboarding-init.mjs`; on Codex run with `sandbox_permissions: "require_escalated"`
+   because the workspace sandbox mounts `.git` read-only) -- it walks the whole onboarding chain
    and re-anchors after each apply. For an already-ready project the
    returned action is the read-only
    `project-onboarding-v3.mjs inspect --root "$PWD" --intent bootstrap`.

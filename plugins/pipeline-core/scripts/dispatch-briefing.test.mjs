@@ -4977,4 +4977,18 @@ test("C110-OPT-5: renderGoldfishBriefing highlights required changedPaths and re
   assert.match(built.text, /NEVER include absolute host or plugin paths.*<plugin-root>\/\.\.\./u);
 });
 
+test("C110-W5-3: Codex Goldfish briefing includes require_escalated sandbox rule for node --test/capture-evidence/browser-evidence-preflight and SKILL.md names require_escalated for onboarding-init", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const route = await codexRouteOf("duty.implement");
+  const codex = packageFixture({ runner: "codex", modelId: route.selector.value });
+  const built = runDispatchBriefing(codex.argv, depsOf(codex.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.match(built.text, /Codex sandbox rule: run node --test, capture-evidence\.mjs, and browser-evidence-preflight\.mjs with sandbox_permissions: "require_escalated"/u);
+  assert.deepEqual(verifyGeneratedBriefing(built.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+  const skill = readFileSync(new URL("../skills/pipeline-start/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /onboarding-init\.mjs[\s\S]*sandbox_permissions: "require_escalated"/u);
+});
+
+
 
