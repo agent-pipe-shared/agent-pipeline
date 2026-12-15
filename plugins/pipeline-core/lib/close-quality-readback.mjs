@@ -271,16 +271,19 @@ export function mergeQualityGaps(base, extra) {
   return { items, line: `signing accepts: ${items.join("; ")}` };
 }
 
-export function criticMinorsClearingStop({ profile = null, packet, standing, residualAccepted = false, stateWriter, rerunBase = "", again = null, rerunCommand = null } = {}) {
+export function criticMinorsClearingStop({ profile = null, packet, standing, residualAccepted = false, stateWriter, root = null, rerunBase = "", again = null, rerunCommand = null } = {}) {
   const minors = Number(standing?.minors);
   if (profile === "mini" || standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
   const label = typeof profile === "string" && profile !== "" ? profile : "feature/epic";
   const rerunNext = rerunCommand ?? `${rerunBase}${again === null || again === undefined ? "" : ` --resume-lifecycle-id ${again}`}`;
+  // C110-B3: strip any existing --critic-packet-id from rerunNext so the repair command never duplicates the flag.
+  const rerunClean = String(rerunNext).replace(/\s+--critic-packet-id\s+\S+/gu, "");
+  const rootFlag = typeof root === "string" && root !== "" ? ` --root ${root}` : "";
   return {
     stage: "critic-standing",
     code: "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED",
     reason: `The Critic round ${packet} passed with ${minors} minor finding(s), which cannot be deferred directly to backlog under the ${label} profile without a clearing round or PO residual acceptance.`,
-    repair: `nothing was written; clear the minor findings through a dispatch and run a Critic delta round on the new candidate, then run: ${rerunNext} --critic-packet-id <new-packet-id>. Or, if the PO accepts the remaining minor findings as residual, run the PO's attended step: node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${packet}, then rerun: ${rerunNext} --critic-packet-id ${packet}`,
+    repair: `nothing was written; clear the minor findings through a dispatch and run a Critic delta round on the new candidate, then run: ${rerunClean} --critic-packet-id <new-packet-id>. Or, if the PO accepts the remaining minor findings as residual: in signature mode run node ${stateWriter} render-signing-request${rootFlag} --kind residual-acceptance --critic-packet ${packet} (it prints the copy-safe signing command, proof-wait action, and mirror-bound approve-residual-acceptance recordCommand); in chat mode run the PO's attended step: node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${packet}; then rerun: ${rerunClean} --critic-packet-id ${packet}`,
   };
 }
 
