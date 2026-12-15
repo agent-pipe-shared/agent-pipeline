@@ -485,11 +485,15 @@ export function parseArgs(argv) {
   return { repoRoot: values["--repo-root"], attestedRequestPath: values["--attested-request"], ...extra };
 }
 if (isDirectInvocation(import.meta.url)) {
-  try {
-    const args = parseArgs(process.argv.slice(2));
-    process.stdout.write(`${JSON.stringify(args.criticAddendumPath !== undefined ? runCriticAddendumRequest(args) : args.attestedRequestPath !== undefined ? runAttestedRequest(args) : writeDispatchRequestWithTestFirst(args))}\n`);
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv.includes("--help") || rawArgv.includes("-h")) { process.stdout.write(`${USAGE}\n`); }
+  else {
+    try {
+      const args = parseArgs(rawArgv);
+      process.stdout.write(`${JSON.stringify(args.criticAddendumPath !== undefined ? runCriticAddendumRequest(args) : args.attestedRequestPath !== undefined ? runAttestedRequest(args) : writeDispatchRequestWithTestFirst(args))}\n`);
+    }
+    catch (error) { process.stderr.write(`DISPATCH-RECORD-WRITE-FAILED: ${error.code ?? "error"}: ${error.message}\n`); process.exitCode = 2; }
   }
-  catch (error) { process.stderr.write(`DISPATCH-RECORD-WRITE-FAILED: ${error.code ?? "error"}: ${error.message}\n`); process.exitCode = 2; }
 }
 
 // Source-private METHOD observation; never admitted by public/native record writers.

@@ -184,10 +184,12 @@ export function parseArchitectureDesign(prd) {
   requireValue(blocks.length === 1, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
   const input = JSON.parse(blocks[0][1]);
   // Generated templates are authoring aids, never a finished design for approval.
-  const containsPlaceholder = value => typeof value === "string" ? value.startsWith("REPLACE:")
-    : Array.isArray(value) ? value.some(containsPlaceholder)
-    : value && typeof value === "object" ? Object.values(value).some(containsPlaceholder) : false;
-  requireValue(!prd.includes("<!-- DRAFT TEMPLATE:") && !containsPlaceholder(input), "ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE");
+  const findPlaceholder = (value, path = "") => typeof value === "string" ? (value.startsWith("REPLACE:") ? (path || "design") : null)
+    : Array.isArray(value) ? value.reduce((hit, item, i) => hit ?? findPlaceholder(item, `${path}[${i}]`), null)
+    : value && typeof value === "object" ? Object.entries(value).reduce((hit, [k, v]) => hit ?? findPlaceholder(v, path ? `${path}.${k}` : k), null) : null;
+  const placeholderAt = findPlaceholder(input);
+  if (prd.includes("<!-- DRAFT TEMPLATE:")) rejectField("ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE", "prd", placeholderAt ? `remove the <!-- DRAFT TEMPLATE: ... --> marker and replace REPLACE: placeholder at ${placeholderAt}` : "remove the <!-- DRAFT TEMPLATE: ... --> marker from the PRD once authoring is complete", "DRAFT-TEMPLATE");
+  if (placeholderAt) rejectField("ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE", placeholderAt, "replace the REPLACE: placeholder with authored design content", "REPLACE");
   requireValue(input && typeof input === "object" && !Array.isArray(input)
     && ["schema", "repositoryKind", "disposition", "modules", "implementationSurface", "fitnessModel"]
       .every(key => Object.hasOwn(input, key))

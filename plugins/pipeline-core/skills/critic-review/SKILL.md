@@ -53,7 +53,7 @@ binds that evidence to the session packet instead.
 
 **Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
 
-**One route per review:** always prepare and spawn the Critic through the round route above (`prepare-dispatch.mjs critic-round prepare` + direct `Agent` call of `pipeline-core:critic` — never invoke this skill directly via the `Skill` tool on Claude Code, and never start two Critics on one batch).
+**One route per review:** always prepare and spawn the Critic through the round route above (`prepare-dispatch.mjs critic-round prepare --root <root> --auto --model-id <id>` + direct `Agent` call of `pipeline-core:critic` — `--auto` auto-fills `--route-id`, `--adapter`, and `--provider`, which are only required when omitting `--auto`; never invoke this skill directly via the `Skill` tool on Claude Code, never both routes, and never start two Critics on one batch).
 
 The canonical before/after commands are:
 
