@@ -2,7 +2,7 @@
 /** Read-only final-candidate check: diagnostic Verify never asserts a Critic. */
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { readBoundConsumedCriticReceipt, readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
+import { readBoundConsumedCriticReceipt, readCriticVerifyLifecycle, verifyResidualAcceptanceOutcome } from "./critic-verify-lifecycle.mjs";
 import { canonicalJson, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { OID, RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
 export { RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
@@ -17,11 +17,21 @@ export function residualAcceptanceVerifiedForPacket({ gitCommonDir, projectDir =
     const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({ controlRoot: join(gitCommonDir, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
     const reviewed = consumed?.packet?.candidate;
     if (deps.expectedCandidateCommit && reviewed?.commit !== deps.expectedCandidateCommit) return false;
-    const residualDeps = (deps.loadFn ?? loadResidualAcceptanceDepsForPacket)({ gitCommonDir, projectDir, criticPacketId });
+    const residualDeps = (deps.loadFn ?? loadResidualAcceptanceDepsForPacket)({
+      gitCommonDir, projectDir, criticPacketId,
+      ...(deps.readConsumedCandidateReceiptFn === undefined ? {} : { readConsumedCandidateReceiptFn: deps.readConsumedCandidateReceiptFn }),
+    });
     if (!reviewed || !residualDeps) return false;
     const bound = (deps.readBoundFn ?? readBoundConsumedCriticReceipt)({ gitCommonDir, criticPacketId, candidate: { commit: reviewed.commit, tree: reviewed.tree } },
       { ...residualDeps, readConsumedCandidateReceiptFn: () => consumed });
-    return bound?.critic?.reviewPass !== true && bound?.residual !== null && bound?.residual !== undefined;
+    if (bound?.critic?.reviewPass !== true) return bound?.residual !== null && bound?.residual !== undefined;
+    // C110-B1: a passed Critic round with open minor findings (feature/epic ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED)
+    // is cleared by a PO residual acceptance verified against the exact candidate, receipt digest, and open findings.
+    const outcome = (deps.verifyPassedResidualFn ?? verifyResidualAcceptanceOutcome)(
+      { gitCommonDir, criticPacketId, critic: bound.critic, criticReceiptSha256: bound.criticReceiptSha256 },
+      { ...residualDeps, ...(deps.readOpenFindingsFn === undefined ? {} : { readOpenFindingsFn: deps.readOpenFindingsFn }) },
+    );
+    return outcome?.fragment !== null && outcome?.fragment !== undefined;
   } catch { return false; }
 }
 
