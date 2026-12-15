@@ -456,8 +456,9 @@ test("native Claude/Codex authored records require exact host-observation marker
       verifyNativeHostObservation: () => ({ ok: false, code: "NGHO-GIT-READBACK" }) });
     assert.equal(corrupt.verdict, VERDICT.fail);
     assert.equal(corrupt.classification, "native-host-observation-invalid");
+    const badMarker = runner === "codex" ? "Native-Host-Observed: v3 (codex)" : "Native-Host-Observed: v2 (claude)";
     assert.equal(verifyCommit(sha, { ...deps,
-      readCommitMessage: () => deps.readCommitMessage().replace(marker, "Native-Host-Observed: v2 (" + runner + ")") }).classification,
+      readCommitMessage: () => deps.readCommitMessage().replace(marker, badMarker) }).classification,
     "native-host-marker-invalid");
   }
 });
@@ -1330,3 +1331,38 @@ test("AGY-07: stage-0 commits containing only Pipeline Critic addenda evidence a
   assert.equal(mixedVerdict.classification, "elephant-direct-oversized");
   assert.equal(mixedVerdict.pathCount, 14);
 });
+
+test("C111-W2-1: Codex v2 Native-Host-Observed passes with matching observation (refuses mismatched receipt marker) and close/admin stage-0 commits are exempt from the 10-path cap", () => {
+  const sha = "8".repeat(40);
+  const taskId = "DOD-V4-CODEX-V2";
+  const report = { text: "Codex v2 host return.", changedFiles: ["src/codex-v2.mjs"] };
+  writeRecord(taskId, {
+    schema: "pipeline.dispatch-record.v4", taskId, agentType: "goldfish-implementor",
+    runner: "codex", model: "gpt-6-luna", effort: "medium",
+    rulesetSha: "0.7.0+local", dispatcher: "Elephant", candidateCommit: sha,
+    resultSha256: createHash("sha256").update(report.text, "utf8").digest("hex"),
+    outcome: "completed", outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+    commits: [sha], log: [{ phase: "verify", toolUseCount: 1 }], report, criticSkip: skip(),
+  });
+  const v2Deps = commit({ message: `feat(codex): v2\n\nDispatch: ${taskId} (goldfish)\nNative-Host-Observed: v2 (codex)\nAI-Assisted: true\n`, paths: ["src/codex-v2.mjs"] });
+  const v2Pass = verifyCommit(sha, { ...v2Deps, verifyNativeHostObservation: () => ({ ok: true, authority: "host-observed-local", hostMarker: "Native-Host-Observed: v2 (codex)" }) });
+  assert.equal(v2Pass.verdict, VERDICT.pass);
+  assert.equal(v2Pass.modelCheck.classification, "host-observed-local");
+  const v2Mismatch = verifyCommit(sha, { ...v2Deps, verifyNativeHostObservation: () => ({ ok: true, authority: "host-observed-local", hostMarker: "Native-Host-Observed: v1 (codex)" }) });
+  assert.equal(v2Mismatch.verdict, VERDICT.fail);
+  assert.equal(v2Mismatch.classification, "native-host-marker-invalid");
+
+  const close15 = [
+    ...Array.from({ length: 10 }, (_, i) => `audit-bundles/feat-a/abc/artifacts/00${i}-item.json`),
+    "specs/feat-a/lifecycle.json", "specs/feat-a/acceptance.md", "docs/state.md", "telemetry/costs.md",
+    "backlog/items/2026-12-15-open-minor-ochk-feat-a-12345678.md",
+  ];
+  const closePass = verifyCommit("f88f003", commit({ message: "chore(close): close feature feat-a\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true\n", paths: close15 }));
+  assert.equal(closePass.verdict, VERDICT.pass);
+  assert.match(closePass.reason, /exempt as Pipeline close\/administration evidence \(no path cap\)/u);
+  const badExec = verifyCommit("f88f004", commit({ message: "chore(close): bad\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true\n", paths: [...close15.slice(0, 14), "evidence/sneak.mjs"] }));
+  assert.equal(badExec.classification, "elephant-direct-oversized");
+  const badGate = verifyCommit("f88f005", commit({ message: "chore(close): gate\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true\n", paths: [...close15.slice(0, 14), "project/pipeline.json"] }));
+  assert.equal(badGate.classification, "elephant-direct-oversized");
+});
+
