@@ -1611,3 +1611,45 @@ test("C107-B1: deriveAutoRoundInputs reads neutral project/pipeline-state.json f
     assert.equal(writtenReq.taskId, "slice-2", "resolves <FILL taskId> from matching dispatch records before falling back to critic-r-<8hex>");
   } finally { cleanup(fx); }
 });
+
+test("C110-B4c: prepareCriticLabelEvidence stops early with CCA-REQUESTED-MODE before running tests when a prior Critic round is registered", async () => {
+  const { prepareCriticLabelEvidence } = await import("../scripts/critic-round-cli.mjs");
+  let stepCalls = 0;
+  const manifest = JSON.stringify({
+    schema: "pipeline.feature-package.v1",
+    artifacts: [{ class: "candidate-evidence", path: "specs/f/evidence/critic-lineage-r1.json" }],
+  });
+  const lineage = JSON.stringify({ schema: "pipeline.critic-review-lineage.v2", course: { reviewRound: 1 }, candidateCommit: "a".repeat(40) });
+  const files = new Map([
+    [join("/repo", "specs/f/lifecycle.json"), manifest],
+    [join("/repo", "specs/f/evidence/critic-lineage-r1.json"), lineage],
+  ]);
+  const res = prepareCriticLabelEvidence({
+    root: "/repo", spec: "specs/f/spec.md", base: "a".repeat(40), candidate: "b".repeat(40),
+    guardrails: [], evidencePaths: [], allowMissingVerify: false,
+    priorCritic: undefined, deltaRequest: undefined, label: "full-test-suite-r2", command: ["node", "--test"], verb: "critic-round",
+    exists: (p) => files.has(p),
+    readFile: (p) => files.get(p),
+    run: () => { throw new Error("git should not run"); },
+    step: () => { stepCalls += 1; return { exit: 0 }; },
+    stopCritic: () => { throw new Error("stopCritic should not run"); },
+    stopped: (verb, step, stop) => ({ status: "stopped", verb, step, stop }),
+    outcome: () => ({ status: "ready" }),
+    commitStepFor: () => ({}), criticArgv: () => [], input: {}, selfPath: "prepare-dispatch.mjs", shellWord: String, asReason: String, gitOutput: () => "",
+  });
+  assert.equal(res.status, "stopped");
+  assert.equal(res.stop.code, "CCA-REQUESTED-MODE");
+  assert.equal(stepCalls, 0, "must NOT execute verify or diagnostic commands before rejecting plain round 2+ label");
+  assert.match(res.stop.repair, /--auto|--delta|critic-delta-round\.mjs/u);
+});
+
+test("C110-B2: deriveCriticAddenda with onlyPacketId+ownRangeOnly returns empty fail-safely when no packet matches and closeCriticRound wires both options", async () => {
+  const { deriveCriticAddenda } = await import("../scripts/close-coordinator-support.mjs");
+  const fx = fixture("claude");
+  try {
+    const res = deriveCriticAddenda(fx.root, ["slice-r1"], { failOnWriteError: false, onlyPacketId: "a".repeat(32), ownRangeOnly: true });
+    assert.deepEqual(res, { written: [], commitPaths: [] });
+    const cliSource = readFileSync(new URL("../scripts/critic-round-cli.mjs", import.meta.url), "utf8");
+    assert.match(cliSource, /deriveCriticAddenda\(root,\s*coverage\.requiredTaskIds,\s*\{\s*failOnWriteError:\s*false,\s*onlyPacketId:\s*state\.packetId,\s*ownRangeOnly:\s*true\s*\}\)/u);
+  } finally { cleanup(fx); }
+});
