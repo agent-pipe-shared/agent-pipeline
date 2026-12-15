@@ -135,7 +135,7 @@ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeR
 // The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
 const GOVERNANCE_OR_DOC_PATH = /^(?:docs|specs|backlog|architecture|project|audit-bundles|\.claude|\.codex|\.agents)\/|(?:^|\/)(?:README|AGENTS|CLAUDE|GEMINI|SETUP|CHANGELOG)\.md$|(?:^|\/)\.(?:gitignore|gitattributes|gitleaksignore)$/u;
-export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+export function stageZeroCommitsWithoutTest({ root, featureId, runner, profile = null }) {
   try {
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
     const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
@@ -143,6 +143,7 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
     const listing = git(["log", "--first-parent", "--no-renames", "--name-only", "--format=%x00%H%x09%s", "--grep=^Dispatch: stage-0 (elephant)$", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
     if (listing?.status !== 0) return null;
     const commits = [];
+    let hasStage0WithTest = false;
     for (const chunk of String(listing.stdout ?? "").split("\0")) {
       if (chunk.trim() === "") continue;
       const [header, ...rest] = chunk.split(/\r?\n/u);
@@ -151,10 +152,11 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
       const subject = subjectParts.join("\t");
       if (!/^[a-f0-9]{40,64}$/u.test(commit) || subject.startsWith("chore(close):")) continue;
       const paths = rest.map((path) => path.trim()).filter((path) => path !== "");
-      if (paths.every((path) => isEvidencePath(path, featureId) || GOVERNANCE_OR_DOC_PATH.test(path)) || paths.some((path) => TEST_PATH.test(path))) continue;
+      if (paths.some((path) => TEST_PATH.test(path))) { hasStage0WithTest = true; continue; }
+      if (paths.every((path) => isEvidencePath(path, featureId) || GOVERNANCE_OR_DOC_PATH.test(path))) continue;
       commits.push({ commit: commit.slice(0, 12), subject: subject.slice(0, 120) });
     }
-    if (commits.length === 0) return null;
+    if (commits.length === 0 || (profile === "mini" && hasStage0WithTest)) return null;
     return { status: "listed", commits, notice: `Warning: ${commits.length} stage-0 commit(s) of this feature change product files but add or change no test file: ${commits.slice(0, 8).map((entry) => `${entry.commit} ${entry.subject}`).join("; ")}${commits.length > 8 ? "; ..." : ""}. Nothing is refused; a stage-0 fix is meant to carry its test.` };
   } catch { return null; }
 }
@@ -257,7 +259,7 @@ export function fixCodeInsteadLine({ stateWriter, root, manifest }) {
   const flags = `--root ${root} --manifest ${manifest} --next-state implementing`;
   return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the stop itself restored the tracked package record, and the untracked Verify and scan evidence stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
 }
-export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }), browserVerifierUnobserved: browserVerifierUnobservedForFeature({ root, featureId, runner }) });
+export const closeQualityGaps = ({ root, featureId, runner, profile = null }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner, profile }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }), browserVerifierUnobserved: browserVerifierUnobservedForFeature({ root, featureId, runner }) });
 
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
 // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.
@@ -314,6 +316,19 @@ export function earlyOpenChecksAndBrowserStop({ root, featureId, runner, openChe
 
 const cleanCell = (value, fallback) => { const s = String(value ?? "").replace(/[\r\n\t|]+/gu, " ").replace(/\s+/gu, " ").trim(); return s === "" ? fallback : s; };
 /** Append one idempotent ledger row to telemetry/costs.md when the file exists and does not yet list this featureId. */
+function priorCloseTelemetrySums(content) {
+  let tokenRows = 0, sumIn = 0, sumOut = 0, sumCw = 0, sumCr = 0, sessionRows = 0, sumSessions = 0;
+  for (const line of String(content ?? "").split(/\r?\n/u)) {
+    if (!line.startsWith("|") || !line.includes("auto-recorded at local close") || line.includes("cumulative;")) continue;
+    const cell = (line.split("|")[6] ?? "").trim();
+    const tm = /^in\s+(\d+)\s*\/\s*out\s+(\d+)\s*\/\s*cache-write\s+(\d+)\s*\/\s*cache-read\s+(\d+)$/u.exec(cell);
+    if (tm) { tokenRows += 1; sumIn += Number(tm[1]); sumOut += Number(tm[2]); sumCw += Number(tm[3]); sumCr += Number(tm[4]); continue; }
+    const sm = /^(\d+)\s+session\(s\)$/u.exec(cell);
+    if (sm) { sessionRows += 1; sumSessions += Number(sm[1]); }
+  }
+  return { tokenRows, sumIn, sumOut, sumCw, sumCr, sessionRows, sumSessions };
+}
+
 export function appendCloseTelemetryRow({ root, featureId, profile = null, criticStatus = null, telemetryRun = null, date = new Date().toISOString().slice(0, 10) } = {}) {
   try {
     if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return false;
@@ -322,11 +337,32 @@ export function appendCloseTelemetryRow({ root, featureId, profile = null, criti
     const content = readFileSync(target, "utf8");
     const safeFeature = cleanCell(featureId, "");
     if (safeFeature === "" || content.includes(`| ${safeFeature} |`)) return false;
+    const prior = priorCloseTelemetrySums(content);
     const t = telemetryRun?.tokens;
-    const tokenSummary = t !== null && t !== undefined && typeof t === "object"
-      ? `in ${t.input ?? "n/a"} / out ${t.output ?? "n/a"} / cache-write ${t.cacheWrite ?? "n/a"} / cache-read ${t.cacheRead ?? "n/a"}`
-      : typeof telemetryRun?.sessions === "number" ? `${telemetryRun.sessions} session(s)` : "-";
-    const row = `| ${cleanCell(date, "-")} | ${safeFeature} | ${cleanCell(profile, "feature")} | - | close (${cleanCell(criticStatus, "reviewed")}) | ${cleanCell(tokenSummary, "-")} | - | - | auto-recorded at local close |\n`;
+    let tokenSummary = "-";
+    let note = "auto-recorded at local close";
+    if (t !== null && t !== undefined && typeof t === "object") {
+      const nums = [t.input, t.output, t.cacheWrite, t.cacheRead].every((v) => typeof v === "number" && Number.isFinite(v));
+      if (prior.tokenRows > 0 && nums) {
+        if (t.input >= prior.sumIn && t.output >= prior.sumOut && t.cacheWrite >= prior.sumCw && t.cacheRead >= prior.sumCr) {
+          tokenSummary = `in ${t.input - prior.sumIn} / out ${t.output - prior.sumOut} / cache-write ${t.cacheWrite - prior.sumCw} / cache-read ${t.cacheRead - prior.sumCr}`;
+          note = "delta since prior close; auto-recorded at local close";
+        } else {
+          tokenSummary = `in ${t.input} / out ${t.output} / cache-write ${t.cacheWrite} / cache-read ${t.cacheRead}`;
+          note = "cumulative; auto-recorded at local close";
+        }
+      } else {
+        tokenSummary = `in ${t.input ?? "n/a"} / out ${t.output ?? "n/a"} / cache-write ${t.cacheWrite ?? "n/a"} / cache-read ${t.cacheRead ?? "n/a"}`;
+      }
+    } else if (typeof telemetryRun?.sessions === "number") {
+      if (prior.sessionRows > 0) {
+        if (telemetryRun.sessions >= prior.sumSessions) { tokenSummary = `${telemetryRun.sessions - prior.sumSessions} session(s)`; note = "delta since prior close; auto-recorded at local close"; }
+        else { tokenSummary = `${telemetryRun.sessions} session(s)`; note = "cumulative; auto-recorded at local close"; }
+      } else {
+        tokenSummary = `${telemetryRun.sessions} session(s)`;
+      }
+    }
+    const row = `| ${cleanCell(date, "-")} | ${safeFeature} | ${cleanCell(profile, "feature")} | - | close (${cleanCell(criticStatus, "reviewed")}) | ${cleanCell(tokenSummary, "-")} | - | - | ${note} |\n`;
     appendFileSync(target, `${content !== "" && !content.endsWith("\n") ? "\n" : ""}${row}`, "utf8");
     return true;
   } catch { return false; }
