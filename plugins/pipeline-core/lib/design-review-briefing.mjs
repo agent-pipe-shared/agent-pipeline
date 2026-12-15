@@ -12,6 +12,8 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSyncClosed } from "./sync-process.mjs";
 import { inspectAdrDraftBindings } from "./architecture-effective-decisions.mjs";
+import { antigravityNativeTierForTaskRoute } from "./dispatch-model-enforcement.mjs";
+import { projectFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 import { DESIGN_REVIEW_POLICY_ROUNDS, parseDesignReviewReceipt } from "./design-review-receipt.mjs";
 import {
   DESIGN_REVIEW_BRIEFING_MARKER,
@@ -280,7 +282,7 @@ export function checkUnboundAdrDraftsBeforeReview({ root, prdPath, specPath, fea
 }
 
 /** C109 (B5): writes the Antigravity native readiness-reviewer request JSON next to the generated briefing. */
-export function writeAntigravityDesignReviewRequest({ root, featureId, prdPath, specPath, companions = [], built, scriptsDir, runGit, deps = {} }) {
+export function writeAntigravityDesignReviewRequest({ root, featureId, prdPath, specPath, companions = [], built, scriptsDir, runGit, model = null, deps = {} }) {
   const readFileFn = deps.readFile ?? readFileSync;
   const agyHead = runGit(["rev-parse", "--verify", "HEAD"]) || "0".repeat(40);
   const agyTree = agyHead !== "0".repeat(40) ? (runGit(["rev-parse", `${agyHead}^{tree}`]) || "0".repeat(40)) : "0".repeat(40);
@@ -292,6 +294,9 @@ export function writeAntigravityDesignReviewRequest({ root, featureId, prdPath, 
   const promptText = String(built.prompt ?? readFileFn(resolve(root, built.briefingPath), "utf8"));
   const dispatchId = `readiness-${String(featureId).toLowerCase().replace(/[^a-z0-9._-]/gu, "-")}-r${built.round}`;
   const requestPath = built.briefingPath.replace(/\.briefing\.md$/u, ".agy-request.json");
+  const resolvedModel = typeof model === "string" && model !== ""
+    ? model
+    : (antigravityNativeTierForTaskRoute("duty.readiness", projectFunctionalTaskRoutes(root, { warn: () => {} })) ?? "flash");
   const payload = {
     packets: [{
       schema: "pipeline.role-dispatch-request.v1",
@@ -306,10 +311,11 @@ export function writeAntigravityDesignReviewRequest({ root, featureId, prdPath, 
     }],
     TypeName: "readiness-reviewer",
     Role: "Design Readiness Review",
+    ...(resolvedModel !== "inherit" ? { Model: resolvedModel } : {}),
     Prompt: promptText,
   };
   (deps.mkdir ?? mkdirSync)(dirname(resolve(root, requestPath)), { recursive: true });
   (deps.writeFile ?? writeFileSync)(resolve(root, requestPath), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   const prepareScript = join(scriptsDir, "antigravity-native-dispatch-prepare.mjs").replace(/\\/gu, "/");
-  return { requestPath, prepareCommand: `node ${prepareScript} prepare --root ${root} --request ${requestPath}` };
+  return { requestPath, prepareCommand: `node ${prepareScript} prepare --root ${root} --request ${requestPath}`, model: resolvedModel };
 }

@@ -2409,6 +2409,10 @@ test("C109 (B5): prepareDesignReviewDispatch writes *.agy-request.json and emits
     assert.match(res.next.prepareCommand, /antigravity-native-dispatch-prepare\.mjs prepare --root .* --request .*\.agy-request\.json$/u);
     const reqJson = JSON.parse(readFileSync(join(root, res.next.requestPath), "utf8"));
     assert.equal(reqJson.TypeName, "readiness-reviewer");
+    assert.equal(reqJson.Model, "flash", "C111-AGY-1: generated Antigravity readiness request must set Model so antigravity-native-dispatch-prepare does not refuse DISPATCH-MODEL-MISSING");
+    assert.equal(res.next.Model, "flash");
+    const { evaluateDispatchModel } = await import("../lib/dispatch-model-enforcement.mjs");
+    assert.equal(evaluateDispatchModel({ root, runner: "antigravity", subagentType: reqJson.TypeName, model: reqJson.Model }).ok, true);
     assert.equal(reqJson.packets[0].role, "readiness-reviewer");
     assert.equal(reqJson.packets[0].candidate.commit, "a".repeat(40));
     assert.equal(reqJson.packets[0].candidate.tree, "b".repeat(40));
