@@ -14,7 +14,7 @@ import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
-import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+import { addCriticReviewLineage, criticDeltaCandidate } from "../lib/feature-package-registration.mjs";
 import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, isReusableRoundPacket, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
@@ -160,8 +160,8 @@ const hasRegisteredCriticRound = (root, spec, exists, readFile) => {
 
 /** C107-M1: handles `prepare-dispatch.mjs critic --label`, including Round 1 Full-Verify auto-wiring on feature/epic profiles. */
 export function prepareCriticLabelEvidence({ root, spec, base, candidate, guardrails, evidencePaths, allowMissingVerify, priorCritic, deltaRequest, label, command, verb, exists, readFile, run, step, stopCritic, stopped, outcome, commitStepFor, criticArgv, input, selfPath, shellWord, asReason, gitOutput }) {
-  // C110-B4c: fail fast BEFORE running tests/committing diagnostic evidence when a prior Critic round is already registered and no --delta-request was passed.
-  if (deltaRequest === undefined && priorCritic === undefined && hasRegisteredCriticRound(root, spec, exists, readFile)) {
+  // C110-B4c / AGY109-1: fail fast BEFORE running tests/committing diagnostic evidence when a prior Critic round is already registered and no --delta-request was passed (prepareCriticDispatch defaults both to null).
+  if ((deltaRequest === undefined || deltaRequest === null) && (priorCritic === undefined || priorCritic === null) && hasRegisteredCriticRound(root, spec, exists, readFile)) {
     return stopped(verb, "preflight", {
       code: "CCA-REQUESTED-MODE",
       reason: "A prior Critic review lineage round is already registered for this feature; every round after round 1 must be requested as a delta round (never a plain full-round --label diagnostic).",
@@ -308,7 +308,10 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   if (options.auto === true) {
     const hadExplicitTaskId = options.taskId !== undefined;
-    options = deriveAutoRoundInputs({ root, options, runner, fs: fsOf(deps), spawn: deps.runCommand ?? nodeSpawn });
+    options = deriveAutoRoundInputs({
+      root, options, runner, fs: fsOf(deps), spawn: deps.runCommand ?? nodeSpawn,
+      resolveDeltaCandidate: ({ featureId, head }) => (deps.exists === undefined && deps.readFile === undefined ? criticDeltaCandidate({ root, featureId, head })?.candidate ?? null : null),
+    });
     if (!hadExplicitTaskId && typeof options.taskId === "string" && options.taskId !== "") {
       // Only pass --task-id to preflight if a real dispatch record exists; otherwise fill request.taskId before admit.
       const evDir = join(root, "evidence");

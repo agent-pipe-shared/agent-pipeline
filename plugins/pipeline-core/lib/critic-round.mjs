@@ -407,7 +407,7 @@ function collectCandidateEvidencePaths(root, featureId, candidateCommit, fs) {
 }
 
 /** GF16-12: Automatically derives missing critic-round prepare inputs from the active feature package. */
-export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = nodeFs, spawn = spawnSync } = {}) {
+export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = nodeFs, spawn = spawnSync, resolveDeltaCandidate = null } = {}) {
   const out = { ...options };
   if (typeof root !== "string" || root === "") return out;
   const git = (args) => { try { const r = spawn("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return r.status === 0 ? String(r.stdout ?? "").trim() : null; } catch { return null; } };
@@ -418,14 +418,24 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
     else if (stateFeatureId !== null && fs.existsSync(join(root, "specs", stateFeatureId, "spec.md"))) out.spec = `specs/${stateFeatureId}/spec.md`;
   }
   const featureId = (typeof out.spec === "string" ? /^(?:\.\/)?specs\/([a-z][a-z0-9-]{0,63})\//u.exec(out.spec.replace(/\\/gu, "/"))?.[1] : null) ?? stateFeatureId;
-  if (out.candidate === undefined) { const head = git(["rev-parse", "HEAD"]); if (head !== null && FULL_HEX_40.test(head)) out.candidate = head; }
   const manifest = featureId ? safeReadJson(fs, join(root, "specs", featureId, "lifecycle.json")) : null;
   let maxRound = 0, lastLineageCommit = null;
   for (const artifact of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
     if (artifact?.class !== "candidate-evidence" || typeof artifact.path !== "string") continue;
     const rec = safeReadJson(fs, resolve(root, artifact.path));
     const roundNum = rec?.course?.reviewRound;
-    if (Number.isSafeInteger(roundNum) && roundNum >= maxRound) { maxRound = roundNum; if (FULL_HEX_40.test(String(rec?.candidateCommit ?? ""))) lastLineageCommit = rec.candidateCommit; }
+    const lineageCommit = rec?.candidate?.commit ?? rec?.candidateCommit ?? "";
+    if (Number.isSafeInteger(roundNum) && roundNum >= maxRound) { maxRound = roundNum; if (FULL_HEX_40.test(String(lineageCommit))) lastLineageCommit = lineageCommit; }
+  }
+  if (out.candidate === undefined) {
+    const head = git(["rev-parse", "HEAD"]);
+    if (head !== null && FULL_HEX_40.test(head)) {
+      let picked = null;
+      if (maxRound >= 1 && featureId && typeof resolveDeltaCandidate === "function") {
+        try { picked = resolveDeltaCandidate({ featureId, head }); } catch { picked = null; }
+      }
+      out.candidate = FULL_HEX_40.test(String(picked ?? "")) && picked !== lastLineageCommit ? picked : head;
+    }
   }
   const nextRound = maxRound + 1;
   if (out.base === undefined) {
@@ -520,10 +530,12 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
       }
     }
     const diffOut = FULL_HEX_40.test(String(out.base ?? "")) && FULL_HEX_40.test(String(out.candidate ?? "")) ? git(["diff", "--name-only", out.base, out.candidate]) : null;
-    const map = { ...(existingDelta?.pathInvariantMap && typeof existingDelta.pathInvariantMap === "object" && !Array.isArray(existingDelta.pathInvariantMap) ? existingDelta.pathInvariantMap : {}) };
+    const existingMap = existingDelta?.pathInvariantMap && typeof existingDelta.pathInvariantMap === "object" && !Array.isArray(existingDelta.pathInvariantMap) ? existingDelta.pathInvariantMap : {};
+    const diffFiles = diffOut === null ? null : diffOut.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
+    const map = diffFiles === null ? { ...existingMap } : {};
     const evPrefix = featureId ? `specs/${featureId}/evidence/` : null;
-    for (const file of diffOut === null ? [] : diffOut.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
-      if (Array.isArray(map[file]) && map[file].length > 0) continue;
+    for (const file of diffFiles ?? []) {
+      if (Array.isArray(existingMap[file]) && existingMap[file].length > 0) { map[file] = existingMap[file]; continue; }
       if (evPrefix !== null && file.startsWith(evPrefix)) map[file] = ["pipeline-evidence-artifact"];
       else { const owners = modules.filter((m) => Array.isArray(m.ownedPaths) && m.ownedPaths.some((pat) => ownedPathMatches(file, pat))).map((m) => m.id); map[file] = owners.length > 0 ? owners : [featureId ?? "feature-change"]; }
     }
