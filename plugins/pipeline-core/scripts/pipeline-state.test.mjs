@@ -4100,15 +4100,43 @@ c11Case("C21C the acknowledgement signing output carries the agent's own wait an
   }
 });
 
-c11Case("C21C the repository mirror stays closed for the residual acceptance", () => {
+c11Case("C21C/C110-B3 the repository mirror for residual acceptance refuses missing/unanchored files and consumes an anchored signed proof", () => {
   const fx = c11Fixture({ findings: c11Minor });
+  const keyDir = mktempProjectDir();
+  const envName = "PIPELINE_PO_APPROVAL_DIRECTORY";
+  const priorEnv = process.env[envName];
+  process.env[envName] = keyDir;
   try {
     const common = spawnSync("git", ["-C", fx.root, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).stdout.trim();
     const mirror = criticalScratchArtifactPaths(fx.root, common, C11_KIND);
-    const outcome = capturedStderr(() => run(["approve-residual-acceptance", "--by", "PO", "--critic-packet", fx.made.receipt.packetId, "--proof-request", mirror.request, "--proof-authority", mirror.authority, "--proof", mirror.proof], fx.deps));
-    assert.equal(outcome.result, 2, outcome.lines.join(" "));
-    assert.match(outcome.lines.join(" "), /CRITICAL-PROOF-EXTERNAL-PATH/u);
-  } finally { fx.cleanup(); }
+    const keys = generateKeyPairSync("ed25519");
+    const publicKey = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const authority = { keyReference: "test-key", publicKeySha256: createHash("sha256").update(publicKey).digest("hex") };
+    writeFileSync(join(keyDir, "trust-policy.json"), JSON.stringify(authority));
+    // Missing mirror files stay refused
+    const missing = capturedStderr(() => run(["approve-residual-acceptance", "--by", "PO", "--critic-packet", fx.made.receipt.packetId, "--proof-request", mirror.request, "--proof-authority", mirror.authority, "--proof", mirror.proof], fx.deps));
+    assert.equal(missing.result, 2, missing.lines.join(" "));
+    assert.match(missing.lines.join(" "), /CRITICAL-PROOF-SCRATCH-FILE/u);
+    // Foreign mirrored authority is refused before signature check
+    mkdirSync(join(fx.root, "scratch"), { recursive: true });
+    const candOnly = { commit: fx.made.receipt.candidate.commit, tree: fx.made.receipt.candidate.tree };
+    const subject = { criticReceiptSha256: fx.made.receiptSha256, findings: c11Findings(c11Minor) };
+    const subjectSha256 = criticalActionSubjectSha256({ kind: C11_KIND, candidate: candOnly, subject });
+    const request = createCriticalActionApprovalRequest({ candidate: candOnly, featureId: "sprint-nova-epic", planBytes: Buffer.from("plan"), specBytes: Buffer.from("spec"), action: { kind: C11_KIND, subjectSha256, expiresAt: "2026-08-08T18:50:00.000Z" } });
+    writeFileSync(mirror.request, JSON.stringify(request));
+    writeFileSync(mirror.proof, JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "test-key", publicKey, signatureBase64: sign(null, Buffer.from(request.approvalIntent.sha256), keys.privateKey).toString("base64") }));
+    writeFileSync(mirror.authority, JSON.stringify({ keyReference: "other-key", publicKeySha256: "a".repeat(64) }));
+    const foreign = capturedStderr(() => run(["approve-residual-acceptance", "--by", "PO", "--critic-packet", fx.made.receipt.packetId, "--proof-request", mirror.request, "--proof-authority", mirror.authority, "--proof", mirror.proof], fx.deps));
+    assert.equal(foreign.result, 2, foreign.lines.join(" "));
+    assert.match(foreign.lines.join(" "), /CRITICAL-PROOF-LOCAL-ANCHOR-MISMATCH/u);
+    // Matching anchored mirror proof succeeds
+    writeFileSync(mirror.authority, JSON.stringify(authority));
+    const ok = capturedStderr(() => run(["approve-residual-acceptance", "--by", "PO", "--critic-packet", fx.made.receipt.packetId, "--proof-request", mirror.request, "--proof-authority", mirror.authority, "--proof", mirror.proof], fx.deps));
+    assert.equal(ok.result, 0, ok.lines.join(" "));
+  } finally {
+    if (priorEnv === undefined) delete process.env[envName]; else process.env[envName] = priorEnv;
+    rmSync(keyDir, { recursive: true, force: true }); fx.cleanup();
+  }
 });
 
 c11Case("C21B the acknowledgement signing command names the packet and a proof for the REVIEWED candidate is accepted although HEAD has moved on", () => {
