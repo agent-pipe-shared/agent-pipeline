@@ -2498,3 +2498,37 @@ test("C110 (W3-B): missing --registration-commit with --successor-of keeps CDP-A
   assert.match(payload.repair, /--label <name> -- <check command>/u);
   assert.match(payload.repair, /--registration-commit <full 40-hex commit id>/u);
 });
+
+test("C110-W5-2: browser-evidence-preflight returns typed BEP-LOOPBACK-LISTEN-EPERM on loopback bind EPERM across all three startServerFn sites and browser-verifier templates name require_escalated", async (t) => {
+  const { runBrowserSmokeProbe, runSystemBrowserSmoke } = await import("./browser-evidence-preflight.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "c110-w5-2-bep-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  writeFileSync(join(repo, "index.html"), "<!doctype html><title>Demo</title><body>ok</body>\n");
+  const epermErr = Object.assign(new Error("listen EPERM: operation not permitted 127.0.0.1"), { code: "EPERM" });
+  const failEperm = async () => { throw epermErr; };
+  const failOther = async () => { throw new Error("socket boom"); };
+  const fakeSys = () => ({ available: true, kind: "chrome", executable: "/usr/bin/chromium" });
+
+  const pwRes = await runBrowserSmokeProbe({ rootDir: repo, smokeDir: ".", entry: "index.html" }, { preflightFn: () => ({ status: "ready" }), startServerFn: failEperm });
+  assert.equal(pwRes.status, "unavailable");
+  assert.equal(pwRes.code, "BEP-LOOPBACK-LISTEN-EPERM");
+  assert.equal(pwRes.exitCode, 1);
+  assert.match(pwRes.detail, /require_escalated/u);
+
+  const fbRes = await runBrowserSmokeProbe({ rootDir: repo, smokeDir: ".", entry: "index.html" }, { preflightFn: () => ({ status: "unavailable", code: "BEP-NO-PW" }), detectSystemBrowserFn: fakeSys, startServerFn: failEperm });
+  assert.equal(fbRes.code, "BEP-LOOPBACK-LISTEN-EPERM");
+  assert.equal(fbRes.observedEvidence, "system-browser-smoke");
+
+  const repRes = await runSystemBrowserSmoke({ rootDir: repo, smokeDir: ".", entry: "index.html", reportPath: "evidence/smoke.md" }, { detectSystemBrowserFn: fakeSys, startServerFn: failEperm });
+  assert.equal(repRes.code, "BEP-LOOPBACK-LISTEN-EPERM");
+  assert.equal(repRes.reportPath, "evidence/smoke.md");
+
+  const otherRes = await runBrowserSmokeProbe({ rootDir: repo, smokeDir: ".", entry: "index.html" }, { preflightFn: () => ({ status: "ready" }), startServerFn: failOther });
+  assert.equal(otherRes.code, "BEP-LOOPBACK-SERVER-FAILED");
+
+  const vendored = readFileSync(fileURLToPath(new URL("../templates/prompts/browser-verifier.md", import.meta.url)), "utf8");
+  const canonical = readFileSync(fileURLToPath(new URL("../../../templates/prompts/browser-verifier.md", import.meta.url)), "utf8");
+  assert.equal(vendored, canonical);
+  assert.match(vendored, /On Codex: run `browser-evidence-preflight\.mjs --smoke-dir \.\.\.` with `sandbox_permissions: "require_escalated"`/u);
+});
+
