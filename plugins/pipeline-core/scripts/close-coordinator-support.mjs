@@ -873,12 +873,16 @@ export function auditPackageIndex(root, coordinator) {
   return buildAuditIndex({ featureId: coordinator.featureId, prdPath, specPath, rows: readQualityRows(root, coordinator), readers });
 }
 
-export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = true, preferredPacketId = null } = {}) {
+export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = true, preferredPacketId = null, onlyPacketId = null, ownRangeOnly = false } = {}) {
   const plans = [];
   try {
-    const receipts = consumedCriticReceipts(root);
+    const allReceipts = consumedCriticReceipts(root);
+    const receipts = typeof onlyPacketId === "string" && onlyPacketId !== ""
+      ? allReceipts.filter((receipt) => receipt.packetId === onlyPacketId)
+      : allReceipts;
     if (receipts.length === 0) return { written: [], commitPaths: [] };
     const entries = walkDispatchRecords(root).records;
+    const bindingOptions = ownRangeOnly === true ? { readCourseHistory: () => null } : undefined;
     for (const taskId of [...uncoveredIds].sort()) {
       try {
         const recordPath = `evidence/dispatch-record-${taskId}.json`;
@@ -891,7 +895,7 @@ export function deriveCriticAddenda(root, uncoveredIds, { failOnWriteError = tru
           criticReceiptSha256: receipt.criticReceiptSha256,
           criticEvidence: { schema: CRITIC_EVIDENCE_SCHEMA, taskId, candidateCommit: entry.record.candidateCommit, path, sha256: digest } });
         const covers = receipts.filter((receipt) => {
-          try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes }) === null; }
+          try { return criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, ...(bindingOptions ? { options: bindingOptions } : {}) }) === null; }
           catch { return false; }
         });
         const cover = preferOwnRangeCover(covers, (receipt) => criticAddendumBindingFinding({ root, addendum: draft(receipt, recordPath, entry.sha256), record: entry.record, recordBytes: entry.bytes, options: { readCourseHistory: () => null } }) === null, { preferredPacketId });

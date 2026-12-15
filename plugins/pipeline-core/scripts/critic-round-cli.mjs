@@ -141,8 +141,33 @@ const recordedCandidateOf = (path, read) => {
   } catch { return null; }
 };
 
+const hasRegisteredCriticRound = (root, spec, exists, readFile) => {
+  try {
+    const dir = posix.dirname(String(spec ?? "").replace(/\\/gu, "/"));
+    const manifestPath = resolve(root, dir, "lifecycle.json");
+    if (!exists(manifestPath)) return false;
+    const manifest = JSON.parse(String(readFile(manifestPath, "utf8")));
+    for (const artifact of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
+      if (artifact?.class !== "candidate-evidence" || typeof artifact.path !== "string") continue;
+      const abs = resolve(root, artifact.path);
+      if (!exists(abs)) continue;
+      const rec = JSON.parse(String(readFile(abs, "utf8")));
+      if (Number.isSafeInteger(rec?.course?.reviewRound) && rec.course.reviewRound >= 1) return true;
+    }
+  } catch { /* unreadable manifest defers to preflight */ }
+  return false;
+};
+
 /** C107-M1: handles `prepare-dispatch.mjs critic --label`, including Round 1 Full-Verify auto-wiring on feature/epic profiles. */
 export function prepareCriticLabelEvidence({ root, spec, base, candidate, guardrails, evidencePaths, allowMissingVerify, priorCritic, deltaRequest, label, command, verb, exists, readFile, run, step, stopCritic, stopped, outcome, commitStepFor, criticArgv, input, selfPath, shellWord, asReason, gitOutput }) {
+  // C110-B4c: fail fast BEFORE running tests/committing diagnostic evidence when a prior Critic round is already registered and no --delta-request was passed.
+  if (deltaRequest === undefined && priorCritic === undefined && hasRegisteredCriticRound(root, spec, exists, readFile)) {
+    return stopped(verb, "preflight", {
+      code: "CCA-REQUESTED-MODE",
+      reason: "A prior Critic review lineage round is already registered for this feature; every round after round 1 must be requested as a delta round (never a plain full-round --label diagnostic).",
+      repair: `Use the single-command delta route instead (before running tests or committing diagnostic evidence): node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs critic-round prepare --root ${root} --auto --model-id <model-id> (or pass --delta --delta-input <scratch/delta-input.json> --label ${label} --commit -- <check command>, or run critic-delta-round.mjs).`,
+    }, "CCA-REQUESTED-MODE");
+  }
   const evidenceDir = posix.join(posix.dirname(spec.replace(/\\/gu, "/")), "evidence");
   const out = `${evidenceDir}/${label}.json`, log = `${evidenceDir}/${label}.log`, verifyOut = `${evidenceDir}/${label}-verify.json`;
   if (exists(resolve(root, out)) && recordedCandidateOf(resolve(root, out), readFile) !== candidate) {
@@ -517,7 +542,12 @@ export function closeCriticRound(options, deps, host) {
         if (validateSliceQueue(course).ok && course.feature === feature.id) {
           const coverage = evaluateRepositoryCriticSkipCoverage({ root, taskIds: course.slices.map((slice) => slice.id) });
           if (coverage.requiredTaskIds.length > 0) {
-            const derived = deriveCriticAddenda(root, coverage.requiredTaskIds, { failOnWriteError: false });
+            // C110-B2: closeCriticRound runs BEFORE state.packetId's lineage is committed to HEAD. Restricting
+            // derivation to state.packetId's OWN diff range (never courseChainFinding against pre-commit HEAD)
+            // keeps every derived addendum permanently valid and prevents poisoning earlier-round slices with
+            // the previous round's packetId (which broke Round 4 with CDP-REVIEW-ADMISSION). Course-chain
+            // addenda for earlier failed-round slices are derived once at finish-feature after lineage commits.
+            const derived = deriveCriticAddenda(root, coverage.requiredTaskIds, { failOnWriteError: false, onlyPacketId: state.packetId, ownRangeOnly: true });
             derivedCommitPaths = [...new Set(derived.commitPaths)].sort();
           }
         }
