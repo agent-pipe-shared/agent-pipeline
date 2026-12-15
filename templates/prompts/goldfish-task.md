@@ -326,7 +326,7 @@ before this copied body. Claude uses schema v1 with its functional agent type;
 Codex uses schema v2 with native agent type `worker` and the selected functional
 Pipeline role. The copied body receives only its one selected binding.
 
-NATIVE HOST-COMMIT RULE: Do not run git add, git commit, or write a dispatch-record; return the exact JSON contract below and leave all changes uncommitted for the host.
+NATIVE HOST-COMMIT RULE: Do not run git add, git commit, or write a dispatch-record; return the exact JSON contract below and leave all changes uncommitted for the host. Run `git diff --check` before returning so the host commit never refuses on trailing whitespace or missing EOF newlines.
 
 
 **Scratch location:** for any temporary file (probe script, held note,
@@ -339,8 +339,10 @@ state, not a scratch location for you).
 
 **Directory contract for anything that isn't scratch (ADR-0063):** where a
 durable deliverable belongs — evidence a gate or backlog `closure_evidence`
-field will cite, a spec package, a decision record — is governed by
-`docs/adr/0063-repository-directory-contract.md`'s directory-kinds table, not
+field will cite, a spec package, a decision record — is governed by the
+Agent-Pipeline directory-kinds table (canonical in the Agent-Pipeline source
+repository's `docs/adr/0063-repository-directory-contract.md`; consumer
+repositories do not carry that file and follow the condensed table below), not
 invented per dispatch. Condensed: decision records → `docs/adr/`;
 specifications → `specs/<feature-id>/` (ADR-0045); durable, gate-cited
 evidence → `backlog/evidence/` or `specs/*/evidence/` (tracked);

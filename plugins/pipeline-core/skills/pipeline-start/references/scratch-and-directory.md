@@ -28,6 +28,8 @@ records live in `docs/adr/`; specifications live in `specs/<feature-id>/`
 in tracked `backlog/evidence/` or `specs/*/evidence/`; machine-regenerated
 evidence lives in ignored root `evidence/`; agent-authored temporary material
 lives in ignored `scratch/`; plugin-owned private runtime state lives under
-`.git/agent-pipeline/**` and declared `.claude/` paths. See
-`docs/adr/0063-repository-directory-contract.md`'s directory-kinds table
-before adding any new top-level directory.
+`.git/agent-pipeline/**` and declared `.claude/` paths. See the directory-kinds
+table in the Agent-Pipeline source repository's
+`docs/adr/0063-repository-directory-contract.md` (consumer repositories do not
+carry that file; follow the summary above) before adding any new top-level
+directory.
