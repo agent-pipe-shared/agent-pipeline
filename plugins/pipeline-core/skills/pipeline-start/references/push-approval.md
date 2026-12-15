@@ -22,7 +22,7 @@ Before hand-running the layers below one at a time, one command chains the
 preparatory push layers up to the point of signature:
 
 ```
-node "${PIPELINE_PLUGIN_ROOT}/scripts/push-init.mjs" --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch> [--base <ref> --candidate <ref> [--record-ref <ref>]]
+node <plugin-root>/scripts/push-init.mjs --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch> [--base <ref> --candidate <ref> [--record-ref <ref>]]
 ```
 
 `--by` is an actor attribution, not a substitute for approval. Fill it only with
@@ -40,7 +40,7 @@ mirrors are set aside (renamed `*.expired-*`) before the next signing request.
 pending Spec-addendum signing command read-only (no `approve`, no `--by`).
 
 A calibration that still says `repositoryMode: local-only` on a project that now
-has a remote is corrected with `node "${PIPELINE_PLUGIN_ROOT}/scripts/repository-mode-promote.mjs" --root <repo> --to remote-tracked`.
+has a remote is corrected with `node <plugin-root>/scripts/repository-mode-promote.mjs --root <repo> --to remote-tracked`.
 `push-prepare` names it when it applies.
 
 Use the absolute `pluginRoot` from the current ready start-preflight result for
@@ -74,9 +74,9 @@ routes merge the pull request without raw `gh pr merge` (which stays refused by
    before running the next tool call, then run in sequence:
    `pipeline-state.mjs approve-push ... --pr-base <base> --merge-method <method> --delete-remote-branch <bool>`
    -> `git push ...` -> `gh pr create --base <base-short> --head <head-short>` ->
-   `node "${PIPELINE_PLUGIN_ROOT}/scripts/pr-merge-executor.mjs" execute --root <repo> --pr <PR_NUMBER> --remote <remote> --head-ref <head-ref> --base-ref <base-ref> --merge-method <method> --delete-remote-branch <true|false>`.
+   `node <plugin-root>/scripts/pr-merge-executor.mjs execute --root <repo> --pr <PR_NUMBER> --remote <remote> --head-ref <head-ref> --base-ref <base-ref> --merge-method <method> --delete-remote-branch <true|false>`.
 2. **Standalone PR-Merge route (for already-pushed PRs):**
-   Run `node "${PIPELINE_PLUGIN_ROOT}/scripts/pr-merge-executor.mjs" prepare ...` to write
+   Run `node <plugin-root>/scripts/pr-merge-executor.mjs prepare ...` to write
    `scratch/pr-merge-request-<intentSha256>.json`, have the PO run
    `po-human-approval.mjs sign-intent --repo-root <repo> --request <file>` once, emit the
    visible post-wait acknowledgement line when proof arrives, and run
