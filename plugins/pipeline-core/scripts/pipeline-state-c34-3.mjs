@@ -845,4 +845,4 @@ export const criticalHumanProofPolicy = (dir) => readCriticalHumanProofPolicy(di
 // kind, rejects symlinks and hard links, and pins its authority to this repository's
 // private key-directory pointer before cryptographic verification.  It is therefore not
 // a general in-repository-proof escape hatch, and every other kind remains external-only.
-export const LOCAL_MIRROR_PROOF_KINDS = new Set(["push", CRITIC_ACKNOWLEDGEMENT_KIND, SPEC_ADDENDUM_KIND, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND]);
+export const LOCAL_MIRROR_PROOF_KINDS = new Set(["push", "accept-residual-critic-findings", CRITIC_ACKNOWLEDGEMENT_KIND, SPEC_ADDENDUM_KIND, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND]);

@@ -155,11 +155,12 @@ export function authorizeCriticalPushCommand({
   });
 }
 
+const RESIDUAL_ACCEPTANCE_KIND = "accept-residual-critic-findings";
+
 /**
- * The kinds the `authorize-critical` terminal command takes a bare `--subject-sha256` for (the USAGE list above).
- * Residual-acceptance and the governance/interruption kinds have their own subject builders and are not rendered here.
+ * The kinds the `authorize-critical` terminal command renders through the shared builder.
  */
-export const AUTHORIZE_CRITICAL_COMMAND_KINDS = Object.freeze(["push", "deploy", "publication", "release-preflight", "feature-package-reconcile", "acknowledge-caller-authored-critic", SPEC_ADDENDUM_KIND, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND]);
+export const AUTHORIZE_CRITICAL_COMMAND_KINDS = Object.freeze(["push", "deploy", "publication", "release-preflight", "feature-package-reconcile", RESIDUAL_ACCEPTANCE_KIND, "acknowledge-caller-authored-critic", SPEC_ADDENDUM_KIND, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND]);
 
 /**
  * N30 (D210): the kind-parametric sibling of `authorizeCriticalPushCommand`. The push builder is the `kind: "push"`
@@ -168,11 +169,11 @@ export const AUTHORIZE_CRITICAL_COMMAND_KINDS = Object.freeze(["push", "deploy",
  * It renders; it never executes, signs or reads a key.
  */
 export function authorizeCriticalActionCommand({
-  kind, repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null, subjectFile = null,
+  kind, repoRoot, directory = null, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, reasonClass = null, addendum = null, subjectFile = null,
   launcher = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)),
 } = {}) {
   return renderAuthorizeCriticalCommand("authorizeCriticalActionCommand", {
-    kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket, addendum, subjectFile, launcher,
+    kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket, reasonClass, addendum, subjectFile, launcher,
   });
 }
 
@@ -204,11 +205,18 @@ export function prepareAuthorizeCriticalLine({ kind, candidate, subject, ...rest
 }
 
 function renderAuthorizeCriticalCommand(name, {
-  kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, addendum = null, subjectFile = null, launcher,
+  kind, repoRoot, directory, featureId, plan, spec, subjectSha256, expiresAt, criticPacket = null, reasonClass = null, addendum = null, subjectFile = null, launcher,
 }) {
   if ((addendum !== null) !== (kind === SPEC_ADDENDUM_KIND)) throw new TypeError(`${name} takes an addendum exactly for kind ${SPEC_ADDENDUM_KIND}`);
+  if (reasonClass !== null && kind !== RESIDUAL_ACCEPTANCE_KIND) throw new TypeError(`${name} takes reasonClass only for kind ${RESIDUAL_ACCEPTANCE_KIND}`);
   if (!AUTHORIZE_CRITICAL_COMMAND_KINDS.includes(kind)) {
     throw new TypeError(`${name} requires a known kind (${AUTHORIZE_CRITICAL_COMMAND_KINDS.join(", ")})`);
+  }
+  if (kind === RESIDUAL_ACCEPTANCE_KIND && (typeof criticPacket !== "string" || criticPacket.length === 0)) {
+    throw new TypeError(`${name} requires a non-empty criticPacket for kind ${RESIDUAL_ACCEPTANCE_KIND}`);
+  }
+  if (reasonClass !== null && (typeof reasonClass !== "string" || reasonClass.length === 0)) {
+    throw new TypeError(`${name} requires reasonClass to be null or a non-empty string`);
   }
   for (const [field, value] of Object.entries({ launcher, repoRoot, featureId, plan, spec, subjectSha256, expiresAt })) {
     if (typeof value !== "string" || value.length === 0) throw new TypeError(`${name} requires a non-empty ${field}`);
@@ -230,6 +238,7 @@ function renderAuthorizeCriticalCommand(name, {
     "--spec", spec,
     "--kind", kind,
     ...(criticPacket === null ? [] : ["--critic-packet", criticPacket]),
+    ...(reasonClass === null ? [] : ["--reason-class", reasonClass]),
     ...(addendum === null ? [] : ["--addendum", addendum]),
     ...(subjectFile === null ? [] : ["--subject", subjectFile]),
     "--subject-sha256", subjectSha256,
