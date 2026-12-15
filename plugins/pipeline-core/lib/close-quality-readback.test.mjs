@@ -935,3 +935,40 @@ test("C102-W2 (1,2): multi-feature stale browser report does not clear or copy t
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C112 (AGY111-2/AGY111-3/AGY111-8): extraRigorEntries populates pre-close fitness, appendCloseTelemetryRow writes per-feature deltas, and mini stage-0 refactor skips false warning", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { appendCloseTelemetryRow, stageZeroCommitsWithoutTest } = await import("./finish-feature-close-messages.mjs");
+  const { writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c112-w2-close-"));
+  try {
+    mkdirSync(join(root, "specs/feat-a/evidence"), { recursive: true });
+    mkdirSync(join(root, "telemetry"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-a/spec.md"), "# Spec\n");
+    writeTrackedCloseEvidenceSnapshot({ root, featureId: "feat-a", state: { rigorHistory: [] }, extraRigorEntries: [{ body: { featureId: "feat-a", observedAt: "2026-12-15T00:00:00.000Z", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, fitnessProjection: { outcomes: [{ classId: 1, propertyId: "p1", outcome: "pass" }] } } }] });
+    const snap = JSON.parse(readFileSync(join(root, "specs/feat-a/evidence/close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap.rows.find((r) => r.id === "architecture-fitness")?.status, "present");
+    writeFileSync(join(root, "telemetry/costs.md"), "| Date | Feature | Profile | Phase | Notes | Tokens | Cost | Currency | Remark |\n|---|---|---|---|---|---|---|---|---|\n");
+    appendCloseTelemetryRow({ root, featureId: "feat-1", profile: "feature", telemetryRun: { tokens: { input: 100, output: 50, cacheWrite: 10, cacheRead: 20 } }, date: "2026-12-15" });
+    appendCloseTelemetryRow({ root, featureId: "feat-2", profile: "mini", telemetryRun: { tokens: { input: 140, output: 75, cacheWrite: 15, cacheRead: 30 } }, date: "2026-12-15" });
+    appendCloseTelemetryRow({ root, featureId: "feat-3", profile: "mini", telemetryRun: { tokens: { input: 50, output: 10, cacheWrite: 0, cacheRead: 0 } }, date: "2026-12-15" });
+    const costs = readFileSync(join(root, "telemetry/costs.md"), "utf8");
+    assert.match(costs, /\| feat-1 \| feature \| - \| close \(reviewed\) \| in 100 \/ out 50 \/ cache-write 10 \/ cache-read 20 \| - \| - \| auto-recorded at local close \|/u);
+    assert.match(costs, /\| feat-2 \| mini \| - \| close \(reviewed\) \| in 40 \/ out 25 \/ cache-write 5 \/ cache-read 10 \| - \| - \| delta since prior close; auto-recorded at local close \|/u);
+    assert.match(costs, /\| feat-3 \| mini \| - \| close \(reviewed\) \| in 50 \/ out 10 \/ cache-write 0 \/ cache-read 0 \| - \| - \| cumulative; auto-recorded at local close \|/u);
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git(["init", "-q"]); git(["config", "user.name", "T"]); git(["config", "user.email", "t@e.invalid"]);
+    git(["add", "specs/feat-a/spec.md"]); git(["commit", "-qm", "docs: spec"]);
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src/a.mjs"), "export const a = 1;\n"); writeFileSync(join(root, "src/a.test.mjs"), "// t\n");
+    git(["add", "src/a.mjs", "src/a.test.mjs"]); git(["commit", "-qm", "feat: a\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+    writeFileSync(join(root, "src/a.mjs"), "export const a = 2;\n");
+    git(["add", "src/a.mjs"]); git(["commit", "-qm", "refactor: a\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+    const runner = (exe, args) => spawnSync(exe, args, { cwd: root, encoding: "utf8" });
+    assert.equal(stageZeroCommitsWithoutTest({ root, featureId: "feat-a", runner, profile: "mini" }), null);
+    assert.equal(stageZeroCommitsWithoutTest({ root, featureId: "feat-a", runner, profile: "feature" })?.status, "listed");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
