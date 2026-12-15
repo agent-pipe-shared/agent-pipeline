@@ -755,6 +755,7 @@ function carryProof(root,commit,featureId,from,fromTree,to){
  * Any doubt (a merge, an unreadable range or feature) exempts nothing. Nothing is stored: `changedPaths` stays the full list the Critic sees; only the invariant key requirement goes.
  */
 const RED_EVIDENCE_PATH=/^evidence\/[A-Za-z0-9._-]+-red-evidence\.txt$/u;
+const FEATURE_BROWSER_EVIDENCE_PATH=/^specs\/([^/]+)\/evidence\/browser-(?:verifier|smoke|verification)[A-Za-z0-9._-]*\.(?:md|json)$/u;
 const SPEC_ADDENDUM_APPROVAL_PATH=/^specs\/([^/]+)\/evidence\/spec-addendum-approval-([a-f0-9]{64})\.json$/u;
 function specAddendumApprovalCommit(root,commit,featureId){
  try{
@@ -799,8 +800,9 @@ export function splitCriticDeltaChangedPaths({repoRoot,featureId,baseCommit,cand
    // The course's registration rule accepts any registered path; for the key exemption it is confined to the manifest and the feature's own evidence directory.
    const own=name=>name===`specs/${featureId}/lifecycle.json`||name.startsWith(`specs/${featureId}/evidence/`);
    const only=classifyEvidenceOnlyCommit({repoRoot:root,featureId,commit,profile:EVIDENCE_ONLY_PROFILES.followers})!==null||(names.every(own)&&(()=>{try{return evidenceCommitV2(root,commit,featureId)||specAddendumApprovalCommit(root,commit,featureId);}catch{return false;}})());
-   const regularRed=e=>RED_EVIDENCE_PATH.test(e.path)&&(e.status==='D'?e.oldMode==='100644':(e.status==='A'||e.status==='M')&&e.newMode==='100644'&&(e.status!=='M'||e.oldMode==='100644'));
-   for(const entry of entries)((only||regularRed(entry))?evidence:behaviour).add(entry.path);
+   const isRegular100644=e=>e.status==='D'?e.oldMode==='100644':(e.status==='A'||e.status==='M')&&e.newMode==='100644'&&(e.status!=='M'||e.oldMode==='100644');
+   const regularEvidence=e=>{if(!isRegular100644(e))return false;if(RED_EVIDENCE_PATH.test(e.path))return true;const m=FEATURE_BROWSER_EVIDENCE_PATH.exec(e.path);return m!==null&&m[1]===featureId;};
+   for(const entry of entries)((only||regularEvidence(entry))?evidence:behaviour).add(entry.path);
   }
   const evidencePaths=changedPaths.filter(path=>evidence.has(path)&&!behaviour.has(path));
   return {behaviourPaths:changedPaths.filter(path=>!evidencePaths.includes(path)),evidencePaths};

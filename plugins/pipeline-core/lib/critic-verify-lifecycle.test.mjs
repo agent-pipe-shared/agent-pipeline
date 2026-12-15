@@ -1276,3 +1276,39 @@ test("C109-CL5: splitCriticDeltaChangedPaths classifies approve-spec-addendum ma
   assert.deepEqual(badSplit.evidencePaths, []);
   assert.deepEqual(badSplit.behaviourPaths, [badPath, mp].sort());
 });
+
+test("C111-3: splitCriticDeltaChangedPaths classifies regular feature-scoped browser verification reports into evidencePaths and rejects other features, executables, symlinks, and non-browser files", t => {
+  const root = fixture(t);
+  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commitAll = (m) => { git(["add", "-A"]); git(["-c", "user.name=F", "-c", "user.email=f@e.invalid", "commit", "-q", "-m", m]); return git(["rev-parse", "HEAD"]); };
+  const fid = "delta-browser-feat";
+  git(["init", "-q"]);
+  mkdirSync(join(root, `specs/${fid}/evidence`), { recursive: true });
+  mkdirSync(join(root, "specs/other-feat/evidence"), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/app.js"), "export const a = 1;\n");
+  writeFileSync(join(root, `specs/${fid}/lifecycle.json`), `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: fid, rigor: 1 }, state: "approved", artifacts: [] })}\n`);
+  const base = commitAll("base");
+
+  const okVerifier = `specs/${fid}/evidence/browser-verifier-report.md`;
+  const okSmoke = `specs/${fid}/evidence/browser-smoke-report.md`;
+  const foreignFeat = "specs/other-feat/evidence/browser-verifier-report.md";
+  const execReport = `specs/${fid}/evidence/browser-smoke-exec.md`;
+  const linkReport = `specs/${fid}/evidence/browser-verifier-link.md`;
+  const nonBrowser = `specs/${fid}/evidence/custom-note.md`;
+  writeFileSync(join(root, "src/app.js"), "export const a = 2;\n");
+  writeFileSync(join(root, okVerifier), "# Browser Check\nPASS\n");
+  writeFileSync(join(root, okSmoke), "# Smoke\nPASS\n");
+  writeFileSync(join(root, foreignFeat), "# Other\n");
+  writeFileSync(join(root, execReport), "# Exec\n");
+  chmodSync(join(root, execReport), 0o755);
+  symlinkSync("../../../src/app.js", join(root, linkReport));
+  writeFileSync(join(root, nonBrowser), "# Note\n");
+  const candidate = commitAll("fix + browser reports");
+
+  const changed = [okVerifier, okSmoke, foreignFeat, execReport, linkReport, nonBrowser, "src/app.js"].sort();
+  const split = courseAdmission.splitCriticDeltaChangedPaths({ repoRoot: root, featureId: fid, baseCommit: base, candidateCommit: candidate, changedPaths: changed });
+  assert.deepEqual(split.evidencePaths, [okSmoke, okVerifier].sort());
+  assert.deepEqual(split.behaviourPaths, [foreignFeat, execReport, linkReport, nonBrowser, "src/app.js"].sort());
+});
+
