@@ -4968,4 +4968,13 @@ test("C107-W3 (3): antigravityPathRuleParagraph appends SKILL.md first-tool-call
   assert.equal(parseNativeGoldfishBriefing(built.text, { runners: ["claude", "codex", "antigravity"] }).ok, true);
 });
 
+test("C110-OPT-5: renderGoldfishBriefing highlights required changedPaths and repo-relative/<plugin-root> path hygiene right after the final-return JSON schema", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.match(built.text, /\*\*Required fields & path hygiene:\*\* always include `"changedPaths"`/u);
+  assert.match(built.text, /NEVER include absolute host or plugin paths.*<plugin-root>\/\.\.\./u);
+});
+
 

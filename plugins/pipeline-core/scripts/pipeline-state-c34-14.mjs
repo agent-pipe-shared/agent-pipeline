@@ -965,7 +965,7 @@ export function handleStateVerb_12(sCtx) {
         })))(dir)?.status ?? null;
       } catch { approvedDesignStatus = null; }
       if (approvedDesignStatus === "materialization-required") {
-        console.log('Next (agent, no PO step): run `pipeline-state.mjs materialize-architecture`, then `set-phase --phase implementation`. The approved design package is the architecture decision; never take the architecture-adoption route for it.');
+        console.log('Next (agent, no PO step): run `pipeline-state.mjs materialize-architecture`, then `set-phase --phase implementation`. (Or one-shot: `pipeline-state.mjs enter-implementation`.) The approved design package is the architecture decision; never take the architecture-adoption route for it.');
       } else {
         console.log('Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.');
       }
