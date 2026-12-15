@@ -527,3 +527,26 @@ test("C110-W5-1: repeating verbatim poNow in final_answer (or same-proof PO remi
   assert.equal(stopCodex(root, [...critTurn1, codexUser("push next"), codexText(critText)], { sessionId: "w5-1-crit-next-turn" }).decision, "block", "new turn critical kind without proof filename still requires wait");
 });
 
+test("C111-2: merged acceptance stop names exact missing testList items when signing command is present and accepts natural German article variation", () => {
+  const root = freshRoot();
+  const proof = "scratch/acceptance-push-proof-abcdef012345.json";
+  writeFileSync(join(root, "scratch", "acceptance-push-request-abcdef012345.json"), JSON.stringify({
+    schema: "pipeline.feature-acceptance-push-request.v1", language: "de",
+    subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1", "AC-2", "AC-3"] } } },
+  }));
+  const fields = awaitSignatureFields({ root, proofPath: proof });
+  const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+  const turn = [p1Prompt("close"), p1Use("w1", wait), p1Result("w1", "Command running in background with ID: b1")];
+
+  const partial = stop(root, [...turn, text(`${fields.poNow}\nREADME.md AC-1 bis AC-3.`)], { sessionId: "c111-2-partial" });
+  assert.equal(partial.decision, "block");
+  assert.match(partial.reason, /carries the signing command, but the required merged acceptance test list is incomplete/u);
+  assert.match(partial.reason, /criterion id\(s\) \(AC-2\)/u);
+  assert.match(partial.reason, /purpose sentence/u);
+  assert.doesNotMatch(partial.reason, /does not carry the signing command/u);
+
+  const germanVariant = `${fields.poNow}\nStart: README.md. AC-1, AC-2, AC-3. Ich habe das Ergebnis getestet und nehme es ab, es darf gepusht werden.`;
+  assert.deepEqual(stop(root, [...turn, text(germanVariant)], { sessionId: "c111-2-de-ok" }), {}, "natural German article variation passes");
+});
+
+
