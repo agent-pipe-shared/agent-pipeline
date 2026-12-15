@@ -139,7 +139,7 @@ const PROBE_COMMANDS = Object.freeze([
 const SCRIPT_SYNOPSES = Object.freeze([
   "pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]",
   "onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]",
-  "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> (--auto | --spec <path> --base <ref> --candidate <full commit id>) --model-id <id> [--effort <effort>] | critic-round close --root <root> --folder <folder>",
+  "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> (--auto | --spec <path> --base <ref> --candidate <full commit id>) --model-id <id> [--effort <effort>] [--delta --commit <sha>] [--label <name> -- <cmd>] | critic-round close --root <root> --folder <folder>",
   "dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]",
   "wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]",
   "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth",
@@ -149,7 +149,7 @@ const SCRIPT_SYNOPSES = Object.freeze([
   "routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]",
   "finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]",
   "push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>",
-  "pipeline-state.mjs inspect | set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>",
+  "pipeline-state.mjs inspect | set-phase --phase <design|implementation> [--verify-command <cmd>] | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>",
 ]);
 
 function display(command) {
@@ -451,6 +451,8 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("  only at a token boundary, never inside a path.");
   put("- Read Pipeline state from the project root with `node <plugin-root>/scripts/pipeline-state.mjs inspect`");
   put("  (takes no `--root` flag; never read `.claude/pipeline-state.json` directly).");
+  put("- For `git config --get-regexp`, use a character class instead of a backslash (`'^branch[.]'`, never `'^branch\\.'`)");
+  put("  so the closed shell grammar admits the read without a guard refusal.");
   put();
 
   put("## 10. Script synopses");

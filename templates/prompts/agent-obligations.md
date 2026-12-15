@@ -296,6 +296,8 @@ gate, and answer an automatic continuation in one line until the human has acted
   only at a token boundary, never inside a path.
 - Read Pipeline state from the project root with `node <plugin-root>/scripts/pipeline-state.mjs inspect`
   (takes no `--root` flag; never read `.claude/pipeline-state.json` directly).
+- For `git config --get-regexp`, use a character class instead of a backslash (`'^branch[.]'`, never `'^branch\.'`)
+  so the closed shell grammar admits the read without a guard refusal.
 
 ## 10. Script synopses
 
@@ -307,7 +309,7 @@ The argv shape and the required flags of the scripts used most. `--help` of the 
 
 - `node <plugin-root>/scripts/pipeline-start-preflight.mjs [--role <elephant|goldfish|critic>]`
 - `node <plugin-root>/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]`
-- `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> (--auto | --spec <path> --base <ref> --candidate <full commit id>) --model-id <id> [--effort <effort>] | critic-round close --root <root> --folder <folder>`
+- `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> (--auto | --spec <path> --base <ref> --candidate <full commit id>) --model-id <id> [--effort <effort>] [--delta --commit <sha>] [--label <name> -- <cmd>] | critic-round close --root <root> --folder <folder>`
 - `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
 - `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
 - `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth`
@@ -317,7 +319,7 @@ The argv shape and the required flags of the scripts used most. `--help` of the 
 - `node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason <why> [--no-goldfish-running]`
 - `node <plugin-root>/scripts/finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--stage]`
 - `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
-- `node <plugin-root>/scripts/pipeline-state.mjs inspect | set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
+- `node <plugin-root>/scripts/pipeline-state.mjs inspect | set-phase --phase <design|implementation> [--verify-command <cmd>] | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
 
 ## 11. The runner's shell and tools, the consumer's paths, the edit and evidence routes
 
