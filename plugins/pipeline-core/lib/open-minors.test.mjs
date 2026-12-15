@@ -143,3 +143,24 @@ test("resolvedMinorIdsOf reads only 'fixed' findings of reviewed rounds; reconci
   assert.deepEqual({ open: open.map((entry) => entry.id), resolved: resolved.map((entry) => entry.id) }, { open: ["CRF-a-2", "CRF-b-1"], resolved: ["CRF-a-1"] });
   assert.deepEqual(lib.reconcileMinors(entries, new Set()).open, entries, "no resolution known: everything stays open");
 });
+
+test("C111-W2-4: long minor findings clip cleanly at word boundaries in the handover summary while keeping full description, evidence, specRef, and risk in the backlog item", () => {
+  const root = mkdtempSync(join(tmpdir(), "c111-w2-4-minors-"));
+  try {
+    const longGap = "AC-5 names tests/app.test.mjs for the UI chronik assertions, ".repeat(5) + "so the test suite split into tests/chronik.test.mjs to stay under the 1000-line boundary.";
+    assert.ok(longGap.length > 260);
+    const entries = minorsFromVerdictFindings({
+      featureId: "chronik", packetId: PACKET,
+      findings: [{ severity: "minor", gap: longGap, risk: "Future maintainers may look only in tests/app.test.mjs.", evidence: "specs/chronik/spec.md:37", spec_ref: "AC-5" }],
+    });
+    assert.equal(entries.length, 1);
+    assert.ok(entries[0].summary.length <= 240 && entries[0].summary.endsWith("..."));
+    assert.ok(!entries[0].summary.endsWith(" ..."), "trimmed cleanly before ellipsis");
+    const written = writeMinorBacklogItems({ root, entries, reportPath: `specs/chronik/evidence/critic/${PACKET}/report.md`, created: "2026-12-15" });
+    const text = readFileSync(join(root, written[0]), "utf8");
+    assert.ok(text.includes("tests/chronik.test.mjs to stay under the 1000-line boundary."), "backlog item preserves full description beyond 240 chars");
+    assert.match(text, /Evidence: specs\/chronik\/spec\.md:37\. Spec ref: AC-5\./u);
+    assert.match(text, /Address the risk noted by the Critic: Future maintainers may look only in tests\/app\.test\.mjs\./u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+

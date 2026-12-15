@@ -25,13 +25,26 @@ const MAX_SUMMARY = 240;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const ENTRY_LINE = /^- \[(open|accepted)(?: by ([^\],]{1,80}), ([0-9T:.Z-]{10,32}))?\] (\S+) \(([^)]*)\): (.*)$/u;
 
-const oneLine = (value) => String(value ?? "").replace(/<!--|-->/gu, "").replace(/\s+/gu, " ").trim().slice(0, MAX_SUMMARY);
+const oneLine = (value, max = MAX_SUMMARY) => {
+  const clean = String(value ?? "").replace(/<!--|-->/gu, "").replace(/\s+/gu, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, Math.max(1, max - 3));
+  const space = cut.lastIndexOf(" ");
+  return `${(space >= Math.floor(max * 0.5) ? cut.slice(0, space) : cut).trimEnd()}...`;
+};
 
 /** The minor findings of one consumed verdict as entries. Ids follow `projectConsumedCriticFindings` (`CRF-<packet>-<index + 1>`). */
 export function minorsFromVerdictFindings({ featureId, packetId, findings }) {
   if (!Array.isArray(findings) || !ID.test(packetId ?? "")) throw new TypeError("OPEN-MINORS-INPUT");
   return findings.flatMap((finding, index) => finding?.severity === "minor"
-    ? [{ id: `CRF-${packetId}-${index + 1}`, status: "open", scope: oneLine(`feature ${featureId ?? "unknown"}`), summary: oneLine(finding.gap || finding.risk || "(no text)") }]
+    ? [{
+        id: `CRF-${packetId}-${index + 1}`, status: "open", scope: oneLine(`feature ${featureId ?? "unknown"}`),
+        summary: oneLine(finding.gap || finding.risk || "(no text)"),
+        ...(finding.gap || finding.risk ? { detail: oneLine(finding.gap || finding.risk, 2000) } : {}),
+        ...(typeof finding.risk === "string" && finding.risk.trim() ? { risk: oneLine(finding.risk, 600) } : {}),
+        ...(typeof finding.evidence === "string" && finding.evidence.trim() ? { evidence: oneLine(finding.evidence, 400) } : {}),
+        ...(typeof finding.spec_ref === "string" && finding.spec_ref.trim() ? { specRef: oneLine(finding.spec_ref, 200) } : {}),
+      }]
     : []);
 }
 
@@ -151,15 +164,17 @@ export function writeMinorBacklogItems({ root, entries, reportPath, created = ne
     const slug = entry.id.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
     if (existing.some((name) => name.endsWith(`-open-minor-${slug}.md`))) continue;
     const name = `${created}-open-minor-${slug}.md`;
-    const text0 = oneLine(entry.summary) || "(no text)";
+    const text0 = oneLine(entry.detail ?? entry.summary, 2000) || "(no text)";
     const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
     const isCheck = entry.id.startsWith("OCHK-"); // C67-TD T29: a pending manual check named at the close, not a Critic finding
+    const artifactExtra = isCheck ? "" : [entry.evidence ? `Evidence: ${oneLine(entry.evidence, 400)}.` : "", entry.specRef ? `Spec ref: ${oneLine(entry.specRef, 200)}.` : ""].filter(Boolean).join(" ");
+    const proposal = !isCheck && typeof entry.risk === "string" && entry.risk.trim() ? `Address the risk noted by the Critic: ${oneLine(entry.risk, 600)}` : "None yet.";
     // C72 W1-F1 (C35): the title is the kind and the id only; the finding's or check's own text (free text that may name a person) stays in the description.
     const title = `${isCheck ? "Pending manual check" : "Open minor Critic finding"} ${entry.id}`;
     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
       + `source: "${isCheck ? `manual check ${entry.id} still pending at the close` : `minor Critic finding ${entry.id} left open by the close; report ${report}`}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
       + `## Description\n\n${text0}\n\n## Triggering situation\n\n${isCheck ? `Manual check ${entry.id} (${entry.scope}) was named as still pending when the close ran.` : `Minor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}.`} The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
-      + `## Affected artifact\n\n${isCheck ? "The delivered result of the closed feature." : `See the finding in ${report}.`}\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
+      + `## Affected artifact\n\n${isCheck ? "The delivered result of the closed feature." : `${artifactExtra ? `${artifactExtra} ` : ""}See the finding in ${report}.`}\n\n## Proposal\n\n${proposal}\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
     writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
     written.push(`backlog/items/${name}`);
   }
