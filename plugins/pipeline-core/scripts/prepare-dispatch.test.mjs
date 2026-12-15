@@ -2450,3 +2450,51 @@ test("C109 (CL-14): CLI <verb> --help and critic-round [prepare|close] --help pr
     assert.equal(run.stdout, PREPARE_DISPATCH_HELP);
   }
 });
+
+test("C110 (W3-A): PREP-WAVE-EMPTY names non-*.package.json files in --dir and Claude design-review emits verbatim prompt note", (t) => {
+  const emptyWithOtherJson = waveRun(["--dir", WAVE_DIR], { readDir: () => ["corrA.json", "corrB.json", "notes.txt"] });
+  assert.equal(emptyWithOtherJson.status, "stopped");
+  assert.equal(emptyWithOtherJson.stop.code, "PREP-WAVE-EMPTY");
+  assert.match(emptyWithOtherJson.stop.reason, /holds no \*\.package\.json file \(found 2 other \.json file\(s\): corrA\.json, corrB\.json\)/u);
+  assert.match(emptyWithOtherJson.stop.repair, /rename each package file in that directory to \*\.package\.json/u);
+  assert.match(emptyWithOtherJson.stop.repair, /goldfish --package <file>/u);
+
+  const emptyNoJson = waveRun(["--dir", WAVE_DIR], { readDir: () => ["notes.txt"] });
+  assert.equal(emptyNoJson.stop.code, "PREP-WAVE-EMPTY");
+  assert.equal(emptyNoJson.stop.reason, `${WAVE_DIR} holds no *.package.json file`);
+
+  const repo = mkdtempSync(join(tmpdir(), "c110-w3a-claude-design-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs", "demo"), { recursive: true });
+  writeFileSync(join(repo, "specs", "demo", "prd_demo.md"), "# PRD\n\nProblem and goals.\n");
+  writeFileSync(join(repo, "specs", "demo", "spec.md"), "# Spec\n\n## Acceptance Criteria\n- AC-1: Works.\n");
+  const drClaude = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "demo", "--prd", "specs/demo/prd_demo.md", "--spec", "specs/demo/spec.md", "--model-id", "claude-sonnet-5-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(drClaude.status, "ready", JSON.stringify(drClaude));
+  assert.equal(drClaude.next.tool, "Agent");
+  assert.match(drClaude.next.note, /VERBATIM as the Agent prompt/u);
+  assert.match(drClaude.next.note, /never paraphrase into a file pointer/u);
+});
+
+test("C110 (W3-B): missing --registration-commit with --successor-of keeps CDP-ARGUMENT message and emits actionable --label repair", async () => {
+  const { parseCriticDispatchPreflightArgs, criticDispatchPreflightRefusalLine } = await import("./critic-dispatch-preflight.mjs");
+  let err = null;
+  try {
+    parseCriticDispatchPreflightArgs([
+      "--root", "/nonexistent-root",
+      "--spec", "specs/feat-b/spec.md",
+      "--base", "a".repeat(40),
+      "--candidate", "b".repeat(40),
+      "--successor-of", "feat-a",
+    ]);
+  } catch (caught) { err = caught; }
+  assert.ok(err !== null && err.code === "CDP-ARGUMENT", `expected CDP-ARGUMENT, got ${err}`);
+  assert.equal(err.message, "An exact registration commit is required: --registration-commit <full 40-hex commit id>.");
+  const payload = JSON.parse(criticDispatchPreflightRefusalLine(err));
+  assert.equal(payload.code, "CDP-ARGUMENT");
+  assert.equal(payload.reason, "An exact registration commit is required: --registration-commit <full 40-hex commit id>.");
+  assert.match(payload.repair, /--label <name> -- <check command>/u);
+  assert.match(payload.repair, /--registration-commit <full 40-hex commit id>/u);
+});

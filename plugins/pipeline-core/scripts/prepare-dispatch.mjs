@@ -353,7 +353,10 @@ export function prepareWave({ root, dir, noGoldfishRunning = false }, deps = {})
   let names;
   try { names = (deps.readDir ?? readdirSync)(resolve(root, rel)); } catch { names = []; }
   const packages = names.filter((name) => name.endsWith(".package.json")).sort().map((name) => `${rel}/${name}`);
-  if (packages.length === 0) return refuse("PREP-WAVE-EMPTY", `${rel} holds no *.package.json file`, "write one closed package per slice of the wave into that directory (prepare-dispatch.mjs goldfish --print-template prints the skeleton), then run the identical command again");
+  if (packages.length === 0) {
+    const otherJson = names.filter((name) => name.endsWith(".json") && !name.endsWith(".package.json")).sort();
+    return refuse("PREP-WAVE-EMPTY", `${rel} holds no *.package.json file${otherJson.length > 0 ? ` (found ${otherJson.length} other .json file(s): ${otherJson.slice(0, 6).join(", ")})` : ""}`, otherJson.length > 0 ? "rename each package file in that directory to *.package.json (or pass them directly via prepare-dispatch.mjs goldfish --package <file>...), then run the identical command again" : "write one closed package per slice of the wave into that directory (prepare-dispatch.mjs goldfish --print-template prints the skeleton), then run the identical command again");
+  }
   if (packages.length > WAVE_MAX_PACKAGES) return refuse("PREP-WAVE-TOO-LARGE", `${rel} holds ${packages.length} packages; a wave is at most ${WAVE_MAX_PACKAGES}`, "split the directory in two waves (the slice queue offers at most that many in one wave)");
   return { ...prepareGoldfishBatch({ root, packages, noGoldfishRunning }, deps), verb, dir: rel };
 }
@@ -811,7 +814,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, requestPath: agyNative.requestPath, prepareCommand: agyNative.prepareCommand, note: "replace <FILL_MODEL> if present (in both packets[0].prompt and Prompt), run prepareCommand (antigravity-native-dispatch-prepare.mjs), and pass the stamped prompt intact" }
       : runner === "codex"
         ? { tool: "spawn_agent", agent_type: "explorer", fork_turns: "none", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000, note: "Codex plugins do not register custom agent_type names; spawn a fresh read-only explorer child (agent_type: \"explorer\", fork_turns: \"none\") with the stamped briefing text verbatim as message; the explorer may use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files because Codex subagents have no separate native Read tool." }
-        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: typeof input.modelId === "string" && input.modelId !== "" ? claudeAgentModel(input.modelId) : "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
+        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: typeof input.modelId === "string" && input.modelId !== "" ? claudeAgentModel(input.modelId) : "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath, note: "Read the generated briefing file and pass its full stamped text VERBATIM as the Agent prompt (including the leading <!-- pipeline-design-review-briefing:v1 ... --> marker and Ruleset-SHA/Model lines; never paraphrase into a file pointer), with model set to the concrete model id." },
   });
 }
 
