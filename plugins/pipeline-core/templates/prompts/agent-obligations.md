@@ -63,9 +63,9 @@ The two workarounds that cost the most time before they were written down:
 One more, not enforced by a guard and therefore easy to miss: `rg -r` is
 *replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.
 Use `rg -n`.
-**Admitted `rg` flags:** `-n`, `-l`, `-i`, `-c`, `-F`, `-w`, `-A`/`-B`/`-C` `<N>`, `-g '*.ext'`,
-`-g '!*.patch'` (no `-P`/`--pcre2`, no unquoted globs). Narrow directory or file listings with
-`| rg <pattern>` (or `| head -n <N>`).
+**Admitted `rg` / `head` flags:** `rg` accepts `-n`, `-l`, `-i`, `-c`, `-F`, `-w`, `-A`/`-B`/`-C` `<N>`, and at most
+ONE `-g '*.ext'` or `-g '!*.patch'` (NEVER `--glob`, NEVER repeated `-g`, NEVER `--max-count`/`-m`, NEVER `-P`/`--pcre2`,
+NEVER path globs like `src/*/a.js`); `head -n <N>` ONLY (NEVER `head -c`). Narrow listings with `| rg <pattern>` or `| head -n <N>`.
 
 On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and
 `grep` are not on PATH, `ls -1` is a different command, and `& "node"` is outside the grammar
