@@ -113,7 +113,7 @@ export function promoteRepositoryMode({ root, to } = {}, deps = {}) {
     if (current.unsafe || current.absent || !current.bytes.equals(entry.after)) return refuse("RMP-WRITE-FAILED", { fields: { file: entry.twin.rel, written, detail: "readback-mismatch" } });
   }
   return { schema: SCHEMA, status: "promoted", repositoryMode: "remote-tracked", written, paths: pathsToCommit(root, present.map((twin) => twin.rel)),
-    next: "stage exactly these paths with git add -- <paths> and commit them as their own commit; the pre-commit hook admits this one-token change without a signature" };
+    next: "stage exactly these paths with git add -- <paths> and commit them as their own commit with agent trailers (--trailer \"AI-Assisted: true\" --trailer \"Dispatch: stage-0 (elephant)\", or git commit -F scratch/<msg>.txt); the pre-commit hook admits this one-token change without a signature" };
 }
 
 function parseArgs(argv) {
