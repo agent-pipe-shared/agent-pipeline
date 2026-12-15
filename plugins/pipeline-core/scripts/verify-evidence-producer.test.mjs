@@ -1716,3 +1716,27 @@ test("C93-5 P2-2b: dirty Verify result/evidence includes capped dirtyPaths, untr
     assert.ok(capped.untrackedPaths.length <= 20, `untrackedPaths should be capped, got ${capped.untrackedPaths.length}`);
   });
 });
+
+test("C112 (AGY111-7): resolveTriageOnlyReuseAncestor accepts pure close-metadata commits and rejects product, spec, or .gitleaksignore changes", async () => {
+  const { resolveTriageOnlyReuseAncestor } = await import("./verify-evidence-producer.mjs");
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    const base = git(root, ["rev-parse", "HEAD"]);
+    mkdirSync(join(root, "specs/feat-a/evidence"), { recursive: true });
+    mkdirSync(join(root, "audit-bundles/feat-a/c1"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    mkdirSync(join(root, "telemetry"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-a/evidence/tracked-close.json"), "{}\n");
+    writeFileSync(join(root, "audit-bundles/feat-a/c1/README.md"), "# Bundle\n");
+    writeFileSync(join(root, "docs/state.md"), "# State\n");
+    writeFileSync(join(root, "telemetry/costs.md"), "| row |\n");
+    commitAll(root, "chore(close): close metadata");
+    const closeHead = git(root, ["rev-parse", "HEAD"]);
+    assert.equal(resolveTriageOnlyReuseAncestor(root, closeHead)?.commit, base);
+    writeFileSync(join(root, ".gitleaksignore"), "fp-1\n");
+    commitAll(root, "chore: gitleaksignore");
+    assert.equal(resolveTriageOnlyReuseAncestor(root, git(root, ["rev-parse", "HEAD"])), null);
+    writeFileSync(join(root, "specs/feat-a/spec.md"), "# changed spec\n");
+    commitAll(root, "docs: spec change");
+    assert.equal(resolveTriageOnlyReuseAncestor(root, git(root, ["rev-parse", "HEAD"])), null);
+  });
+});
