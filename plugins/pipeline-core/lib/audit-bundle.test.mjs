@@ -1860,3 +1860,23 @@ test("C105-S1 (4): readableIndexSection extracts ## Verdict heading, looks up si
     assert.match(section, /\| Raw approval request \| PO \(signer\) \| approve \| 2026-12-13T12:00:00\.000Z \| - \| `approval-request:push-2` \|/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C112 (CL111-11): collectAuditProofs scopes human-guard-override capabilities to the active feature window after prior closedFeatures", async () => {
+  const { collectAuditProofs } = await import("./audit-proof-collection.mjs");
+  const common = mkdtempSync(join(tmpdir(), "c112-override-scope-"));
+  try {
+    const capDir = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
+    const ledgerDir = join(common, "agent-pipeline", "human-guard-overrides");
+    mkdirSync(capDir, { recursive: true });
+    const oldPlan = "a".repeat(64);
+    const newPlan = "b".repeat(64);
+    writeFileSync(join(capDir, "01-old.json"), JSON.stringify({ planSha256: oldPlan, authorizedAt: "2026-12-14T10:00:00.000Z", humanApproval: { mode: "signature-verified" } }));
+    writeFileSync(join(capDir, "02-new.json"), JSON.stringify({ planSha256: newPlan, authorizedAt: "2026-12-15T12:00:00.000Z", humanApproval: { mode: "signature-verified" } }));
+    const row = (seq, plan, proof) => JSON.stringify({ schema: "s", sequence: seq, previousMac: "0".repeat(64), event: { type: "authorized", planSha256: plan, signatureProof: proof }, mac: "1".repeat(64) });
+    writeFileSync(join(ledgerDir, "audit.jsonl"), `${row(1, oldPlan, signedProof("1".repeat(64)))}\n${row(2, newPlan, signedProof("2".repeat(64)))}\n`);
+    const feat1 = collectAuditProofs({ common, candidate: CANDIDATE, state: { activeFeature: { id: "feat-1" }, closedFeatures: [] } });
+    assert.deepEqual(feat1.proofs.map((p) => p.proof.intentSha256), ["1".repeat(64), "2".repeat(64)]);
+    const feat2 = collectAuditProofs({ common, candidate: CANDIDATE, state: { activeFeature: { id: "feat-2" }, closedFeatures: [{ id: "feat-1", closedAt: "2026-12-15T00:00:00.000Z" }] } });
+    assert.deepEqual(feat2.proofs.map((p) => p.proof.intentSha256), ["2".repeat(64)]);
+  } finally { rmSync(common, { recursive: true, force: true }); }
+});

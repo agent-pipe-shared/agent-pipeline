@@ -46,8 +46,22 @@ export function collectAuditProofs({ common, candidate, state, criticPacketId = 
     // C30K-K15: a human-guard override capability retains no proof (the trace reports it PROOF-NOT-RETAINED-IN-CAPABILITY, or attribution-only for a chat one). Only the NAME of the absence is carried, one gap for the kind; nothing of the capability is read beyond its approval mode.
     // C73 G6 AG2: a signed override whose verified PUBLIC proof the override ledger retained is carried like a plan-approval proof (the latest MAX_OVERRIDE_PROOFS of the ledger, so the
     // 16-proof bound never evicts a plan or push proof; the overflow is named). A signed capability with no retained proof stays the typed gap, which outranks a chat attribution.
+    const activeId = typeof state?.activeFeature?.id === "string" ? state.activeFeature.id : null;
+    const priorClosedMs = (Array.isArray(state?.closedFeatures) ? state.closedFeatures : [])
+      .filter((entry) => entry?.id !== activeId)
+      .map((entry) => Date.parse(entry?.closedAt))
+      .filter(Number.isFinite)
+      .reduce((max, ms) => (ms > max ? ms : max), 0);
     const modes = []; const signedPlans = []; const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
-    try { for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) { const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode; if (typeof mode === "string") { modes.push(mode); if (mode !== "chat-attributed-unattested") signedPlans.push(capability.planSha256); } } } catch { /* no capability store: nothing to name */ }
+    try {
+      for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) {
+        const capability = readJson(join(directory, name));
+        const capMs = Date.parse(capability?.authorizedAt ?? capability?.issuedAt ?? capability?.createdAt ?? "");
+        if (priorClosedMs > 0 && Number.isFinite(capMs) && capMs < priorClosedMs) continue;
+        const mode = capability?.humanApproval?.mode;
+        if (typeof mode === "string") { modes.push(mode); if (mode !== "chat-attributed-unattested") signedPlans.push(capability.planSha256); }
+      }
+    } catch { /* no capability store: nothing to name */ }
     const retained = readRetainedOverrideProofs(common); const retainedPlans = signedPlans.filter((plan) => retained.has(plan));
     if (modes.length > 0) {
       if (retainedPlans.length < signedPlans.length) gaps.push({ kind: "human-guard-override", code: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
