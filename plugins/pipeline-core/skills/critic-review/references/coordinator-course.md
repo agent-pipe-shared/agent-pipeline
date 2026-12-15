@@ -61,7 +61,7 @@ The Critic stays read-only toward tracked files: its report lives in ignored
 project evidence. After a consumed `finalize`, the Coordinator exports them:
 
 ```bash
-node "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs" export --root "$PWD" --request scratch/session-critic-export-request.json
+node <plugin-root>/scripts/session-critic-finalizer.mjs export --root <repo-root> --request scratch/session-critic-export-request.json
 ```
 
 The request is closed `pipeline.session-critic-export-request.v1` JSON with
@@ -172,8 +172,8 @@ Registration, immutable review-unit membership, origin/logical indexes, shared r
 A Critic round is two commands on every runner; they replace the separate preparation, hand-filling of the request, `admit`, briefing fill, `finalize` and verdict-file steps of sections B and C (those commands stay the fallback):
 
 ```bash
-node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round prepare --root "$PWD" --spec <spec> --base <ref> --candidate <full commit id> --model-id <concrete model id> --effort <effort> [the other critic flags]
-node "${PIPELINE_PLUGIN_ROOT}/scripts/prepare-dispatch.mjs" critic-round close --root "$PWD" --folder <folder the prepare step printed>
+node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <repo-root> --spec <spec> --base <ref> --candidate <full commit id> --model-id <concrete model id> --effort <effort> [the other critic flags]
+node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <repo-root> --folder <folder the prepare step printed>
 ```
 
 `prepare` runs the `critic` preparation unchanged, so its `commit-required` stop stays: commit exactly the printed paths, then run the printed rerun (it names `critic-round prepare` with every flag). It then fills every briefing slot and every open request value from its flags, admits the packet in process, records the round in `scratch/critic-briefing/<folder>/round.json` and prints one spawn instruction per briefing entry (a split round has one per part). A re-run reuses the recorded packet id and admits nothing twice. Per runner:

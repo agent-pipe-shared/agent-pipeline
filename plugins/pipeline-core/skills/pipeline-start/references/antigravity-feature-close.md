@@ -8,7 +8,7 @@ approval, release, push or publication authority.
 
 The normal entry is the same one every runner uses, and it collects the
 audit request and the Verify lifecycle itself:
-`node "${PIPELINE_PLUGIN_ROOT}/scripts/finish-feature.mjs" --one-shot --root <physical-repository-root> --by <actor> --architecture-impact <value>`,
+`node <plugin-root>/scripts/finish-feature.mjs --one-shot --root <physical-repository-root> --by <actor> --architecture-impact <value>`,
 adding `--critic-packet-id <32-hex>` when it asks for the packet and
 `--resume-lifecycle-id <id>` on a rerun; every stop names its code and the
 rerun command. The explicit form below is for a close that already holds
@@ -29,7 +29,7 @@ active continuity requires a close request, supply its existing
 repository-relative path too. Do not invent or infer any of these values.
 `--by` is an actor attribution, not a substitute for approval.
 
-Invoke `node "${PIPELINE_PLUGIN_ROOT}/scripts/finish-feature.mjs"` with
+Invoke `node <plugin-root>/scripts/finish-feature.mjs` with
 `--root <physical-repository-root>`, `--by <actor>`,
 `--architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact>`,
 `--audit-request <repo-relative-json>`, and

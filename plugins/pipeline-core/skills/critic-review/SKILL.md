@@ -58,9 +58,9 @@ binds that evidence to the session packet instead.
 The canonical before/after commands are:
 
 ```bash
-node "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs" admit --root "$PWD" --request scratch/session-critic-finalization-request.json
+node <plugin-root>/scripts/session-critic-finalizer.mjs admit --root <repo-root> --request scratch/session-critic-finalization-request.json
 # Dispatch one fresh, independent, read-only Critic only after `admitted` readback.
-node "${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs" finalize --root "$PWD" --request scratch/session-critic-finalization-request.json
+node <plugin-root>/scripts/session-critic-finalizer.mjs finalize --root <repo-root> --request scratch/session-critic-finalization-request.json
 ```
 
 The verdict JSON the Critic returns has this shape (every key required; `severity` is `blocker|major|minor` on every finding; `pass` only when the dispatch asked for pass/fail):
