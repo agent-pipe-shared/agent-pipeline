@@ -57,6 +57,8 @@ test("RMP-1: both twins change by the one value token only; CRLF, BOM, indent an
   assert.deepEqual([...result.json.paths].sort(), [...TWINS].sort());
   assert.match(result.json.next, /AI-Assisted: true/u, "next names GIT-03 AI-Assisted trailer");
   assert.match(result.json.next, /Dispatch: stage-0 \(elephant\)/u, "next names GIT-03 Dispatch trailer");
+  assert.match(result.json.next, /security-scan\.mjs/u, "next names post-promotion security-scan");
+  assert.match(result.json.next, /push-init\.mjs/u, "next names post-promotion push-init");
   for (const path of TWINS) {
     assert.deepEqual(read(root, path), Buffer.from(flip(before), "utf8"), `${path}: byte-identical except the value token`);
     assert.deepEqual(JSON.parse(read(root, path).toString("utf8").slice(1)), { ...JSON.parse(before.slice(1)), repositoryMode: "remote-tracked" }, `${path}: the re-parsed result is the old value with only that field changed`);
