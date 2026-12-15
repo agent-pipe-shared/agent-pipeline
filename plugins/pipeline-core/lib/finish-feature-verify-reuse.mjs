@@ -255,3 +255,59 @@ export function filterCriticPacketsForActiveFeature({ commonDir, packetIds, feat
     return true;
   });
 }
+
+const LINEAGE_EVIDENCE_PATH = /^specs\/[^/]+\/evidence\/critic-lineage-[a-f0-9]{64}\.json$/u;
+
+/** C110-OPT-2: when multiple active-feature Critic packets exist (e.g. R1 FAIL + R2 PASS), resolve the unique latest passing registered lineage packet; return null on any ambiguity or unregistered passing round. */
+export function resolveLatestPassingLineagePacket({ root, commonDir, featureId, packetIds, readFile = readFileSync, readConsumed = readConsumedCandidateResult } = {}) {
+  if (!Array.isArray(packetIds) || packetIds.length < 2 || typeof featureId !== "string" || featureId === "" || typeof commonDir !== "string" || commonDir === "") return null;
+  let manifest;
+  try { manifest = JSON.parse(readFile(resolve(root, `specs/${featureId}/lifecycle.json`), "utf8")); } catch { return null; }
+  const artifacts = Array.isArray(manifest?.artifacts) ? manifest.artifacts : [];
+  const rows = [];
+  for (const entry of artifacts) {
+    if (entry?.class !== "candidate-evidence" || typeof entry.path !== "string" || !LINEAGE_EVIDENCE_PATH.test(entry.path)) continue;
+    let rec;
+    try { rec = JSON.parse(readFile(resolve(root, entry.path), "utf8")); } catch { continue; }
+    const round = rec?.course?.reviewRound;
+    const packetId = rec?.consumedResult?.packetId ?? rec?.request?.packetId ?? null;
+    if (Number.isSafeInteger(round) && round >= 1 && HEX32.test(packetId ?? "")) rows.push({ round, packetId });
+  }
+  if (rows.length === 0) return null;
+  const maxRound = Math.max(...rows.map((row) => row.round));
+  const winners = [...new Set(rows.filter((row) => row.round === maxRound).map((row) => row.packetId))];
+  if (winners.length !== 1 || !packetIds.includes(winners[0])) return null;
+  const winner = winners[0];
+  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
+  let winnerConsumed;
+  try { winnerConsumed = readConsumed({ controlRoot, packetId: winner }); } catch { return null; }
+  if (winnerConsumed?.receipt?.reviewPass !== true) return null;
+  const registered = new Set(rows.map((row) => row.packetId));
+  for (const pid of packetIds) {
+    if (registered.has(pid)) continue;
+    try {
+      const extra = readConsumed({ controlRoot, packetId: pid });
+      if (extra?.receipt?.reviewPass === true) return null;
+    } catch { /* unreadable/unconsumed packet does not create a competing passing round */ }
+  }
+  return winner;
+}
+
+/** C110-CX109-2: consume a committed merged acceptance+push proof into the private push-approval store at closed-local so push-init immediately returns merged-ready without a second PO signature. Best-effort; never throws or fails closed-local. */
+export function consumeMergedPushAtClosedLocal({ runner, root, closedFeatureId, actor, stateWriter, signatureEvidenceRequest, mergedRequestSchema, stages, readFile = readFileSync } = {}) {
+  try {
+    const reqPath = resolve(root, `specs/${closedFeatureId}/evidence/${signatureEvidenceRequest}`);
+    if (!existsSync(reqPath)) return null;
+    const req = JSON.parse(readFile(reqPath, "utf8"));
+    if (req?.schema !== mergedRequestSchema || typeof req?.subject?.remote !== "string" || req.subject.remote === "" || typeof req?.subject?.destination !== "string" || req.subject.destination === "") return null;
+    const res = runner(process.execPath, [stateWriter, "approve-push", "--by", actor, "--remote", req.subject.remote, "--destination", req.subject.destination, "--merged-feature", closedFeatureId]);
+    if (res?.status === 0) {
+      if (Array.isArray(stages)) stages.push("merged-push-approved");
+      return { status: "approved", remote: req.subject.remote, destination: req.subject.destination };
+    }
+    const reason = String(res?.stderr ?? "").trim() || String(res?.stdout ?? "").trim() || `exit ${res?.status ?? "unknown"}`;
+    return { status: "unavailable", remote: req.subject.remote, destination: req.subject.destination, reason: reason.slice(0, 300) };
+  } catch (error) {
+    return { status: "unavailable", reason: String(error?.message ?? error).slice(0, 300) };
+  }
+}
