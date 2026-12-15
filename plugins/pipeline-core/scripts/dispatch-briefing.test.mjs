@@ -5011,6 +5011,17 @@ test("C110-W5-4/5: obligations list disallowed rg/head spellings, briefing+goldf
   assert.match(happyPath, /Before `submit-plan`\/`present-plan`, commit any bound ADR drafts.*project\/critical-human-proof\.json[\s\S]*DDB-BOUND-ADR-NOT-IN-SOURCES.*DAB-CANDIDATE-FILE-MISSING/u);
 });
 
+test("C112 (CL111-7): follow-on features treat already-delivered inherited dependency modules on disk as satisfied unless queued as pending work, while greenfield stays strict", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = modulePackage({ id: "slice-api", module: "api" });
+  const followOn = { projectState: () => ({ closedFeatures: [{ id: "feat-1" }] }), integratedSliceIds: () => [] };
+  assert.equal(runDispatchBriefing(argv, depsOf(fx, { projectState: () => ({ closedFeatures: [] }), integratedSliceIds: () => [] })).code, "DBG-MODULE-NOT-RUNNABLE");
+  const admitted = runDispatchBriefing(argv, depsOf(fx, { ...followOn, queueRows: () => [] }));
+  assert.equal(admitted.ok, true, JSON.stringify(admitted).slice(0, 300));
+  const pendingBlock = runDispatchBriefing(argv, depsOf(fx, { ...followOn, queueRows: () => [{ id: "slice-core", state: "queued" }] }));
+  assert.equal(pendingBlock.code, "DBG-MODULE-NOT-RUNNABLE");
+});
+
 
 
 

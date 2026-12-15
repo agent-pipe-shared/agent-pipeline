@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, proposeSlicesFromModules, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
 import { generateDispatchBinding, packageAcceptanceFindings } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
@@ -85,6 +85,24 @@ function expandModuleScope(root, writeScope) {
  * at dispatch time (lib/module-dispatch-scope.mjs; no second implementation). Returns the package with `paths` filled and the warnings; a
  * package without a module reference is returned untouched. Throws BriefingPackageRefusal with the typed code and the repair.
  */
+/** C112 (CL111-7): on follow-on features (prior closedFeatures exist), treat inherited dependency modules whose owned files already exist on disk and have no open slice queued as satisfied. */
+function inheritedDeliveredSliceIds(root, modules, activeModuleId, integrated, rows, deps) {
+  let state = null;
+  try { state = (deps.projectState ?? readProjectState)(root); } catch { state = null; }
+  if (!Array.isArray(state?.closedFeatures) || state.closedFeatures.length === 0) return [];
+  const proposal = proposeSlicesFromModules(modules);
+  if (!proposal.ok) return [];
+  const planIds = proposal.slices.map((s) => s.id);
+  const pending = new Set((Array.isArray(rows) ? rows : []).filter((r) => typeof r?.id === "string" && !["done", "integrated", "cancelled"].includes(String(r.state ?? ""))).map((r) => r.id));
+  const out = [];
+  for (const slice of proposal.slices) {
+    if ((slice.bundledModules ?? [slice.moduleId]).includes(activeModuleId)) continue;
+    if (integrated.some((id) => deliversModuleSlice(id, slice.id, planIds)) || pending.has(slice.id)) continue;
+    if (expandModuleScope(root, slice.writeScope).length > 0) out.push(slice.id);
+  }
+  return out;
+}
+
 function resolveModulePackage(root, pkg, deps) {
   if (pkg.module === undefined) return { pkg, warnings: [] };
   const read = readPrdModules(root, pkg.modulePlan);
@@ -94,13 +112,15 @@ function resolveModulePackage(root, pkg, deps) {
     const ids = (deps.integratedSliceIds ?? defaultIntegratedSliceIds)(root);
     if (Array.isArray(ids) || ids instanceof Set) integrated = [...ids];
   } catch { integrated = []; }
+  let rows = [];
+  try { const readRows = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(readRows)) rows = readRows; } catch { rows = []; }
+  const used = rows.map((row) => row?.id).filter((id) => typeof id === "string");
+  const effectiveIntegrated = [...new Set([...integrated, ...inheritedDeliveredSliceIds(root, read.modules, pkg.module, integrated, rows, deps)])];
   // G20-65: a `document:<path>` check declares the document itself; the module cut judges the form (documentation-only, owned).
   const checkFile = pkg.check.startsWith(DOCUMENT_CHECK_PREFIX) ? pkg.check.slice(DOCUMENT_CHECK_PREFIX.length) : pkg.check;
   const declared = [...(pkg.paths ?? []), ...(pkg.newFiles ?? []), ...(pkg.check.startsWith(COMMAND_CHECK_PREFIX) ? [] : [checkFile])];
-  const input = { modules: read.modules, moduleId: pkg.module, integratedSliceIds: integrated };
+  const input = { modules: read.modules, moduleId: pkg.module, integratedSliceIds: effectiveIntegrated };
   // G20-59 / C73 S4c: the wave order tracks a module by its slice id, so moduleDispatchScope judges the dispatch id as well (DBG-MODULE-SLICE-ID, with the next free id; the ids the queue already holds are not offered again).
-  let used = [];
-  try { const rows = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(rows)) used = rows.map((row) => row?.id).filter((id) => typeof id === "string"); } catch { used = []; }
   const checked = moduleDispatchScope({ ...input, id: pkg.id, usedSliceIds: used, check: pkg.check, ...(declared.length === 0 ? {} : { paths: declared }) });
   if (!checked.ok) throw new BriefingPackageRefusal(checked.code, checked.message);
   // G20-65: the binding learns from the cut that the module is documentation-only (the generator itself cannot see the module).

@@ -135,6 +135,7 @@ const sessionAuthorityRegistry = cliHelp ? {} : await import("../lib/session-aut
 const { inspectSignedDescriptorCustodyRepository } = cliHelp ? {} : await import("../lib/worktree-lifecycle.mjs");
 
 export const { deliversModuleSlice, moduleDispatchScope, readPrdModules } = cliHelp ? {} : await import("../lib/module-dispatch-scope.mjs");
+export const { proposeSlicesFromModules } = cliHelp ? {} : await import("../lib/module-slice-proposal.mjs");
 
 export const { validateParallelCorrectionScope } = cliHelp ? {} : await import("../lib/correction-module-scope.mjs");
 
