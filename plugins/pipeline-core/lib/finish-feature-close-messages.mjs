@@ -467,7 +467,10 @@ export function observePushTargetOccupiedAdvisory({ root, remote, destination, c
     if (isAncestor && destinationSource !== "fallback") return null;
     const reason = !isAncestor
       ? `remote ${remote} ${destination} already holds ${remoteHead.slice(0, 12)}, which is not an ancestor of candidate ${candidateHead.slice(0, 12)}`
-      : `remote ${remote} ${destination} (fallback destination) already holds ${remoteHead.slice(0, 12)} (!= candidate ${candidateHead.slice(0, 12)})`;
+      : `remote ${remote} ${destination} (fallback destination, clean fast-forward over ${remoteHead.slice(0, 12)}) already exists`;
+    const notice = !isAncestor
+      ? `Warning: ${reason}. Confirm with the PO or rerun with --push-destination refs/heads/<new-branch> before signing.`
+      : `Info (fast-forward on fallback destination): ${reason}. Proceed to sign if this is your intended feature branch, or rerun with --push-destination refs/heads/<new-branch> to push to a separate branch.`;
     return {
       code: "PUSH-TARGET-OCCUPIED",
       remote,
@@ -476,7 +479,7 @@ export function observePushTargetOccupiedAdvisory({ root, remote, destination, c
       candidateHead,
       destinationSource: destinationSource ?? null,
       isAncestor,
-      notice: `Warning: ${reason}. Confirm with the PO or rerun with --push-destination refs/heads/<new-branch> before signing.`,
+      notice,
     };
   } catch { return null; }
 }

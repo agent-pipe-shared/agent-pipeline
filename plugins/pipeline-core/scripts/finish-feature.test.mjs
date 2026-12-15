@@ -7092,10 +7092,12 @@ test("C106-S2 (CX-16): German acceptance localization, STANDING_OPEN_CHECK_DE fi
 
     const fallbackAdv = closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "fallback", remoteCommitFn: () => c1, runGit: oRun });
     assert.ok(fallbackAdv !== null, "fallback destination occupied by earlier commit must warn");
+    assert.match(fallbackAdv.notice, /^Info \(fast-forward on fallback destination\):/u);
     assert.match(fallbackAdv.notice, /--push-destination refs\/heads\/<new-branch>/u);
 
     const divergedAdv = closeMsgs.observePushTargetOccupiedAdvisory({ root: occRepo, remote: "origin", destination: "refs/heads/main", candidateHead: c2, destinationSource: "upstream", remoteCommitFn: () => other, runGit: oRun });
     assert.ok(divergedAdv !== null, "diverged remote commit must warn");
+    assert.match(divergedAdv.notice, /^Warning:/u);
     assert.match(divergedAdv.notice, /--push-destination refs\/heads\/<new-branch>/u);
   } finally { rmSync(occRepo, { recursive: true, force: true }); }
 
