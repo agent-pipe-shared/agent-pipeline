@@ -569,6 +569,54 @@ function literalReadMarkersAreData(cmd) {
   return patternSeen && paths > 0;
 }
 
+const READ_ONLY_GH_API_BOOL_FLAGS = new Set(["-i", "--include", "--paginate", "--silent", "--slurp", "--verbose"]);
+const READ_ONLY_GH_API_VALUE_FLAGS = new Set(["-q", "--jq", "-t", "--template", "-H", "--header", "--hostname", "--cache", "-p", "--preview", "-X", "--method"]);
+
+/** C110-CX109-4: single plain read-only `gh api` (GET only, no body/mutation flags, no backslash/substitution/shell operator) whose single-quoted `--jq`/`--template` holds inert markers beside a `/git/` API path. */
+function provenReadOnlyGhApi(cmd) {
+  if (typeof cmd !== "string" || cmd === "" || cmd.length > LITERAL_READ_MAX_LENGTH || /[^\x20-\x7e\t]/u.test(cmd) || cmd.includes("\\")) return false;
+  const tokens = [];
+  for (let index = 0; index < cmd.length;) {
+    if (cmd[index] === " " || cmd[index] === "\t") { index += 1; continue; }
+    const quoted = cmd[index] === "'";
+    let value;
+    if (quoted) {
+      const close = cmd.indexOf("'", index + 1);
+      if (close === -1) return false;
+      value = cmd.slice(index + 1, close);
+      if (value.length > LITERAL_PATTERN_MAX_LENGTH) return false;
+      index = close + 1;
+      if (index < cmd.length && cmd[index] !== " " && cmd[index] !== "\t") return false;
+    } else {
+      const begin = index;
+      while (index < cmd.length && cmd[index] !== " " && cmd[index] !== "\t") index += 1;
+      value = cmd.slice(begin, index);
+      if (!/^[A-Za-z0-9_./:@%+,=^~-]+$/u.test(value)) return false;
+    }
+    tokens.push({ value, quoted });
+  }
+  if (tokens.length < 3 || tokens[0].quoted || !/^(?:gh|gh\.exe)$/iu.test(tokens[0].value) || tokens[1].quoted || tokens[1].value !== "api") return false;
+  let endpoints = 0;
+  for (let index = 2; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token.quoted && token.value.startsWith("-")) {
+      if (READ_ONLY_GH_API_BOOL_FLAGS.has(token.value)) continue;
+      if (READ_ONLY_GH_API_VALUE_FLAGS.has(token.value)) {
+        const next = tokens[index + 1];
+        if (next === undefined) return false;
+        if ((token.value === "-X" || token.value === "--method") && next.value.toUpperCase() !== "GET") return false;
+        index += 1;
+        continue;
+      }
+      return false;
+    }
+    if (token.value.startsWith("-") || token.value.startsWith("@") || /^\/?graphql(?:[?#]|$)/iu.test(token.value)) return false;
+    if (token.quoted && !/^[A-Za-z0-9_./:@%+,=?&~-]+$/u.test(token.value)) return false;
+    endpoints += 1;
+  }
+  return endpoints === 1;
+}
+
 // ---- GITCLS-F: a command line handed to a shell by `env -S` or by the ex bang of an editor --------------------------
 // Two shapes run a command that is a QUOTED word of the text, so the detection view blanks it as prose (`env -S ''`) and no
 // rule above sees a push spelled inside it:
@@ -825,7 +873,7 @@ function commandIsGitPushAt(cmd, depth) {
   if (typeof cmd !== "string" || cmd === "") return false;
   if (hasGitWord(cmd) && (definesGitAlias(cmd) || pipesIntoShell(cmd))) return true;
   // C75 E1 T-PUSHB: a command the proof admits is no candidate on the marker rule's account. A backslash anywhere keeps decision S (pinned): guard-push proves those shapes in its own second stage.
-  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd) && (cmd.includes("\\") || !provenNonPushMarkerCandidate(cmd))) return true;
+  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd) && !provenReadOnlyGhApi(cmd) && (cmd.includes("\\") || !provenNonPushMarkerCandidate(cmd))) return true;
   // Decision AF: a here-document fed to a command runner is a program the runner executes, so it is treated like one fed to a
   // shell. The git word it needs is read more loosely than the marker rule's (see `hasRunnerGitWord`): `ed` runs `!git push`.
   if (hasRunnerHeredocReceiver(cmd) && hasRunnerGitWord(cmd)) return true;
