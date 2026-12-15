@@ -42,6 +42,7 @@ import { buildGateChangeAcknowledgementSubject, gateDefinitionChangeReadback } f
 import { buildMaintenanceAcknowledgementSubjectAtHead, maintenanceRedProof, writeMaintenanceRedObservation } from "../lib/maintenance-delivery.mjs";
 import { addSpecAddendum } from "../lib/feature-package-registration.mjs";
 import { residualAcceptanceSubject } from "../lib/critic-verify-lifecycle.mjs";
+import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV } from "../lib/po-human-approval-read.mjs";
 import { run as runPipelineState } from "./pipeline-state.mjs";
 import { buildReleasePreflight, prepareReleasePreflightAuthorizeLine } from "./release-preflight-cli.mjs";
@@ -298,7 +299,7 @@ for (const kind of PRINTED_KINDS) {
     const prepared = prepareAuthorizeCriticalLine({
       kind, candidate: CANDIDATE, subject: { label: `printed ${kind}` }, repoRoot: join(tmpdir(), "repo with space"), featureId: FEATURE_ID,
       plan: PRINTED_PLAN, spec: PRINTED_SPEC, expiresAt: "2030-01-01T00:00:00.000Z",
-      ...(kind === "acknowledge-caller-authored-critic" ? { criticPacket: "e".repeat(32) } : {}),
+      ...(["acknowledge-caller-authored-critic", "accept-residual-critic-findings"].includes(kind) ? { criticPacket: "e".repeat(32) } : {}),
       ...(kind === "spec-addendum" ? { addendum: `specs/${FEATURE_ID}/spec-addendum-01.md` } : {}),
     });
     assert.equal(prepared.argv[prepared.argv.indexOf("--kind") + 1], kind);
@@ -335,6 +336,19 @@ const CHECKOUT_HEAD = Object.freeze({ commit: "9".repeat(40), tree: "8".repeat(4
 
 /** What each printed kind signs: the candidate and subject the emitter binds, and the dependencies its verb reads. */
 function emitterInput(kind) {
+  if (kind === "accept-residual-critic-findings") {
+    const residualPacket = "d".repeat(32);
+    const residualFindings = [{ severity: "minor", gap: "cleanup edge case", evidence: "src/app.js:12", spec_ref: "AC-1" }];
+    const residualReceipt = { schema: "pipeline.session-critic-receipt.v1", reviewPass: true, findingCount: 1, packetId: residualPacket, candidate: { ...CANDIDATE } };
+    return {
+      candidate: { ...residualReceipt.candidate }, subject: residualAcceptanceSubject({ receipt: residualReceipt, findings: residualFindings }),
+      extra: { criticPacket: residualPacket }, observed: { ...CHECKOUT_HEAD },
+      dependencies: {
+        readConsumedCandidateReceiptFn: () => ({ packet: { packetId: residualPacket }, receipt: residualReceipt }),
+        readOpenFindingsFn: () => residualFindings,
+      },
+    };
+  }
   if (kind === "acknowledge-caller-authored-critic") {
     // The C21B route, the one that failed: the line names the packet, the candidate is the REVIEWED one, never HEAD.
     return {
