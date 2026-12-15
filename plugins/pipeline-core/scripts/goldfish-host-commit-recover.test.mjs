@@ -158,6 +158,8 @@ test("K-33: after a whitespace refusal the plan names the flagged files and the 
     assert.equal(json.status, "ready");
     assert.match(json.diffCheckNote, /in allowed\/new\.txt/u);
     assert.match(json.diffCheckNote, /-whitespace/u);
+    assert.match(json.diffCheckNote, /do NOT edit worker product files directly in stage-0/u);
+    assert.doesNotMatch(json.diffCheckNote, /correct the whitespace before apply/u);
   } finally { cleanup(root); }
   const plain = fixture();
   try { assert.equal(run(plain.root, "plan").json.diffCheckNote, undefined, "no note for another stop code"); } finally { cleanup(plain.root); }
