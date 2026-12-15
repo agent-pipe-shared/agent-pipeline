@@ -87,7 +87,7 @@ Follow-up features reuse git user.name or the prior actor for --by directly; nev
    One definition on both sides (C75 G, R-23): the queue and the proposal count the longest `dependsOn` chain over the slices that are not done or cancelled
    (`serialDepthDefinition`); after a slice is delivered, `module-slice-proposal.mjs --done <module ids>` leaves it out the same way.
    An early shell (C75 G, R-19; no own PO gate): the plan should reach a thin end-to-end path (a shell plus one module, reload, one error state, its own automatic
-   acceptance test) right after the foundation. The proposal prints `earlyShell`; `ok: false` names the shell slice and the slices before it as a notice with its repair, never a refusal.
+   acceptance test) right after the foundation. The proposal prints `earlyShell`; `ok: false` names the shell slice and the slices before it as a notice with its repair, never a refusal. For multi-module `feature`/`epic` designs (>= 4 modules), dispatch one thin vertical slice (without a module binding) first (`DBG-VERTICAL-SLICE-FIRST`) before individual module slices.
    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.
