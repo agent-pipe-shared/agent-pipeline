@@ -291,7 +291,9 @@ review context outside the governed boundary.
   any other history-named markdown or text file in the range before a packet is
   reserved (CDP-HISTORY-IN-RANGE);
   it is an exclusion binding only: verify its blob SHA-256 and mode without
-  emitting bytes and never read it. The forbidden-material rule for handover,
+  emitting bytes (using `git cat-file blob <blob-oid> | sha256sum` on the blob
+  OID recorded in `correction-input-bindings.json` — never `<sha>:<excluded-path>`,
+  which trips `CRITIC-READ-EXCLUDED-BY-BINDING`) and never read it. The forbidden-material rule for handover,
   state and history is NOT relaxed. A finding-disposition record is admissible
   only for the files the project calibration lists in `criticFindingRecordPaths`
   (exact file paths or directory prefixes ending in `/`, no globs); a file never
@@ -300,7 +302,8 @@ review context outside the governed boundary.
   paths still stops the review.
   First use metadata-only Git observations to reconcile every enumerated
   commit's changes and the endpoint comparison with the source/report partition;
-  verify excluded blob digests without emitting their bytes. Then reconstruct
+  verify excluded blob digests without emitting their bytes (`git cat-file blob <blob-oid> | sha256sum`
+  by blob OID from the bindings file, never `<sha>:<excluded-path>`). Then reconstruct
   the actual source diff yourself from the bound Git objects with external
   diff/text conversion disabled and exact literal source pathspecs. Preserve
   additions, deletions, both rename paths, binary changes and mode changes; do
@@ -439,7 +442,9 @@ staying inside your own subdirectory and never reading a sibling's content as
 evidence, not that the rest of `scratch/dispatch/` does not exist. Never use `.git/` for this purpose. The only notes target is `scratch/dispatch/critic-<authenticated-native-agent-id>/critic-notes.md`, selected by the existing native dispatch identity and counter binding. Use the actual ID from the runtime or the guard's typed notes-target diagnostic; a task name, codename, guessed ID or sibling directory cannot substitute. Write/Edit only; no Bash notes or random-name command. On the first admitted Write/Edit attempt, the native dispatch guard creates the exact private notes directory exclusively and records its binding to the authenticated dispatch and counter. Use Write to create the notes file and Edit to append within that same directory. An existing unowned directory, changed binding or unsafe alias is refused; do not adopt it or retry through Bash. If source-owned allocation or Write/Edit admission is unavailable, return the report as text and disclose persistence as unavailable. This route does not certify a foreign runtime or native Windows behavior.
 
 **Directory contract, beyond your own scratch subdirectory (ADR-0063):**
-`docs/adr/0063-repository-directory-contract.md`'s directory-kinds table
+the Agent-Pipeline directory-kinds table (canonical in the Agent-Pipeline
+source repository's `docs/adr/0063-repository-directory-contract.md`; consumer
+repositories do not carry that file and follow the summary here)
 governs where a repository's OTHER files belong — durable, gate-cited
 evidence in `backlog/evidence/` or `specs/*/evidence/` (tracked);
 machine-regenerated evidence in the ignored root `evidence/`; decision
