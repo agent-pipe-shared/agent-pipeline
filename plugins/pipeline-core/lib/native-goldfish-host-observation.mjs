@@ -190,7 +190,7 @@ export function inspectNativeGoldfishHostObservation({ root, taskId, record, rec
     || !message?.split("\n").includes(receipt.hostMarker)
     || !message.split("\n").includes(`Dispatch: ${receipt.dispatchId} (goldfish)`)) return fail("NGHO-GIT-READBACK");
   return { ok: true, code: "NGHO-LOCAL-READBACK-VERIFIED", authority: "host-observed-local",
-    runner: receipt.runner, assurance: receipt.assurance, receiptSha256: stored.sha256 };
+    runner: receipt.runner, assurance: receipt.assurance, hostMarker: receipt.hostMarker, receiptSha256: stored.sha256 };
 }
 
 export function persistNativeGoldfishHostObservation({ commonDir, receipt, record, recordBytes } = {}) {

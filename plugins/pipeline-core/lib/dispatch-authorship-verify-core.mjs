@@ -42,6 +42,21 @@ export const ELEPHANT_STAGE0_ID = "stage-0";
  */
 export const ELEPHANT_STAGE0_MAX_PATHS = 10;
 const CRITIC_ADDENDA_PATH_RE = /^evidence\/(?:critic-disposition-evidence|dispatch-critic-addendum)-[A-Za-z0-9._-]+\.(?:md|json)$/u;
+const CLOSE_ADMIN_EXACT = new Set(["docs/state.md", "telemetry/costs.md", "project/pipeline-state.json", ".claude/pipeline-state.json", ".gitleaksignore"]);
+const CLOSE_ADMIN_PATTERNS = [
+  /^audit-bundles\/[A-Za-z0-9._-]+\/.+$/u,
+  /^specs\/[A-Za-z0-9._-]+\/(?:evidence\/.+|lifecycle\.json|acceptance\.md|result\.md)$/u,
+  /^evidence\/.+$/u,
+  /^backlog\/items\/[^/]*-open-minor-[^/]+\.md$/u,
+];
+function isPipelineCloseAdminPath(path) {
+  if (typeof path !== "string" || path === "" || path.startsWith("/") || path.includes("\\") || path.includes("\0")) return false;
+  if (path.split("/").some((segment) => segment === ".." || segment === "." || segment === "")) return false;
+  if (CLOSE_ADMIN_EXACT.has(path)) return true;
+  const lower = path.toLowerCase();
+  if (CHECKPOINT_ALLOWLIST.deniedExtensions.some((ext) => lower.endsWith(ext))) return false;
+  return CLOSE_ADMIN_PATTERNS.some((pattern) => pattern.test(path));
+}
 
 /**
  * D52: the paths a `Checkpoint-Act: elephant` commit may touch. ONE constant, read by both
@@ -342,7 +357,10 @@ export function verifyCommit(sha, deps) {
     const addendaExempt = dispatch.id === ELEPHANT_STAGE0_ID
       && elephantPaths.length > 0
       && elephantPaths.every((path) => CRITIC_ADDENDA_PATH_RE.test(path));
-    if (!miniExempt && !addendaExempt && elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
+    const closeAdminExempt = dispatch.id === ELEPHANT_STAGE0_ID
+      && elephantPaths.length > 0
+      && elephantPaths.every((path) => isPipelineCloseAdminPath(path));
+    if (!miniExempt && !addendaExempt && !closeAdminExempt && elephantPaths.length > ELEPHANT_STAGE0_MAX_PATHS) {
       return result(
         sha,
         VERDICT.unverifiable,
@@ -355,7 +373,9 @@ export function verifyCommit(sha, deps) {
       ? "exempt under approved mini profile (no path cap)"
       : addendaExempt
         ? "exempt as Pipeline Critic addenda evidence (no path cap)"
-        : `within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}`;
+        : closeAdminExempt
+          ? "exempt as Pipeline close/administration evidence (no path cap)"
+          : `within the stage-0 bound of ${ELEPHANT_STAGE0_MAX_PATHS}`;
     return result(
       sha,
       VERDICT.pass,
@@ -674,10 +694,13 @@ export function verifyCommit(sha, deps) {
   }
   let nativeHostObserved = false;
   if (nativeHostMarkers.length > 0) {
-    const expectedMarker = `Native-Host-Observed: v1 (${record.runner})`;
+    const actualMarker = `${nativeHostMarkers[0].key}: ${nativeHostMarkers[0].value}`;
+    const validMarkers = record.runner === "codex"
+      ? [`Native-Host-Observed: v1 (${record.runner})`, `Native-Host-Observed: v2 (${record.runner})`]
+      : [`Native-Host-Observed: v1 (${record.runner})`];
     if (!isV4 || record.outcomeClassification?.kind !== "authored-commit"
       || !["claude", "codex"].includes(record.runner) || nativeHostMarkers.length !== 1
-      || `${nativeHostMarkers[0].key}: ${nativeHostMarkers[0].value}` !== expectedMarker) {
+      || !validMarkers.includes(actualMarker)) {
       return result(sha, VERDICT.fail, "native-host-marker-invalid",
         "native host-observed marker is malformed, duplicated, or contradicts its v4 runner binding", { taskId });
     }
@@ -695,6 +718,10 @@ export function verifyCommit(sha, deps) {
       return result(sha, VERDICT.fail, "native-host-observation-invalid",
         `native ${record.runner} host observation for \`${taskId}\` is present or attempted but fails private receipt or Git readback`,
         { taskId, observationCode: observation?.code ?? "native-host-observation-unavailable" });
+    }
+    if (typeof observation.hostMarker === "string" && observation.hostMarker !== actualMarker) {
+      return result(sha, VERDICT.fail, "native-host-marker-invalid",
+        "native host-observed marker contradicts the verified local host observation receipt", { taskId });
     }
     nativeHostObserved = true;
     acceptedModelCheck = { classification: "host-observed-local", reason: "runner-native callback, exact return, private receipt and Git readback bound" };
