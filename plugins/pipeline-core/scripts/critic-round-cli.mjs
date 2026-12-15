@@ -170,6 +170,22 @@ export function prepareCriticLabelEvidence({ root, spec, base, candidate, guardr
   }
   const evidenceDir = posix.join(posix.dirname(spec.replace(/\\/gu, "/")), "evidence");
   const out = `${evidenceDir}/${label}.json`, log = `${evidenceDir}/${label}.log`, verifyOut = `${evidenceDir}/${label}-verify.json`;
+  // C110-CX109-6: fail fast BEFORE running tests or committing diagnostic evidence when explicit --evidence exists untracked on disk.
+  const existingExplicit = (Array.isArray(evidencePaths) ? evidencePaths : []).filter((ep) => typeof ep === "string" && ep !== "" && ep !== out && ep !== verifyOut && exists(resolve(root, ep)));
+  if (existingExplicit.length > 0 && nodeFs.existsSync(resolve(root, ".git"))) {
+    let resolvedCandidate = "";
+    try { resolvedCandidate = String(closeGit(root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]) ?? "").trim(); } catch { resolvedCandidate = ""; }
+    const untrackedExplicit = resolvedCandidate === "" ? [] : existingExplicit.filter((ep) => {
+      try { return String(closeGit(root, ["ls-tree", "-r", "--name-only", candidate, "--", ep], { accept: [0, 128] }) ?? "").trim() === "" && String(closeGit(root, ["ls-tree", "-r", "--name-only", "HEAD", "--", ep], { accept: [0, 128] }) ?? "").trim() === ""; } catch { return false; }
+    });
+    if (untrackedExplicit.length > 0) {
+      return stopped(verb, "preflight", {
+        code: "CBB-EVIDENCE-UNTRACKED",
+        reason: `the evidence path(s) ${untrackedExplicit.join(", ")} exist on disk but are not committed in candidate ${String(candidate).slice(0, 12)} or HEAD, so the dispatch gate would refuse them after diagnostic evidence is generated (RDP-REQUIRED-PATH).`,
+        repair: "Move or produce tracked evidence under specs/<feature-id>/evidence/, register it with register-feature-package.mjs and commit it in an evidence-only commit (or drop the untracked scratch path from --evidence when using --label, which creates and registers tracked evidence automatically), then rerun.",
+      }, "CBB-EVIDENCE-UNTRACKED");
+    }
+  }
   if (exists(resolve(root, out)) && recordedCandidateOf(resolve(root, out), readFile) !== candidate) {
     return stopped(verb, "diagnostic", { code: "PREP-LABEL-OTHER-CANDIDATE", reason: `${out} does not record the candidate ${candidate}`, repair: "pass a new --label for this candidate: the evidence of an earlier candidate cannot stand for this one" }, "PREP-LABEL-OTHER-CANDIDATE");
   }
@@ -569,19 +585,32 @@ export function closeCriticRound(options, deps, host) {
   const stagedOut = output.staged === undefined
     ? undefined
     : (derivedStaged ? [...new Set([...(Array.isArray(output.staged) ? output.staged : []), ...derivedCommitPaths])] : output.staged);
-  const lineageOut = lineage !== null && typeof lineage === "object" && derivedCommitPaths.length > 0
+  // C110-OPT-1: write a unique per-packet GIT-03 commit message file so Round 2+ never collides on scratch/commit-msg/lineage.txt.
+  let commitMessageFile = null;
+  if (commitPaths.length > 0 && typeof state.packetId === "string" && state.packetId.length >= 8) {
+    try {
+      const msgRel = `scratch/commit-msg/lineage-${state.packetId.slice(0, 8)}.txt`;
+      const subject = typeof lineage?.commitMessageHint === "string" && lineage.commitMessageHint.trim() !== "" ? lineage.commitMessageHint.trim() : `chore(evidence): register Critic lineage ${state.packetId.slice(0, 8)}`;
+      fs.mkdirSync(dirname(resolve(root, msgRel)), { recursive: true });
+      fs.writeFileSync(resolve(root, msgRel), `${subject}\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n`, "utf8");
+      commitMessageFile = msgRel;
+    } catch { /* best-effort */ }
+  }
+  const commitFHint = commitMessageFile === null ? "" : ` -F ${commitMessageFile} -- ${commitPaths.join(" ")}`;
+  const lineageOut = lineage !== null && typeof lineage === "object"
     ? {
       ...lineage,
-      commitPaths,
-      ...(typeof lineage.commitInstruction === "string"
-        ? {
-          commitInstruction: `The lineage and derived Critic disposition addenda of this round are ready (${commitPaths.length} paths). Commit ALL commitPaths together in ONE evidence-only commit BEFORE the next correction commit: git add -f -- ${commitPaths.join(" ")}; then git commit${typeof lineage.commitMessageHint === "string" ? ` (suggested subject: ${lineage.commitMessageHint})` : ""}.`,
-        }
-        : {}),
+      ...(derivedCommitPaths.length > 0 ? { commitPaths } : {}),
+      ...(commitMessageFile === null ? {} : { commitMessageFile }),
+      ...(typeof lineage.commitInstruction === "string" && derivedCommitPaths.length > 0
+        ? { commitInstruction: `The lineage and derived Critic disposition addenda of this round are ready (${commitPaths.length} paths). Commit ALL commitPaths together in ONE evidence-only commit BEFORE the next correction commit: git add -f -- ${commitPaths.join(" ")}; then git commit${commitFHint}${typeof lineage.commitMessageHint === "string" ? ` (suggested subject: ${lineage.commitMessageHint})` : ""}.` }
+        : typeof lineage.commitInstruction === "string" && commitMessageFile !== null
+          ? { commitInstruction: `${lineage.commitInstruction} Ready commit message file: git commit${commitFHint}.` }
+          : {}),
     }
     : lineage;
   return finished(host, state, commitPaths,
-    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, lineage: lineageOut, ...(recovery === null ? {} : { recovery }), ...(stagedOut === undefined ? {} : { staged: stagedOut }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, ...(commitMessageFile === null ? {} : { commitMessageFile }), lineage: lineageOut, ...(recovery === null ? {} : { recovery }), ...(stagedOut === undefined ? {} : { staged: stagedOut }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
 
 const CLI_SINGLE_FLAGS = new Map([
