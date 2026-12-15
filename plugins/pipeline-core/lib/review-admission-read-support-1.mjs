@@ -745,6 +745,17 @@ function residualAcceptanceOutcome({ common, criticPacketId, critic, criticRecei
 }
 
 /**
+ * C110-B1: shared residual-acceptance verifier for a consumed Critic receipt (including passed rounds with open minors
+ * under feature/epic close, where readBoundConsumedCriticReceipt keeps bound.residual null to preserve passing receipts).
+ */
+export function verifyResidualAcceptanceOutcome({ gitCommonDir, criticPacketId, critic, criticReceiptSha256 }, deps = {}) {
+  if (typeof gitCommonDir !== "string" || gitCommonDir.length === 0 || !critic || typeof critic !== "object" || typeof criticReceiptSha256 !== "string") {
+    return { fragment: null, refusalCode: "RESIDUAL-INPUT-INVALID" };
+  }
+  return residualAcceptanceOutcome({ common: resolve(gitCommonDir), criticPacketId, critic, criticReceiptSha256 }, deps);
+}
+
+/**
  * Read a consumed Critic receipt from its private packet and prove that the
  * receipt is the receipt for that packet's exact candidate and diff.  A
  * syntactically valid receipt on its own is deliberately insufficient: the
