@@ -3419,3 +3419,15 @@ test("C109 (CX-7): resolveVerifyRemedy prints exact Critic-bound release verify 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("C110 (W3-C): checkPushThreatModel missing-file remedy uses consumer-safe <plugin-root> path rather than source plugins/pipeline-core", () => {
+  const dir = mkdtempSync(join(tmpdir(), "c110-w3c-threat-"));
+  try {
+    const res = checkPushThreatModel(dir, { loadManifestSafe: () => ({}), exists: () => false });
+    assert.equal(res.ok, false);
+    assert.match(res.remedy, /^node <plugin-root>\/scripts\/pipeline-state\.mjs materialize-push-threat-model/u);
+    assert.doesNotMatch(res.remedy, /plugins\/pipeline-core\//u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

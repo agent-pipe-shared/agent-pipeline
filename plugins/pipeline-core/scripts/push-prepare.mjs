@@ -15,7 +15,7 @@ import { readMachinePlane, resolveLocalOperatorKeyAnchor } from "../lib/machine-
 import { gateConfig, loadManifestSafe } from "../lib/manifest.mjs";
 import { CHECKPOINT_LANE, PUSH_DESTINATION_POLICY_SCHEMA, classifyPushDestination } from "../lib/push-destination-policy.mjs";
 import { PUSH_THREAT_MODEL_UNCHANGED_MARKER } from "../lib/push-threat-model-materialize.mjs";
-import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+import { MATERIALIZE_PUSH_THREAT_MODEL_COMMAND, PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { declaredRepositoryMode, repositoryModeDisagreement } from "./repository-freshness.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
 import { discardConsumedUntrackedResumeHint } from "../lib/pipeline-owned-files.mjs";
@@ -80,7 +80,7 @@ export function checkCheckpointDestination(dir, { remote, destination, sourceRef
   };
 }
 
-const PUSH_THREAT_MODEL_REMEDY = "node plugins/pipeline-core/scripts/pipeline-state.mjs materialize-push-threat-model  # then review, commit it";
+const PUSH_THREAT_MODEL_REMEDY = `${MATERIALIZE_PUSH_THREAT_MODEL_COMMAND}  # then review, commit it`;
 
 export function checkPushThreatModel(dir, deps = {}) {
   // D4a (candidate 19): while a push approval is active the model must also be usable (non-empty, a document), not merely present.
