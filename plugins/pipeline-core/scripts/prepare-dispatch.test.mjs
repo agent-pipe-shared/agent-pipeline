@@ -1284,6 +1284,14 @@ test("C70-K critic-round close on the no-record Codex route: collects the saved 
     assert.deepEqual([result.origin, result.callerAuthored], ["message-file", true]);
     assert.deepEqual(result.commitPaths, ["specs/f/manifest.json", "specs/f/evidence/critic-lineage.json"]);
     assert.match(result.next.commit, /never committed by this verb/u);
+    assert.match(result.passAction ?? "", /PASS \(0 findings\): commit commitPaths and proceed directly to finish-feature\.mjs --one-shot/u);
+    // C111-AGY-P0-2: PASS with minor findings explicitly warns against follow-up fix slices or extra Critic rounds
+    const kMinor = kClose({ verdict: { ...k.verdict, findings: [{ severity: "minor", gap: "cosmetic", risk: "low", evidence: "a.mjs:1", spec_ref: "AC-1" }], pass: true } });
+    try {
+      const rMinor = kMinor.run(["--message-file", "scratch/message.txt", "--allow-caller-authored-fallback"]);
+      assert.equal(rMinor.status, "ready");
+      assert.match(rMinor.passAction ?? "", /1 minor\(s\).*do NOT open follow-up fix slices or extra Critic rounds/u);
+    } finally { kMinor.cleanup(); }
     // the opt-in and the staging are explicit: without them neither token reaches the finalizer
     k.finalized.length = 0;
     k.run(["--message-file", "scratch/message.txt"]);

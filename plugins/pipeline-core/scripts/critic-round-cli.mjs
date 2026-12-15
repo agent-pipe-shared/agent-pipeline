@@ -612,8 +612,16 @@ export function closeCriticRound(options, deps, host) {
           : {}),
     }
     : lineage;
+  const findingsList = Array.isArray(collected.verdict?.findings) ? collected.verdict.findings : null;
+  const blockingCount = findingsList === null ? 0 : findingsList.filter((f) => f?.severity === "blocker" || f?.severity === "major").length;
+  const minorCount = findingsList === null ? 0 : findingsList.filter((f) => f?.severity === "minor").length;
+  const passAction = collected.verdict?.pass === true && blockingCount === 0
+    ? (minorCount > 0
+      ? `PASS (0 blockers, 0 majors, ${minorCount} minor(s)): commit commitPaths and proceed directly to finish-feature.mjs --one-shot; do NOT open follow-up fix slices or extra Critic rounds solely for minor findings (open minors are carried automatically into docs/state.md and backlog/items/ at close).`
+      : "PASS (0 findings): commit commitPaths and proceed directly to finish-feature.mjs --one-shot.")
+    : null;
   return finished(host, state, commitPaths,
-    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: Array.isArray(collected.verdict?.findings) ? collected.verdict.findings.length : null, ...(commitMessageFile === null ? {} : { commitMessageFile }), lineage: lineageOut, ...(recovery === null ? {} : { recovery }), ...(stagedOut === undefined ? {} : { staged: stagedOut }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, verdictPass: collected.verdict?.pass === true, findingsCount: findingsList === null ? null : findingsList.length, ...(passAction === null ? {} : { passAction }), ...(commitMessageFile === null ? {} : { commitMessageFile }), lineage: lineageOut, ...(recovery === null ? {} : { recovery }), ...(stagedOut === undefined ? {} : { staged: stagedOut }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
 
 const CLI_SINGLE_FLAGS = new Map([
