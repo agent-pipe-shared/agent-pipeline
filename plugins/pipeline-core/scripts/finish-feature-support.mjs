@@ -947,13 +947,7 @@ export function withAlsoPendingStop({ stage, code, reason, repair, extra = {} },
   return { stage, code, reason, repair: `${repair}\n${summary}`, extra: { ...extra, alsoPending } };
 }
 
-export const TELEMETRY_COSTS_SEED = [
-  "# Cost telemetry",
-  "",
-  "| Date | Session/Block | Role | Model/Effort | Task (short) | Tokens per `/usage` | First-Pass (y/n) | Interventions needed (y/n) | Notes |",
-  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-  "",
-].join("\n");
+export const TELEMETRY_COSTS_SEED = "# Cost telemetry\n\n| Date | Session/Block | Role | Model/Effort | Task (short) | Tokens per `/usage` | First-Pass (y/n) | Interventions needed (y/n) | Notes |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
 
 /** GAP-5: resolves an earlier prior closed feature commit that is a strict ancestor of `featureBase` to catch pre-PRD product commits on follow-up features. */
 export function resolvePriorClosedLowerBound({ root, featureId, featureBase, gitRead, deps = {} }) {
@@ -963,8 +957,7 @@ export function resolvePriorClosedLowerBound({ root, featureId, featureBase, git
   const closed = Array.isArray(state?.closedFeatures) ? state.closedFeatures : [];
   const read = deps.readFileSyncFn ?? readFileSync;
   for (let index = closed.length - 1; index >= 0; index -= 1) {
-    const entry = closed[index];
-    const priorId = entry?.id;
+    const entry = closed[index], priorId = entry?.id;
     if (typeof priorId !== "string" || priorId === featureId) continue;
     const candidates = [];
     if (FEATURE.test(priorId)) {
@@ -994,8 +987,8 @@ export function previewPreCloseRigorEntries(root, state, featureId) {
   try {
     if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return [];
     const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
-    if (history.some((entry) => entry?.body?.featureId === featureId && entry.body.fitnessProjection !== null && entry.body.fitnessProjection !== undefined)) return [];
+    if (history.some((e) => e?.body?.featureId === featureId && e.body.fitnessProjection != null)) return [];
     const entry = collectRigorJournalEntry({ rootDir: root, state, boundary: "pre-close", selectedProfile: state?.planSubmission?.profile ?? "feature" });
-    return entry?.body?.fitnessProjection !== null && entry?.body?.fitnessProjection !== undefined ? [entry] : [];
+    return entry?.body?.fitnessProjection != null ? [entry] : [];
   } catch { return []; }
 }
