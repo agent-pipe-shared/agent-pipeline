@@ -384,7 +384,7 @@ function isCommittedUnchangedFile(rootReal, rel, gitStatus) {
   return gitStatus(["ls-files", "--error-unmatch", "--", rel]) === 0 && gitStatus(["diff", "--quiet", "HEAD", "--", rel]) === 0;
 }
 
-// C109 (CX-3): consumer repos have no harness/verify-suites.json; mirror C29-G3 by admitting committed, unchanged tests/*.test.{mjs,cjs,js} runs during draft/awaiting-approval.
+// C109 (CX-3): consumer repos have no Pipeline verify-suites manifest; mirror C29-G3 by admitting committed, unchanged tests/*.test.{mjs,cjs,js} runs during draft/awaiting-approval.
 function isCommittedConsumerTestRun(operands, root) {
   if (operands.length === 0) return false;
   const rootReal = resolve(root);
