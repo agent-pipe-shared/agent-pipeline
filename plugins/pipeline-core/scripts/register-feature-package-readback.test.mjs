@@ -1525,3 +1525,29 @@ test("C107-W2: RE-DELTA-BINDINGS-INVALID / FPR-DELTA-INPUT-SHAPE puts Expected: 
   assert.match(refused.reason, /scratch\/delta-input\.json/u);
   assert.match(refused.reason, /register-feature-package\.mjs --root <root> --add-delta-request/u);
 });
+
+test("C110-CX109-1: addCriticDeltaRequest admits a restarted activeFeature whose id also appears in discardedFeatures (while still refusing truly discarded non-active features)", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
+  const restartedState = {
+    activeFeature: { id: SUCCESSOR },
+    closedFeatures: [{ id: PREDECESSOR, planPath: `specs/${PREDECESSOR}/prd.md` }],
+    discardedFeatures: [
+      { id: PREDECESSOR, discardedBy: "PO", reason: "superseded" },
+      { id: SUCCESSOR, discardedBy: "PO", reason: "prepare-mini-plan rollback before retry" },
+    ],
+  };
+  // Explicit --feature selector succeeds instead of deadlocking with FPR-DELTA-FEATURE-DISCARDED
+  const withSelector = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", featureId: SUCCESSOR, state: restartedState });
+  assert.notEqual(withSelector.code, "FPR-DELTA-FEATURE-DISCARDED", JSON.stringify(withSelector));
+  assert.notEqual(withSelector.code, "FPR-DELTA-FEATURE", JSON.stringify(withSelector));
+  assert.ok(Array.isArray(withSelector.changedPaths) && withSelector.changedPaths.length > 0, JSON.stringify(withSelector));
+  // Auto-selection (no --feature) also resolves the restarted active feature cleanly
+  const autoSelected = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: restartedState });
+  assert.notEqual(autoSelected.code, "FPR-DELTA-FEATURE", JSON.stringify(autoSelected));
+  assert.deepEqual(autoSelected.changedPaths, withSelector.changedPaths);
+  // A truly discarded non-active feature still refuses with FPR-DELTA-FEATURE-DISCARDED
+  const nonActiveDiscarded = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", featureId: PREDECESSOR, state: restartedState });
+  assert.equal(nonActiveDiscarded.code, "FPR-DELTA-FEATURE-DISCARDED", JSON.stringify(nonActiveDiscarded));
+});

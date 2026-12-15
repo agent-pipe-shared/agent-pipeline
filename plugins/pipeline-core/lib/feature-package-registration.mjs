@@ -870,8 +870,10 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   // when multiple open features remain, prefer state.activeFeature.id if present among them. The manifest relation `supersedes` alone never retires a feature.
   // The selector decides when that does not leave exactly one, and it never names a discarded feature. The chosen feature must still hold a registered lineage
   // (FPR-DELTA-NO-LINEAGE below), so a selector never reaches a feature without a round.
-  const reviewUnitFeatures = features, discarded = discardedFeatureIdsOfState(state), closed = closedFeatureIdsOfState(state);
   const activeFeatureId = typeof state?.activeFeature?.id === "string" && SAFE_ID.test(state.activeFeature.id) ? state.activeFeature.id : null;
+  // C110-CX109-1: a restarted feature (e.g. after prepare-mini-plan rollback via discard-feature + retry with same id)
+  // remains activeFeature.id even though discardedFeatures keeps the prior discard audit entry; never treat activeFeatureId as discarded/closed.
+  const reviewUnitFeatures = features, discarded = discardedFeatureIdsOfState(state).filter((id) => id !== activeFeatureId), closed = closedFeatureIdsOfState(state).filter((id) => id !== activeFeatureId);
   const delta = (id) => `register-feature-package.mjs --root <root> --add-delta-request <input.json> --feature ${id}`;
   if (selector !== null) {
     if (typeof selector !== "string" || !features.includes(selector)) return refused("FPR-DELTA-FEATURE-SELECTOR", `--feature ${JSON.stringify(selector)} is not a feature that has a Critic review unit (${features.join(", ") || "none"}); name one of them: ${delta("<feature id>")}`);
