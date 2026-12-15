@@ -28,8 +28,12 @@ const DONE_STATUS = /(?:\\{0,3}")status(?:\\{0,3}")\s*:\s*(?:\\{0,3}")(?:proof-p
 const KEY_DIRECTORY_PROOF_NAME = /^proof-([a-f0-9]{64})\.json$/u;
 const CRITICAL_PROOF_KIND = /^critical-([a-z0-9-]+)-proof-/u;
 const MERGED_PURPOSE_PATTERN = Object.freeze({
-  en: /I tested this result and accept it, and it may be pushed/u,
-  de: /Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden/u,
+  en: /I tested this result and accept it, and it may be pushed/iu,
+  de: /Ich habe (?:dieses|das) Ergebnis getestet und nehme es ab,?\s*(?:und\s+)?es darf gepusht werden/iu,
+});
+const MERGED_PURPOSE_TEXT = Object.freeze({
+  en: "I tested this result and accept it, and it may be pushed.",
+  de: "Ich habe dieses Ergebnis getestet und nehme es ab, und es darf gepusht werden.",
 });
 
 const SIGN_REQUEST = /\bsign(?:-intent)?\b[^\n]*?--(?:proof-)?request["']?\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
@@ -123,12 +127,20 @@ function mergedTestListTokens(root, proofPath) {
     if (req?.schema !== "pipeline.feature-acceptance-push-request.v1" || typeof acc?.start?.path !== "string" || !Array.isArray(acc?.criteria?.ids)) {
       return { start: null, ids: [], purpose: null };
     }
-    return { start: acc.start.path, ids: acc.criteria.ids.filter((id) => typeof id === "string"), purpose: MERGED_PURPOSE_PATTERN[req.language] ?? null };
-  } catch { return { start: null, ids: [], purpose: null }; }
+    return { start: acc.start.path, ids: acc.criteria.ids.filter((id) => typeof id === "string"), lang: req.language ?? null, purpose: MERGED_PURPOSE_PATTERN[req.language] ?? null };
+  } catch { return { start: null, ids: [], lang: null, purpose: null }; }
 }
 
-const testListShown = (text, tokens) => tokens === null
-  || (text.includes(tokens.start ?? "") && tokens.ids.every((id) => text.includes(id)) && (tokens.purpose === null || tokens.purpose.test(text.replace(/\s+/gu, " "))));
+function missingTestListItems(text, tokens) {
+  if (tokens === null) return [];
+  const missing = [];
+  if (tokens.start && !text.includes(tokens.start)) missing.push(`start path (${tokens.start})`);
+  const absentIds = tokens.ids.filter((id) => !text.includes(id));
+  if (absentIds.length > 0) missing.push(`criterion id(s) (${absentIds.join(", ")})`);
+  if (tokens.purpose !== null && !tokens.purpose.test(text.replace(/\s+/gu, " "))) missing.push(`purpose sentence ("${MERGED_PURPOSE_TEXT[tokens.lang] ?? MERGED_PURPOSE_TEXT.en}")`);
+  return missing;
+}
+const testListShown = (text, tokens) => missingTestListItems(text, tokens).length === 0;
 
 const siblingRequestName = (name) => (name.includes("proof-") ? name.replace("proof-", "request-") : (name.endsWith("-proof.json") ? name.replace(/-proof\.json$/u, "-request.json") : null));
 
@@ -257,9 +269,14 @@ function analyzeFinalText(events, root, runner) {
     if (alive && observeProofFile(root, target.proofPath, target.subjectSha256).state !== "present") running.set(target.proofPath, target);
   });
   const runningNames = new Set([...running.values()].map((t) => t.proofName));
-  const entries = [...running.values()]
-    .filter((t) => !finalTexts.some((txt) => assistantTextShowsSigningCommand(txt, t.proofPath, mergedTestListTokens(root, t.proofPath))))
-    .map((t) => ({ kind: "final-text", proofName: t.proofName, proofPath: t.proofPath, blockKey: `final-text:${t.proofName}` }));
+  const entries = [];
+  for (const t of running.values()) {
+    const tokens = mergedTestListTokens(root, t.proofPath);
+    if (finalTexts.some((txt) => assistantTextShowsSigningCommand(txt, t.proofPath, tokens))) continue;
+    const withCmd = finalTexts.find((txt) => assistantTextShowsSigningCommand(txt, t.proofPath, null));
+    const missingTestList = withCmd !== undefined ? missingTestListItems(searchableAssistantText(withCmd), tokens) : null;
+    entries.push({ kind: "final-text", proofName: t.proofName, proofPath: t.proofPath, blockKey: `final-text:${t.proofName}`, ...(missingTestList && missingTestList.length > 0 ? { missingTestList } : {}) });
+  }
   return { runningNames, entries };
 }
 
@@ -415,6 +432,10 @@ function writeMarker(path, blocked) {
 export function blockReason(entry, root, runner = "claude") {
   if (entry.kind === "final-text") {
     const sign = entry.proofPath === null ? null : signCommandForProof(root, entry.proofPath);
+    if (Array.isArray(entry.missingTestList) && entry.missingTestList.length > 0) {
+      return `Pipeline: the wait for ${entry.proofName} is running; your final message carries the signing command, but the required merged acceptance test list is incomplete (missing: ${entry.missingTestList.join("; ")}). `
+        + `Include the verbatim testList lines together with awaitSignature.poNow as the final text of your message with no tool call after it${sign === null ? "" : `: ${commandText(sign)}`}; do not start a second wait, the first keeps running. This is said once for this proof.`;
+    }
     return `Pipeline: the wait for ${entry.proofName} is running, but your final message does not carry the signing command. The PO reliably sees only the final text of a turn (text before a tool call is folded or hidden), so they would not find the command. `
       + `Ending the turn now is wrong: write the poNow sentence verbatim (awaitSignature.poNow), INCLUDING its command lines, as the final text of your message with no tool call after it${sign === null ? "" : `: ${commandText(sign)}`}; do not start a second wait, the first keeps running. This is said once for this proof.`;
   }
