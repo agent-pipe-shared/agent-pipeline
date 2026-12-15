@@ -484,9 +484,13 @@ export function parseArgs(argv) {
   if (modes[0] === "--critic-addendum") return { repoRoot: values["--repo-root"], criticAddendumPath: values["--critic-addendum"], ...extra };
   return { repoRoot: values["--repo-root"], attestedRequestPath: values["--attested-request"], ...extra };
 }
+const HELP_SCHEMAS = [
+  "  --attested-request JSON: {\"schema\":\"pipeline.dispatch-attested-request.v1\",\"briefingPath\":\"scratch/...\",\"handbackPath\":\"scratch/...\",\"commits\":[\"<40-hex>\"]} (optional: childConversationId, noRedReason, redEvidencePath)",
+  "  --critic-addendum JSON:  {\"schema\":\"pipeline.critic-disposition-addendum.v1\",\"taskId\":\"<id>\",\"recordPath\":\"evidence/dispatch-record-<id>.json\",\"recordSha256\":\"<64-hex>\",\"candidateCommit\":\"<40-hex>\",\"reviewCandidateCommit\":\"<40-hex>\",\"criticPacketId\":\"<32-hex>\",\"criticReceiptSha256\":\"<64-hex>\",\"criticEvidence\":{\"path\":\"...\",\"sha256\":\"<64-hex>\"}}",
+].join("\n");
 if (isDirectInvocation(import.meta.url)) {
   const rawArgv = process.argv.slice(2);
-  if (rawArgv.includes("--help") || rawArgv.includes("-h")) { process.stdout.write(`${USAGE}\n`); }
+  if (rawArgv.includes("--help") || rawArgv.includes("-h")) { process.stdout.write(`${USAGE}\n${HELP_SCHEMAS}\n`); }
   else {
     try {
       const args = parseArgs(rawArgv);

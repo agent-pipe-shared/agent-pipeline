@@ -893,7 +893,8 @@ export function parseCriticDispatchPreflightArgs(argv) {
         ...(selectors["--successor-of"] === undefined ? {} : { successorOf: selectors["--successor-of"] }) });
       if (derivation.status === "derived") selectors["--registration-commit"] = derivation.commit;
       else if (derivation.status === "ambiguous") {
-        const reason = `An exact registration commit is required: ${derivation.commits.length} commits qualify (${derivation.commits.join(", ")}); the preflight never picks one. Pass --registration-commit with the commit that registered the evidence of this round.`;
+        const labels = derivation.commits.map((sha) => { const info = gitOrNull(values.root, ["show", "-s", "--format=%cs %s", sha]); return info ? `${sha} (${info.slice(0, 80)})` : sha; });
+        const reason = `An exact registration commit is required: ${derivation.commits.length} commits qualify (${labels.join(", ")}); the preflight never picks one. Pass --registration-commit with the commit that registered the evidence of this round.`;
         fail("CDP-ARGUMENT", reason, { reason, registrationCommitDerivation: { status: "ambiguous", commits: derivation.commits } });
       }
     }

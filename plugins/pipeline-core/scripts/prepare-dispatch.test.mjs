@@ -2538,6 +2538,8 @@ test("C111-5 and C111-6: dispatch-record-write --help exits 0, parseArchitecture
     const res = spawnSync(process.execPath, [drwScript, flag], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     assert.equal(res.status, 0, `${flag} stderr=${res.stderr}`);
     assert.match(res.stdout, /^usage: dispatch-record-write\.mjs --root <path>/u);
+    assert.match(res.stdout, /pipeline\.dispatch-attested-request\.v1/u);
+    assert.match(res.stdout, /pipeline\.critic-disposition-addendum\.v1/u);
     assert.equal(res.stderr, "");
   }
 
