@@ -1703,33 +1703,51 @@ test("C89-7a: close-coordinator critic-standing emits minors count on passed rou
   }
 });
 
-test("C89-7b: criticMinorsClearingStop and oneShotClose require minor clearing or PO residual acceptance on feature/epic, while mini allows backlog deferral", async () => {
-  const { criticMinorsClearingStop } = await import("../lib/close-quality-readback.mjs");
+test("C89-7b / C112 CX111-1 Option A: criticMinorsClearingStop requires minor clearing or PO residual acceptance on epic, while feature and mini proceed directly with explicit PO acceptance disclosure", async () => {
+  const { CRITIC_MINORS_DISCLOSURE_PREFIX, criticMinorsClearingStop, criticMinorsDisclosureLine } = await import("../lib/close-quality-readback.mjs");
   const { oneShotClose } = await import("./finish-feature.mjs");
   assert.equal(typeof criticMinorsClearingStop, "function", "criticMinorsClearingStop must be exported");
   const pkt = "b".repeat(32);
-  const stopFeat = criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", root: "/repo", rerunCommand: `finish-feature.mjs --one-shot --critic-packet-id ${pkt}` });
-  assert.equal(stopFeat?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
-  assert.equal(stopFeat?.stage, "critic-standing");
-  assert.match(stopFeat?.repair ?? "", /delta/iu);
-  assert.match(stopFeat?.repair ?? "", new RegExp(`render-signing-request --root /repo --kind residual-acceptance --critic-packet ${pkt}`, "u"));
-  assert.match(stopFeat?.repair ?? "", new RegExp(`approve-residual-acceptance.*--critic-packet ${pkt}`, "u"));
-  assert.doesNotMatch(stopFeat?.repair ?? "", /--critic-packet-id\s+\S+\s+--critic-packet-id/u, "C110-B3: repair command must never duplicate --critic-packet-id");
-  assert.equal(criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 1 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null })?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
+  const stopEpic = criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", root: "/repo", rerunCommand: `finish-feature.mjs --one-shot --critic-packet-id ${pkt}` });
+  assert.equal(stopEpic?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
+  assert.equal(stopEpic?.stage, "critic-standing");
+  assert.match(stopEpic?.repair ?? "", /delta/iu);
+  assert.match(stopEpic?.repair ?? "", new RegExp(`render-signing-request --root /repo --kind residual-acceptance --critic-packet ${pkt}`, "u"));
+  assert.match(stopEpic?.repair ?? "", new RegExp(`approve-residual-acceptance.*--critic-packet ${pkt}`, "u"));
+  assert.doesNotMatch(stopEpic?.repair ?? "", /--critic-packet-id\s+\S+\s+--critic-packet-id/u, "C110-B3: repair command must never duplicate --critic-packet-id");
+  assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
   assert.equal(criticMinorsClearingStop({ profile: "mini", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
-  assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 0 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
-  assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: true, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+  assert.equal(criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 0 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+  assert.equal(criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: true, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
+  const disclosure = criticMinorsDisclosureLine({ standing: { status: "passed", minors: 2 }, packet: pkt, residualAccepted: false });
+  assert.ok(disclosure?.startsWith(CRITIC_MINORS_DISCLOSURE_PREFIX));
+  assert.match(disclosure ?? "", new RegExp(`2 open minor\\(s\\).*${pkt}.*docs/state\\.md and backlog/items/`, "u"));
+  assert.equal(criticMinorsDisclosureLine({ standing: { status: "passed", minors: 2 }, packet: pkt, residualAccepted: true }), null);
 
-  for (const [profile, residual, expectedCode] of [
-    ["feature", false, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED"],
-    ["epic", false, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED"],
-    ["feature", true, "ONESHOT-ACCEPTANCE-REQUIRED"],
-    ["mini", false, "ONESHOT-ACCEPTANCE-REQUIRED"],
+  const { recordAcceptanceOpenItems } = await import("./finish-feature-support.mjs");
+  const { writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
+  const { readdirSync } = await import("node:fs");
+  const dedupRoot = mkdtempSync(join(tmpdir(), "c112-minor-disclosure-"));
+  try {
+    mkdirSync(join(dedupRoot, "backlog", "items"), { recursive: true });
+    writeAcceptanceRecord({ root: dedupRoot, featureId: "feat-a", record: { candidate: "a".repeat(40), answer: "yes", openChecks: [disclosure] } });
+    recordAcceptanceOpenItems({ root: dedupRoot, featureId: "feat-a", handoverPath: "docs/state.md" });
+    assert.deepEqual(readdirSync(join(dedupRoot, "backlog", "items")), [], "disclosure line must not create a duplicate open-minor-ochk backlog item");
+  } finally { rmSync(dedupRoot, { recursive: true, force: true }); }
+
+  for (const [profile, residual, expectedCode, expectDisclosure] of [
+    ["feature", false, "ONESHOT-ACCEPTANCE-REQUIRED", true],
+    ["epic", false, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED", false],
+    ["epic", true, "ONESHOT-ACCEPTANCE-REQUIRED", false],
+    ["feature", true, "ONESHOT-ACCEPTANCE-REQUIRED", false],
+    ["mini", false, "ONESHOT-ACCEPTANCE-REQUIRED", true],
   ]) {
     const fx = c897Repo({ profile, criticStanding: { status: "passed", minors: 2 } });
     try {
       const res = oneShotClose(fx.input, { runCommand: fx.runner, residualAcceptedFn: () => residual });
       assert.equal(res.stop?.code, expectedCode, `${profile} residual=${residual}: ${JSON.stringify(res).slice(0, 300)}`);
+      if (expectDisclosure) assert.match(res.stop?.reason ?? "", /Critic minor findings \(carried to backlog\): 2 open minor\(s\)/u);
+      else if (expectedCode === "ONESHOT-ACCEPTANCE-REQUIRED") assert.doesNotMatch(res.stop?.reason ?? "", /Critic minor findings \(carried to backlog\):/u);
     } finally { rmSync(fx.root, { recursive: true, force: true }); }
   }
 });
