@@ -4990,5 +4990,25 @@ test("C110-W5-3: Codex Goldfish briefing includes require_escalated sandbox rule
   assert.match(skill, /onboarding-init\.mjs[\s\S]*sandbox_permissions: "require_escalated"/u);
 });
 
+test("C110-W5-4/5: obligations list disallowed rg/head spellings, briefing+goldfish-task forbid markdown json fences, and happy-path notes committing bound ADRs and critical-human-proof", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture();
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.match(built.text, /Send RAW JSON only \(NEVER wrap your final response in ```json markdown fences[\s\S]*NGHR-FINAL-SHAPE/u);
+
+  const gfVendored = readFileSync(new URL("../templates/prompts/goldfish-task.md", import.meta.url), "utf8");
+  const gfCanonical = readFileSync(new URL("../../../templates/prompts/goldfish-task.md", import.meta.url), "utf8");
+  assert.equal(gfVendored, gfCanonical);
+  assert.match(gfVendored, /send RAW JSON only with NO ```json markdown fences[\s\S]*NGHR-FINAL-SHAPE/u);
+
+  const obVendored = readFileSync(new URL("../templates/prompts/agent-obligations.md", import.meta.url), "utf8");
+  assert.match(obVendored, /NEVER `--glob`, NEVER repeated `-g`, NEVER `--max-count`\/`-m`[\s\S]*NEVER `head -c`/u);
+
+  const happyPath = readFileSync(new URL("../skills/pipeline-start/references/happy-path.md", import.meta.url), "utf8");
+  assert.match(happyPath, /Before `submit-plan`\/`present-plan`, commit any bound ADR drafts.*project\/critical-human-proof\.json[\s\S]*DDB-BOUND-ADR-NOT-IN-SOURCES.*DAB-CANDIDATE-FILE-MISSING/u);
+});
+
+
 
 
