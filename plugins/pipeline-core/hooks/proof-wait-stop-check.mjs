@@ -265,7 +265,14 @@ function analyzeFinalText(events, root, runner) {
 
 function pendingSigningWithoutWait(events, root, runner, runningNames) {
   const proofs = new Map(), waitIds = new Map(), preWaits = new Map(), preWaitIds = new Map(), writeStdinSessions = new Map(), yieldedSessions = new Map(), agyQueue = [];
+  const completedProofs = new Set(), completedCriticalKinds = new Set();
+  const markCompleted = (name, criticalKind) => {
+    if (typeof name === "string" && name.endsWith(".json")) completedProofs.add(name);
+    if (criticalKind !== null && criticalKind !== undefined) completedCriticalKinds.add(criticalKind);
+  };
   const show = (proofName, proofPath, criticalKind = null) => {
+    if (completedProofs.has(proofName)) return;
+    if (proofPath === null && criticalKind !== null && completedCriticalKinds.has(criticalKind)) return;
     if (proofs.get(proofName)?.state === "waited") return;
     if (proofPath === null && criticalKind !== null && [...proofs.values()].some((e) => e.criticalKind === criticalKind && e.state === "waited")) return;
     let matchedKey = preWaits.has(proofName) ? proofName : null;
@@ -287,6 +294,7 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
     if (ev.type === "turn_start") {
       preWaits.clear();
       preWaitIds.clear();
+      completedCriticalKinds.clear();
       continue;
     }
     if (ev.type === "assistant_text") {
@@ -339,10 +347,16 @@ function pendingSigningWithoutWait(events, root, runner, runningNames) {
       if (DONE_STATUS.test(ev.text)) {
         const stdinProof = ev.id ? yieldedSessions.get(writeStdinSessions.get(ev.id)) : undefined;
         for (const [name, entry] of [...proofs.entries()]) {
-          if (ev.text.includes(name) || (entry.criticalKind !== null && ev.text.includes(`critical-${entry.criticalKind}-proof-`)) || stdinProof === name) proofs.delete(name);
+          if (ev.text.includes(name) || (entry.criticalKind !== null && ev.text.includes(`critical-${entry.criticalKind}-proof-`)) || stdinProof === name) {
+            proofs.delete(name);
+            markCompleted(name, entry.criticalKind);
+          }
         }
         for (const [name, pre] of [...preWaits.entries()]) {
-          if (ev.text.includes(name) || (pre.criticalKind !== null && ev.text.includes(`critical-${pre.criticalKind}-proof-`))) preWaits.delete(name);
+          if (ev.text.includes(name) || (pre.criticalKind !== null && ev.text.includes(`critical-${pre.criticalKind}-proof-`))) {
+            preWaits.delete(name);
+            markCompleted(name, pre.criticalKind);
+          }
         }
         if (ev.agyResult && agyQueue.length > 0) agyQueue.shift();
         continue;

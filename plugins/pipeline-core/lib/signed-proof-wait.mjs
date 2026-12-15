@@ -157,7 +157,7 @@ export const CODEX_WAIT_ROUTE = (seconds = PROOF_WAIT_DEFAULT_SECONDS, mode = DE
     return "On Codex (as on every runner), hand poNow verbatim with both POSIX and PowerShell commands in your final visible message, then end your turn and wait for the PO's chat reply; never launch any background or blocking foreground proof-wait command.";
   }
   const yieldMs = (Number(seconds) + 30) * 1000;
-  return `On Codex (exec_command has no background mode), emit poNow verbatim in assistant commentary FIRST so the PO sees the signing command before the wait blocks, then run waitAction as ONE foreground exec_command with yield_time_ms >= ${yieldMs} (or poll its session with write_stdin until the output holds status proof-present or awaiting-signature); when status is "proof-present", emit one short visible status line to the PO (e.g. "Signature detected — verifying proof and continuing.") before starting the next tool call. The turn never ends while a proof is awaited.`;
+  return `On Codex (exec_command has no background mode), emit poNow verbatim in assistant commentary FIRST so the PO sees the signing command before the wait blocks, then run waitAction as ONE foreground exec_command with yield_time_ms >= ${yieldMs} (or poll its session with write_stdin until the output holds status proof-present or awaiting-signature); when status is "proof-present", emit one short visible status line to the PO (e.g. "Signature detected — verifying proof and continuing.") before starting the next tool call. If waitAction ends with status "awaiting-signature", ALWAYS include the complete verbatim poNow signing command block in your final_answer (Codex folds earlier commentary once final_answer is emitted) and do NOT start a second wait. The turn never ends while a proof is awaited.`;
 };
 export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
@@ -398,7 +398,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
     ? `Hand the PO the poNow block once, verbatim, ${cmdInstruction} in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectNote}`
     : [
         `Signature Waiter v2 (gates.signature_wait: auto; set gates.signature_wait: off in pipeline.user.yaml or PIPELINE_SIGNATURE_WAIT=off to opt out):`,
-        `On Claude Code, start waitAction (${text(wait, platform)}) with run_in_background: true FIRST. Hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it.`,
+        `On Claude Code, start waitAction (${text(wait, platform)}) with run_in_background: true FIRST. Hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it. When the background proof-wait completes, do NOT Read /tmp/.../tasks/*.output (blocked by GUARD-READ-TARGET); run the recording step or pipeline-state.mjs inspect directly.`,
         `On Antigravity, start waitAction via run_command with WaitMsBeforeAsync: 500 FIRST, then hand the PO the poNow block once, verbatim, ${cmdInstruction} as your FINAL visible message with no tool call after it.`,
         `${CODEX_WAIT_ROUTE(seconds, "auto")} Hand poNow ${cmdInstruction}.`,
         `One timeout window (${PROOF_WAIT_MAX_WINDOWS} window of ${seconds}s): ${PROOF_WAIT_GIVE_UP}`,
@@ -574,7 +574,7 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
     // The result instead carries the signing command and this identical wait as ONE block, for the agent whose PO asks where the command is (AGY: it was collapsed above a background wait) or who must show it again; the silent default stays.
     const pair = awaitSignatureFields({ root, proofPath: proof, seconds: timeoutSeconds, subjectSha256 }).signAndWaitPair;
     return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`, signAndWaitPair: pair,
-      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message. ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view, show signAndWaitPair: the signing command and this identical wait as one block.` };
+      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message. ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view (for example on Codex, where final_answer folds earlier commentary), show the verbatim signing command from signAndWaitPair in your final visible message without starting a second wait.` };
   }
   if (last.state === "stale") {
     return { status: "refused", code: "PROOF-WAIT-STALE", proofPath: proof, ...waited(), reason: `a signed proof sits at ${proof} but it is an older signature's mirror, not one for the expected subject (${last.reason})`,
