@@ -902,7 +902,10 @@ export function parseCriticDispatchPreflightArgs(argv) {
     if (values.sweepEvidenceTaskId !== null) fail("CDP-ARGUMENT", "Course selectors (--registration-commit, --accepted-contract, --criterion-locator, --delta-request, --successor-of) cannot be mixed with the evidence sweep: run the sweep without them, or the course review without the sweep flag.");
     if (!OID.test(selectors["--registration-commit"] ?? "")) fail("CDP-ARGUMENT", selectors["--registration-commit"] === undefined
       ? "An exact registration commit is required: --registration-commit <full 40-hex commit id>."
-      : "--registration-commit takes an exact commit id, not a short or symbolic one: pass the full 40-hex commit id (git rev-parse <ref> prints it).");
+      : "--registration-commit takes an exact commit id, not a short or symbolic one: pass the full 40-hex commit id (git rev-parse <ref> prints it).",
+      selectors["--registration-commit"] === undefined
+        ? { repair: "If diagnostic evidence for this candidate has not been produced and registered yet, rerun prepare-dispatch.mjs critic-round prepare with --label <name> -- <check command> (produces and registers tracked evidence and derives the registration commit automatically); otherwise pass --registration-commit <full 40-hex commit id> naming the evidence-only commit that registered this round's diagnostic evidence." }
+        : null);
     const match = /^specs\/([^/]+)\//u.exec(values.specPath ?? "");
     if (!match) fail("CDP-ARGUMENT", "Course selectors require a feature Spec: pass --spec specs/<feature id>/<spec file> (a path under specs/<feature id>/).");
     const acceptedPath = selectors["--accepted-contract"] === undefined ? null : normalizePath(selectors["--accepted-contract"], "accepted contract");
