@@ -1653,3 +1653,54 @@ test("C110-B2: deriveCriticAddenda with onlyPacketId+ownRangeOnly returns empty 
     assert.match(cliSource, /deriveCriticAddenda\(root,\s*coverage\.requiredTaskIds,\s*\{\s*failOnWriteError:\s*false,\s*onlyPacketId:\s*state\.packetId,\s*ownRangeOnly:\s*true\s*\}\)/u);
   } finally { cleanup(fx); }
 });
+
+test("C110-CX109-6: prepareCriticLabelEvidence fails fast with CBB-EVIDENCE-UNTRACKED before running tests when explicit --evidence exists only untracked on disk", async () => {
+  const { prepareCriticLabelEvidence } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture("claude");
+  try {
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    mkdirSync(join(fx.root, "specs/f"), { recursive: true });
+    writeFileSync(join(fx.root, "specs/f/spec.md"), "# Spec\n");
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "init").status, 0);
+    const candidate = git("rev-parse", "HEAD").stdout.trim();
+    mkdirSync(join(fx.root, "scratch"), { recursive: true });
+    writeFileSync(join(fx.root, "scratch/untracked-verify.json"), "{}\n");
+    let stepCalls = 0;
+    const res = prepareCriticLabelEvidence({
+      root: fx.root, spec: "specs/f/spec.md", base: candidate, candidate, guardrails: [], evidencePaths: ["scratch/untracked-verify.json"], allowMissingVerify: false,
+      priorCritic: undefined, deltaRequest: undefined, label: "r1-check", command: ["node", "--test"], verb: "critic-round",
+      exists: existsSync, readFile: readFileSync, run: () => { throw new Error("git mock should not run"); },
+      step: () => { stepCalls += 1; return { exit: 0 }; }, stopCritic: () => { throw new Error("stopCritic should not run"); },
+      stopped: (verb, step, stop) => ({ status: "stopped", verb, step, stop }), outcome: () => ({ status: "ready" }),
+      commitStepFor: () => ({}), criticArgv: () => [], input: {}, selfPath: "prepare-dispatch.mjs", shellWord: String, asReason: String, gitOutput: () => "",
+    });
+    assert.equal(res.status, "stopped");
+    assert.equal(res.stop.code, "CBB-EVIDENCE-UNTRACKED");
+    assert.equal(stepCalls, 0, "must fail fast BEFORE running verify or diagnostic checks");
+    assert.match(res.stop.reason, /scratch\/untracked-verify\.json/u);
+  } finally { cleanup(fx); }
+});
+
+test("C110-OPT-1: closeCriticRound writes a unique per-packet GIT-03 commit message file under scratch/commit-msg/lineage-<8hex>.txt and references -F in lineage.commitInstruction", async () => {
+  const mod = await lib();
+  const { closeCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture("codex");
+  try {
+    assert.equal(issue(fx, verdict({ pass: true, findings: [] })).status, "issued");
+    mkdirSync(join(fx.root, "scratch"), { recursive: true });
+    writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID, verdictPath: "scratch/out-verdict.json" }));
+    mod.writeRoundState(fx.root, "f-opt1", round({ packetId: PACKET_ID, requestPath: "scratch/req.json" }));
+    const host = { usageRepair: () => "usage", stopped: (verb, step, stop, code) => ({ status: "stopped", verb, step, stop: { code, ...stop } }), outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }) };
+    const closed = closeCriticRound({ root: fx.root, folder: "f-opt1" }, {
+      recordedOutcome: () => null,
+      finalizeCli: () => ({ exitCode: 0, output: { status: "completed", packetId: PACKET_ID, paths: [], lineage: { status: "written", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/critic-lineage-x.json"], commitMessageHint: "chore(evidence): register Critic lineage review-1 of f", commitInstruction: "Commit these paths." } } }),
+    }, host);
+    const shortId = PACKET_ID.slice(0, 8);
+    assert.equal(closed.status, "ready", JSON.stringify(closed));
+    assert.equal(closed.commitMessageFile, `scratch/commit-msg/lineage-${shortId}.txt`);
+    assert.equal(closed.lineage.commitMessageFile, `scratch/commit-msg/lineage-${shortId}.txt`);
+    assert.match(closed.lineage.commitInstruction, new RegExp(`-F scratch/commit-msg/lineage-${shortId}\\.txt`, "u"));
+    assert.match(readFileSync(join(fx.root, closed.commitMessageFile), "utf8"), /^chore\(evidence\): register Critic lineage review-1 of f\n\nAI-Assisted: true\nDispatch: stage-0 \(elephant\)\n$/u);
+  } finally { cleanup(fx); }
+});
