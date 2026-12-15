@@ -48,6 +48,7 @@ Browser check of the built product (Verify phase). Paths only.
 
 - Always start with `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file>` (`--smoke-dir <dir>` MUST be the directory containing `{{PRODUCT_ENTRY}}`, e.g. `.` or `dist`, NEVER `scratch/` or `/tmp/`; skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
 - When Playwright is absent and `systemBrowserFallback.available` is `true`, run the shell-free wrapper `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file> --system-browser-smoke {{REPORT_PATH}}`.
+- On Codex: run `browser-evidence-preflight.mjs --smoke-dir ...` with `sandbox_permissions: "require_escalated"` on the first attempt (the restricted sandbox blocks 127.0.0.1 loopback bind with `listen EPERM`).
 - NEVER run `find /` or `find ~` to locate `browser-evidence-preflight.mjs` (blocked by the read guard); use the `Plugin root` path above.
 - NEVER run `command -v ... || ...` probe chains (blocked by shell grammar) and NEVER directly execute `/snap/bin/chromium` on WSL.
 - When Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions), not only a static page load; when only `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised in the report.

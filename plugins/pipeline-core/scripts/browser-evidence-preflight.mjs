@@ -591,6 +591,27 @@ function resolveSystemBrowserCandidatesForRun(deps, fallbackCandidate = null) {
 }
 
 const SANDBOX_BROWSER_ERROR_RE = /setsockopt|Operation not permitted|\bEPERM\b|\bEACCES\b|crashpad/iu;
+const LOOPBACK_EPERM_RE = /\bEPERM\b|\bEACCES\b|operation not permitted/iu;
+async function tryStartEvidenceServer(startServerFn, dir, extra = {}) {
+  try {
+    return { ok: true, server: await startServerFn({ dir }) };
+  } catch (error) {
+    const raw = `${error?.code ?? ""} ${error?.message ?? error ?? ""}`.trim();
+    const isPerm = error?.code === "EPERM" || error?.code === "EACCES" || LOOPBACK_EPERM_RE.test(raw);
+    const code = isPerm ? "BEP-LOOPBACK-LISTEN-EPERM" : "BEP-LOOPBACK-SERVER-FAILED";
+    const detail = isPerm
+      ? 'Loopback static server failed to bind 127.0.0.1 (EPERM) inside the restricted sandbox. This is a host-sandbox boundary, not a broken browser: rerun this exact command with elevated host execution (on Codex: exec_command with sandbox_permissions: "require_escalated").'
+      : `Loopback static server failed to start: ${raw || "unknown error"}`;
+    return {
+      ok: false,
+      result: Object.freeze({
+        schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA, status: "unavailable", code, requiredEvidence: "browser-e2e",
+        fallbackEvidence: null, observedEvidence: extra.observedEvidence ?? "browser-e2e", selectedEvidence: null,
+        testExecuted: false, installAttempted: false, ...extra, detail, exitCode: 1,
+      }),
+    };
+  }
+}
 function systemBrowserFailureDiagnostic(res, stderr) {
   if (res?.status === 21) return " Chromium Exit 21 (RESULT_CODE_PROFILE_IN_USE): profile lock / SingletonLock conflict.";
   const combined = `${res?.error?.code ?? ""} ${res?.error?.message ?? ""} ${stderr ?? ""}`;
@@ -660,7 +681,9 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
       ? resolveSystemBrowserCandidatesForRun(deps, preflight.systemBrowserFallback)
       : { candidates: [] };
     if (candidates.length === 0) return preflight;
-    const server = await startServerFn({ dir: dirCheck.physicalSmoke });
+    const started = await tryStartEvidenceServer(startServerFn, dirCheck.physicalSmoke, { observedEvidence: "system-browser-smoke", smokeDir: smokeRel, entry: cleanEntry });
+    if (!started.ok) return started.result;
+    const server = started.server;
     try {
       const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
       const attempt = await runSystemBrowserCandidates({ physicalRoot: dirCheck.physicalRoot, targetUrl, candidates, spawnRunner, deps });
@@ -693,7 +716,9 @@ export async function runBrowserSmokeProbe({ rootDir = process.cwd(), smokeDir, 
     }
   }
 
-  const server = await startServerFn({ dir: dirCheck.physicalSmoke });
+  const started = await tryStartEvidenceServer(startServerFn, dirCheck.physicalSmoke, { observedEvidence: "browser-e2e", smokeDir: smokeRel, entry: cleanEntry });
+  if (!started.ok) return started.result;
+  const server = started.server;
   try {
     const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
     let probeResult;
@@ -819,7 +844,9 @@ export async function runSystemBrowserSmoke({ rootDir = process.cwd(), smokeDir,
     });
   }
   const startServerFn = typeof deps.startServerFn === "function" ? deps.startServerFn : startStaticEvidenceServer;
-  const server = await startServerFn({ dir: dirCheck.physicalSmoke });
+  const started = await tryStartEvidenceServer(startServerFn, dirCheck.physicalSmoke, { observedEvidence: "system-browser-smoke", browserKind: null, smokeDir: smokeRel, entry: cleanEntry, reportPath: reportCheck.rel });
+  if (!started.ok) return started.result;
+  const server = started.server;
   try {
     const targetUrl = `${server.url}/${cleanEntry.split(sep).join("/")}`;
     const spawnRunner = typeof deps.spawnFn === "function" ? deps.spawnFn : spawnAsync;
