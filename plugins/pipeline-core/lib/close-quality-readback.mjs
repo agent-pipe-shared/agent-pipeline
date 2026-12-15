@@ -465,7 +465,7 @@ function reportMentionsFeature(filePath, featureId) {
   } catch { return false; }
 }
 
-export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null, criticStatus = null } = {}) {
+export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = null, handoverPath = "docs/state.md", specPath = null, prdPath = null, evidenceDir = null, architectureImpact = null, criticStatus = null, extraRigorEntries = [] } = {}) {
   try {
     let effectiveState = state;
     if (effectiveState === null || effectiveState === undefined) {
@@ -481,7 +481,11 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
       exists: (rel) => existsSync(abs(rel)),
       listDir: (rel) => { try { return readdirSync(abs(rel)); } catch (e) { if (e?.code === "ENOENT") return []; throw e; } },
       readBytes: (rel) => readFileSync(abs(rel)),
-      rigorHistory: () => (Array.isArray(effectiveState?.rigorHistory) ? effectiveState.rigorHistory : []),
+      rigorHistory: () => {
+        const base = Array.isArray(effectiveState?.rigorHistory) ? effectiveState.rigorHistory : [];
+        if (base.some((entry) => entry?.body?.featureId === featureId && entry.body.fitnessProjection !== null && entry.body.fitnessProjection !== undefined)) return base;
+        return Array.isArray(extraRigorEntries) && extraRigorEntries.length > 0 ? [...base, ...extraRigorEntries] : base;
+      },
       architectureImpact: () => architectureImpact ?? null,
       handoverUpdatedMs: () => (existsSync(abs(handoverPath)) ? lstatSync(abs(handoverPath)).mtimeMs : null),
       headCommitMs: () => {
@@ -492,7 +496,8 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
       },
     };
     const rows = closeQualityReadback({ featureId, handoverPath, specPath: resolvedSpec, prdPath: resolvedPrd, readers, criticStatus });
-    const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState, featureId });
+    const effectiveHistory = readers.rigorHistory();
+    const architectureFitnessGaps = readArchitectureFitnessGaps({ state: effectiveState ? { ...effectiveState, rigorHistory: effectiveHistory } : { rigorHistory: effectiveHistory }, featureId });
     const hasPriorClosed = Array.isArray(effectiveState?.closedFeatures) && effectiveState.closedFeatures.some((entry) => entry?.id !== featureId);
     let browserReportPath = null;
     const trackedChoice = selectBrowserReport(abs(resolvedEvidenceDir));
