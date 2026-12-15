@@ -14778,11 +14778,13 @@ test("C77-W1-GUARD: GF16-14 Part 3 GIT-03 multi -m hint and GF16-36 GUARD-READ-T
     assert.equal(claudeStateRefusal.exitCode, 2);
     assert.match(claudeStateRefusal.text, /GUARD-READ-TARGET/u);
     assert.match(claudeStateRefusal.text, /pipeline-state\.mjs inspect/u);
+    assert.doesNotMatch(claudeStateRefusal.text, /inspect --root/u);
 
     const projectStateGlobRefusal = aeVerdict({ tool_name: "Glob", tool_input: { path: join(stateRoot, "project", "pipeline-state.json"), pattern: "*" } }, stateRoot);
     assert.equal(projectStateGlobRefusal.exitCode, 2);
     assert.match(projectStateGlobRefusal.text, /GUARD-READ-TARGET/u);
     assert.match(projectStateGlobRefusal.text, /pipeline-state\.mjs inspect/u);
+    assert.doesNotMatch(projectStateGlobRefusal.text, /inspect --root/u);
 
     const unrelatedRefusal = aeVerdict({ tool_name: "Glob", tool_input: { path: stateRoot, pattern: "**/*" } }, stateRoot);
     assert.equal(unrelatedRefusal.exitCode, 2);

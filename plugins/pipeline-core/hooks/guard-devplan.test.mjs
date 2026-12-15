@@ -1568,6 +1568,10 @@ for (const lifecycle of ["draft", "implementation"]) {
     "read-only": `import { readFileSync, readdirSync } from "node:fs";\nconsole.log(readFileSync("app/core/family.js", "utf8").length, readdirSync("app").length);\n`,
     "reads-src-writes-scratch": `import { readFileSync, writeFileSync, copyFileSync } from "node:fs";\nwriteFileSync("scratch/copy.json", readFileSync("app/core/family.js", "utf8"));\ncopyFileSync("app/core/family.js", "scratch/family.copy.js");\n`,
     "docs-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("docs/note.md", "x");\n`,
+    "adr-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("docs/adr/0001-bypass.md", "x");\n`,
+    "state-doc-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("docs/state.md", "x");\n`,
+    "evidence-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("evidence/fake-verify.json", "{}");\n`,
+    "spec-evidence-writer": `import { writeFileSync } from "node:fs";\nwriteFileSync("specs/demo/evidence/browser-verifier-report.md", "x");\n`,
     "oversized": `// ${"x".repeat(256 * 1024 + 1)}\nconsole.log(1);\n`,
   };
   const prepare = (dir) => {
@@ -1606,6 +1610,10 @@ for (const lifecycle of ["draft", "implementation"]) {
   for (const name of ["scratch-only", "bound-scratch", "joined-scratch", "read-only", "reads-src-writes-scratch", "docs-writer"]) {
     const result = guard(noFeature, `node scratch/${name}.mjs`);
     verify(`C71-G no feature: a read-only script and a scratch-only writer stay admitted (${name})`, admitted(result), summary(result));
+  }
+  for (const name of ["adr-writer", "state-doc-writer", "evidence-writer", "spec-evidence-writer"]) {
+    const result = guard(noFeature, `node scratch/${name}.mjs`);
+    verify(`C111-W2-2 no feature: scratch script writing protected governance/evidence path is refused (${name})`, refusedBy(result, SCRIPT_CODE), summary(result));
   }
   {
     // A script that does not exist runs nothing (node itself fails), so there is nothing to refuse; the shape stays what AC-207 admitted.
@@ -1649,6 +1657,10 @@ for (const lifecycle of ["draft", "implementation"]) {
     verify("C71-G active feature (draft): the admitted shape is not widened (an argument keeps the opaque-script refusal)", withArg.exitCode === BLOCK && String(withArg.stderr).includes("opaque-script-execution") && !String(withArg.stderr).includes(SCRIPT_CODE), summary(withArg));
     const docs = guard(draftFeature, "node scratch/docs-writer.mjs");
     verify("C71-G active feature (draft): a write to a path the gate exempts stays admitted", admitted(docs), summary(docs));
+    for (const name of ["adr-writer", "state-doc-writer", "evidence-writer", "spec-evidence-writer"]) {
+      const result = guard(draftFeature, `node scratch/${name}.mjs`);
+      verify(`C111-W2-2 active feature (draft): scratch script writing protected governance/evidence path is refused (${name})`, refusedBy(result, SCRIPT_CODE), summary(result));
+    }
   }
 
   {

@@ -916,7 +916,7 @@ export function readToolScopeVerdict(input, root, dependencies) {
   const stateTargets = [path, selector, ...(toolName === "Glob" && typeof path === "string" && typeof selector === "string" ? [join(path, selector)] : [])];
   const stateInspectHint = stateTargets.some((operand) => typeof operand === "string"
     && /(?:^|\/)(?:\.claude|project)\/pipeline-state\.json$/u.test(operand.replaceAll("\\", "/")))
-    ? "Repair: read Pipeline state with `node <plugin-root>/scripts/pipeline-state.mjs inspect --root <project root> --intent session` instead of reading pipeline-state.json directly.\n"
+    ? "Repair: read Pipeline state from the project root with `node <plugin-root>/scripts/pipeline-state.mjs inspect` (no `--root` flag) instead of reading pipeline-state.json directly.\n"
     : "";
   return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
     + identityHint

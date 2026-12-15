@@ -430,7 +430,13 @@ function devPlanGateOf(root) {
   if (!gate || gate.mode === "off") return null;
   const state = readState(root);
   const id = state.status === "ok" ? state.state?.activeFeature?.id : undefined;
-  return { gate, feature: typeof id === "string" && id !== "" ? id : null };
+  return { gate, stateOk: state.status === "ok", feature: typeof id === "string" && id !== "" ? id : null };
+}
+
+// C111-W2-2 (Claude P1-3 / Codex G4): Pipeline trust, governance, ADR, state and evidence paths are never writable from an orchestrator scratch script in any lifecycle state.
+const SCRATCH_SCRIPT_PROTECTED_TRUST_PATH = /^(?:\.git|\.claude|\.agent-pipeline|project|evidence|audit-bundles|docs\/adr)(?:\/|$)|^docs\/state\.md$|^specs\/[^/]+\/(?:evidence(?:\/|$)|(?:lifecycle\.json|acceptance\.md|result\.md)$)/iu;
+export function isScratchScriptProtectedTrustPath(rel) {
+  return typeof rel === "string" && SCRATCH_SCRIPT_PROTECTED_TRUST_PATH.test(rel.replace(/\\/gu, "/").replace(/^\.\//u, ""));
 }
 
 /**
@@ -447,6 +453,23 @@ export function scratchScriptWriteOutcome(scriptRel, root) {
   const gateState = devPlanGateOf(root);
   if (gateState === null) return none;
   const note = `The admitted scratch script "${found.script}" ${found.notes.join("; ")}.`;
+  const trustTargets = found.candidates.filter((candidate) => isScratchScriptProtectedTrustPath(candidate));
+  if (trustTargets.length > 0 && gateState.stateOk && gateState.gate.mode !== "warn") {
+    return {
+      block: {
+        verdict: "block",
+        reason: [
+          `${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: ${note}`,
+          `\`node scratch/<name>.mjs\` may not write Pipeline governance, ADR, state, or evidence path "${trustTargets[0]}".`,
+          "Route: use the sanctioned Pipeline CLI writer (create-adr.mjs, pipeline-state.mjs, capture-evidence.mjs, or finish-feature.mjs) or write only literal paths under scratch/.",
+        ].join("\n"),
+        feature: gateState.feature,
+        candidate: trustTargets[0],
+        lane: SCRATCH_SCRIPT_WRITE_LANE,
+      },
+      targets: [],
+    };
+  }
   if (gateState.feature !== null && gateState.gate.mode !== "warn") {
     const product = found.candidates.filter((candidate) => noActiveFeatureProductEditAdvisory(candidate, candidate.toLowerCase(), gateState.gate) !== null);
     if (product.length === 0) return none;
