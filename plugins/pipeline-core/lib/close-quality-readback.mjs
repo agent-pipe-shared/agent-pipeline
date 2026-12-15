@@ -389,16 +389,12 @@ export const BROWSER_REPORT_RE = /browser[-_ ]?(?:verif|check|report|smoke)/iu;
 const BROWSER_REPORT_MAX_BYTES = 64 * 1024;
 const BROWSER_REPORT_UNEXECUTED = /^\s*(?:status|browser check|result)\s*:\s*(?:unavailable|not\s+executed)\b|\bNOT\s+EXECUTED\b/imu;
 const BROWSER_JSON_UNEXECUTED_STATUS = /^(?:unavailable|not[-_ ]?executed|failed)$/iu;
-export function isExecutedBrowserReport(filePath) {
-  let fd;
+export function isExecutedBrowserReportBytes(bytes, filePath = "") {
   try {
-    fd = openSync(filePath, "r");
-    const buffer = Buffer.allocUnsafe(BROWSER_REPORT_MAX_BYTES);
-    const bytesRead = readSync(fd, buffer, 0, BROWSER_REPORT_MAX_BYTES, 0);
-    if (bytesRead <= 0) return false;
-    const text = buffer.toString("utf8", 0, bytesRead);
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) return false;
+    const text = bytes.subarray(0, BROWSER_REPORT_MAX_BYTES).toString("utf8");
     if (text.trim() === "" || BROWSER_REPORT_UNEXECUTED.test(text)) return false;
-    if (filePath.toLowerCase().endsWith(".json")) {
+    if (String(filePath).toLowerCase().endsWith(".json")) {
       try {
         const parsed = JSON.parse(text);
         if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.status === "string" && BROWSER_JSON_UNEXECUTED_STATUS.test(parsed.status.trim())) {
@@ -407,6 +403,15 @@ export function isExecutedBrowserReport(filePath) {
       } catch { /* ignore truncated or non-JSON */ }
     }
     return true;
+  } catch { return false; }
+}
+export function isExecutedBrowserReport(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const buffer = Buffer.allocUnsafe(BROWSER_REPORT_MAX_BYTES);
+    const bytesRead = readSync(fd, buffer, 0, BROWSER_REPORT_MAX_BYTES, 0);
+    return bytesRead > 0 && isExecutedBrowserReportBytes(buffer.subarray(0, bytesRead), filePath);
   } catch {
     return false;
   } finally {

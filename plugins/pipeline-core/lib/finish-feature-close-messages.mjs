@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { listReleasedPacketsForFeature } from "./critic-packet-release.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { closeDispatchProjectionBytes, projectCloseDispatches, readCloseDispatchInputs } from "./durable-evidence.mjs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
 import { featureStatusVocabulary, isValidAcceptanceNote, readAcceptanceRecord, validateOneShotOpenChecks } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
 import { featureRangeBase, isEvidencePath, parseCommitPaths } from "./close-commit-split.mjs";
-import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, readmeSkeletonOpen } from "./close-quality-readback.mjs";
+import { BROWSER_REPORT_RE, acceptanceQualityGaps, isExecutedBrowserReport, isExecutedBrowserReportBytes, readmeSkeletonOpen } from "./close-quality-readback.mjs";
+import { parseYaml } from "./yaml-lite.mjs";
 import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-session-descriptor.mjs";
 import { readProjectBranchModel } from "./pr-merge-core.mjs";
@@ -197,7 +198,20 @@ function executedBrowserReports(dir, prefix, out = []) {
   } catch { /* directory missing or unreadable */ }
   return out;
 }
-export function browserVerifierUnobservedForFeature({ root, featureId, runner }) {
+export function resolveCloseHumanLanguage(root, state) {
+  const fromState = state?.continuity?.runtime?.humanFacingLanguage;
+  if (typeof fromState === "string" && fromState.trim() !== "") return fromState.trim();
+  if (typeof root === "string" && root !== "") {
+    for (const rel of ["pipeline.user.yaml", ".claude/pipeline.yaml", "project/pipeline.yaml"]) {
+      try {
+        const lang = parseYaml(readFileSync(resolve(root, rel), "utf8"))?.language?.human_facing;
+        if (typeof lang === "string" && lang.trim() !== "") return lang.trim();
+      } catch { /* try next */ }
+    }
+  }
+  return "en";
+}
+export function browserVerifierUnobservedForFeature({ root, featureId, runner, heldOutputs = [] }) {
   try {
     if (typeof runner !== "function") return false;
     const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
@@ -210,6 +224,8 @@ export function browserVerifierUnobservedForFeature({ root, featureId, runner })
     const paths = commits.flatMap((entry) => entry.paths);
     const touchesUi = paths.some((path) => WEB_UI_FILE.test(path) && !WEB_UI_EXCLUDED.test(path));
     if (!touchesUi) return false;
+    const featureEvPrefix = `specs/${featureId}/evidence/`;
+    if (Array.isArray(heldOutputs) && heldOutputs.some((e) => typeof e?.path === "string" && e.path.startsWith(featureEvPrefix) && BROWSER_REPORT_RE.test(basename(e.path)) && isExecutedBrowserReportBytes(e.bytes, e.path))) return false;
     if (executedBrowserReports(resolve(root, `specs/${featureId}/evidence`), `specs/${featureId}/evidence`).length > 0) return false;
     const rootReports = executedBrowserReports(resolve(root, "evidence"), "evidence");
     if (rootReports.length === 0) return true;
@@ -280,8 +296,8 @@ function browserVerifyGapStopMessage({ featureId, rerunCommand }) {
     repair: `Either (1) dispatch pipeline-core:browser-verifier from templates/prompts/browser-verifier.md (passing the explicit configured duty.read model parameter, Report path: specs/${featureId}/evidence/browser-verifier-report.md, Write scope: specs/${featureId}/evidence/browser-verifier-report.md, and concrete Plugin root), then rerun: ${rerunCommand}; OR (2) if no browser is available on this host, explicitly disclose the gap to the PO by rerunning: ${rerunCommand} --open-check "Browser verification not run automatically (<reason>); manual browser check required".`,
   };
 }
-export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand }) {
-  if (!browserVerifierUnobservedForFeature({ root, featureId, runner })) return null;
+export function browserVerifyGapStop({ root, featureId, runner, openChecks, browserOpen, rerunCommand, heldOutputs = [] }) {
+  if (!browserVerifierUnobservedForFeature({ root, featureId, runner, heldOutputs })) return null;
   if ((browserOpen?.browserProduct === true && browserOpen?.browserCapabilityState !== "ready") || (Array.isArray(openChecks) && openChecks.some((c) => BROWSER_OPEN_CHECK.test(String(c))))) return null;
   return browserVerifyGapStopMessage({ featureId, rerunCommand });
 }
