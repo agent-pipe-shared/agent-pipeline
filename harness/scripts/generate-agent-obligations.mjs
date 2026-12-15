@@ -451,7 +451,7 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("  only at a token boundary, never inside a path.");
   put("- Read Pipeline state from the project root with `node <plugin-root>/scripts/pipeline-state.mjs inspect`");
   put("  (takes no `--root` flag; never read `.claude/pipeline-state.json` directly).");
-  put("- For `git config --get-regexp`, use a character class instead of a backslash (`'^branch[.]'`, never `'^branch\\.'`)");
+  put("- For `git config --get-regexp`, ALWAYS use a character class `[.]` instead of a backslash `\\.` (e.g., `'^user[.]'` or `'^branch[.]'`, never `'^user\\.'` or `'^branch\\.'`)");
   put("  so the closed shell grammar admits the read without a guard refusal.");
   put();
 
