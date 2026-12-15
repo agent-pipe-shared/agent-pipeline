@@ -7407,3 +7407,34 @@ test("C110-CX109-2: consumeMergedPushAtClosedLocal invokes approve-push --merged
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C111-1: resume honors held browser-verifier report, surfaces ACCEPTANCE-PROOF-STALE instead of false ONESHOT-BROWSER-VERIFY-UNACCOUNTED, and resolves mini project language from pipeline.user.yaml", async () => {
+  const { browserVerifierUnobservedForFeature, resolveCloseHumanLanguage } = await import("../lib/finish-feature-close-messages.mjs");
+  const f = signatureFixture({ handover: true, acceptance: false });
+  try {
+    writeFileSync(join(f.root, "pipeline.user.yaml"), "language:\n  human_facing: de\ngates:\n  human_approval: signature\n");
+    assert.equal(resolveCloseHumanLanguage(f.root, { continuity: null }), "de");
+    assert.equal(resolveCloseHumanLanguage(f.root, { continuity: { runtime: { humanFacingLanguage: "en" } } }), "en");
+
+    commitFile(f, "src/index.html", "<!doctype html><h1>App</h1>\n", "feat: add web page");
+    const reportRel = "specs/feature-abc/evidence/browser-verifier-report.md";
+    const reportBody = "# Browser Check\n\nOpened src/index.html in headless Chromium.\nConsole errors: 0.\nResult: PASS.\n";
+    assert.equal(browserVerifierUnobservedForFeature({ root: f.root, featureId: "feature-abc", runner: f.runner, heldOutputs: [{ path: reportRel, bytes: Buffer.from(reportBody, "utf8") }] }), false);
+    assert.equal(browserVerifierUnobservedForFeature({ root: f.root, featureId: "feature-abc", runner: f.runner, heldOutputs: [{ path: reportRel, bytes: Buffer.from("Status: UNAVAILABLE\n", "utf8") }] }), true);
+
+    mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
+    writeFileSync(join(f.root, reportRel), reportBody);
+    const first = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(first.status, "stopped", JSON.stringify(first));
+    assert.equal(first.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const proofPath = first.awaitSignature.proofPath;
+
+    // Resuming with a newly added --started-note produces ACCEPTANCE-PROOF-STALE (NOT false ONESHOT-BROWSER-VERIFY-UNACCOUNTED) and restores the held report.
+    const stale = oneShotClose({ ...f.input, acceptanceProof: proofPath, startedNote: "Opened in Chromium" }, { runCommand: f.runner });
+    assert.equal(stale.status, "stopped", JSON.stringify(stale));
+    assert.equal(stale.stop.code, "ACCEPTANCE-PROOF-STALE");
+    assert.match(stale.stop.reason, /Do NOT ask the PO to sign again/u);
+    assert.equal(readFileSync(join(f.root, reportRel), "utf8"), reportBody);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+
