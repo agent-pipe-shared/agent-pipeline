@@ -39,7 +39,7 @@ import { inspectFeatureStatus, inspectPlanLifecycle, inspectPushApproval, mixedP
 import { buildInspectNextAction } from "./pipeline-state-c34-6.mjs";
 import { inspectSealSituation } from "./pipeline-state-c34-9.mjs";
 import { runApproveSpecAddendum, summarizePhoenixEpicHistory } from "./pipeline-state-c34-12.mjs";
-import { approverLabel } from "./pipeline-state-c34-11.mjs";
+import { approverLabel, renderResidualSigningRequest } from "./pipeline-state-c34-11.mjs";
 import { retainOwnedLiveDiscardBinding } from "./pipeline-state-c34-13.mjs";
 
 export function handleStateVerb_22(sCtx) {
@@ -874,10 +874,11 @@ render-signing-request --kind spec-addendum --addendum specs/<feature>/spec-adde
  */
 export function handleStateVerb_38(sCtx) {
   const { deps, dir, now, rest, base } = sCtx;
+  if (rest.includes("residual-acceptance") || rest.includes("accept-residual-critic-findings")) return renderResidualSigningRequest(sCtx);
   const refuse = (text) => { console.error(`Error: render-signing-request refused. ${text}`); return 2; };
   const parsed = parseExactFlags(rest, new Set(["kind", "addendum"]));
   if (!parsed.ok || parsed.value.kind !== "spec-addendum" || isBlank(parsed.value.addendum)) {
-    return refuse("It needs --kind spec-addendum and --addendum specs/<feature>/spec-addendum-<NN>.md (the design approval is printed by inspect and the product acceptance by finish-feature.mjs, both read-only already).");
+    return refuse("It needs --kind spec-addendum --addendum specs/<feature>/spec-addendum-<NN>.md or --kind residual-acceptance --critic-packet <32-hex> (the design approval is printed by inspect and the product acceptance by finish-feature.mjs, both read-only already).");
   }
   const waiver = criticalProofWaiverFor(dir, "spec-addendum");
   if (waiver.code !== null && waiver.code !== undefined) return refuse(`The approval mode could not be read (${waiver.code}).`);

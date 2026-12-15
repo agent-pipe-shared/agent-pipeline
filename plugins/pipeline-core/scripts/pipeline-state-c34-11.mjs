@@ -815,6 +815,31 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
   return 0;
 }
 
+/** C110-B3: read-only render-signing-request branch for --kind residual-acceptance (or accept-residual-critic-findings). */
+export function renderResidualSigningRequest({ deps, dir, now, rest, base, gitCandidate }) {
+  const refuse = (text) => { console.error(`Error: render-signing-request refused. ${text}`); return 2; };
+  const allowed = new Set(["kind", "critic-packet", ...(rest.includes("--root") ? ["root"] : []), ...(rest.includes("--reason-class") ? ["reason-class"] : [])]);
+  const parsed = parseExactFlags(rest, allowed);
+  if (!parsed.ok || !["residual-acceptance", "accept-residual-critic-findings"].includes(parsed.value.kind) || isBlank(parsed.value["critic-packet"])) {
+    return refuse("It needs --kind residual-acceptance --critic-packet <32-hex> [--reason-class <class>] (or --kind spec-addendum --addendum specs/<feature>/spec-addendum-<NN>.md).");
+  }
+  const targetDir = !isBlank(parsed.value.root) ? resolve(parsed.value.root) : dir;
+  const waiver = criticalProofWaiverFor(targetDir, "accept-residual-critic-findings");
+  if (waiver.code !== null && waiver.code !== undefined) return refuse(`The approval mode could not be read (${waiver.code}).`);
+  if (waiver.waived === true) return refuse("This project clears residual Critic findings in chat mode: there is no signature to render. Record it in the PO's attended terminal with approve-residual-acceptance.");
+  const label = approverLabel(undefined, deps) ?? "<the-name-the-PO-gives>";
+  const out = []; const err = [];
+  const original = { log: console.log, error: console.error };
+  console.log = (...args) => out.push(args.join(" ")); console.error = (...args) => err.push(args.join(" "));
+  try { runApproveResidualAcceptance({ dir: targetDir, rest: ["--by", label, "--critic-packet", parsed.value["critic-packet"], ...(parsed.value["reason-class"] ? ["--reason-class", parsed.value["reason-class"]] : [])], base: targetDir !== dir ? (readState(targetDir).state ?? base) : base, now, gitCandidate, deps }); }
+  finally { console.log = original.log; console.error = original.error; }
+  const printed = out.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find((value) => value?.status === "signature-required");
+  if (printed === undefined) { for (const line of err) console.error(line); return 2; }
+  for (const line of err.filter((entry) => !/refused \(CRITICAL-PROOF-FLAGS-PROOF-REQUIRED\)/u.test(entry))) console.error(line);
+  console.log(JSON.stringify({ ...printed, readOnly: true, mutation: false, verb: "render-signing-request" }));
+  return 0;
+}
+
 // G20-39 (candidate 20): a PO acknowledgement of a caller-authored Critic for exactly one consumed packet and the candidate it reviewed. This is the
 // bridge for a runner that issues no Source return record; the close gate names this command as its one runnable repair. Recorded through the same
 // human-approval route as `feature-package-reconcile` (signature or chat per `gates.human_approval`), into the private approval store, never inferred.
