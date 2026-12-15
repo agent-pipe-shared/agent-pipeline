@@ -2585,4 +2585,37 @@ test("C111-5 and C111-6: dispatch-record-write --help exits 0, parseArchitecture
   assert.match(skill, /prepare-dispatch\.mjs critic-round prepare --root <root> --auto --model-id <id>/u);
 });
 
+test("C112 (CL111-3/AGY111-1/CX111-1): hasRegisteredCriticRound skips .log files, CDP-EVIDENCE-REQUIRED emits --delta on round 2+, and passAction differentiates epic vs feature minors", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "c112-critic-round-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "specs", "feat", "evidence"), { recursive: true });
+  writeFileSync(join(root, "specs", "feat", "spec.md"), "# spec\n");
+  writeFileSync(join(root, "specs", "feat", "evidence", "r1.log"), "command: npm test\n--- stdout ---\npass\n");
+  writeFileSync(join(root, "specs", "feat", "evidence", "r1-lineage.json"), JSON.stringify({ course: { reviewRound: 1 } }));
+  writeFileSync(join(root, "specs", "feat", "lifecycle.json"), JSON.stringify({
+    artifacts: [
+      { class: "candidate-evidence", path: "specs/feat/evidence/r1.log" },
+      { class: "candidate-evidence", path: "specs/feat/evidence/r1-lineage.json" },
+    ],
+  }));
+  const labelStop = runPrepareDispatch(["critic", "--root", root, "--spec", "specs/feat/spec.md", "--base", "a".repeat(40), "--candidate", "b".repeat(40), "--label", "r2", "--", "node", "--version"], {});
+  assert.equal(labelStop.status, "stopped");
+  assert.equal(labelStop.stop?.code, "CCA-REQUESTED-MODE");
+  const evStop = runPrepareDispatch(["critic-round", "prepare", "--root", root, "--spec", "specs/feat/spec.md", "--base", "a".repeat(40), "--candidate", "b".repeat(40), ...K_CLAUDE], {
+    env: K_ENV.claude,
+    runCommand: () => ({ status: 2, stdout: JSON.stringify({ status: "refused", code: "CDP-EVIDENCE-REQUIRED", reason: "need evidence" }), stderr: "" }),
+  });
+  assert.equal(evStop.status, "stopped");
+  assert.match(evStop.nextActions?.[0]?.command ?? "", /--delta --delta-input <scratch\/delta-input\.json> --label <evidence name> --commit --/u);
+  const kBase = kClose();
+  t.after(() => kBase.cleanup());
+  const kEpic = kClose({ verdict: { ...kBase.verdict, findings: [{ severity: "minor", gap: "n", risk: "low", evidence: "a.mjs:1", spec_ref: "AC-1" }], pass: true } });
+  t.after(() => kEpic.cleanup());
+  mkdirSync(join(kEpic.root, "project"), { recursive: true });
+  writeFileSync(join(kEpic.root, "project", "pipeline-state.json"), JSON.stringify({ planSubmission: { profile: "epic" } }));
+  const rEpic = kEpic.run(["--message-file", "scratch/message.txt", "--allow-caller-authored-fallback"]);
+  assert.match(rEpic.passAction ?? "", /epic profile.*render-signing-request --kind residual-acceptance/u);
+});
+
+
 

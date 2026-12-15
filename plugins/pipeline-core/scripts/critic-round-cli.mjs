@@ -100,13 +100,15 @@ function commitNextActions(prepared, rerunCommand) {
 }
 
 /** The route of a stop for want of evidence, listed whole before the first step is taken: the evidence run stops at commit-required, which then names the exact paths. */
-function evidenceNextActions(options, host) {
+function evidenceNextActions(options, host, { isDelta = false } = {}) {
   const argv = host.criticArgv(options).slice(1);
   const at = argv.indexOf("--");
   const prepare = commandLine([host.SELF, VERB, "prepare", ...(at < 0 ? argv : argv.slice(0, at)), ...roundFlags(options)]);
-  const first = `${prepare} --label <evidence name> -- <the check command>`;
-  return [{ order: 1, step: "evidence", command: first, note: "produces the diagnostic evidence of the exact candidate (with the required guardrails derived from --base) and registers it" },
-    { order: 2, step: "commit", note: "that run stops with commit-required and names the exact paths and the one commit command; run it" },
+  const first = isDelta
+    ? `${prepare} --delta --delta-input <scratch/delta-input.json> --label <evidence name> --commit -- <the check command>`
+    : `${prepare} --label <evidence name> -- <the check command>`;
+  return [{ order: 1, step: "evidence", command: first, note: isDelta ? "produces the delta request and diagnostic evidence of the exact candidate (with the required guardrails derived from --base) and registers them for the delta Critic round" : "produces the diagnostic evidence of the exact candidate (with the required guardrails derived from --base) and registers it" },
+    { order: 2, step: "commit", note: isDelta ? "if --commit is omitted or stops with commit-required, commit the exact named paths before rerunning" : "that run stops with commit-required and names the exact paths and the one commit command; run it" },
     { order: 3, step: "prepare", command: first, note: "the identical command of step 1 again: with its evidence committed it passes the evidence on and admits the round" }];
 }
 
@@ -149,9 +151,11 @@ const hasRegisteredCriticRound = (root, spec, exists, readFile) => {
     const manifest = JSON.parse(String(readFile(manifestPath, "utf8")));
     for (const artifact of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
       if (artifact?.class !== "candidate-evidence" || typeof artifact.path !== "string") continue;
+      if (!artifact.path.toLowerCase().endsWith(".json")) continue;
       const abs = resolve(root, artifact.path);
       if (!exists(abs)) continue;
-      const rec = JSON.parse(String(readFile(abs, "utf8")));
+      let rec = null;
+      try { rec = JSON.parse(String(readFile(abs, "utf8"))); } catch { continue; }
       if (Number.isSafeInteger(rec?.course?.reviewRound) && rec.course.reviewRound >= 1) return true;
     }
   } catch { /* unreadable manifest defers to preflight */ }
@@ -354,7 +358,8 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   }
   if (prepared.status !== "ready") {
     if (prepared.stop?.code === "CDP-EVIDENCE-REQUIRED") {
-      const nextActions = evidenceNextActions(options, host);
+      const isDelta = options.delta !== true && (options.deltaRequest === undefined || options.deltaRequest === null) && hasRegisteredCriticRound(root, options.spec, fs.existsSync, fs.readFileSync);
+      const nextActions = evidenceNextActions(options, host, { isDelta });
       const firstCmd = nextActions[0]?.command ?? null;
       const prefix = firstCmd !== null
         ? `Do NOT run verify-evidence-producer.mjs alone on a feature package (it stops with CCA-DETERMINISTIC-UNAVAILABLE because registered Critic diagnostic evidence is also required). Run nextActions[0] to produce/register diagnostic evidence and open the Critic packet in one step: ${firstCmd}. `
@@ -612,12 +617,20 @@ export function closeCriticRound(options, deps, host) {
           : {}),
     }
     : lineage;
+  const activeProfile = (() => {
+    for (const rel of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
+      try { const p = JSON.parse(String(fs.readFileSync(resolve(root, rel), "utf8")))?.planSubmission?.profile; if (typeof p === "string" && p !== "") return p; } catch { /* next */ }
+    }
+    return null;
+  })();
   const findingsList = Array.isArray(collected.verdict?.findings) ? collected.verdict.findings : null;
   const blockingCount = findingsList === null ? 0 : findingsList.filter((f) => f?.severity === "blocker" || f?.severity === "major").length;
   const minorCount = findingsList === null ? 0 : findingsList.filter((f) => f?.severity === "minor").length;
   const passAction = collected.verdict?.pass === true && blockingCount === 0
     ? (minorCount > 0
-      ? `PASS (0 blockers, 0 majors, ${minorCount} minor(s)): commit commitPaths and proceed directly to finish-feature.mjs --one-shot; do NOT open follow-up fix slices or extra Critic rounds solely for minor findings (open minors are carried automatically into docs/state.md and backlog/items/ at close).`
+      ? (activeProfile === "epic"
+        ? `PASS (0 blockers, 0 majors, ${minorCount} minor(s), epic profile): commit commitPaths, then clear the minor findings in a delta round or obtain PO residual acceptance (pipeline-state.mjs render-signing-request --kind residual-acceptance --critic-packet ${state.packetId}) before finish-feature.mjs --one-shot.`
+        : `PASS (0 blockers, 0 majors, ${minorCount} minor(s)): commit commitPaths and proceed directly to finish-feature.mjs --one-shot; do NOT open follow-up fix slices or extra Critic rounds solely for minor findings (open minors are disclosed in the PO acceptance signature and carried automatically into docs/state.md and backlog/items/ at close).`)
       : "PASS (0 findings): commit commitPaths and proceed directly to finish-feature.mjs --one-shot.")
     : null;
   return finished(host, state, commitPaths,
