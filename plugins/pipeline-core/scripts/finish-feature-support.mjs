@@ -18,7 +18,7 @@ import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields, readSignatureWaitMode } from "../lib/signed-proof-wait.mjs";
 import { isPipelineTransientRunFile, browserVerifyGapStop, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
 export { autoCommitCloseOutputs, autoCommitCloseOutputsDetailed, normalizePushDestination, validatePushRemote } from "../lib/finish-feature-close-messages.mjs";
-import { BROWSER_REPORT_RE, architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
+import { BROWSER_REPORT_RE, CRITIC_MINORS_DISCLOSURE_PREFIX, architectureFitnessCloseStop, readArchitectureFitnessGaps } from "../lib/close-quality-readback.mjs";
 import { featureRangeBase } from "../lib/close-commit-split.mjs";
 import { securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
@@ -91,7 +91,7 @@ export const undecidedTriageOpenItem = (root) => undecidedDismissalSentence(prop
 export function recordAcceptanceOpenItems({ root, featureId, handoverPath, created = new Date().toISOString().slice(0, 10) }) {
   const hasHandover = existsSync(resolve(root, handoverPath));
   if (!hasHandover && !existsSync(resolve(root, "backlog"))) return;
-  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && check !== STANDING_OPEN_CHECK_DE && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)); // a dismissal line is signed content, not a pending manual check (C72 W1-F1)
+  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && check !== STANDING_OPEN_CHECK_DE && !check.startsWith(TRIAGE_DISMISSAL_PREFIX) && !check.startsWith(CRITIC_MINORS_DISCLOSURE_PREFIX)); // a dismissal or minor-carry disclosure line is signed content, not a pending manual check (C72 W1-F1, C112 CX111-1)
   const entries = minorsFromOpenChecks({ featureId, checks });
   if (entries.length > 0) { if (hasHandover) recordOpenMinors({ root, handoverPath, entries }); writeMinorBacklogItems({ root, entries, reportPath: null, created }); }
   const rows = standingDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) });

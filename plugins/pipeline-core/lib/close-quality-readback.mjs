@@ -271,10 +271,25 @@ export function mergeQualityGaps(base, extra) {
   return { items, line: `signing accepts: ${items.join("; ")}` };
 }
 
+export const CRITIC_MINORS_DISCLOSURE_PREFIX = "Critic minor findings (carried to backlog): ";
+
+export function criticMinorsDisclosureLine({ standing = null, packet = null, residualAccepted = false } = {}) {
+  const minors = Number(standing?.minors);
+  if (standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
+  const round = typeof packet === "string" && packet !== "" ? ` from passed Critic round ${packet}` : "";
+  return `${CRITIC_MINORS_DISCLOSURE_PREFIX}${minors} open minor(s)${round} (carried to docs/state.md and backlog/items/)`;
+}
+
+export function standingAcceptanceChecks({ standing = null, packet = null, residualAccepted = false } = {}) {
+  const earlierAccepted = (Array.isArray(standing?.settled) ? standing.settled : []).map((finding) => `earlier Critic ${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (round ${finding.originPacketId})` : ""} is not corrected; the PO accepted it as uncorrectable`);
+  const minorDisclosure = criticMinorsDisclosureLine({ standing, packet, residualAccepted });
+  return { checks: [...earlierAccepted, ...(minorDisclosure === null ? [] : [minorDisclosure])], minorDisclosure };
+}
+
 export function criticMinorsClearingStop({ profile = null, packet, standing, residualAccepted = false, stateWriter, root = null, rerunBase = "", again = null, rerunCommand = null } = {}) {
   const minors = Number(standing?.minors);
-  if (profile === "mini" || standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
-  const label = typeof profile === "string" && profile !== "" ? profile : "feature/epic";
+  if (profile === "mini" || profile === "feature" || standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
+  const label = typeof profile === "string" && profile !== "" ? profile : "epic";
   const rerunNext = rerunCommand ?? `${rerunBase}${again === null || again === undefined ? "" : ` --resume-lifecycle-id ${again}`}`;
   // C110-B3: strip any existing --critic-packet-id from rerunNext so the repair command never duplicates the flag.
   const rerunClean = String(rerunNext).replace(/\s+--critic-packet-id\s+\S+/gu, "");
