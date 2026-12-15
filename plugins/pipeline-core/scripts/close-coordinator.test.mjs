@@ -1490,6 +1490,27 @@ test("C72 W5-B B22: a slice covered by the first round's own range AND by the co
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test("C110-B2: deriveCriticAddenda with onlyPacketId+ownRangeOnly never writes course-chain addenda for earlier rounds and writes only the current round's own-range slices", async () => {
+  const { deriveCriticAddenda } = await import("./close-coordinator-support.mjs");
+  const fx = await b22Course("c110-b2", ["TASK-ONE", "TASK-TWO"]);
+  try {
+    const { root, packets } = fx;
+    // R2 covers TASK-ONE/TASK-TWO only via course-chain, NOT in R2's own range: ownRangeOnly+onlyPacketId must write NOTHING.
+    const r2Own = deriveCriticAddenda(root, ["TASK-ONE", "TASK-TWO"], { failOnWriteError: false, onlyPacketId: packets[1], ownRangeOnly: true });
+    assert.deepEqual(r2Own, { written: [], commitPaths: [] }, "R2 ownRangeOnly must never bind R1 slices via course chain");
+    assert.equal(existsSync(join(root, "evidence/dispatch-critic-addendum-TASK-ONE.json")), false);
+    // Contrast: without ownRangeOnly, R2 WOULD bind them via course chain (proving ownRangeOnly is what prevents premature stale binding).
+    const r2Chain = deriveCriticAddenda(root, ["TASK-ONE", "TASK-TWO"], { failOnWriteError: false, onlyPacketId: packets[1], ownRangeOnly: false });
+    assert.equal(r2Chain.written.length, 2, "without ownRangeOnly, R2 course-chain covers both slices");
+    assert.equal(r2Chain.written[0].criticPacketId, packets[1]);
+    for (const p of r2Chain.commitPaths) rmSync(join(root, p), { force: true });
+    // Positive own-range check: R1's own range holds TASK-ONE and TASK-TWO, so onlyPacketId=R1 + ownRangeOnly=true writes both bound to R1.
+    const r1Own = deriveCriticAddenda(root, ["TASK-ONE", "TASK-TWO"], { failOnWriteError: false, onlyPacketId: packets[0], ownRangeOnly: true });
+    assert.equal(r1Own.written.length, 2);
+    assert.deepEqual(r1Own.written.map((w) => w.criticPacketId), [packets[0], packets[0]]);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 // C73 S8 (AC-264, greenfield 2026-11-30 E1): the CLOSE-CLEANUP stop names its exact ordered commands (plugin script path, real root and lifecycle id,
 // the flags each script takes) instead of `<repository-root>` / `<id>` placeholders; <operator> and <reason> stay placeholders (EL-36: never fill --by).
 const E1_SCRIPTS = "/plugin/scripts", E1_ROOT = "/work/project", E1_LIFECYCLE = "onboarding-abc-close", E1_SHA = "a".repeat(64);
@@ -1687,11 +1708,13 @@ test("C89-7b: criticMinorsClearingStop and oneShotClose require minor clearing o
   const { oneShotClose } = await import("./finish-feature.mjs");
   assert.equal(typeof criticMinorsClearingStop, "function", "criticMinorsClearingStop must be exported");
   const pkt = "b".repeat(32);
-  const stopFeat = criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null });
+  const stopFeat = criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", root: "/repo", rerunCommand: `finish-feature.mjs --one-shot --critic-packet-id ${pkt}` });
   assert.equal(stopFeat?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
   assert.equal(stopFeat?.stage, "critic-standing");
   assert.match(stopFeat?.repair ?? "", /delta/iu);
+  assert.match(stopFeat?.repair ?? "", new RegExp(`render-signing-request --root /repo --kind residual-acceptance --critic-packet ${pkt}`, "u"));
   assert.match(stopFeat?.repair ?? "", new RegExp(`approve-residual-acceptance.*--critic-packet ${pkt}`, "u"));
+  assert.doesNotMatch(stopFeat?.repair ?? "", /--critic-packet-id\s+\S+\s+--critic-packet-id/u, "C110-B3: repair command must never duplicate --critic-packet-id");
   assert.equal(criticMinorsClearingStop({ profile: "epic", packet: pkt, standing: { status: "passed", minors: 1 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null })?.code, "ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED");
   assert.equal(criticMinorsClearingStop({ profile: "mini", packet: pkt, standing: { status: "passed", minors: 2 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
   assert.equal(criticMinorsClearingStop({ profile: "feature", packet: pkt, standing: { status: "passed", minors: 0 }, residualAccepted: false, stateWriter: "pipeline-state.mjs", rerunBase: "finish-feature.mjs --one-shot", again: null }), null);
