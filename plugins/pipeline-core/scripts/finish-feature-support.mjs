@@ -837,7 +837,7 @@ export function readmeSkeletonCloseGate({ root, state, rerun }) {
     stage: "readme-gate",
     code: "CLOSE-README-SKELETON",
     reason: `README.md still carries onboarding placeholder text while AGENTS.md asks to keep README.md current for this ${profile} close (required sections: How to start, How to test).`,
-    repair: `fill the required sections of README.md (How to start, How to test), commit README.md, and rerun the identical command: ${rerun}`,
+    repair: `fill the required sections of README.md (How to start, How to test) via a bounded update (for a Goldfish slice, bind a test file or command:<verifyImpact-id> rather than check: "document:README.md" unless a documentation-only module exists), commit README.md, and rerun the identical command: ${rerun}`,
   };
 }
 

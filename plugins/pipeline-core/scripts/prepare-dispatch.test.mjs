@@ -2532,3 +2532,43 @@ test("C110-W5-2: browser-evidence-preflight returns typed BEP-LOOPBACK-LISTEN-EP
   assert.match(vendored, /On Codex: run `browser-evidence-preflight\.mjs --smoke-dir \.\.\.` with `sandbox_permissions: "require_escalated"`/u);
 });
 
+test("C111-5 and C111-6: dispatch-record-write --help exits 0, parseArchitectureDesign names draft marker and REPLACE field, CLOSE-README-SKELETON warns against document:README.md, and critic-review SKILL names --auto", async (t) => {
+  const drwScript = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
+  for (const flag of ["--help", "-h"]) {
+    const res = spawnSync(process.execPath, [drwScript, flag], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.equal(res.status, 0, `${flag} stderr=${res.stderr}`);
+    assert.match(res.stdout, /^usage: dispatch-record-write\.mjs --root <path>/u);
+    assert.equal(res.stderr, "");
+  }
+
+  const { parseArchitectureDesign } = await import("../lib/architecture-design.mjs");
+  const sampleDesign = (resp) => JSON.stringify({ schema: "pipeline.architecture-design.v1", modules: [{ id: "core", responsibility: resp }] });
+  const catchErr = (prd) => { try { parseArchitectureDesign(prd); return null; } catch (error) { return error; } };
+  const draftOnly = catchErr(`<!-- DRAFT TEMPLATE: remove -->\n\`\`\`pipeline-architecture-design\n${sampleDesign("real")}\n\`\`\`\n`);
+  assert.equal(draftOnly?.message, "ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE");
+  assert.equal(draftOnly?.field, "prd");
+  assert.match(draftOnly?.expected ?? "", /<!-- DRAFT TEMPLATE:/u);
+  const both = catchErr(`<!-- DRAFT TEMPLATE: remove -->\n\`\`\`pipeline-architecture-design\n${sampleDesign("REPLACE: fill")}\n\`\`\`\n`);
+  assert.equal(both?.message, "ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE");
+  assert.equal(both?.field, "prd");
+  assert.match(both?.expected ?? "", /modules\[0\]\.responsibility/u);
+  const replaceOnly = catchErr(`# PRD\n\`\`\`pipeline-architecture-design\n${sampleDesign("REPLACE: fill")}\n\`\`\`\n`);
+  assert.equal(replaceOnly?.message, "ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE");
+  assert.equal(replaceOnly?.field, "modules[0].responsibility");
+  assert.equal(replaceOnly?.rejectedValue, "REPLACE");
+
+  const { readmeSkeletonCloseGate } = await import("./finish-feature-support.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "c111-6-readme-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  writeFileSync(join(repo, "AGENTS.md"), "# Project\n\nKeep README.md current.\n");
+  writeFileSync(join(repo, "README.md"), "# Demo\n\n## How to start\n\nNot filled yet.\n\n## How to test\n\nNot filled yet.\n");
+  const gate = readmeSkeletonCloseGate({ root: repo, state: { planSubmission: { profile: "feature" } }, rerun: "finish-feature.mjs --one-shot" });
+  assert.equal(gate?.code, "CLOSE-README-SKELETON");
+  assert.match(gate?.repair ?? "", /command:<verifyImpact-id>/u);
+  assert.match(gate?.repair ?? "", /document:README\.md/u);
+
+  const skill = readFileSync(fileURLToPath(new URL("../skills/critic-review/SKILL.md", import.meta.url)), "utf8");
+  assert.match(skill, /prepare-dispatch\.mjs critic-round prepare --root <root> --auto --model-id <id>/u);
+});
+
+
