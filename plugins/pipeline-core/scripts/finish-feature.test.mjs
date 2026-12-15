@@ -7357,3 +7357,53 @@ test("C109 (CL-10): isCloseHeldOutput holds untracked feature browser-verifier r
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C110-OPT-2: resolveLatestPassingLineagePacket resolves unique latest passing registered lineage round and returns null when ambiguous or unregistered passing round exists", async () => {
+  const { resolveLatestPassingLineagePacket } = await import("../lib/finish-feature-verify-reuse.mjs");
+  const [r1, r2, r3, h1, h2] = ["a".repeat(32), "b".repeat(32), "c".repeat(32), "1".repeat(64), "2".repeat(64)];
+  const root = mkdtempSync(join(tmpdir(), "c110-opt2-lineage-"));
+  const commonDir = join(root, ".git");
+  try {
+    mkdirSync(join(root, "specs/feat-x/evidence"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-x/lifecycle.json"), JSON.stringify({
+      schema: "pipeline.feature-package.v1",
+      artifacts: [
+        { class: "candidate-evidence", path: `specs/feat-x/evidence/critic-lineage-${h1}.json` },
+        { class: "candidate-evidence", path: `specs/feat-x/evidence/critic-lineage-${h2}.json` },
+      ],
+    }));
+    writeFileSync(join(root, `specs/feat-x/evidence/critic-lineage-${h1}.json`), JSON.stringify({ course: { reviewRound: 1 }, consumedResult: { packetId: r1 } }));
+    writeFileSync(join(root, `specs/feat-x/evidence/critic-lineage-${h2}.json`), JSON.stringify({ course: { reviewRound: 2 }, consumedResult: { packetId: r2 } }));
+    const passMap = new Map([[r1, false], [r2, true], [r3, true]]);
+    const readConsumed = ({ packetId }) => ({ receipt: { reviewPass: passMap.get(packetId) === true } });
+    assert.equal(resolveLatestPassingLineagePacket({ root, commonDir, featureId: "feat-x", packetIds: [r1, r2], readConsumed }), r2);
+    passMap.set(r2, false);
+    assert.equal(resolveLatestPassingLineagePacket({ root, commonDir, featureId: "feat-x", packetIds: [r1, r2], readConsumed }), null);
+    passMap.set(r2, true);
+    assert.equal(resolveLatestPassingLineagePacket({ root, commonDir, featureId: "feat-x", packetIds: [r1, r2, r3], readConsumed }), null);
+    assert.equal(resolveLatestPassingLineagePacket({ root, commonDir, featureId: "missing-feat", packetIds: [r1, r2], readConsumed }), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C110-CX109-2: consumeMergedPushAtClosedLocal invokes approve-push --merged-feature for committed merged acceptance+push proof and skips plain acceptance", async () => {
+  const { consumeMergedPushAtClosedLocal } = await import("../lib/finish-feature-verify-reuse.mjs");
+  const { MERGED_ACCEPTANCE_REQUEST_SCHEMA } = await import("../lib/close-acceptance-record.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c110-cx109-2-merged-"));
+  try {
+    mkdirSync(join(root, "specs/feat-m/evidence"), { recursive: true });
+    writeFileSync(join(root, "specs/feat-m/evidence/acceptance-signature-request.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-request.v1" }));
+    const calls = [];
+    const runner = (_exe, argv) => { calls.push(argv); return { status: 0, stdout: "ok", stderr: "" }; };
+    assert.equal(consumeMergedPushAtClosedLocal({ runner, root, closedFeatureId: "feat-m", actor: "PO", stateWriter: "pipeline-state.mjs", signatureEvidenceRequest: "acceptance-signature-request.json", mergedRequestSchema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, stages: [] }), null);
+    assert.equal(calls.length, 0);
+    writeFileSync(join(root, "specs/feat-m/evidence/acceptance-signature-request.json"), JSON.stringify({ schema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, subject: { remote: "origin", destination: "refs/heads/feat-m" } }));
+    const stages = [];
+    const approved = consumeMergedPushAtClosedLocal({ runner, root, closedFeatureId: "feat-m", actor: "PO", stateWriter: "pipeline-state.mjs", signatureEvidenceRequest: "acceptance-signature-request.json", mergedRequestSchema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, stages });
+    assert.deepEqual(approved, { status: "approved", remote: "origin", destination: "refs/heads/feat-m" });
+    assert.deepEqual(stages, ["merged-push-approved"]);
+    assert.deepEqual(calls[0], ["pipeline-state.mjs", "approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/feat-m", "--merged-feature", "feat-m"]);
+    const failed = consumeMergedPushAtClosedLocal({ runner: () => ({ status: 2, stdout: "", stderr: "MERGED-PUSH-ERR" }), root, closedFeatureId: "feat-m", actor: "PO", stateWriter: "pipeline-state.mjs", signatureEvidenceRequest: "acceptance-signature-request.json", mergedRequestSchema: MERGED_ACCEPTANCE_REQUEST_SCHEMA, stages: [] });
+    assert.equal(failed.status, "unavailable");
+    assert.match(failed.reason, /MERGED-PUSH-ERR/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
