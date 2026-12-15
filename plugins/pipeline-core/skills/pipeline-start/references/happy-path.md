@@ -128,7 +128,7 @@ Follow-up features reuse git user.name or the prior actor for --by directly; nev
 3. `session-critic-finalizer.mjs finalize --root "$PWD" --request scratch/session-critic-finalization-request.json`. The close later exports each round's verdict into the feature by itself; `... export --root "$PWD" --request scratch/session-critic-export-request.json` is only for publishing fuller notes.
    `finalize --help` prints the closed request keys. A split review: `critic-split-merge.mjs --root <root> --packet <packetId>` once every child returned, before `finalize`.
    A round with no blocker or major finding, a consistent trajectory and no briefing violation has passed, whatever the Critic set for `pass`. Its minors stay open and need no further round; name them in your report.
-4. Findings: `register-feature-package.mjs --root <root> --add-review-lineage --packet <packetId>` or `--add-delta-request <input.json>`; every later round reuses the first `taskId`.
+4. Findings: `register-feature-package.mjs --root <root> --add-review-lineage --packet <packetId>` or `--add-delta-request <input.json>` (bare token IDs only in `changedBehaviorClaims` / `pathInvariantMap`, e.g. `["AC-1"]`, never prose); every later round reuses the first `taskId`.
    After fixing findings: `critic-correction-input-bindings.mjs derive --root <root> --base <commit> --head <commit> --out scratch/<file>` gives the file a delta preflight names with `--correction-input-bindings`.
 5. Recovery only: a stale or conflicting round is read with `session-critic-finalizer.mjs inspect-course-takeover` and retired with `supersede-course-takeover` (nothing is deleted); several units reviewed in one round: `register-batch`. All three take `--root` and `--request`.
 
@@ -136,7 +136,8 @@ Follow-up features reuse git user.name or the prior actor for --by directly; nev
 
 Owner: `skills/close-feature/SKILL.md`. **The normal entry on every runner is one command, after the Critic passed and its packet is consumed, on a clean tree:**
 
-`finish-feature.mjs --one-shot --by <name> --architecture-impact <impact> --started-note "<how you started/opened the result>" [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
+`finish-feature.mjs --one-shot --by <name> --architecture-impact <architecture-conforms|architecture-decision-added|architecture-decision-superseded|architecture-summary-updated|no-architecture-impact> --started-note "<how you started/opened the result>" [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
+(When a browser Spec exists without a headless Playwright run, record `--open-check "<manual UI check>"` or run the `browser-verifier` / system-browser smoke report first.)
 
 Collects close evidence in order: candidate Verify bound to Critic packet, registration, package `verifying`->`completed`, audit request, Continuity Result bootstrap if needed, coordinator phases. At most two signatures close a feature, acceptance and push (C68, `docs/adr/draft-two-signatures-at-the-end.md`): `caller-authored-fallback` rounds need no separate signature (named in acceptance request; mismatch stops `CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED`, rerun identically; older acknowledgement still counts). Asks acceptance after Verify, prints needed commit; stops name code and rerun. Writes dispatch-record Critic addenda itself (ignore `CRITIC-COVERAGE-PENDING` notice; stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` + commit). Rerunning after commit re-qualifies HEAD.
 
