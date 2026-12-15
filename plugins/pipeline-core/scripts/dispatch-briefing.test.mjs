@@ -1423,6 +1423,8 @@ test("a fresh fix wave uses an existing accepted criterion and a missing origina
   const missing = runDispatchBriefing(argvOf(fx, { "--item": "fresh-fix-wave" }), depsOf(fx));
   assert.equal(missing.code, "DBG-AC-ROW-MISSING");
   assert.match(missing.message, /--criterion AC-<n>/u);
+  assert.match(missing.message, /in addition to the required "ac" summary field/u);
+  assert.doesNotMatch(missing.message, /, not "ac"/u);
   // C75 L1 (R-11): the refusal also names the row to add (the table shape, the phrase the row must carry and the Evidence cell) and who may add it.
   assert.match(missing.message, /\| AC-<n> \| <criterion text containing "Original Alfred item fresh-fix-wave is delivered"> \| backlog\/items\/<file>\.md \|/u);
   assert.match(missing.message, /design route/u);
