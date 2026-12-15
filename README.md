@@ -27,6 +27,31 @@ same rules.
 > tagged. Features marked `0.7.0` below are not in older versions. Status:
 > [overview](docs/overview.md).
 
+## Where it fits
+
+Spec-driven prompt tools stop at code generation; Git platforms (GitHub
+rulesets, GitLab merge policies, CI) and external change-evidence stores start
+once a pull or merge request arrives. **Agent-Pipeline closes the gap in
+between:** it governs agentic work from approved spec through fresh-context
+implementation, deterministic tests and security checks, and independent review
+up to the verified, human-signed commit or pull request. It complements your
+existing Git platform and CI rather than replacing them.
+
+- **Two independent AI roles plus an accountable human.** Unlike a single agent
+  reviewing its own patch, Agent-Pipeline separates the builder (**Goldfish**)
+  from a fresh-context, read-only **Critic** that never sees the builder's
+  reasoning, backed by machine-written Verify and security logs and human sign-off.
+- **Built for real four-eyes review, without rubber-stamping.** Use the slim
+  `mini` profile for fast verified everyday changes, and `feature` when a change
+  needs an independent technical second look. In regulated settings (such as
+  DORA), an AI Critic does **not** replace legally required organizational
+  independence or a second human approver — instead, it replaces blind "LGTM"
+  code skimming with a candidate-bound evidence package (approved spec, Verify
+  and security receipts, Critic findings, and explicit open checks) so an
+  independent approver can judge the facts in minutes instead of hours.
+- **Portable across runners.** One method and evidence contract across Claude
+  Code, Codex, and Antigravity — no vendor lock-in.
+
 ## What you get
 
 - **A written design before code.** The agent drafts a requirements document
@@ -213,6 +238,32 @@ dass jeder Host dieselben Regeln durchsetzt.
 > freigegebenen Antigravity-Weg, bis `v0.7.0` getaggt ist. Mit `0.7.0`
 > markierte Funktionen stecken nicht in älteren Versionen. Status:
 > [Überblick](docs/overview.md).
+
+## Wo es passt
+
+Spec-getriebene Prompt-Tools enden bei der Code-Erzeugung; Git-Plattformen
+(GitHub-Rulesets, GitLab-Merge-Policies, CI) und externe Change-Nachweisspeicher
+greifen erst ab Pull- oder Merge-Request. **Agent-Pipeline schließt die Lücke
+dazwischen:** Sie steuert KI-Arbeit von der freigegebenen Spec über
+Implementierung im frischen Kontext, deterministische Tests und Sicherheitsscans
+bis zum unabhängigen Review und dem geprüften, menschlich signierten Commit oder
+Pull-Request. Sie ergänzt bestehende Git-Plattformen und CI, statt sie zu ersetzen.
+
+- **Zwei unabhängige KI-Rollen plus verantwortlicher Mensch.** Statt dass ein
+  Agent seinen eigenen Patch abnickt, trennt Agent-Pipeline den Umsetzer
+  (**Goldfish**) von einem nur lesenden **Critic** im frischen Kontext, der die
+  Begründung des Erstellers nie sieht — abgesichert durch maschinelle Verify-
+  und Security-Logs sowie menschliche Signatur.
+- **Gemacht für echtes Vier-Augen-Prinzip ohne „LGTM“-Theater.** Das schlanke
+  `mini`-Profil liefert kleine Änderungen schnell und geprüft; `feature` ergänzt
+  den unabhängigen technischen Zweitblick. Im regulierten Umfeld (etwa unter
+  DORA) ersetzt ein KI-Critic **nicht** die rechtlich geforderte organisatorische
+  Unabhängigkeit oder einen zweiten menschlichen Freigeber — er ersetzt aber
+  blindes Durchscrollen durch ein kandidaten-gebundenes Prüfpaket (Spec, Verify-
+  und Security-Nachweise, Critic-Befunde, offene Punkte), mit dem eine
+  unabhängige Freigabe in Minuten statt Stunden fundiert möglich wird.
+- **Portabel über Runner hinweg.** Eine Methode und ein Nachweisvertrag für
+  Claude Code, Codex und Antigravity — ohne Vendor-Lock-in.
 
 ## Was du bekommst
 
