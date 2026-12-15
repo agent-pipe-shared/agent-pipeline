@@ -2,7 +2,7 @@
 // Guard module "pipeline-state-c34-11" (layer 10), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { existsSync, fsyncSync, ftruncateSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, writeSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { validateContinuityState } from "../lib/continuity-state.mjs";
@@ -649,26 +649,29 @@ export function defaultFeaturePackageReconcileApproval(argv, deps) {
 // The finding list is computed from the consumed Critic packet, never typed by the operator.
 export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidate, deps }) {
   const kind = "accept-residual-critic-findings";
-  const configured = criticalProofWaiverFor(dir, kind);
+  const proofGiven = ["proof-request", "proof-authority", "proof"].filter((name) => rest.includes(`--${name}`));
+  const names = [...(rest.includes("--root") ? ["root"] : []), ...(rest.includes("--by") ? ["by"] : []), "critic-packet", ...proofGiven, ...(rest.includes("--reason-class") ? ["reason-class"] : [])];
+  const parsed = parseExactFlags(rest, new Set(names));
+  const flags = parsed.value ?? {};
+  const targetDir = !isBlank(flags.root) ? resolve(flags.root) : dir;
+  const targetBase = !isBlank(flags.root) && resolve(flags.root) !== resolve(dir) ? (readState(targetDir).state ?? base) : base;
+  const configured = criticalProofWaiverFor(targetDir, kind);
   if (configured.code !== null && configured.code !== undefined) {
     console.error(`Error: approve-residual-acceptance refused (${configured.code}).`);
     return 2;
   }
   const waived = configured.waived === true;
-  const names = waived ? ["by", "critic-packet"] : ["by", "critic-packet", "proof-request", "proof-authority", "proof"];
-  // D227: ONE optional flag; the finding list itself is never typed. Present only when the PO names the reason class.
-  if (rest.includes("--reason-class")) names.push("reason-class");
-  const parsed = parseExactFlags(rest, new Set(names));
-  const flags = parsed.value ?? {};
-  if (!parsed.ok || isBlank(flags.by) || isBlank(flags["critic-packet"])) {
+  const by = approverLabel(flags.by, deps);
+  if (!parsed.ok || by === null || isBlank(flags["critic-packet"]) || (waived && proofGiven.length > 0)) {
     console.error("Error: approve-residual-acceptance requires --by and --critic-packet and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
     return 2;
   }
-  if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
+  const proofFlagsGiven = ["proof-request", "proof-authority", "proof"].filter((name) => !isBlank(flags[name]));
+  if (!waived && proofFlagsGiven.length > 0 && proofFlagsGiven.length < 3) {
     console.error("Error: approve-residual-acceptance refused (CRITICAL-PROOF-FLAGS-PROOF-REQUIRED).");
     return 2;
   }
-  const common = (deps.gitCommonDir ?? defaultGitCommonDir)(dir);
+  const common = (deps.gitCommonDir ?? defaultGitCommonDir)(targetDir);
   if (!common?.ok || typeof common.path !== "string") {
     console.error("Error: approve-residual-acceptance refused (git common directory unavailable).");
     return 2;
@@ -733,9 +736,28 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
     }
   } else {
     for (const line of summaryLines) console.error(line);
+    if (proofFlagsGiven.length === 0) {
+      // C110-B3: render the copy-safe signing command, proof-wait action, and mirror-bound recordCommand (same ceremony as push/spec-addendum).
+      try {
+        const root = realpathSync(resolve(targetDir));
+        const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
+        const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
+        const specPath = targetBase.continuity?.authority?.spec?.path ?? targetBase.planSubmission?.specPath ?? (targetBase.activeFeature?.id ? `specs/${targetBase.activeFeature.id}/spec.md` : undefined);
+        const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId: targetBase.activeFeature?.id, plan: targetBase.activeFeature?.planPath, spec: specPath, subjectSha256, expiresAt, criticPacket: packetId, reasonClass: reasonClass ?? null });
+        const mirror = criticalScratchArtifactPaths(targetDir, common.path, kind);
+        const waiting = awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt, actionKind: "signature" });
+        console.log(JSON.stringify({ schema: "pipeline.residual-acceptance-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+          signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+          ...waiting, afterSigning: waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and rerun finish-feature.mjs"),
+          recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-residual-acceptance", "--by", by, "--critic-packet", packetId, ...(reasonClass === undefined ? [] : ["--reason-class", reasonClass]), "--proof-request", mirror.request, "--proof-authority", mirror.authority, "--proof", mirror.proof],
+            note: "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
+      } catch { /* the refusal below still names the missing flags */ }
+      console.error("Error: approve-residual-acceptance refused (CRITICAL-PROOF-FLAGS-PROOF-REQUIRED).");
+      return 2;
+    }
   }
   const verified = verifyCriticalHumanProof({
-    dir, state: base, kind, candidate,
+    dir: targetDir, state: targetBase, kind, candidate,
     subject,
     flags, now: approvedAt, required: true,
   });
@@ -743,7 +765,7 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
     console.error(`Error: approve-residual-acceptance refused (${verified.code}).${criticalProofRefusalHint(verified.code, "", null, verified.cause)}`);
     return 2;
   }
-  const priorConsumption = base.criticalProofConsumption;
+  const priorConsumption = targetBase.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption)
     || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) {
     console.error("Error: approve-residual-acceptance refused (CRITICAL-PROOF-CONSUMPTION-INVALID).");
@@ -765,14 +787,14 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
     criticReceiptSha256,
     findings,
     ...(reasonClass === undefined ? {} : { reasonClass }),
-    approvedBy: flags.by,
+    approvedBy: by,
     approvedAt,
     criticalProof: verified.proof,
   };
   if (waived) {
     // Chat mode is always recorded as an attributed, unattested approval carrying the live waiver source.
     record.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
-    record.humanApproval = chatAttributionRecord({ kind, by: flags.by });
+    record.humanApproval = chatAttributionRecord({ kind, by });
   } else if (verified.waived !== undefined) {
     record.criticalProofWaiver = verified.waived;
   }
@@ -788,8 +810,8 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
     return 2;
   }
   console.log(reasonClass === undefined
-    ? `Residual acceptance recorded by "${flags.by}" for commit ${candidate.commit}: ${findings.length} minor finding(s) on critic receipt ${criticReceiptSha256}.`
-    : `Residual acceptance recorded by "${flags.by}" for commit ${candidate.commit}: ${findings.length} finding(s) including ${findings.filter((finding) => finding.severity === "major").length} major under reason class ${reasonClass} on critic receipt ${criticReceiptSha256}.`);
+    ? `Residual acceptance recorded by "${by}" for commit ${candidate.commit}: ${findings.length} minor finding(s) on critic receipt ${criticReceiptSha256}.`
+    : `Residual acceptance recorded by "${by}" for commit ${candidate.commit}: ${findings.length} finding(s) including ${findings.filter((finding) => finding.severity === "major").length} major under reason class ${reasonClass} on critic receipt ${criticReceiptSha256}.`);
   return 0;
 }
 
