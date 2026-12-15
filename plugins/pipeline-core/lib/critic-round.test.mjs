@@ -1704,3 +1704,50 @@ test("C110-OPT-1: closeCriticRound writes a unique per-packet GIT-03 commit mess
     assert.match(readFileSync(join(fx.root, closed.commitMessageFile), "utf8"), /^chore\(evidence\): register Critic lineage review-1 of f\n\nAI-Assisted: true\nDispatch: stage-0 \(elephant\)\n$/u);
   } finally { cleanup(fx); }
 });
+
+test("C110-AGY109-1: deriveAutoRoundInputs reads v2 candidate.commit lineage, prunes stale R2 paths on R3, resolves delta candidate, and prepareCriticDispatch stops early with null flags", async () => {
+  const mod = await lib();
+  const { prepareCriticDispatch } = await import("../scripts/prepare-dispatch.mjs");
+  const fx = fixture("antigravity");
+  try {
+    for (const d of ["project", "specs/feat-v2/evidence", "src"]) mkdirSync(join(fx.root, d), { recursive: true });
+    writeFileSync(join(fx.root, "specs/feat-v2/spec.md"), "# Spec\n");
+    writeFileSync(join(fx.root, "specs/feat-v2/prd.md"), "# PRD\n");
+    writeFileSync(join(fx.root, "src/a.mjs"), "export const a = 1;\n");
+    writeFileSync(join(fx.root, "src/b.mjs"), "export const b = 1;\n");
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "r1").status, 0);
+    const r1 = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src/a.mjs"), "export const a = 2;\n");
+    assert.equal(git("add", "src/a.mjs").status, 0);
+    assert.equal(git("commit", "-m", "r2").status, 0);
+    const r2 = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src/b.mjs"), "export const b = 2;\n");
+    assert.equal(git("add", "src/b.mjs").status, 0);
+    assert.equal(git("commit", "-m", "r3").status, 0);
+    const r3 = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "project/pipeline-state.json"), JSON.stringify({ activeFeature: { id: "feat-v2", planPath: "specs/feat-v2/prd.md" }, planSubmission: { featureId: "feat-v2", specPath: "specs/feat-v2/spec.md", planPath: "specs/feat-v2/prd.md" } }));
+    const writeManifest = (arts) => writeFileSync(join(fx.root, "specs/feat-v2/lifecycle.json"), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: "feat-v2" }, artifacts: arts }));
+    const writeLin = (n, commit) => writeFileSync(join(fx.root, `specs/feat-v2/evidence/critic-lineage-r${n}.json`), JSON.stringify({ schema: "pipeline.critic-review-lineage.v2", candidate: { commit, tree: "0".repeat(40) }, course: { reviewRound: n } }));
+    writeManifest([{ class: "candidate-evidence", path: "specs/feat-v2/evidence/critic-lineage-r1.json" }]);
+    writeLin(1, r1);
+    const r2Derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2 } });
+    assert.equal(r2Derived.base, r1);
+    assert.equal(r2Derived.delta, true);
+    assert.equal(r2Derived.effort, "medium");
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(fx.root, r2Derived.deltaInput), "utf8")).pathInvariantMap), ["src/a.mjs"]);
+    writeManifest([{ class: "candidate-evidence", path: "specs/feat-v2/evidence/critic-lineage-r1.json" }, { class: "candidate-evidence", path: "specs/feat-v2/evidence/critic-lineage-r2.json" }]);
+    writeLin(2, r2);
+    const r3Derived = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true }, resolveDeltaCandidate: () => r3 });
+    assert.equal(r3Derived.base, r2);
+    assert.equal(r3Derived.candidate, r3);
+    assert.equal(r3Derived.delta, true);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(fx.root, r3Derived.deltaInput), "utf8")).pathInvariantMap), ["src/b.mjs"]);
+    let ranCommands = 0;
+    const earlyStop = prepareCriticDispatch({ root: fx.root, spec: "specs/feat-v2/spec.md", base: r2, candidate: r3, label: "full-test-suite-r3", command: ["node", "--test"] }, { runCommand: () => { ranCommands += 1; return { status: 0, stdout: "", stderr: "" }; } });
+    assert.equal(earlyStop.status, "stopped");
+    assert.equal(earlyStop.stop.code, "CCA-REQUESTED-MODE");
+    assert.equal(ranCommands, 0);
+  } finally { cleanup(fx); }
+});
