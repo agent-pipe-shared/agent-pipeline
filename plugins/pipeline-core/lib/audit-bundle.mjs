@@ -840,7 +840,7 @@ const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value :
 // The ledger names the counters input / output / cacheWrite / cacheRead; the manifest orders them in / cache read / cache write / out. All four null reads as no counters.
 function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
 // The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
-function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" || name === "critic-high-risk" ? "critic" : name === "readiness-reviewer" ? "readiness" : name === "browser-verifier" ? "browser-verifier" : "unclassified"; }
+function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) || name === "worker" ? "goldfish" : name === "critic" || name === "critic-high-risk" ? "critic" : name === "readiness-reviewer" || name === "explorer" ? "readiness" : name === "browser-verifier" ? "browser-verifier" : "unclassified"; }
 function ramPluginVersion(runner = null) {
   const paths = runner === "codex" ? ["../.codex-plugin/plugin.json", "../.claude-plugin/plugin.json"]
     : runner === "antigravity" ? ["../plugin.json", "../.claude-plugin/plugin.json"]

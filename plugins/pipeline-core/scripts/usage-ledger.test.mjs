@@ -2612,3 +2612,23 @@ test("C107-W2-TRANSCRIPT-PERF: runSummaryOfAudit passes a shared auditBatchCache
   assert.equal(seen.length, 3);
   assert.ok(seen.every((c) => c instanceof Map && c === seen[0]));
 });
+
+test("C111-W2-3: hookDenialCode captures guard-push denials, timelineProofWaitMs unwraps Codex code-mode output, and worker/explorer map to goldfish/readiness", async () => {
+  const { hookDenialCode, timelineProofWaitMs, bucketOfAgentType, roleOfAgentType } = await import("../lib/usage-ledger-core.mjs");
+  assert.equal(hookDenialCode("BLOCKED (guard-push, plugin pipeline-core): push target is not unambiguous. Reason: only git [-C <path>] push is accepted"), "GUARD-PUSH");
+  assert.equal(hookDenialCode("BLOCKED (guard-push, plugin pipeline-core): Push-Gate check failed (2 finding(s)): 1. bound to other remote"), "GUARD-PUSH");
+  assert.equal(hookDenialCode("BLOCKED (guard-push, plugin pipeline-core): GUARD-PUSH-SSH-IDENTITY-CALIBRATED"), "GUARD-PUSH-SSH-IDENTITY-CALIBRATED");
+  assert.equal(hookDenialCode("plain text without BLOCKED header"), null);
+
+  const inner = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", waitClass: "po-wait", waitedSeconds: 331 });
+  const codexWrapped = `Script completed\nWall time 331.2 seconds\nOutput:\n${JSON.stringify({ chunk_id: "c1", output: `${inner}\n` })}`;
+  assert.equal(timelineProofWaitMs(codexWrapped), 331000);
+  const settledWrapped = JSON.stringify({ status: "fulfilled", value: { chunk_id: "c2", output: `${JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", waitClass: "po-wait", waitedSeconds: 205 })}\n` } });
+  assert.equal(timelineProofWaitMs(settledWrapped), 205000);
+
+  assert.equal(bucketOfAgentType("worker"), "product");
+  assert.equal(bucketOfAgentType("explorer"), "review");
+  assert.equal(roleOfAgentType("worker"), "goldfish");
+  assert.equal(roleOfAgentType("explorer"), "readiness");
+});
+

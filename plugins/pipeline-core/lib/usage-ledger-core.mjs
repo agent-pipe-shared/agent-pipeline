@@ -114,7 +114,9 @@ export function hookDenialCode(text) {
     ?? HOOK_SPECIFIC_SCOPED_CODE_RE.exec(header[2])
     ?? HOOK_SCOPED_CODE_RE.exec(header[2])
     ?? HOOK_SCOPED_CODE_RE.exec(header[1]);
-  return rule ? rule[1] : null;
+  if (rule) return rule[1];
+  const hook = /\b(guard-[a-z0-9-]+)\b/iu.exec(header[1]);
+  return hook ? hook[1].toUpperCase() : null;
 }
 
 export const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/;
@@ -201,13 +203,15 @@ export function detectTimelineFormat(records) {
 
 // C29 (Codex run 3, C9): a proof-wait.mjs result in a tool output carries the time it waited on a human signature, labelled po-wait.
 // That time sits inside an agent turn, so without this it would count as active run time. Only the closed schema line counts.
-export function timelineProofWaitMs(text) {
-  if (typeof text !== "string" || !text.includes("pipeline.signed-proof-wait.v1")) return null;
+export function timelineProofWaitMs(text, depth = 0) {
+  if (typeof text !== "string" || depth > 2 || !text.includes("pipeline.signed-proof-wait.v1")) return null;
   for (const line of text.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) continue;
     let value; try { value = JSON.parse(trimmed); } catch { continue; }
     if (isTimelineObject(value) && value.schema === "pipeline.signed-proof-wait.v1" && value.waitClass === "po-wait" && Number.isSafeInteger(value.waitedSeconds) && value.waitedSeconds >= 0) return value.waitedSeconds * 1000;
+    const inner = isTimelineObject(value) ? (typeof value.output === "string" ? value.output : isTimelineObject(value.value) && typeof value.value.output === "string" ? value.value.output : null) : null;
+    if (inner !== null) { const nested = timelineProofWaitMs(inner, depth + 1); if (nested !== null) return nested; }
   }
   return null;
 }
@@ -507,8 +511,8 @@ export const REVIEW_AGENT_TYPES = ["critic", "critic-high-risk", "readiness-revi
 export function bucketOfAgentType(value) {
   if (typeof value !== "string") return null;
   const name = value.replace(/^pipeline-core:/u, "");
-  if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "product";
-  return REVIEW_AGENT_TYPES.includes(name) ? "review" : null;
+  if (/^goldfish-[a-z0-9-]+$/u.test(name) || name === "worker") return "product";
+  return REVIEW_AGENT_TYPES.includes(name) || name === "explorer" ? "review" : null;
 }
 
 // The phase markers: Bash commands of the pipeline's own phase scripts in the MAIN transcript. First matching entry wins; one list, printed in the output.
@@ -791,10 +795,10 @@ export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "browser-ve
 export function roleOfAgentType(value) {
   if (typeof value !== "string") return "unclassified";
   const name = value.replace(/^pipeline-core:/u, "");
-  if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "goldfish";
+  if (/^goldfish-[a-z0-9-]+$/u.test(name) || name === "worker") return "goldfish";
   if (name === "critic" || name === "critic-high-risk") return "critic";
   if (name === "browser-verifier") return "browser-verifier";
-  return name === "readiness-reviewer" ? "readiness" : "unclassified";
+  return name === "readiness-reviewer" || name === "explorer" ? "readiness" : "unclassified";
 }
 
 const PII_HOME_PATTERNS = [/\/home\/[^\s/"'\\]+/gu, /\/Users\/[^\s/"'\\]+/gu, /[A-Za-z]:\\+Users\\+[^\s\\/"']+/gu];
