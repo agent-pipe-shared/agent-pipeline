@@ -7439,4 +7439,28 @@ test("C111-1: resume honors held browser-verifier report, surfaces ACCEPTANCE-PR
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C114 P0-1/P0-4: cleanTreeRouteOf tells agents to commit untracked .claude/settings.json and .codex/* instead of moving them out of the work tree", async () => {
+  const { cleanTreeRouteOf } = await import("../lib/finish-feature-close-messages.mjs");
+  const route = cleanTreeRouteOf({
+    runner: () => ({ status: 0, stdout: "?? .claude/settings.json\n?? .codex/config.toml\n?? project/push-threat-model.md\n", stderr: "" }),
+    root: "/work",
+    stateWriter: "/plugin/scripts/pipeline-state.mjs",
+    refuses: "the candidate Verify",
+    then: "rerun",
+  });
+  assert.match(route, /must NOT be moved or deleted \(the guard blocks moving \.claude\/settings\.json\)/u);
+  assert.match(route, /git add -- \.claude\/settings\.json \.codex\/config\.toml/u);
+  assert.match(route, /commit-pipeline-owned\.mjs --root \/work --agent/u);
+  // When no protected runtime scaffold files are untracked, legacy step ordering stays byte-compatible.
+  const plain = cleanTreeRouteOf({
+    runner: () => ({ status: 0, stdout: "?? notes.txt\n", stderr: "" }),
+    root: "/work",
+    stateWriter: "/plugin/scripts/pipeline-state.mjs",
+    refuses: "the candidate Verify",
+    then: "rerun",
+  });
+  assert.doesNotMatch(plain, /must NOT be moved or deleted/u);
+});
+
+
 

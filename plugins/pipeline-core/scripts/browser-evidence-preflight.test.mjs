@@ -1039,6 +1039,11 @@ test("C107-M3: browser-verifier.md clarifies --smoke-dir, --entry, --system-brow
   assert.match(tplText, /find \//u);
   const agentText = readFileSync(new URL("../agents/browser-verifier.md", import.meta.url), "utf8");
   assert.match(agentText, /find \//u);
+  assert.match(tplText, /apply_patch/u);
+  assert.match(tplText, /codex-subagent-sandbox-loopback-blocked/u);
+  assert.match(tplText, /commit-pipeline-owned\.mjs --agent/u);
+  assert.match(agentText, /apply_patch/u);
+  assert.match(agentText, /codex-subagent-sandbox-loopback-blocked/u);
   assert.doesNotMatch(tplText, /^## Antigravity \/ runner tool rules/mu);
 });
 
