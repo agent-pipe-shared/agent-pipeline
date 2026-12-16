@@ -140,7 +140,9 @@ criterion that names none is a blocking finding naming the criterion and the
 typed code `PLR-HANDOFF-NO-JOURNEY`, with the repair (add a `Journeys:` and an
 `Asserts:` clause, or tag a criterion no user sees `[not user-facing: <reason>]`).
 For a criterion that deletes, replaces, imports or migrates stored data, also ask
-whether its journeys name recoverability and unintended valid input (an empty,
+whether its journeys name recoverability, partial-corruption behavior (whether one
+malformed/corrupt record quarantines or preserves valid sibling records rather than
+silently wiping or halting all persisted state), and unintended valid input (an empty,
 partial or older input that passes validation); a missing one is a question, not a block.
 
 Input-path parity: whenever the same data type enters through multiple paths

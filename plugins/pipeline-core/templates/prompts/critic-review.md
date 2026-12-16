@@ -483,7 +483,9 @@ Hunt systematically, in this order:
    (user-facing criteria):** for each user-facing criterion, check the tests
    against the journeys and state transitions the Spec names for it (every entry
    path, a reload in the middle of a transition, a second action after an error,
-   a concurrent import, every dynamic text context) and against the actual effect
+   a concurrent import, partial persistence/storage corruption where one corrupt
+   entry must not silently wipe valid sibling records or diverge from the Spec's
+   recovery rule, every dynamic text context) and against the actual effect
    asserted, not only that text changed. Report journey coverage per criterion
    as covered / not covered; a missing journey is a finding (a criterion that
    names none is itself a Spec-readiness finding, `PLR-HANDOFF-NO-JOURNEY`).
