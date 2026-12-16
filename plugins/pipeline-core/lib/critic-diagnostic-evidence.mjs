@@ -108,6 +108,11 @@ function validateCaptureHeader(text, label, exitCode, candidate, followerContext
     const identity = /^head: ([a-f0-9]{40})\ntree: ([a-f0-9]{40})\ndirty: (true|false)\n/u.exec(body);
     if (!identity || (identity[1] !== candidate.commit || identity[2] !== candidate.tree) && !evidenceOnlyFollowerIdentity(identity, candidate, followerContext)) return false;
     body = body.slice(identity[0].length);
+    const candLine = /^candidate: ([a-f0-9]{40}) \(tree ([a-f0-9]{40})\)\n/u.exec(body);
+    if (candLine) {
+      if (candLine[1] !== candidate.commit || candLine[2] !== candidate.tree) return false;
+      body = body.slice(candLine[0].length);
+    }
     const marker = /^assurance: verify-receipt-derived\nreceiptSha256: [a-f0-9]{64}\n/u.exec(body);
     if (marker) {
       // A derived log names exactly the candidate (no follower HEAD), a clean tree and exit code 0: only a passing receipt is ever derived from.

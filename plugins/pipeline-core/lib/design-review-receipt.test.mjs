@@ -1461,3 +1461,30 @@ test("C80-W1-3 (1 & 2): guard admits --original-report scratch/... and --overwri
   const courseDoc = readFileSync(new URL("../skills/pipeline-start/references/design-course.md", import.meta.url), "utf8");
   assert.ok(courseDoc.includes("export-report --repo <root> --out specs/<feature>/evidence/design-review-report-<N>.md"));
 });
+
+test("C112 (CL111-1): recordDesignReviewObservation deduplicates foreground SubagentStop and PostToolUse by agentId or normalized text", (t) => {
+  const common = mkdtempSync(join(tmpdir(), "c112-dro-dedup-"));
+  t.after(() => rmSync(common, { recursive: true, force: true }));
+  mkdirSync(join(common, "agent-pipeline"), { recursive: true });
+  const nowMs = Date.parse("2026-12-15T10:00:00.000Z");
+  const stopRes = recordDesignReviewObservation({
+    commonDir: common, runner: "claude", nowMs,
+    input: { hook_event_name: "SubagentStop", agent_type: "pipeline-core:readiness-reviewer", agent_id: "ag-42", last_assistant_message: "Verdict: READY\r\n" },
+    readModelsFn: () => ({ ok: true, models: ["claude-sonnet-5-5"] }),
+  });
+  assert.equal(stopRes.status, "recorded");
+  const postSameAgent = recordDesignReviewObservation({
+    commonDir: common, runner: "claude", nowMs: nowMs + 50,
+    input: { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:readiness-reviewer" },
+      tool_response: { status: "completed", agentId: "ag-42", resolvedModel: "claude-sonnet-5-5", modelsUsed: ["claude-sonnet-5-5"], content: [{ type: "text", text: "Verdict: READY\n\n" }] } },
+  });
+  assert.equal(postSameAgent.status, "already-recorded");
+  assert.equal(postSameAgent.resultSha256, stopRes.resultSha256);
+  const postSameText = recordDesignReviewObservation({
+    commonDir: common, runner: "claude", nowMs: nowMs + 100,
+    input: { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "pipeline-core:readiness-reviewer" },
+      tool_response: { status: "completed", resolvedModel: "claude-sonnet-5-5", modelsUsed: ["claude-sonnet-5-5"], content: [{ type: "text", text: "  Verdict: READY  " }] } },
+  });
+  assert.equal(postSameText.status, "already-recorded");
+  assert.equal(listUnreceiptedDesignReviewRounds({ commonDir: common, nowMs: nowMs + 1000 }).length, 1);
+});

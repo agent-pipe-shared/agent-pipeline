@@ -964,10 +964,12 @@ export function handleStateVerb_12(sCtx) {
           verifyReadinessExecution: deps.verifyDesignReadinessHostExecution,
         })))(dir)?.status ?? null;
       } catch { approvedDesignStatus = null; }
-      if (approvedDesignStatus === "materialization-required") {
-        console.log('Next (agent, no PO step): run `pipeline-state.mjs materialize-architecture`, then `set-phase --phase implementation`. (Or one-shot: `pipeline-state.mjs enter-implementation`.) The approved design package is the architecture decision; never take the architecture-adoption route for it.');
-      } else {
-        console.log('Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.');
+      if (!enterParsed.enterImplementation) {
+        if (approvedDesignStatus === "materialization-required") {
+          console.log('Next (agent, no PO step): run `pipeline-state.mjs materialize-architecture`, then `set-phase --phase implementation`. (Or one-shot: `pipeline-state.mjs enter-implementation`.) The approved design package is the architecture decision; never take the architecture-adoption route for it.');
+        } else {
+          console.log('Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.');
+        }
       }
       // H-AC-11 human-legible briefing (PHX-WP-HUMANLEGIBLE-APPROVAL): the
       // gate presentation shows the same closed-vocabulary briefing derived

@@ -218,3 +218,9 @@ test("G20-32 control: a design that needs no materialization keeps the plain set
   assert.match(text, /^Next: implementation writes remain refused until you run `set-phase --phase implementation`/mu);
   assert.doesNotMatch(text, /materialize-architecture/u);
 });
+
+test("C112 (CX111-5): approve-plan --enter-implementation suppresses stale Next set-phase refusal text", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./pipeline-state-c34-14.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(!enterParsed\.enterImplementation\)/u);
+});

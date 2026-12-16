@@ -112,7 +112,7 @@ export function issueCriticSourceReturn({ commonDir, runner, input, nowMs = Date
     const result = issueForVerdict({ commonDir, runner, verdict, nowMs, child });
     noteReturnProblem({ commonDir, runner, nowMs, child, result, text: returned });
     writeStopNote({ commonDir, runner, nowMs, agentType: input.agent_type, status: result.status,
-      reason: result.status === "no-verdict" ? verdictProblemText(returned) : result.status === "contradictory-verdict" ? `its verdict contradicts its own pass: true (${result.reason})` : null });
+      reason: result.status === "no-verdict" ? verdictProblemText(returned) : result.status === "contradictory-verdict" ? (String(result.reason ?? "").startsWith("pass: false") ? `its verdict contradicts itself (${result.reason})` : `its verdict contradicts its own pass: true (${result.reason})`) : null });
     return result;
   } catch { return { status: "unavailable" }; }
 }
@@ -184,7 +184,7 @@ function noteReturnProblem({ commonDir, runner, nowMs, child, result, text }) {
       return;
     }
     const reason = result.status === "no-verdict" ? verdictProblemText(text)
-      : result.status === "contradictory-verdict" ? `its verdict contradicts its own pass: true (${result.reason})`
+      : result.status === "contradictory-verdict" ? (String(result.reason ?? "").startsWith("pass: false") ? `its verdict contradicts itself (${result.reason})` : `its verdict contradicts its own pass: true (${result.reason})`)
         : result.status === "unattributed" ? `its verdict names no split entry: trajectory_evidence must begin with one of ${result.entries.join(", ")}`
           : null;
     if (reason === null || !existsSync(controlRoot)) return;
@@ -258,7 +258,14 @@ export function issueCriticSourceReturnFromMessage({ commonDir, runner, text, no
     if (typeof commonDir !== "string" || commonDir === "") return { status: "unavailable" };
     const verdict = extractCriticVerdict(text);
     if (isBootstrapAbortReturn(text, verdict)) return { status: "bootstrap-abort-not-issued" };
-    const contradiction = verdict === null ? null : verdictPassContradiction(verdict);
+    const nonSplitEmptyFail = (v) => {
+      if (v === null || v.pass !== false || !Array.isArray(v.findings) || v.findings.length > 0) return null;
+      if ((Array.isArray(v.briefing_violations) && v.briefing_violations.length > 0) || v.trajectory_verdict !== "consistent") return null;
+      const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
+      const open = existsSync(controlRoot) ? openAdmittedPackets(controlRoot, runner, nowMs) : null;
+      return Array.isArray(open) && open.length === 1 && open[0].split === null ? "pass: false with zero findings (a FAIL verdict must record at least one finding in findings[], or set pass: true)" : null;
+    };
+    const contradiction = verdict === null ? null : (verdictPassContradiction(verdict) ?? nonSplitEmptyFail(verdict));
     const digest = childDigest(child);
     const result = verdict === null || contradiction !== null ? noVerdictFromMessage({ commonDir, runner, nowMs, child, stepIdx }) : issueForVerdict({ commonDir, runner, verdict, nowMs, child: digest });
     noteReturnProblem({ commonDir, runner, nowMs, child: digest, result: contradiction === null ? result : { status: "contradictory-verdict", reason: contradiction }, text });
@@ -315,6 +322,9 @@ function issueForVerdict({ commonDir, runner, verdict, nowMs, child = null }) {
       if (scope?.schema === CRITIC_DELTA_TARGETS_SCHEMA) verdict = constrainDeltaVerdictToDiffHunks(verdict, scope).verdict;
     }
   } catch { /* fail-safe: preserve raw verdict when delta-scope is absent/unreadable */ }
+  if (target.split === null && verdict.pass === false && Array.isArray(verdict.findings) && verdict.findings.length === 0 && (!Array.isArray(verdict.briefing_violations) || verdict.briefing_violations.length === 0) && verdict.trajectory_verdict === "consistent") {
+    return { status: "contradictory-verdict", reason: "pass: false with zero findings (a FAIL verdict must record at least one finding in findings[], or set pass: true)" };
+  }
   if (target.split !== null) {
     // G20-72: one record per returning child, bound to the split the admission carries and to the entry the verdict names. A verdict that names no entry issues nothing.
     const entryId = attributeVerdict(target.split, verdict);

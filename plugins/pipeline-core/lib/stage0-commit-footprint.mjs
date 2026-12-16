@@ -74,6 +74,8 @@ const STAGE0_GOVERNANCE_PREFIXES = [
   "project/evidence/",
   "project/architecture-chat-selections/",
   "project/design-decision-selections/",
+  "project/design-approval-evidence/",
+  "project/aggregate-design-architecture-references/",
   "project/.onboarding-staging/",
   "evidence/",
 ];

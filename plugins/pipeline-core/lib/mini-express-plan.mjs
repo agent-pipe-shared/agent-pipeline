@@ -204,8 +204,8 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
     });
   }
   const unowned = unique([
-    ...paths.filter((p) => !p.startsWith("specs/") && !resolveModuleForPath(p, modules)),
-    ...fileTests.filter((t) => !t.startsWith("specs/") && !resolveModuleForPath(t, modules) && !modules.some((m) => m.verificationEntryPoints.includes(t))),
+    ...paths.filter((p) => !p.startsWith("specs/") && !p.startsWith("architecture/") && !resolveModuleForPath(p, modules)),
+    ...fileTests.filter((t) => !t.startsWith("specs/") && !t.startsWith("architecture/") && !resolveModuleForPath(t, modules) && !modules.some((m) => m.verificationEntryPoints.includes(t))),
   ]);
   if (unowned.length > 0) {
     let target = null;
@@ -221,7 +221,7 @@ function mergeAdditiveModules({ baseModules, paths, fileTests, architecture }) {
     }
     let perPathTargets = null;
     if (!target && !architecture.defaultModuleId && unowned.every((p) => TEST_FILE_RE.test(p))) {
-      const nonTestPaths = paths.filter((p) => !p.startsWith("specs/") && !TEST_FILE_RE.test(p));
+      const nonTestPaths = paths.filter((p) => !p.startsWith("specs/") && !p.startsWith("architecture/") && !TEST_FILE_RE.test(p));
       const owners = nonTestPaths.map((p) => resolveModuleForPath(p, modules));
       const uniqueOwners = nonTestPaths.length > 0 && owners.every((o) => o !== null) ? unique(owners) : [];
       if (uniqueOwners.length === 1) target = uniqueOwners[0];
@@ -293,7 +293,7 @@ function buildMergedDesign({ rootDir, planPath, baseModules, baseScope, baseSurf
     ...fileTests.map(scopePrefixForPath),
     ...allModulePaths.map(scopePrefixForPath),
   ]);
-  const implementationSurface = unique([...(baseSurface ?? []), ...paths].filter((p) => isBoundedRelPath(p))).sort();
+  const implementationSurface = unique([...(baseSurface ?? []), ...paths].filter((p) => isBoundedRelPath(p) && !p.startsWith("specs/") && !p.startsWith("architecture/"))).sort();
   const { modules: _dropModules, ...restFitness } = baseFitness ?? {};
   const design = {
     schema: "pipeline.architecture-design.v1",
@@ -345,7 +345,7 @@ export function deriveMiniArchitectureDesign({ rootDir, featureId, planPath, pat
         && Array.isArray(effectiveState?.closedFeatures)
         && effectiveState.closedFeatures.some((f) => f?.id === receipt.featureId);
       const allOwnedAndCovered = [...paths, ...fileTests].every((p) =>
-        coversScope(earlier.disposition.scope, p) && (p.startsWith("specs/") || resolveModuleForPath(p, earlier.modules) !== null));
+        p.startsWith("architecture/") || (coversScope(earlier.disposition.scope, p) && (p.startsWith("specs/") || resolveModuleForPath(p, earlier.modules) !== null)));
       const inhCov = miniInheritanceScopeCovers(earlier, receipt.planPath, planPath, planPath, coversScope);
       if (mode !== "extend" && !hasExplicitExt && isClosedPredecessor && allOwnedAndCovered && inhCov.ok) {
         return { ok: true, action: "inherited", design: null };
@@ -379,7 +379,7 @@ export function deriveMiniArchitectureDesign({ rootDir, featureId, planPath, pat
       authorityEffects: m.authorityEffects ?? [], verificationEntryPoints: m.verificationEntryPoints ?? [],
       adrReferences: m.adrReferences ?? [], ...(m.kind === undefined ? {} : { kind: m.kind }),
     }));
-    const allOwned = [...paths, ...fileTests].every((p) => p.startsWith("specs/") || resolveModuleForPath(p, existingModules) !== null);
+    const allOwned = [...paths, ...fileTests].every((p) => p.startsWith("specs/") || p.startsWith("architecture/") || resolveModuleForPath(p, existingModules) !== null);
     if (mode !== "extend" && !hasExplicitExt && allOwned) {
       return { ok: true, action: "adopted-inherited", design: null };
     }
@@ -719,7 +719,13 @@ export function buildEnterImplementationCommitPlan(dirtyPaths) {
   const calibrationCommit = calibrationPaths.length > 0
     ? { paths: calibrationPaths, message: calMsg, dispatch: "stage-0 (elephant)", steps: writerCommitSteps(calibrationPaths, calMsg, "stage-0 (elephant)") }
     : null;
-  return { nextCommit, calibrationCommit };
+  const commitOrder = calibrationCommit !== null
+    ? (nextCommit !== null && nextCommit.paths.length > 0 ? ["calibrationCommit", "nextCommit"] : ["calibrationCommit"])
+    : (nextCommit !== null && nextCommit.paths.length > 0 ? ["nextCommit"] : []);
+  const orderNote = calibrationCommit !== null && nextCommit !== null && nextCommit.paths.length > 0
+    ? "Commit calibrationCommit BEFORE nextCommit: set-phase --verify-command bound CVCT to HEAD, so committing project/pipeline.json first prevents a pre-commit calibration/state order conflict."
+    : null;
+  return { calibrationCommit, nextCommit, commitOrder, orderNote };
 }
 
 /** Auto-registers `specs/<featureId>/lifecycle.json` during `enter-implementation` when absent (fail-open for synthetic fixtures). */

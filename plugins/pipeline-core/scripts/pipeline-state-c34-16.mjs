@@ -964,14 +964,14 @@ export function handleStateVerb_39(sCtx) {
     steps.push({ step: "materialize-push-threat-model", status: "skipped", reason: "already-present" });
   }
   steps.push(autoRegisterPackageIfMissing({ dir, featureId: base.activeFeature.id }));
-  let nextCommit = null, calibrationCommit = null;
+  let nextCommit = null, calibrationCommit = null, commitOrder = [], orderNote = null;
   const gitStat = spawnSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
   if (gitStat.status === 0 && typeof gitStat.stdout === "string") {
     const dirty = [...new Set(gitStat.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)))]
       .filter((p) => p && !p.startsWith("scratch/") && !p.endsWith(".lock")).sort();
-    ({ nextCommit, calibrationCommit } = buildEnterImplementationCommitPlan(dirty));
+    ({ calibrationCommit, nextCommit, commitOrder, orderNote } = buildEnterImplementationCommitPlan(dirty));
   }
-  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, nextCommit, ...(calibrationCommit ? { calibrationCommit } : {}) }));
+  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, ...(calibrationCommit ? { calibrationCommit } : {}), nextCommit, ...(commitOrder.length > 0 ? { commitOrder } : {}), ...(orderNote ? { orderNote } : {}) }));
   return 0;
 }
 

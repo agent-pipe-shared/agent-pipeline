@@ -2151,3 +2151,28 @@ test("C107-W3 (4): runPrepareMiniPlan emits non-blocking readmeAdvisory iff READ
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+test("C112 (CL111-2/CL111-6): stage0 exempts design-approval-evidence & aggregate-design-architecture-references, mini-plan exempts architecture/, and enter-implementation orders calibrationCommit first", async () => {
+  const express = await import("./mini-express-plan.mjs");
+  const { isStage0ExemptPath } = await import("./stage0-commit-footprint.mjs");
+  assert.equal(isStage0ExemptPath("project/design-approval-evidence/req.json"), true);
+  assert.equal(isStage0ExemptPath("project/aggregate-design-architecture-references/ref.json"), true);
+  const plan = express.buildEnterImplementationCommitPlan(["project/pipeline.json", "specs/feat/plan.md"]);
+  assert.deepEqual(plan.commitOrder, ["calibrationCommit", "nextCommit"]);
+  assert.match(plan.orderNote ?? "", /Commit calibrationCommit BEFORE nextCommit/u);
+  const { dir, deps } = seedExpressMiniRepo("c112-arch-path", { approvalMode: "chat", verify: "node --test tests/app.test.mjs" });
+  try {
+    const inputRel = "scratch/input.json";
+    writeJson(join(dir, inputRel), {
+      schema: express.MINI_PLAN_INPUT_SCHEMA,
+      featureId: "c112-arch-path",
+      title: "Architecture doc path ignored",
+      problem: "Ensure architecture/ in paths does not fail MINI-PLAN-UNOWNED-PATH.",
+      paths: ["src/app.mjs", "architecture/map/index.md"],
+      tests: ["tests/app.test.mjs"],
+      criteria: [{ id: "AC-1", text: "WHEN user runs flow, THE SYSTEM SHALL persist. Journeys: run; reload. Asserts: state.", evidence: "tests/app.test.mjs" }],
+    });
+    const res = express.runPrepareMiniPlan({ dir, by: "Coordinator", inputPath: inputRel, deps, runSubcommand: runPipelineState });
+    assert.equal(res.ok, true, JSON.stringify(res));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

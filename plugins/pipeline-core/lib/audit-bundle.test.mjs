@@ -1880,3 +1880,16 @@ test("C112 (CL111-11): collectAuditProofs scopes human-guard-override capabiliti
     assert.deepEqual(feat2.proofs.map((p) => p.proof.intentSha256), ["2".repeat(64)]);
   } finally { rmSync(common, { recursive: true, force: true }); }
 });
+
+test("C112 (AGY111-5): push approval requests without featureId are skipped when their candidate/sourceCommit belongs to another candidate", () => {
+  const input = fixture();
+  try {
+    mkdirSync(join(input.root, "scratch"), { recursive: true });
+    writeFileSync(join(input.root, "scratch", "critical-push-request-1111111111111111.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", candidate: { commit: "9".repeat(40), tree: "8".repeat(40) } }));
+    writeFileSync(join(input.root, "scratch", "critical-push-request-2222222222222222.json"), JSON.stringify({ schema: "pipeline.critical-action-approval-request.v1", candidate: { commit: CANDIDATE.commit, tree: CANDIDATE.tree } }));
+    const plan = planWith(input, { candidate: CANDIDATE, evidence: { approvalRequestPaths: [{ kind: "push", path: "scratch/critical-push-request-1111111111111111.json" }, { kind: "push", path: "scratch/critical-push-request-2222222222222222.json" }] } });
+    const reqItems = plan.evidence.items.filter((i) => i.item.startsWith("approval-request:"));
+    assert.equal(reqItems.length, 1);
+    assert.equal(plan.artifacts.find((a) => a.bundlePath === reqItems[0].bundlePath)?.sourcePath, "scratch/critical-push-request-2222222222222222.json");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});

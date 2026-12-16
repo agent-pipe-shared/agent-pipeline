@@ -263,3 +263,21 @@ test("OM-S2: the hook's recorder keeps the observation only from a host-observed
     assert.equal(Object.hasOwn(record, "observedModel"), false, `still published, but with no observation: ${JSON.stringify(unobserved)}`);
   }
 });
+
+test("C112 (CX111-3): readAgyAuthorityInventory retries transient AGY-AUTHORITY-CAS and fails closed after bounded attempts", async () => {
+  const { readAgyAuthorityInventory } = await import("./agy-host-observed-store.mjs");
+  let calls = 0;
+  const casErr = () => { const e = new Error("cas"); e.code = "AGY-AUTHORITY-CAS"; return e; };
+  const ok = readAgyAuthorityInventory({
+    repository: {}, namespaceIds: ["n1"], waitMs: () => {},
+    readOnce: () => { calls += 1; if (calls < 3) throw casErr(); return { memberships: [], entries: [] }; },
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(ok, { memberships: [], entries: [] });
+  let failCalls = 0;
+  assert.throws(() => readAgyAuthorityInventory({
+    repository: {}, namespaceIds: ["n1"], maxCasAttempts: 3, waitMs: () => {},
+    readOnce: () => { failCalls += 1; throw casErr(); },
+  }), { code: "AGY-AUTHORITY-CAS" });
+  assert.equal(failCalls, 3);
+});

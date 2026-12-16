@@ -547,6 +547,8 @@ export function codexRolloutRole(records) {
   if (!meta) return { child: false, role: null };
   const payload = meta.payload;
   const sub = isTimelineObject(payload.source) ? payload.source.subagent : undefined;
+  const isGuardian = (isTimelineObject(sub) && sub.other === "guardian") || sub === "guardian" || payload.thread_source === "guardian_review" || payload.source === "guardian";
+  if (isGuardian) return { child: true, role: "host-guardian" };
   const child = typeof payload.forked_from_id === "string" || sub !== undefined;
   const found = [payload.agent_role, isTimelineObject(sub) ? sub.agent_role : undefined, isTimelineObject(sub) && isTimelineObject(sub.thread_spawn) ? sub.thread_spawn.agent_role : undefined]
     .find((value) => typeof value === "string" && TOOL_NAME_RE.test(value));
@@ -789,7 +791,7 @@ export const RUN_SCHEMA = "pipeline.usage-run.v1";
 // Active time of a session = the sum of the gaps between consecutive records that are at most this long; a longer gap is idle or human wait.
 export const RUN_IDLE_GAP_MS = 600000;
 
-export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"];
+export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "browser-verifier", "host-guardian", "unclassified"];
 
 // Face value only (the review bucket of the timeline is a different question): goldfish-* is goldfish, critic is critic, readiness-reviewer is readiness.
 export function roleOfAgentType(value) {
@@ -798,6 +800,7 @@ export function roleOfAgentType(value) {
   if (/^goldfish-[a-z0-9-]+$/u.test(name) || name === "worker") return "goldfish";
   if (name === "critic" || name === "critic-high-risk") return "critic";
   if (name === "browser-verifier") return "browser-verifier";
+  if (name === "host-guardian" || name === "guardian" || name === "guardian_review") return "host-guardian";
   return name === "readiness-reviewer" || name === "explorer" ? "readiness" : "unclassified";
 }
 

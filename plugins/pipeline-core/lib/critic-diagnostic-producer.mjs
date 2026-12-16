@@ -208,6 +208,12 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
   // `derivableReceipt` binds the receipt to exactly the candidate's commit and tree, and the derived log names the candidate itself, so a receipt of another tree is never reused.
   const derived = derivedReceipt !== null && refused === null && derivableReceipt(derivedReceipt, bound);
   const captured = derived ? writeDerivedLog({ root, logPath, command, label, bound, derived: derivedReceipt }) : captureEvidence({ command, label, out: logPath, cwd: root, repoRoot: root });
+  if (!derived && head !== bound.commit) {
+    const absLog = resolve(root, logPath);
+    const raw = readFileSync(absLog, "utf8");
+    const annotated = raw.replace(/(dirty: (?:true|false)\n)(--- stdout ---\n)/u, `$1candidate: ${bound.commit} (tree ${bound.tree})\n$2`);
+    if (annotated !== raw) writeFileSync(absLog, annotated, { mode: 0o600 });
+  }
   if (git(root, ["rev-parse", "HEAD"]).trim() !== head || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, true);
   const fullVerify = { status: "not-run", evidence: null };
   if (fullVerifyPath !== null) {

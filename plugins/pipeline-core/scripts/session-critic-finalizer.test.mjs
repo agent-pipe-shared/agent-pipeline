@@ -4970,3 +4970,18 @@ test("C107-B2: CLI finalize reads verified private Source-return sidecar when ve
     } finally { cleanup(fxEscape); }
   }
 });
+
+test("C112 (CX111-2a): issueCriticSourceReturn refuses non-split pass:false with empty findings[] as contradictory-verdict without consuming the packet", () => {
+  const fx = fixture();
+  try {
+    const req = cliBatchRequest(fx);
+    const requestPath = writeScratchRequest(fx, "empty-fail-req.json", req);
+    assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", requestPath]).exitCode, 0);
+    const badVerdict = { ...verdict(), pass: false, findings: [], briefing_violations: [], trajectory_verdict: "consistent" };
+    const out = issueCriticSourceReturn({ commonDir: join(fx.root, ".git"), runner: "codex", input: stopInput(criticReturn(badVerdict)) });
+    assert.equal(out.status, "contradictory-verdict");
+    assert.match(out.reason ?? "", /pass: false with zero findings/u);
+    const good = issueCriticSourceReturn({ commonDir: join(fx.root, ".git"), runner: "codex", input: stopInput(criticReturn(verdict())) });
+    assert.equal(good.status, "issued");
+  } finally { cleanup(fx); }
+});

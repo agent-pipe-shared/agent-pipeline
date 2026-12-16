@@ -103,8 +103,9 @@ export function observeClaudeDesignReview(input, { readHandbackFn = null, readMo
     if (typeof response.resolvedModel !== "string" || models.length === 0) return { status: "unobserved", code: "DRO-NO-RESOLVED-MODEL" };
     const text = textBlocks(response);
     if (text === null || text.trim() === "") return { status: "unobserved", code: "DRO-NO-TEXT" };
+    const agentId = [response.agentId, response.agent_id, input.agent_id].find((v) => typeof v === "string" && v.trim() !== "")?.trim() ?? null;
     // The resolved model is the one the call ended on; it is the last entry.
-    return { status: "observed", assurance: "host-observed-tool-use", modelsUsed: [...models.filter((model) => model !== response.resolvedModel), response.resolvedModel], text };
+    return { status: "observed", assurance: "host-observed-tool-use", modelsUsed: [...models.filter((model) => model !== response.resolvedModel), response.resolvedModel], text, agentId };
   }
   if (input?.hook_event_name === "SubagentStop") {
     if (!REVIEWER_AGENT_TYPES.has(normalizedAgentType(input.agent_type))) return { status: "not-applicable" };
@@ -120,7 +121,8 @@ export function observeClaudeDesignReview(input, { readHandbackFn = null, readMo
     }
     if (text === null && typeof input.last_assistant_message === "string" && input.last_assistant_message.trim() !== "") text = input.last_assistant_message;
     if (text === null) return { status: "unobserved", code: "DRO-NO-TEXT" };
-    return { status: "observed", assurance: "host-observed-child-transcript", modelsUsed: read.models, text };
+    const agentId = [input.agent_id, input.agentId].find((v) => typeof v === "string" && v.trim() !== "")?.trim() ?? null;
+    return { status: "observed", assurance: "host-observed-child-transcript", modelsUsed: read.models, text, agentId };
   }
   return { status: "not-applicable" };
 }
@@ -140,10 +142,27 @@ export function recordDesignReviewObservation({ commonDir, runner, input, nowMs 
     if (Buffer.byteLength(seen.text, "utf8") > MAX_TEXT_BYTES) { noteUnobserved(commonDir, "DRO-TEXT-TOO-LARGE", nowMs); return { status: "unobserved", code: "DRO-TEXT-TOO-LARGE" }; }
     const modelsUsed = seen.modelsUsed.slice(-MAX_MODELS);
     const resultSha256 = sha256(seen.text);
-    const record = { schema: DESIGN_REVIEW_OBSERVATION_SCHEMA, runner, assurance: seen.assurance, modelsUsed, resultSha256, observedAtMs: nowMs, text: seen.text };
+    const record = { schema: DESIGN_REVIEW_OBSERVATION_SCHEMA, runner, assurance: seen.assurance, modelsUsed, resultSha256, observedAtMs: nowMs, text: seen.text, ...(seen.agentId ? { agentId: seen.agentId } : {}) };
     const dir = designReviewObservationDir(commonDir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const model = modelsUsed[modelsUsed.length - 1];
+    // C112 (CL111-1): foreground Claude subagents fire both SubagentStop and PostToolUse with minor text/trailing-newline differences.
+    // Deduplicate against an existing observation for the same agentId or an unconsumed observation with identical normalized text.
+    const norm = (value) => String(value ?? "").replace(/\r\n/gu, "\n").trim();
+    const seenNorm = norm(seen.text);
+    let existingNames = [];
+    try { existingNames = readdirSync(dir); } catch { existingNames = []; }
+    for (const name of existingNames) {
+      const m = /^([a-f0-9]{64})\.json$/u.exec(name);
+      if (m === null) continue;
+      const existing = readDesignReviewObservation({ commonDir, resultSha256: m[1] });
+      if (existing === null) continue;
+      const sameAgent = typeof seen.agentId === "string" && seen.agentId !== "" && existing.agentId === seen.agentId;
+      const sameUnconsumedText = !existingNames.includes(`${m[1]}.consumed`) && norm(existing.text) === seenNorm;
+      if (sameAgent || sameUnconsumedText) {
+        return { status: "already-recorded", resultSha256: existing.resultSha256, model: existing.modelsUsed[existing.modelsUsed.length - 1] ?? model, assurance: existing.assurance };
+      }
+    }
     try { writeFileSync(join(dir, `${resultSha256}.json`), `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600 }); }
     catch (error) { if (error?.code === "EEXIST") return { status: "already-recorded", resultSha256, model, assurance: seen.assurance }; throw error; }
     return { status: "recorded", resultSha256, model, assurance: seen.assurance };

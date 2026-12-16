@@ -962,3 +962,18 @@ test("C73-S4d (1) a receipt commit with any other path, a rewritten, removed or 
     }
   } finally { rmSync(history.root, { recursive: true, force: true }); }
 });
+
+test("C112 (CX111-2b): capture log on an evidence-only follower HEAD annotates candidate commit/tree and validates", () => {
+  const f = followerFixture();
+  try {
+    const head = evidenceFollower(f, "c112-cand");
+    const value = produceCriticDiagnostic(followerOptions(f));
+    const text = readFileSync(join(f.root, value.targeted.log.path), "utf8");
+    assert.ok(text.includes(`head: ${head}\n`), "keeps follower HEAD");
+    assert.ok(text.includes(`candidate: ${f.candidate.commit} (tree ${f.candidate.tree})\n--- stdout ---\n`), text);
+    assert.equal(validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate }).targeted.status, "passed");
+    const tampered = text.replace(`candidate: ${f.candidate.commit}`, `candidate: ${"f".repeat(40)}`);
+    const bad = { ...value, targeted: { ...value.targeted, log: { ...value.targeted.log, sha256: diagnosticDigestOf(tampered) } } };
+    assert.equal(refusal(() => validateCriticDiagnostic(bad, { root: f.root, candidate: f.candidate, readArtifact: () => Buffer.from(tampered) }))?.code, "CDI-DIGEST");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

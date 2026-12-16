@@ -1578,7 +1578,7 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     const data = JSON.parse(result.stdout);
     assert.equal(data.schema, "pipeline.usage-run.v1");
     assert.equal(data.runner, "claude");
-    assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "browser-verifier", "unclassified"]);
+    assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "browser-verifier", "host-guardian", "unclassified"]);
     const roles = runRoles(data);
     // C75 AG (QG-04 restatement): refusals are the two labelled counts (both denials here are guard refusals), and the active time is the counting rule's net time on the merged main and subagent timeline:
     // 39 s for the first session (0-34 s with the four children inside it, then the 5 s after the second prompt; the hour between is a gap over ten minutes) and 31 s for the prior one = 70 s.
@@ -1587,7 +1587,7 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     assert.deepEqual([roles.critic.sessions, roles.critic.records, roles.critic.grossMs], [1, 2, 8000]);
     assert.deepEqual([roles.readiness.sessions, roles.readiness.records, roles.readiness.grossMs], [1, 2, 2000]);
     assert.deepEqual([roles.unclassified.sessions, roles.unclassified.records, roles.unclassified.grossMs], [1, 2, 1000]);
-    for (const child of ["goldfish", "critic", "readiness", "browser-verifier", "unclassified"]) assert.deepEqual([roles[child].steps, roles[child].toolCalls, roles[child].tokens, roles[child].activeMs], [null, null, null, null], `${child}: not recorded by the audit route is n/a, never zero`);
+    for (const child of ["goldfish", "critic", "readiness", "browser-verifier", "host-guardian", "unclassified"]) assert.deepEqual([roles[child].steps, roles[child].toolCalls, roles[child].tokens, roles[child].activeMs], [null, null, null, null], `${child}: not recorded by the audit route is n/a, never zero`);
     assert.deepEqual(data.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1, "GUARD-READ-COMMAND-UNSUPPORTED": 1 });
     assert.deepEqual(data.unclassifiedAgentTypes, [RUN_USER]);
     assert.equal(data.total.sessions, 6);
@@ -2630,5 +2630,14 @@ test("C111-W2-3: hookDenialCode captures guard-push denials, timelineProofWaitMs
   assert.equal(bucketOfAgentType("explorer"), "review");
   assert.equal(roleOfAgentType("worker"), "goldfish");
   assert.equal(roleOfAgentType("explorer"), "readiness");
+});
+
+test("C112 (CX111-7): codexRolloutRole and roleOfAgentType classify Codex Guardian threads as host-guardian instead of unclassified", async () => {
+  const { codexRolloutRole, roleOfAgentType, RUN_ROLES } = await import("../lib/usage-ledger-core.mjs");
+  assert.ok(RUN_ROLES.includes("host-guardian"));
+  assert.deepEqual(codexRolloutRole([{ type: "session_meta", payload: { source: { subagent: { other: "guardian" } }, thread_source: "guardian_review" } }]), { child: true, role: "host-guardian" });
+  assert.deepEqual(codexRolloutRole([{ type: "session_meta", payload: { thread_source: "guardian_review" } }]), { child: true, role: "host-guardian" });
+  assert.equal(roleOfAgentType("host-guardian"), "host-guardian");
+  assert.equal(roleOfAgentType("guardian"), "host-guardian");
 });
 

@@ -122,7 +122,9 @@ function authorityRead(path) {
     return { bytes, value, stat: after };
   } finally { closeSync(fd); }
 }
-export function readAgyAuthorityInventory({ repository, namespaceIds }) {
+const CAS_RETRY_MAX = 5;
+const CAS_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+function readAgyAuthorityInventoryOnce({ repository, namespaceIds }) {
   if (!Array.isArray(namespaceIds) || new Set(namespaceIds).size !== namespaceIds.length || !namespaceIds.length) fail("AGY-AUTHORITY-NAMESPACE");
   let count = 0, total = 0;
   const entries = [], memberships = [];
@@ -150,6 +152,16 @@ export function readAgyAuthorityInventory({ repository, namespaceIds }) {
     memberships.push({ namespaceId, rootSha256: hash(root.path), entrySetSha256: hash(canonical(facts)), entryCount: facts.length, sourceFacts: facts });
   }
   return { memberships, entries };
+}
+export function readAgyAuthorityInventory({ repository, namespaceIds, maxCasAttempts = CAS_RETRY_MAX, readOnce = readAgyAuthorityInventoryOnce, waitMs = (ms) => Atomics.wait(CAS_WAIT_BUF, 0, 0, ms) } = {}) {
+  const limit = Number.isSafeInteger(maxCasAttempts) && maxCasAttempts >= 1 ? Math.min(maxCasAttempts, 10) : CAS_RETRY_MAX;
+  for (let attempt = 1; attempt <= limit; attempt += 1) {
+    try { return readOnce({ repository, namespaceIds }); }
+    catch (error) {
+      if (error?.code !== "AGY-AUTHORITY-CAS" || attempt === limit) throw error;
+      if (typeof waitMs === "function") waitMs(attempt * 15);
+    }
+  }
 }
 // The caller must possess the real live common-boundary token and the real
 // owning producer port. Inspection validates both before any filesystem effect.

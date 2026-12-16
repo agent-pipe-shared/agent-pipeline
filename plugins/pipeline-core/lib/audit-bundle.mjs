@@ -643,7 +643,8 @@ function collectEvidence(root, candidate, evidence, firstIndex, featureId = null
   for (const entry of approvalRequests ?? []) {
     const file = readEvidenceFile(root, entry.path); const record = file && jsonOrNull(file.bytes);
     const reqFeat = record !== null && typeof record === "object" && !Array.isArray(record) ? (record.featureId ?? record.action?.featureId ?? record.subject?.featureId ?? null) : null;
-    if (entry.kind === "push" && typeof featureId === "string" && featureId !== "" && typeof reqFeat === "string" && reqFeat !== "" && reqFeat !== featureId) continue;
+    const reqCommit = record !== null && typeof record === "object" && !Array.isArray(record) ? (record.candidate?.commit ?? record.subject?.sourceCommit ?? record.subject?.candidate?.commit ?? null) : null;
+    if (entry.kind === "push" && typeof featureId === "string" && featureId !== "" && ((typeof reqFeat === "string" && reqFeat !== "" && reqFeat !== featureId) || ((reqFeat === null || reqFeat === "") && typeof reqCommit === "string" && reqCommit !== "" && reqCommit !== candidate.commit))) continue;
     keptReq += 1; const item = `approval-request:${entry.kind}-${keptReq}`;
     if (file === null || record === null || typeof record !== "object" || Array.isArray(record) || typeof record.schema !== "string" || /PRIVATE KEY/u.test(file.bytes.toString("utf8"))) gap(item, "UNREADABLE");
     else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRequest, entry.path, file.sha256) });

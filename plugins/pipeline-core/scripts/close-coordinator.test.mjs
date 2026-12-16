@@ -2101,3 +2101,331 @@ test("C106-S1: close-coordinator-support uses spawnSyncClosed and keeps CLOSE-GI
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C112 (CX111-1 Option A Reallauf): feature-profile Critic PASS with open minors runs end-to-end through signed finish-feature --one-shot, backlog/state carry, audit-bundle verify, release verify-evidence-producer, and push-init", async () => {
+  const { readdirSync } = await import("node:fs");
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { basename } = await import("node:path");
+  const { produceCriticDiagnostic } = await import("../lib/critic-diagnostic-producer.mjs");
+  const { admitSessionCriticReview, finalizeSessionCriticReview } = await import("./session-critic-finalizer.mjs");
+  const { parseCriticDispatchPreflightArgs } = await import("./critic-dispatch-preflight.mjs");
+  const { issueCriticSourceReturn } = await import("../lib/critic-source-return.mjs");
+  const { runHumanApproval } = await import("./po-human-approval.mjs");
+  const { SLICE_QUEUE_SCHEMA } = await import("../lib/slice-queue.mjs");
+  const { buildRootProjectCalibrationIdentity } = await import("../lib/project-calibration-identity.mjs");
+  const { prepareConsumerVerify } = await import("../lib/consumer-verify.mjs");
+
+  const root = mkdtempSync(join(tmpdir(), "c112-opt-a-reallauf-repo-"));
+  const origin = mkdtempSync(join(tmpdir(), "c112-opt-a-reallauf-origin-"));
+  const keyDir = mkdtempSync(join(tmpdir(), "c112-opt-a-reallauf-keys-"));
+  const fakeHome = mkdtempSync(join(tmpdir(), "c112-opt-a-reallauf-home-"));
+  const vepTmpBase = join(fileURLToPath(new URL("../../..", import.meta.url)), "scratch");
+  mkdirSync(vepTmpBase, { recursive: true, mode: 0o700 });
+  const vepTmp = mkdtempSync(join(vepTmpBase, "c112-reallauf-vep-"));
+  const featureId = "feat-opt-a";
+  const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, PIPELINE_VERIFY_TMP_ROOT: vepTmp, PIPELINE_TEST_NONINTERACTIVE: "1" };
+  const cli = (scriptRel, args) => {
+    const scriptPath = fileURLToPath(new URL(scriptRel, import.meta.url));
+    const res = spawnSync(process.execPath, [scriptPath, ...args], { cwd: root, env, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+    let body = null;
+    const stdout = String(res.stdout ?? "").trim();
+    try { body = JSON.parse(stdout); } catch {
+      const idx = stdout.indexOf("{");
+      if (idx >= 0) { try { body = JSON.parse(stdout.slice(idx)); } catch { body = null; } }
+    }
+    return { status: res.status, stdout, stderr: String(res.stderr ?? ""), body, text: `${stdout}\n${res.stderr ?? ""}` };
+  };
+
+  try {
+    // 1. Seed real consumer repo + bare origin remote + real Ed25519 keypair + trust anchor
+    b22Git(origin, ["init", "--bare", "-q", "-b", "main"]);
+    b22Git(root, ["init", "-q", "-b", "main"]);
+    b22Git(root, ["config", "user.name", "Reallauf"]);
+    b22Git(root, ["config", "user.email", "reallauf@example.invalid"]);
+    b22Git(root, ["remote", "add", "origin", origin]);
+    const passphrase = "c112-reallauf-test-passphrase";
+    const { publicKey: pubPem, privateKey: privPem } = generateKeyPairSync("ed25519", {
+      privateKeyEncoding: { type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const pubSha = digest(pubPem);
+    const keyRef = "po-reallauf-key";
+    writeFileSync(join(keyDir, "po-private.pem"), privPem, { mode: 0o600 });
+    writeFileSync(join(keyDir, "po-public.pem"), pubPem, { mode: 0o644 });
+    writeFileSync(join(keyDir, "trust-policy.json"), `${JSON.stringify({ keyReference: keyRef, publicKeySha256: pubSha, humanName: "PO" }, null, 2)}\n`, { mode: 0o600 });
+    mkdirSync(join(fakeHome, ".agent-pipeline"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(fakeHome, ".agent-pipeline", "machine.json"), `${JSON.stringify({
+      schema: "pipeline.machine-plane.v1",
+      poKeyDirectory: keyDir,
+      pushApprovalDefault: "signature",
+      routing: null,
+      language: null,
+      session: null,
+      usage: null,
+      updatedAt: "2026-12-15T10:00:00.000Z",
+    }, null, 2)}\n`, { mode: 0o600 });
+
+    b22Put(root, ".claude/pipeline.yaml", [
+      "schema: pipeline.manifest.v0",
+      "governance:",
+      "  guidelines_path: governance/guidelines",
+      "  policies_path: governance/policies",
+      "",
+    ].join("\n"));
+    const identity = buildRootProjectCalibrationIdentity({ rootDir: root });
+    const projectIdentity = { schema: identity.schema, kind: identity.kind, rootSha256: identity.rootSha256 };
+    b22Put(root, ".claude/pipeline.json", `${JSON.stringify({
+      project: basename(root),
+      projectIdentity,
+      verify: "node --test tests/app.test.mjs",
+    }, null, 2)}\n`);
+    prepareConsumerVerify({ rootDir: root });
+    b22Put(root, "project/critical-human-proof.json", `${JSON.stringify({
+      schema: "pipeline.critical-human-proof-policy.v3",
+      requiredKinds: ["push"],
+      waivedKinds: [],
+      trustAnchors: [{ keyReference: keyRef, publicKeySha256: pubSha }],
+    }, null, 2)}\n`);
+    b22Put(root, "project/push-threat-model.md", "# Push Threat Model\n\nAll pushes require signed PO approval.\n");
+    b22Put(root, "governance/guidelines/review.md", "Review changed code carefully.\n");
+    b22Put(root, "governance/policies/checklist.md", "- verify all criteria\n");
+    b22Put(root, ".gitignore", "/scratch/\n/evidence/\n");
+    b22Put(root, "README.md", "# Reallauf App\n\nMinimal consumer app for Option A verification.\n");
+    b22Put(root, "docs/state.md", "# Project State\n\n## Next action\n\nImplement feat-opt-a.\n");
+    b22Put(root, "telemetry/costs.md", "# Telemetry\n");
+    b22Put(root, "src/app.mjs", "export const greeting = () => 'hello';\n");
+    b22Put(root, "tests/app.test.mjs", "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greeting } from '../src/app.mjs';\ntest('greeting', () => assert.equal(greeting(), 'hello'));\n");
+
+    const prdPath = `specs/${featureId}/prd.md`;
+    const specPath = `specs/${featureId}/spec.md`;
+    const planPath = `specs/${featureId}/plan.md`;
+    const resultPath = `specs/${featureId}/result.md`;
+    const unitPath = `specs/${featureId}/design/critic-review-unit.json`;
+    const manifestPath = `specs/${featureId}/lifecycle.json`;
+    b22Put(root, prdPath, "# Feature Option A PRD\n\nDeliver greeting improvement.\n");
+    b22Put(root, specPath, "# Feature Option A Spec\n\n## Acceptance criteria\n\n- AC-1: WHEN greeting() is called, THE SYSTEM SHALL return 'hello world'.\n");
+    b22Put(root, planPath, "# Feature Option A Plan\n\nUpdate src/app.mjs and tests/app.test.mjs.\n");
+    b22Put(root, resultPath, "# Feature Option A Result\n\nImplemented greeting improvement.\n");
+    const prdSha = digest(readFileSync(join(root, prdPath)));
+    const specSha = digest(readFileSync(join(root, specPath)));
+    const planSubmission = {
+      schema: PLAN_SUBMISSION_SCHEMA, featureId, planPath: prdPath, planSha256: prdSha, specPath, specSha256: specSha,
+      profile: "feature", profileSha256: h("f"), submittedBy: "fixture", submittedAt: "2026-12-15T10:00:00.000Z",
+    };
+    const resultSha = digest(readFileSync(join(root, resultPath)));
+    b22Put(root, ".claude/pipeline-state.json", `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: featureId, planPath: prdPath, phase: "implementation" },
+      planSubmission,
+      planApproval: {
+        schema: CURRENT_APPROVAL_SCHEMA,
+        approvedBy: "PO",
+        approvedAt: "2026-12-15T10:05:00.000Z",
+        submissionSha256: sha256CanonicalJson(planSubmission),
+        profileSha256: h("f"),
+        poGateAuthority: {
+          schema: "pipeline.po-gate-authority.v2",
+          humanFacing: "en",
+          sourceSha256: h("b"),
+          runtimeSha256: h("c"),
+          receiptSha256: h("d"),
+          repositoryFingerprint: h("e"),
+          planPath: prdPath,
+          planSha256: prdSha,
+          specPath,
+          specSha256: specSha,
+        },
+        priorInvalidationSha256: null,
+        designApprovalBinding: null,
+        designApproval: null,
+      },
+      continuity: {
+        schema: "pipeline.continuity.v0",
+        featureId,
+        revision: 1,
+        runtime: { humanFacingLanguage: "en", activeDuty: "Coordinator", sessionCleanup: null },
+        authority: { prd: { path: prdPath, sha256: prdSha }, spec: { path: specPath, sha256: specSha }, result: { path: resultPath, sha256: resultSha } },
+        queueHead: { packageId: "P1", actionId: "continuity-state", nextAction: "close", productRetryCount: 0, environmentRerouteCount: 0, dispatch: null },
+        blocker: null,
+        acknowledgedFinal: null,
+        resume: { mode: "immediate", sourceRevision: 1, reasonCode: "active-turn" },
+        recovery: null,
+        decisionTxn: null,
+        closeTransition: null,
+        capacity: { concurrencyLimit: 3, reservedCriticSlots: 1, reservedRecoverySlots: 1, fallbackPolicy: "defer" },
+      },
+      planApproved: true,
+    }, null, 2)}\n`);
+    b22Put(root, B22_COURSE, `${JSON.stringify({
+      schema: SLICE_QUEUE_SCHEMA, feature: featureId,
+      slices: [{ id: "OPT-A-1", title: "greeting update", state: "ready", dependsOn: [], writeScope: ["src/app.mjs", "tests/app.test.mjs"], readScope: [], tier: "implementor", commitMode: "host-commit", loadClass: "light" }],
+    }, null, 2)}\n`);
+    b22Put(root, unitPath, JSON.stringify({
+      schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver greeting update",
+      specPath, logicalWorkIds: ["OPT-A-1", "OPT-A-2"], criterionIds: ["AC-1"],
+      deliveryBoundary: { mainRef: "refs/heads/main" }, singletonRationale: null,
+    }));
+    const sha = (p) => digest(readFileSync(join(root, p)));
+    b22Put(root, `specs/${featureId}/acceptance.md`, "# Pending\n");
+    b22Put(root, `specs/${featureId}/evidence/seed.json`, "{\"seed\":true}\n");
+    const manifest = {
+      schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", candidate: null, supersedes: null,
+      artifacts: [
+        { class: "prd", path: prdPath, sha256: sha(prdPath), authority: true, mutability: "mutable", retention: "active" },
+        { class: "spec", path: specPath, sha256: sha(specPath), authority: true, mutability: "mutable", retention: "active" },
+        { class: "design", path: unitPath, sha256: sha(unitPath), authority: false, mutability: "immutable", retention: "retain" },
+        { class: "acceptance", path: `specs/${featureId}/acceptance.md`, sha256: sha(`specs/${featureId}/acceptance.md`), authority: false, mutability: "mutable", retention: "active" },
+        { class: "result", path: resultPath, sha256: sha(resultPath), authority: false, mutability: "mutable", retention: "active" },
+        { class: "candidate-evidence", path: `specs/${featureId}/evidence/seed.json`, sha256: sha(`specs/${featureId}/evidence/seed.json`), authority: false, mutability: "immutable", retention: "retain" },
+      ],
+    };
+    b22Put(root, manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const genesis = b22Commit(root, ["."], "chore: seed consumer repo");
+
+    // 2. Real Goldfish product commit + attested dispatch record
+    b22Put(root, "src/app.mjs", "export const greeting = () => 'hello world';\n");
+    b22Put(root, "tests/app.test.mjs", "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greeting } from '../src/app.mjs';\ntest('greeting', () => assert.equal(greeting(), 'hello world'));\n");
+    const candidate = b22Commit(root, ["src/app.mjs", "tests/app.test.mjs"], "feat(app): update greeting\n\nAI-Assisted: true\nDispatch: OPT-A-1 (goldfish)");
+    b22Put(root, "scratch/briefing-OPT-A-1.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "OPT-A-1", candidateCommit: genesis, runner: "claude", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "sonnet", effort: "medium", rulesetSha: "0.7.0+claude.20261215000000.abcdef1", allowedPaths: ["src/app.mjs", "tests/app.test.mjs"], criticDecision: b22Required() })}\n-->\n`);
+    b22Put(root, "scratch/handback-OPT-A-1.txt", "Delivered OPT-A-1 greeting update.\n");
+    b22Put(root, "evidence/OPT-A-1-red-evidence.txt", "command: node --test tests/app.test.mjs\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError\n--- stderr ---\n");
+    b22Put(root, "scratch/attested-OPT-A-1.json", `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-OPT-A-1.md", handbackPath: "scratch/handback-OPT-A-1.txt", commits: [candidate] }, null, 2)}\n`);
+    const written = cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-OPT-A-1.json"]);
+    assert.equal(written.status, 0, written.text);
+    b22Git(root, ["add", "-f", "--", "evidence/dispatch-record-OPT-A-1.json"]);
+    b22Git(root, ["-c", "user.name=Reallauf", "-c", "user.email=reallauf@example.invalid", "commit", "-q", "-m", "chore(evidence): persist OPT-A-1 dispatch record"]);
+    const reviewCandidate = b22Git(root, ["rev-parse", "HEAD"]);
+
+    // 3. Real full Verify (--mode critic) + diagnostic + preflight + admit + real source-issued PASS verdict with 2 OPEN MINORS (NO approve-residual-acceptance!)
+    const criticVerifyPath = `specs/${featureId}/evidence/critic-verify-${reviewCandidate.slice(0, 12)}.json`;
+    const cvRun = cli("./verify-evidence-producer.mjs", ["--root", root, "--mode", "critic", "--base", reviewCandidate, "--commit", reviewCandidate, "--out", criticVerifyPath]);
+    assert.equal(cvRun.status, 0, cvRun.text);
+    const logPath = `specs/${featureId}/evidence/targeted-r1.log`;
+    const diagnosticPath = `specs/${featureId}/evidence/diagnostic-r1.json`;
+    const capturedPath = `evidence/${featureId}-targeted-r1.log`;
+    const produced = produceCriticDiagnostic({ root, candidate: reviewCandidate, specPath, guardrailPaths: B22_GUARDRAILS, command: [process.execPath, "--test", "tests/app.test.mjs"], logPath: capturedPath, fullVerifyPath: criticVerifyPath });
+    b22Put(root, logPath, readFileSync(join(root, capturedPath)));
+    produced.targeted.log.path = logPath;
+    b22Put(root, diagnosticPath, JSON.stringify(produced));
+    const manifestObj = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
+    for (const p of [criticVerifyPath, logPath, diagnosticPath]) manifestObj.artifacts.push({ class: "candidate-evidence", path: p, sha256: sha(p), authority: false, mutability: "immutable", retention: "retain" });
+    writeFileSync(join(root, manifestPath), `${JSON.stringify(manifestObj, null, 2)}\n`);
+    const registration = b22Commit(root, [manifestPath, criticVerifyPath, logPath, diagnosticPath], "chore(evidence): register critic verify and diagnostic");
+    const preflightArgv = ["--root", root, "--base", genesis, "--candidate", reviewCandidate, "--spec", specPath, "--evidence", diagnosticPath, "--registration-commit", registration];
+    const preflight = cli("./critic-dispatch-preflight.mjs", preflightArgv);
+    assert.equal(preflight.body?.status, "packet-ready", preflight.text);
+
+    const packetId = "e1".repeat(16);
+    const minorVerdict = {
+      pass: true,
+      findings: [
+        { severity: "minor", spec_ref: "AC-1", gap: "Greeting function lacks JSDoc comment.", risk: "Minor readability gap.", evidence: "src/app.mjs:1" },
+        { severity: "minor", spec_ref: "AC-1", gap: "Test does not assert non-empty return type explicitly.", risk: "Minor test clarity gap.", evidence: "tests/app.test.mjs:4" },
+      ],
+      deliberately_not_flagged: ["runtime behavior verified by tests/app.test.mjs"],
+      briefing_violations: [],
+      trajectory_verdict: "consistent",
+      trajectory_evidence: "Verified targeted test run and diff.",
+    };
+    const criticReq = {
+      preflightInput: parseCriticDispatchPreflightArgs(preflightArgv),
+      taskId: "OPT-A-1", projectId: "reallauf", sessionId: "session-opt-a-1", packetId,
+      route: { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "higher-capability", effortTier: "xhigh" },
+      verdict: minorVerdict,
+    };
+    admitSessionCriticReview(criticReq, {});
+    const srcRet = issueCriticSourceReturn({
+      commonDir: join(root, ".git"), runner: "codex",
+      input: { hook_event_name: "SubagentStop", agent_type: "critic", last_assistant_message: `Review complete.\n\`\`\`json\n${JSON.stringify(minorVerdict, null, 2)}\n\`\`\`\n` },
+    });
+    assert.equal(srcRet.status, "issued", JSON.stringify(srcRet));
+    const finalized = finalizeSessionCriticReview(criticReq, {});
+    assert.equal(finalized.status, "completed", JSON.stringify(finalized));
+    assert.equal(finalized.independence, "source-issued-origin", JSON.stringify(finalized));
+    b22Commit(root, finalized.lineage.commitPaths, "chore(critic): register passing round with 2 minors");
+
+    // 4. REAL CLI finish-feature.mjs --one-shot (Stop 1: must NOT stop at ONESHOT-CRITIC-MINORS-CLEARING-REQUIRED; must stop at ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED with minor disclosure!)
+    const stop1 = cli("./finish-feature.mjs", ["--one-shot", "--root", root, "--by", "PO", "--architecture-impact", "architecture-conforms", "--critic-packet-id", packetId]);
+    assert.equal(stop1.body?.status, "stopped", stop1.text);
+    assert.equal(stop1.body?.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", `expected signature stop (not minors clearing), got: ${stop1.text}`);
+    const reqRel = stop1.body?.acceptanceRequest;
+    assert.ok(typeof reqRel === "string" && reqRel.startsWith("scratch/acceptance-request-"), stop1.text);
+    const reqJson = JSON.parse(readFileSync(join(root, reqRel), "utf8"));
+    const expectedDisclosure = `Critic minor findings (carried to backlog): 2 open minor(s) from passed Critic round ${packetId} (carried to docs/state.md and backlog/items/)`;
+    assert.ok(reqJson.openChecks.includes(expectedDisclosure), `missing disclosure in request.openChecks: ${JSON.stringify(reqJson.openChecks)}`);
+
+    // 5. REAL po-human-approval.mjs sign-intent (real OpenSSL Ed25519 signing + verify rendered human disclosure!)
+    const capturedChunks = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    let signed;
+    process.stdout.write = (chunk, ...rest) => {
+      capturedChunks.push(String(chunk));
+      return true;
+    };
+    try {
+      signed = runHumanApproval(
+        ["sign-intent", "--repo-root", root, "--directory", keyDir, "--request", reqRel],
+        {
+          isTTY: true,
+          spawn: (cmd, args, opts) => {
+            const list = Array.isArray(args) ? [...args] : [];
+            if (list.includes("pkeyutl") && list.includes("-sign")) list.push("-passin", `pass:${passphrase}`);
+            return spawnSync(cmd, list, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+          },
+        },
+      );
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    assert.equal(signed.ok, true, JSON.stringify(signed));
+    assert.equal(signed.code, "PO-HUMAN-SIGN-INTENT-READY", JSON.stringify(signed));
+    const signOutput = capturedChunks.join("");
+    assert.ok(signOutput.includes(expectedDisclosure), `PO signing terminal must disclose open minors:\n${signOutput}`);
+    const proofRel = reqRel.replace("request", "proof");
+    assert.equal(existsSync(join(root, proofRel)), true, `proof file missing: ${proofRel}`);
+
+    // 6. REAL CLI finish-feature.mjs --one-shot --acceptance-proof -> closed-local!
+    const close2 = cli("./finish-feature.mjs", ["--one-shot", "--root", root, "--by", "PO", "--architecture-impact", "architecture-conforms", "--critic-packet-id", packetId, "--acceptance-proof", proofRel]);
+    assert.equal(close2.status, 0, close2.text);
+    assert.equal(close2.body?.status, "closed-local", close2.text);
+
+    // Verify docs/state.md + backlog/items/ + acceptance.md (2 minor items, ZERO bogus duplicate open-minor-ochk item!)
+    const stateMd = readFileSync(join(root, "docs/state.md"), "utf8");
+    assert.ok(stateMd.includes("Greeting function lacks JSDoc comment."), `docs/state.md missing minor 1:\n${stateMd}`);
+    assert.ok(stateMd.includes("Test does not assert non-empty return type explicitly."), `docs/state.md missing minor 2:\n${stateMd}`);
+    const backlogDir = join(root, "backlog/items");
+    assert.equal(existsSync(backlogDir), true, "backlog/items must exist");
+    const minorFiles = readdirSync(backlogDir).filter((f) => f.includes("open-minor"));
+    assert.equal(minorFiles.length, 2, `expected exactly 2 open-minor backlog items (no duplicate ochk), got: ${JSON.stringify(minorFiles)}`);
+    assert.equal(minorFiles.some((f) => f.includes("open-minor-ochk")), false, `unexpected duplicate ochk item: ${JSON.stringify(minorFiles)}`);
+    const accMd = readFileSync(join(root, `specs/${featureId}/acceptance.md`), "utf8");
+    assert.ok(accMd.includes(expectedDisclosure), `acceptance.md missing minor disclosure:\n${accMd}`);
+
+    // 7. REAL CLI audit-bundle.mjs verify -> verified!
+    const bundleParent = join(root, "audit-bundles", featureId);
+    assert.equal(existsSync(bundleParent), true, "audit-bundles/<feature> must exist");
+    const bundleDirs = readdirSync(bundleParent);
+    assert.equal(bundleDirs.length, 1, JSON.stringify(bundleDirs));
+    const bundlePath = join(bundleParent, bundleDirs[0]);
+    const verified = cli("./audit-bundle.mjs", ["verify", "--bundle", bundlePath]);
+    assert.equal(verified.status, 0, verified.text);
+    assert.equal(verified.body?.status, "verified", verified.text);
+
+    // 8. REAL CLI verify-evidence-producer.mjs --mode release -> exit 0!
+    const vep = cli("./verify-evidence-producer.mjs", ["--root", root, "--mode", "release", "--critic-packet-id", packetId, "--critic-evidence-feature-id", featureId, "--out", "evidence/verify-latest.json"]);
+    assert.equal(vep.status, 0, vep.text);
+
+    // 9. REAL CLI push-init.mjs -> reaches signature-required with ZERO critic-bound-verify / CVL / RESIDUAL blockers!
+    const push = cli("./push-init.mjs", ["--root", root, "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main"]);
+    assert.equal(push.body?.outcome, "signature-required", `push-init must reach signature-required cleanly: ${push.text}`);
+    assert.equal(push.body?.ready, true, push.text);
+    const failedChecks = (push.body?.checks ?? []).filter((c) => c.ok === false);
+    assert.deepEqual(failedChecks, [], `unexpected failing push-init checks: ${JSON.stringify(failedChecks)}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(origin, { recursive: true, force: true });
+    rmSync(keyDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+    rmSync(vepTmp, { recursive: true, force: true });
+  }
+});
