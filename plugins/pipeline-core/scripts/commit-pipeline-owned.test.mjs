@@ -858,3 +858,4 @@ test("C114 P0-2/P0-3: commit-pipeline-owned commits untracked push-threat-model,
     assert.equal(mod.code, "CPO-FOREIGN-CHANGES");
     assert.deepEqual(mod.others, ["project/push-threat-model.md"]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
