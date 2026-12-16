@@ -22,7 +22,11 @@ USAGE (Elephant)
    below, which MUST sit under `evidence/` (or `specs/<feature>/evidence/`). The
    `Write scope:` line MUST be that same path or `none`; any other path is refused
    (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE), and a missing or escaping report path is
-   refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH).
+   refused (DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH). After the verifier writes a
+   report under tracked `specs/<feature>/evidence/`, commit it (with `AI-Assisted: true`
+   and `Dispatch: stage-0 (elephant)`, or via `commit-pipeline-owned.mjs --agent`) before
+   `finish-feature --one-shot` so it does not leave a dirty tree (`feature-evidence` is
+   admitted in Critic carry-forward).
 4. Name the model explicitly in the metadata line (MP-05): the configured `read`
    duty route, never silent inheritance.
 5. A runner without a headless browser (neither Playwright nor `systemBrowserFallback`
@@ -48,7 +52,7 @@ Browser check of the built product (Verify phase). Paths only.
 
 - Always start with `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file>` (`--smoke-dir <dir>` MUST be the directory containing `{{PRODUCT_ENTRY}}`, e.g. `.` or `dist`, NEVER `scratch/` or `/tmp/`; skips broken WSL Snap Chromium stubs and selects non-snap Linux or Windows `/mnt/c/...` Chrome/Edge).
 - When Playwright is absent and `systemBrowserFallback.available` is `true` (or to produce the system-browser report in a single step), run the shell-free wrapper `node {{PLUGIN_ROOT}}/scripts/browser-evidence-preflight.mjs --root <repo> --smoke-dir <dir> --entry <file> --system-browser-smoke {{REPORT_PATH}}`.
-- On Codex: run `browser-evidence-preflight.mjs --smoke-dir ...` with `sandbox_permissions: "require_escalated"` on EVERY attempt (including `--system-browser-smoke`; the restricted sandbox blocks 127.0.0.1 loopback bind with `listen EPERM`).
+- On Codex: run `browser-evidence-preflight.mjs --smoke-dir ...` with `sandbox_permissions: "require_escalated"` on EVERY attempt when exposed in your tool contract (including `--system-browser-smoke`; the restricted sandbox blocks 127.0.0.1 loopback bind with `listen EPERM`). If the Codex subagent tool contract does not expose `sandbox_permissions` and the `workspace-write` sandbox blocks Chromium DevTools or `127.0.0.1` loopback (`BEP-LOOPBACK-LISTEN-EPERM` / `Chromium DevTools did not start`), do NOT loop: write `Browser check: UNAVAILABLE (codex-subagent-sandbox-loopback-blocked)` to `{{REPORT_PATH}}` via `apply_patch` and return so the coordinator can run `browser-evidence-preflight.mjs --system-browser-smoke` (or the project browser suite) at the escalated host boundary.
 - NEVER run `find /` or `find ~` to locate `browser-evidence-preflight.mjs` (blocked by the read guard); use the `Plugin root` path above.
 - NEVER run `command -v ... || ...` probe chains (blocked by shell grammar) and NEVER directly execute `/snap/bin/chromium` on WSL.
 - When Playwright or an interactive browser is available, exercise the Spec's high-risk vertical user journeys with synthetic test data (role/permission switches, edit/delete confirmations, reload/multi-tab persistence, import/reset, error handling, offline transitions), not only a static page load; when only `--dump-dom` fallback ran, explicitly list which interactive journeys remain unexercised in the report.
@@ -58,4 +62,4 @@ Browser check of the built product (Verify phase). Paths only.
 
 - Prefer the runner's native read tool (`Read` / `read_file`, with absolute `<worktree-root>/<repo-relative-path>` when required) for in-repo files.
 - Run at most one simple shell command per tool call (no `&&`, `;`, pipes/subshells, redirects, or inline `node -e`).
-- Write ONLY the exact `Report path:` named above (for example `specs/<feature>/evidence/browser-verifier-report.md`) via the runner's native write tool (`Write` / `write_file`).
+- Write ONLY the exact `Report path:` named above (for example `specs/<feature>/evidence/browser-verifier-report.md`) via the runner's native write/patch tool (`Write` / `write_file`, or `apply_patch` on Codex — NEVER shell redirects `>` or heredocs `<<'EOF'`).
