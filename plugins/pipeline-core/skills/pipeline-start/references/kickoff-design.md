@@ -54,10 +54,10 @@ retain their exact integration authorization.
 
 The installed `commit-msg` hook measures a `Dispatch: stage-0 (elephant)` commit against the ADR-0101 bound (3 files, 60 changed lines).
 For that commit alone the files the Pipeline generates do not count: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.gitignore` and
-`.gitattributes` at the repository root, and everything under `architecture/`, plus the fixed path set the onboarding itself writes
+`.gitattributes` at the repository root, `.claude/settings.json` (and everything under `.claude/` and `architecture/`), plus the fixed path set the onboarding and runtime initialization write
 (`lib/onboarding-scaffold-paths.mjs`): `pipeline.user.yaml`, `project/consumer-verify.mjs`, `project/critical-human-proof.json`, `README.md`,
-`backlog/README.md`, `VERSION` and `third-party-licenses.json`. Stage every target the apply reports and commit them together: that
-scaffolding commit passes without `--no-verify`. Product code, scripts and tests stay bounded, so a commit that adds them as well is refused
+`backlog/README.md`, `VERSION`, `third-party-licenses.json`, `telemetry/costs.md`, and on Codex projects `.codex/config.toml` and `.codex/agents/*.toml`. Stage every target the apply reports and commit them together: that
+scaffolding commit passes without `--no-verify`. After committing, verify with `git status --short` that none of `.claude/settings.json`, `.codex/*`, or `telemetry/costs.md` remains untracked (leaving them untracked causes `ONESHOT-VERIFY-RED` at close, the guard blocks `mv`/`rm` on `.claude/settings.json`, and committing `.claude/settings.json` or `.codex/*` after Critic invalidates Critic carry-forward). Product code, scripts and tests stay bounded, so a commit that adds them as well is refused
 when that product part alone is over the bound.
 
 Neither `kickoff apply` nor `kickoff promote apply` (`applyOnboardingKickoff`/

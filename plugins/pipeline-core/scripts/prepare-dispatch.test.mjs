@@ -2617,5 +2617,40 @@ test("C112 (CL111-3/AGY111-1/CX111-1): hasRegisteredCriticRound skips .log files
   assert.match(rEpic.passAction ?? "", /epic profile.*render-signing-request --kind residual-acceptance/u);
 });
 
+test("C114 P0-1: untracked onboarding/runtime scaffold files trigger PREP-UNTRACKED-SCAFFOLD-BEFORE-CRITIC in prepareCriticDispatch and propagate through critic-round prepare", async (t) => {
+  const { untrackedOnboardingScaffoldWarning } = await import("../lib/finish-feature-close-messages.mjs");
+  const warned = untrackedOnboardingScaffoldWarning({
+    root: "/repo",
+    runner: () => ({ status: 0, stdout: "?? .claude/settings.json\n?? .codex/config.toml\n?? telemetry/costs.md\n?? notes.txt\n", stderr: "" }),
+  });
+  assert.equal(warned?.code, "PREP-UNTRACKED-SCAFFOLD-BEFORE-CRITIC");
+  assert.match(warned.message, /git add -- \.claude\/settings\.json \.codex\/config\.toml telemetry\/costs\.md/u);
+  assert.match(warned.message, /VEP-CVL-CARRY-CONTENT-CHANGED/u);
+  assert.equal(untrackedOnboardingScaffoldWarning({
+    root: "/repo",
+    runner: () => ({ status: 0, stdout: " M .claude/settings.json\n?? notes.txt\n", stderr: "" }),
+  }), null, "tracked files and foreign untracked files do not trigger the onboarding scaffold warning");
+
+  const repo = mkdtempSync(join(tmpdir(), "c114-scaffold-warn-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  writeFileSync(join(repo, "README.md"), "# App\n\nRun `npm start`.\n");
+  mkdirSync(join(repo, "specs/feat/evidence"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat/spec.md"), "# spec\n");
+  const runCmd = (exe, argv) => {
+    if (exe !== "git" && basename(argv[0]) === "critic-dispatch-preflight.mjs") return ok(PACKET_READY);
+    if (argv[0] === "status") return { status: 0, stdout: "?? .claude/settings.json\n?? .codex/config.toml\n", stderr: "" };
+    if (argv[0] === "rev-parse") return { status: 0, stdout: `${CANDIDATE}\n`, stderr: "" };
+    if (argv[0] === "rev-list") return REV_LIST;
+    return { status: 1, stdout: "", stderr: "" };
+  };
+  const prep = prepareCriticDispatch(
+    { root: repo, spec: "specs/feat/spec.md", base: BASE, candidate: CANDIDATE, evidence: ["specs/feat/evidence/suite.json"] },
+    { runCommand: runCmd, readTemplate: () => TEMPLATE },
+  );
+  assert.equal(prep.status, "ready");
+  assert.ok(prep.warnings?.some((w) => w.code === "PREP-UNTRACKED-SCAFFOLD-BEFORE-CRITIC"), JSON.stringify(prep.warnings));
+});
+
+
 
 
