@@ -522,6 +522,7 @@ export function writeTrackedCloseEvidenceSnapshot({ root, featureId, state = nul
       architectureFitnessGaps,
       ...(verifierState.sandboxVerifierStatus !== null ? { sandboxVerifierStatus: verifierState.sandboxVerifierStatus } : {}),
       ...(verifierState.sandboxVerifierReason !== null ? { sandboxVerifierReason: verifierState.sandboxVerifierReason } : {}),
+      ...(verifierState.browserVerificationDepth !== null ? { browserVerificationDepth: verifierState.browserVerificationDepth } : {}),
       ...(verifierState.supplementaryHostNote !== null ? { supplementaryHostNote: verifierState.supplementaryHostNote } : {}),
     }, null, 2)}\n`);
     return { snapshotPath, browserReportPath };
@@ -555,6 +556,9 @@ function readRegularFileBytes(root, rel) {
 
 const SUPPLEMENTARY_HOST_LABEL = "supplementary-host-smoke (not independent sandbox verifier; real-device checks stay open)";
 const BROWSER_REPORT_UNAVAILABLE = /^\s*(?:status|browser check|result)\s*:\s*unavailable\b/imu;
+const BROWSER_STATIC_FALLBACK_RE = /system-browser(?:\s+headless)?\s+fallback|static\s+rendered\s+DOM\s+inspection\s+only|--dump-dom\s+fallback|"status"\s*:\s*"system-browser-fallback"/iu;
+const BROWSER_PARTIAL_RE = /\bunexercised\b|\bnot\s+exercised\b|\bpartial\s+coverage\b/iu;
+const CRITIC_HOST_CAVEAT_RE = /Host context caveat:\s*(.+)$/imu;
 
 function extractBrowserUnavailableReason(text, isJson = false) {
   if (isJson) {
@@ -608,10 +612,7 @@ function formatSupplementaryHostNote(rawNote) {
 
 function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDir = null, snapshot = null, allowRootFallback = true } = {}) {
   const safeFeature = typeof featureId === "string" && QUALITY_FEATURE_ID.test(featureId) && !featureId.includes("..") ? featureId : null;
-  let browserReport = null;
-  let sandboxVerifierStatus = null;
-  let sandboxVerifierReason = null;
-  let supplementaryHostNote = null;
+  let browserReport = null, sandboxVerifierStatus = null, sandboxVerifierReason = null, supplementaryHostNote = null, browserVerificationDepth = null;
   if (typeof root === "string" && root !== "") {
     const trackedDir = evidenceDir ?? (safeFeature !== null ? `specs/${safeFeature}/evidence` : null);
     const trackedChoice = trackedDir !== null ? selectBrowserReport(resolve(root, trackedDir)) : null;
@@ -622,8 +623,8 @@ function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDi
       const bytes = readRegularFileBytes(root, rel);
       if (bytes !== null) {
         browserReport = { path: rel, sha256: sha256(bytes), executed: selected.executed };
+        const text = bytes.toString("utf8");
         if (!selected.executed) {
-          const text = bytes.toString("utf8");
           const isJson = rel.toLowerCase().endsWith(".json");
           let jsonStatus = null;
           if (isJson) { try { jsonStatus = JSON.parse(text)?.status; } catch { jsonStatus = null; } }
@@ -633,9 +634,14 @@ function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDi
           sandboxVerifierStatus = isUnavailable ? "unavailable" : "not-executed";
           sandboxVerifierReason = extractBrowserUnavailableReason(text, isJson);
           if (safeFeature !== null) supplementaryHostNote = formatSupplementaryHostNote(readStartedNote(root, safeFeature));
+        } else {
+          browserVerificationDepth = BROWSER_STATIC_FALLBACK_RE.test(text) ? "static-fallback" : BROWSER_PARTIAL_RE.test(text) ? "partial" : null;
         }
       }
     }
+  }
+  if (browserVerificationDepth === null && (snapshot?.browserVerificationDepth === "static-fallback" || snapshot?.browserVerificationDepth === "partial")) {
+    browserVerificationDepth = snapshot.browserVerificationDepth;
   }
   if (sandboxVerifierStatus === null && typeof snapshot?.sandboxVerifierStatus === "string" && snapshot.sandboxVerifierStatus.trim() !== "") {
     sandboxVerifierStatus = sanitizeQualityCell(snapshot.sandboxVerifierStatus, "unavailable");
@@ -644,7 +650,7 @@ function inspectBrowserVerifierState({ root = null, featureId = null, evidenceDi
   if (supplementaryHostNote === null && typeof snapshot?.supplementaryHostNote === "string" && snapshot.supplementaryHostNote.trim() !== "") {
     supplementaryHostNote = sanitizeQualityCell(snapshot.supplementaryHostNote, null);
   }
-  return { browserReport, sandboxVerifierStatus, sandboxVerifierReason, supplementaryHostNote };
+  return { browserReport, sandboxVerifierStatus, sandboxVerifierReason, supplementaryHostNote, browserVerificationDepth };
 }
 
 export function renderAuditBundleQualitySection({ root = null, featureId = null, manifest = null } = {}) {
@@ -679,11 +685,14 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
           if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) continue;
           const freshVal = typeof receipt.session?.freshContext === "boolean" ? receipt.session.freshContext : receipt.freshContext;
           const histVal = typeof receipt.session?.historyInherited === "boolean" ? receipt.session.historyInherited : receipt.historyInherited;
+          const reportBytes = readRegularFileBytes(root, `specs/${safeFeatureId}/evidence/critic/${packetId}/report.md`);
+          const hostCaveat = reportBytes === null ? null : (CRITIC_HOST_CAVEAT_RE.exec(reportBytes.toString("utf8"))?.[1]?.trim() ?? null);
           criticReceipts.push({
             packetId,
             independence: typeof receipt.independence === "string" ? receipt.independence : "unknown",
             freshContext: typeof freshVal === "boolean" ? String(freshVal) : "unknown",
             historyInherited: typeof histVal === "boolean" ? String(histVal) : "unknown",
+            hostCaveat,
           });
         } catch { /* ignore malformed receipt */ }
       }
@@ -711,6 +720,11 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
     }
     if (verifierState.sandboxVerifierStatus !== null) {
       openGaps.push({ source: "browser-verifier", item: "sandbox-browser-verifier", status: sanitizeQualityCell(verifierState.sandboxVerifierStatus), detail: sanitizeQualityCell(verifierState.sandboxVerifierReason, "unavailable") });
+    } else if (verifierState.browserVerificationDepth !== null) {
+      openGaps.push({ source: "browser-verifier", item: "browser-verification-depth", status: verifierState.browserVerificationDepth, detail: verifierState.browserVerificationDepth === "static-fallback" ? "static rendered DOM fallback only; interactive user journeys unexercised" : "partial browser verification; unexercised journeys reported" });
+    }
+    for (const entry of criticReceipts) {
+      if (entry.hostCaveat) openGaps.push({ source: "critic-host-context", item: `critic-round:${sanitizeQualityCell(entry.packetId)}`, status: "degraded", detail: sanitizeQualityCell(entry.hostCaveat) });
     }
     for (const entry of manifestGaps) {
       openGaps.push({ source: "manifest-evidence", item: sanitizeQualityCell(entry.item), status: "gap", detail: sanitizeQualityCell(entry.code, "gap") });
@@ -736,6 +750,8 @@ export function renderAuditBundleQualitySection({ root = null, featureId = null,
     }
     if (verifierState.sandboxVerifierStatus !== null) {
       parts.push(`\n- Sandbox browser-verifier status: \`${sanitizeQualityCell(verifierState.sandboxVerifierStatus)}\`${verifierState.sandboxVerifierReason ? ` (${sanitizeQualityCell(verifierState.sandboxVerifierReason)})` : ""}\n`);
+    } else if (verifierState.browserVerificationDepth !== null) {
+      parts.push(`\n- Browser verification depth: \`${verifierState.browserVerificationDepth}\` (interactive user journeys remain unexercised)\n`);
     }
     if (verifierState.supplementaryHostNote !== null) {
       parts.push(`${verifierState.sandboxVerifierStatus !== null ? "" : "\n"}- Supplementary host note: ${sanitizeQualityCell(verifierState.supplementaryHostNote)}\n`);
@@ -839,7 +855,9 @@ export function writeMiniAuditBundleReadme({
         : ["- Mini plan approvals: none"]),
       ...(miniVerifier.sandboxVerifierStatus !== null
         ? [`- Sandbox browser-verifier: \`${sanitizeQualityCell(miniVerifier.sandboxVerifierStatus)}\`${miniVerifier.sandboxVerifierReason ? ` (${sanitizeQualityCell(miniVerifier.sandboxVerifierReason)})` : ""}`]
-        : []),
+        : miniVerifier.browserVerificationDepth !== null
+          ? [`- Browser verification depth: \`${miniVerifier.browserVerificationDepth}\` (interactive user journeys remain unexercised)`]
+          : []),
       ...(miniVerifier.supplementaryHostNote !== null
         ? [`- Supplementary host note: ${sanitizeQualityCell(miniVerifier.supplementaryHostNote)}`]
         : []),

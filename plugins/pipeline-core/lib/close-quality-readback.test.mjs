@@ -981,3 +981,28 @@ test("C112 (AGY111-2/AGY111-3/AGY111-8): extraRigorEntries populates pre-close f
     assert.equal(stageZeroCommitsWithoutTest({ root, featureId: "feat-a", runner, profile: "feature" })?.status, "listed");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C114 P1-D/P1-C: static-fallback browser depth and Critic forwardedIntent host context caveat surface in Open gaps and mini README", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { renderAuditBundleQualitySection, writeMiniAuditBundleReadme, writeTrackedCloseEvidenceSnapshot } = await import("./close-quality-readback.mjs");
+  const root = mkdtempSync(join(tmpdir(), "c114-p1d-depth-"));
+  try {
+    const pkt = "a".repeat(32);
+    mkdirSync(join(root, `specs/feat-ui/evidence/critic/${pkt}`), { recursive: true });
+    writeFileSync(join(root, "specs/feat-ui/spec.md"), "# Spec\n");
+    writeFileSync(join(root, "specs/feat-ui/evidence/browser-verifier-report.md"), "# Browser\nStatus: PASS\nRan via system-browser headless fallback (static rendered DOM inspection only; interactive journeys unexercised).\n");
+    writeFileSync(join(root, `specs/feat-ui/evidence/critic/${pkt}/receipt.json`), JSON.stringify({ independence: "source-issued-origin", session: { freshContext: true, historyInherited: false } }));
+    writeFileSync(join(root, `specs/feat-ui/evidence/critic/${pkt}/report.md`), "# Critic\n- Host context caveat: Claude host auto-injected parent user message(s) via forwardedIntent (2 attachment(s))\n");
+    writeTrackedCloseEvidenceSnapshot({ root, featureId: "feat-ui", state: { planSubmission: { profile: "mini" }, rigorHistory: [] }, criticStatus: "skipped-mini-low-risk" });
+    const snap = JSON.parse(readFileSync(join(root, "specs/feat-ui/evidence/close-quality-snapshot.json"), "utf8"));
+    assert.equal(snap.browserVerificationDepth, "static-fallback");
+    const section = renderAuditBundleQualitySection({ root, featureId: "feat-ui", manifest: { evidence: { items: [{ item: `critic-report:${pkt}`, status: "carried" }] } } });
+    assert.match(section, /Browser verification depth: `static-fallback`/u);
+    assert.match(section, /\| browser-verifier \| browser-verification-depth \| static-fallback \|/u);
+    assert.match(section, /\| critic-host-context \| critic-round:a{32} \| degraded \|.*forwardedIntent/u);
+    const mini = writeMiniAuditBundleReadme({ root, featureId: "feat-ui", candidateCommit: "b".repeat(40), criticStatus: "skipped-mini-low-risk" });
+    assert.match(readFileSync(join(root, mini.path), "utf8"), /Browser verification depth: `static-fallback`/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
