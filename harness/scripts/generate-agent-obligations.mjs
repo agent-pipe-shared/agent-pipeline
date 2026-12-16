@@ -480,7 +480,9 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("- **Consumer paths.** A Pipeline script is named by the absolute plugin root the dispatch printed:");
   put("  `node <plugin-root>/scripts/<script>.mjs`, never `plugins/pipeline-core/...` relative to a consumer project");
   put("  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.");
-  put("- **Edit and read routes.** Change files with the Edit or Write tool, never a heredoc append or a shell redirect.");
+  put("- **Edit and read routes.** Change files with the Edit or Write tool (on Codex code-mode, `functions.exec` with");
+  put("  `tools.apply_patch` using repository-relative paths IS the native edit/write tool, and `tools.exec_command` is");
+  put("  the admitted read/test tool), never a heredoc append or a shell redirect.");
   put("  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).");
   put("- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,");
   put("  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.");
