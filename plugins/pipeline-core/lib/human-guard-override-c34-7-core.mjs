@@ -2,7 +2,7 @@
 // Guard module "human-guard-override-c34-7-core" (layer 6), split out of human-guard-override.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHAT_GATE_CONFIRMATION_MISMATCH, CHAT_GATE_NOT_ATTENDED, chatAttributionRecord, runRegisteredAttendedChatGateConfirmation } from "./chat-gate-ceremony.mjs";
@@ -565,9 +565,25 @@ export function observeHumanGuardOverrideGovernanceConsumption({
   }
 }
 
+function isUninitializedOverrideStore(paths) {
+  if (existsSync(paths.key) || existsSync(paths.audit) || existsSync(paths.auditHead)) return false;
+  for (const dir of [paths.requests, paths.plans, paths.capabilities, paths.briefedAuthorizations]) {
+    try { if (readdirSync(dir).length > 0) return false; } catch { return false; }
+  }
+  return true;
+}
+
 export function verifyHumanGuardOverrideAudit({ rootDir, spawn = spawnSync } = {}) {
   const repo = topology(rootDir, spawn);
   const paths = storage(repo.common);
+  if (isUninitializedOverrideStore(paths)) {
+    return {
+      schema: "pipeline.human-guard-override-audit-verification.v1",
+      status: "valid",
+      entries: 0,
+      lastMac: null,
+    };
+  }
   const secret = key(paths);
   const entries = verifiedAuditEntries(paths, secret);
   return {

@@ -39,6 +39,7 @@ import {
   BRIEFED_TEST_CHANGE_KIND,
   HGO_TRUST_ANCHOR_NEW_KEY_CONFIRMATION_REQUIRED,
   buildHumanGuardOverrideSignatureIntent,
+  classifyNonLiftableGuardDenials,
   concurrentWorktreeAdvisory,
   consumeHumanGuardOverride,
   describeHumanGuardOverrideSelection,
@@ -7887,6 +7888,38 @@ test("L16-7: without a deadline the observation is exactly as before: every git 
     humanGuardOverrideInternals.repositoryObservation(realpathSync(root), spawn);
     assert.ok(timeouts.length >= 4);
     assert.deepEqual(timeouts.filter((timeout) => timeout !== 5000), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C114 P0-4: PIPELINE-HOOKS-SETTINGS-REQUIRES-CANONICAL-WRITER is non-liftable without verify-audit loop, and verifyHumanGuardOverrideAudit accepts an uninitialized store without creating a key", () => {
+  const classified = classifyNonLiftableGuardDenials([{
+    guard: "guard-lifecycle-ready.mjs",
+    reason: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): PIPELINE-HOOKS-SETTINGS-REQUIRES-CANONICAL-WRITER: a governed shell command cannot write the project hook settings file.",
+  }]);
+  assert.equal(classified?.status, "non-liftable-recovery-required");
+  assert.equal(classified?.code, "PIPELINE-HOOKS-SETTINGS-REQUIRES-CANONICAL-WRITER");
+  assert.match(classified?.nextAction?.reason ?? "", /git add -- \.claude\/settings\.json/u);
+  assert.doesNotMatch(classified?.nextAction?.reason ?? "", /verify-audit/u);
+
+  const root = fixture();
+  try {
+    assert.deepEqual(verifyHumanGuardOverrideAudit({ rootDir: root }), {
+      schema: "pipeline.human-guard-override-audit-verification.v1",
+      status: "valid",
+      entries: 0,
+      lastMac: null,
+    });
+    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    writeFileSync(join(common, "agent-pipeline", "human-guard-overrides", "command-offers.jsonl"), "{\"schema\":\"offer\"}\n", { mode: 0o600 });
+    assert.deepEqual(verifyHumanGuardOverrideAudit({ rootDir: root }), {
+      schema: "pipeline.human-guard-override-audit-verification.v1",
+      status: "valid",
+      entries: 0,
+      lastMac: null,
+    });
+    assert.equal(inspectHumanGuardOverrideAudit({ rootDir: root }).code, "HGO-AUDIT-KEY", "uninitialized audit check must not silently generate audit.key");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

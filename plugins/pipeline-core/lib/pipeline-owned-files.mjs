@@ -51,6 +51,29 @@ function featurePackageFileOwned(root, path) {
   } catch { return false; }
 }
 
+// C114 P0-2/P0-3: untracked Pipeline-written close/evidence artifacts admitted in both Stage-0 commits and Critic carry-forward.
+// Strictly untracked regular non-symlink files on disk (never modified tracked files or foreign paths).
+const UNTRACKED_BROWSER_REPORT = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/evidence\/([^/]+)$/u;
+const BROWSER_REPORT_NAME = /browser[-_ ]?(?:verif|check|report|smoke)[^/]*\.(?:md|json)$/iu;
+function untrackedCloseArtifactOwned(root, path) {
+  if (typeof root !== "string" || typeof path !== "string") return false;
+  try {
+    const file = join(root, path);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return false;
+    if (path === "project/push-threat-model.md") {
+      if (info.size > 1024 * 1024) return false;
+      return /^#\s+\S/mu.test(readFileSync(file, "utf8"));
+    }
+    if (path === "telemetry/costs.md") return info.size <= 1024 * 1024;
+    const match = UNTRACKED_BROWSER_REPORT.exec(path);
+    if (!match || !BROWSER_REPORT_NAME.test(match[2]) || info.size > 4 * 1024 * 1024) return false;
+    const state = JSON.parse(readFileSync(resolveAuthorityArtifactPath("state", { rootDir: root }).path, "utf8"));
+    const activeId = state?.activeFeature?.id ?? state?.continuity?.featureId ?? null;
+    return typeof activeId === "string" && activeId !== "" && match[1] === activeId;
+  } catch { return false; }
+}
+
 /**
  * C75 L2 (R-8 follow-up): the subset of `paths` the materialization wrote: a path an HMAC-authenticated record of the writer `pipeline-state.mjs materialize-architecture` (the writer-commit store under
  * the git common directory) lists with the sha256 of the bytes now on disk. The same rule `scripts/commit-pipeline-owned.mjs` applies when it commits them (that script still holds its own copy; a library file
@@ -131,7 +154,8 @@ export function porcelainPaths(status) {
 /** owned: the Pipeline's own dirty files; others: everything else that is dirty. */
 export function classifyDirtyTree(status, root = null, { withMaterialized = false } = {}) {
   const paths = porcelainPaths(status);
-  const owned = (path) => isPipelineOwnedPath(path) || (typeof root === "string" && featurePackageFileOwned(root, path));
+  const untrackedSet = new Set(porcelainPaths(String(status ?? "").split("\n").filter((line) => line.startsWith("?? ")).join("\n")));
+  const owned = (path) => isPipelineOwnedPath(path) || (typeof root === "string" && (featurePackageFileOwned(root, path) || (untrackedSet.has(path) && untrackedCloseArtifactOwned(root, path))));
   // C75 L2 (R-8 follow-up): the files the materialization wrote are the Pipeline's own too, where an authenticated writer-commit record lists the path with the digest on disk
   // (`commit-pipeline-owned.mjs` commits exactly those); a clean-tree refusal (`withMaterialized`, set by the two remedy functions only) no longer calls them foreign. The command's own classification keeps them apart (its materialization step).
   const rest = paths.filter((path) => !owned(path));

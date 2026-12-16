@@ -48,10 +48,14 @@ export function heldDependencyRepair() {
 
 // The held-dependency refusal, spelled once for the queue preparation, the launch admission and the read-only check; `queueNotWritten` is the sentence the preparation adds when it refuses before it publishes a row.
 // C75 I (T-S7): `readiness.registryFault` is set when the readiness was derived from commits because the registry could not be read; a dependency still held then also names that registry repair.
-function heldDependencyRefusal(held, slices, { queueNotWritten = false, readiness = null } = {}) {
+export function heldDependencyRefusal(held, slices, { queueNotWritten = false, readiness = null } = {}) {
   const registry = readiness?.registryFault;
+  const sandboxBlind = registry ? SANDBOX_BLIND.test(String(registry.reason ?? "")) : false;
+  const registryRepair = sandboxBlind
+    ? `${SANDBOX_RERUN} (on Codex: sandbox_permissions: "require_escalated"; do NOT run session-authority-repair.mjs heal because .git is read-only inside the sandbox)`
+    : registry?.repair;
   return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}${registry ? "; the session registry could not be read, and these dependencies were not proven from commits" : ""}`,
-    repair: registry ? `${heldDependencyRepair()}. The session registry could not be read (${String(registry.code)}); to read it again: ${registry.repair}` : heldDependencyRepair() };
+    repair: registry ? `${heldDependencyRepair()}. The session registry could not be read (${String(registry.code)}); to read it again: ${registryRepair}` : heldDependencyRepair() };
 }
 
 /**

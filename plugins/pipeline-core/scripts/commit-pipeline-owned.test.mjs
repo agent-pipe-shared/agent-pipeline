@@ -829,3 +829,32 @@ test("C109 (B9b/CX-2): real armWriterCommitCapability arms approve-plan W3-P2 AD
     assert.deepEqual(modArmed.paths, []);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("C114 P0-2/P0-3: commit-pipeline-owned commits untracked push-threat-model, telemetry/costs.md, and active-feature browser-verifier report while keeping modified tracked copies and foreign reports refused/untouched", () => {
+  const f = featureRepo("c114-untracked-close-artifacts");
+  try {
+    f.put("project/push-threat-model.md", "# Push Threat Model\n\nReviewed for local-only delivery.\n");
+    f.put("telemetry/costs.md", "| date | feature |\n| --- | --- |\n");
+    f.put("specs/feat-1/evidence/browser-verifier-report.md", "# Browser verifier report\n\nStatus: PASS\n");
+    f.put("specs/other-feat/evidence/browser-verifier-report.md", "# Other feature\n");
+    f.put("notes.txt", "foreign\n");
+    f.run("checkout", "--", "specs/feat-1/lifecycle.json");
+    rmSync(join(f.root, f.evidencePath), { force: true });
+
+    const res = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(res.status, "committed", JSON.stringify(res));
+    assert.deepEqual([...res.owned].sort(), [
+      "project/push-threat-model.md",
+      "specs/feat-1/evidence/browser-verifier-report.md",
+      "telemetry/costs.md",
+    ]);
+    assert.deepEqual([...(res.untouched ?? [])].sort(), [
+      "notes.txt",
+      "specs/other-feat/evidence/browser-verifier-report.md",
+    ]);
+    f.put("project/push-threat-model.md", "# Push Threat Model\n\nHand-edited.\n");
+    const mod = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(mod.status, "refused");
+    assert.equal(mod.code, "CPO-FOREIGN-CHANGES");
+    assert.deepEqual(mod.others, ["project/push-threat-model.md"]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }

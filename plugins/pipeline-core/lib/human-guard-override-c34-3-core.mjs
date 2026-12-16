@@ -107,6 +107,20 @@ export function classifyNonLiftableGuardDenials(denials) {
       nextAction: { kind: "repair-required", reason: "Produce the receipt with the producer command the refusal names. This refusal does not offer an override." },
     };
   }
+  // C114 P0-4 (Codex C113 close blocker): hook-settings canonical-writer refusals are non-liftable; routing through HGO emitted verify-audit which failed with HGO-AUDIT-KEY when no prior override existed.
+  if (codes.every(code => code === "PIPELINE-HOOKS-SETTINGS-REQUIRES-CANONICAL-WRITER")) {
+    return {
+      status: "non-liftable-recovery-required",
+      code: "PIPELINE-HOOKS-SETTINGS-REQUIRES-CANONICAL-WRITER",
+      cause: denials.map(denial => String(denial.reason)).join("\n"),
+      recoveryGuidance: [],
+      coDenialSummary: null,
+      nextAction: {
+        kind: "repair-required",
+        reason: "Do not move, delete, or shell-edit .claude/settings.json. Use settings-allowlist-merge.mjs for approved permission changes; if .claude/settings.json is untracked from onboarding, commit it with git add -- .claude/settings.json and git commit (AI-Assisted: true / Dispatch: stage-0 (elephant)) instead of moving it. This refusal does not offer an override.",
+      },
+    };
+  }
   if (!humanOnly && !diagnosticOnly) return null;
   return {
     status: "non-liftable-recovery-required",

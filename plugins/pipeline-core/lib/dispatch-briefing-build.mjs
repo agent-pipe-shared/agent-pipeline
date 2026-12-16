@@ -818,7 +818,7 @@ ${pkg.goal}${factsBlock(pkg)}
 
 ### 2. Context files
 
-${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
+${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${Array.isArray(pkg.newFiles) && pkg.newFiles.length > 0 ? `\n- New files to create (not yet present on the base commit — create them, do NOT checkpoint because they are absent): ${pkg.newFiles.map((path) => `\`${path}\``).join(", ")}.` : ""}${reconContextLine(pkg)}
 
 ### 3. DoD checks
 
@@ -830,7 +830,7 @@ ${pkg.targeted.map((command) => `  - ${withTestTimeout(command)}`).join("\n")}
 ${boundedCaptureLine(pkg)}
 - Quick check: missing — unknown, no quick PASS.${pkg.broader === undefined ? "" : `\n- Required broader checks: ${pkg.broader}.`}
 ${verify}${lineBoundCheck}
-- Test-first (QG-04/07): 1. Write cases from Spec (never from the code you are about to write); record them RED against the original code, before your first production edit. 2. Implement. 3. Run exactly those cases GREEN, then targeted checks (step-1 case changed after step 2 only with a written justification).
+- Test-first (QG-04/07): 1. Write cases from Spec (never from the code you are about to write); record them RED against the original code, before your first production edit${Array.isArray(pkg.newFiles) && pkg.newFiles.length > 0 ? " (for new files not yet on the base commit, create the Spec test file first and record its RED run failing on the missing module/behavior before creating the production files)" : ""}. 2. Implement. 3. Run exactly those cases GREEN, then targeted checks (step-1 case changed after step 2 only with a written justification).
 - Journey coverage: test whole user journeys and actual effect (covered/not covered).
 - Failure classes: when this assignment repairs a review finding or a reported defect, fix & test that class in scope.
 - Fixtures mirror real input (absolute paths included); prefer existing test files; if new, name it in the report as needing registration.${generatedOutputBullet(pkg)}${visualCheckBlock(pkg)}

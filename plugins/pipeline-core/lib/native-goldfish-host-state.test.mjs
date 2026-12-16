@@ -2802,6 +2802,36 @@ const cases = [
     assert.deepEqual([...updatedRow.writeScope].sort(), [...refinedFiles].sort());
   }) },
 
+  { id: "NGHSZ12", name: "C114 P1-2: heldDependencyRefusal names require_escalated instead of session-authority-repair heal when registryFault is sandbox EPERM/EROFS", run: () => {
+    const slices = [{ id: "CM-01-r6", state: "ready", writeScope: ["src/a.mjs"] }];
+    const sandboxRefused = hostState.heldDependencyRefusal(["CM-01-r6"], slices, {
+      queueNotWritten: true,
+      readiness: {
+        registryFault: {
+          code: "SDC-AUTHORITY-UNAVAILABLE",
+          reason: "registry-lock-create-failed: EPERM (no lock is held; read-only sandbox mount)",
+          repair: hostState.readinessUnavailableRepair(),
+        },
+      },
+    });
+    assert.equal(sandboxRefused.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+    assert.match(sandboxRefused.repair, /sandbox_permissions: "require_escalated"/u);
+    assert.match(sandboxRefused.repair, /do NOT run session-authority-repair\.mjs heal/u);
+
+    const realCorrupt = hostState.heldDependencyRefusal(["CM-01-r6"], slices, {
+      queueNotWritten: true,
+      readiness: {
+        registryFault: {
+          code: "SDC-REGISTRY-CORRUPT",
+          reason: "catalogue.json is malformed",
+          repair: hostState.readinessUnavailableRepair(),
+        },
+      },
+    });
+    assert.match(realCorrupt.repair, /session-authority-repair\.mjs inspect --root/u);
+    assert.doesNotMatch(realCorrupt.repair, /do NOT run session-authority-repair\.mjs heal/u);
+  } },
+
 ];
 
 /** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */

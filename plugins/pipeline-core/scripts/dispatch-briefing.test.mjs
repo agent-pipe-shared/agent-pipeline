@@ -5052,6 +5052,24 @@ test("C113 (Codex 0.178 readiness): Codex Goldfish briefing clarifies code-mode 
   assert.match(obVendored, /functions\.exec` with[\s\S]*tools\.apply_patch` using repository-relative paths IS the native edit\/write tool/u);
 });
 
+test("C114 P1-3: greenfield packages with newFiles list them explicitly under Context files and clarify test-first RED creation, while packages without newFiles stay unchanged", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const gf = packageFixture({ paths: [PATH_A, "plugins/x/new-mod.mjs"], newFiles: ["plugins/x/new-mod.mjs"] });
+  const gfBuilt = runDispatchBriefing(gf.argv, depsOf(gf.fx));
+  assert.equal(gfBuilt.ok, true, JSON.stringify(gfBuilt).slice(0, 400));
+  assert.match(gfBuilt.text, /New files to create \(not yet present on the base commit — create them, do NOT checkpoint because they are absent\): `plugins\/x\/new-mod\.mjs`\./u);
+  assert.match(gfBuilt.text, /for new files not yet on the base commit, create the Spec test file first and record its RED run failing on the missing module\/behavior before creating the production files/u);
+  assert.deepEqual(verifyGeneratedBriefing(gfBuilt.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+
+  const plain = packageFixture({});
+  const plainBuilt = runDispatchBriefing(plain.argv, depsOf(plain.fx));
+  assert.equal(plainBuilt.ok, true);
+  assert.equal(plainBuilt.text.includes("New files to create (not yet present"), false);
+  assert.equal(plainBuilt.text.includes("for new files not yet on the base commit"), false);
+});
+
+
 
 
 
