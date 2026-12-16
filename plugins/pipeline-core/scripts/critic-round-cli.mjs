@@ -470,7 +470,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
     admission = "already-admitted";
   }
   const herePosix = HERE.replace(/\\/gu, "/");
-  return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
+  return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }), ...(Array.isArray(prepared.warnings) && prepared.warnings.length > 0 ? { warnings: prepared.warnings } : {}),
     next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
       close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
       note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close. Finalize with close and commit the returned lineage paths BEFORE making any correction commit (prevents CCA-TRANSPORT-SOURCE-DRIFT).` } });

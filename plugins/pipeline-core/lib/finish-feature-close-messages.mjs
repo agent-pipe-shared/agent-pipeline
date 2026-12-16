@@ -18,12 +18,47 @@ import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "./own-sessio
 import { readProjectBranchModel } from "./pr-merge-core.mjs";
 import { remoteCommit } from "./push-prepare-core.mjs";
 import { spawnSyncClosed } from "./sync-process.mjs";
+import { onboardingRuntimeScaffoldPaths, onboardingScaffoldPaths } from "./onboarding-scaffold-paths.mjs";
 
 // C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
 // Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
 // the clean-tree route below tells the exact cleanup, and the close's rerun holds them out of the Verify's tree and gives them back (isCloseHeldOutput). Anything else, a lookalike included, stays foreign.
 const TRANSIENT_RUN_FILE = /^(?:\.agent-pipeline|\.claude)\/\.proof-wait-stop-[A-Za-z0-9._-]+\.json$|^evidence\/verify-candidate\.json$/u;
 export const isPipelineTransientRunFile = (path) => typeof path === "string" && TRANSIENT_RUN_FILE.test(path);
+// C114 P0-1: onboarding/runtime scaffold files that belong in the initial scaffold commit and must never be moved/deleted via `mv`.
+const UNTRACKED_SCAFFOLD_PATHS = Object.freeze(new Set([
+  ".claude/settings.json",
+  ...onboardingScaffoldPaths(),
+  ...onboardingRuntimeScaffoldPaths(),
+]));
+const PROTECTED_RUNTIME_SCAFFOLD_PATHS = Object.freeze(new Set([
+  ".claude/settings.json",
+  ...onboardingRuntimeScaffoldPaths(),
+]));
+export const isOnboardingScaffoldPath = (path) => typeof path === "string" && UNTRACKED_SCAFFOLD_PATHS.has(path);
+
+/**
+ * C114 P0-1: warn BEFORE Critic Round 1 when onboarding/runtime scaffold files (`.claude/settings.json`,
+ * `.codex/*`, `telemetry/costs.md`, etc.) are still untracked so they are committed before Critic rather
+ * than causing ONESHOT-VERIFY-RED at close or breaking Critic carry-forward afterwards.
+ */
+export function untrackedOnboardingScaffoldWarning({ root, runner }) {
+  try {
+    if (typeof runner !== "function") return null;
+    const untracked = dirtyEntriesRead(runner)
+      .filter(({ untracked: isNew, path }) => isNew && isOnboardingScaffoldPath(path))
+      .map(({ path }) => path)
+      .sort();
+    if (untracked.length === 0) return null;
+    const hasRuntime = untracked.some((path) => PROTECTED_RUNTIME_SCAFFOLD_PATHS.has(path));
+    return {
+      code: "PREP-UNTRACKED-SCAFFOLD-BEFORE-CRITIC",
+      message: `Untracked onboarding/runtime scaffold file(s) found (${untracked.join(", ")}): commit them BEFORE running Critic (`
+        + `\`git add -- ${untracked.join(" ")}\` and \`git commit -m "chore(pipeline): commit onboarding scaffold" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)"\`). `
+        + `Leaving them untracked causes ONESHOT-VERIFY-RED at close${hasRuntime ? ", the guard blocks moving .claude/settings.json, and committing .claude/settings.json or .codex/* after Critic ends Critic carry-forward (VEP-CVL-CARRY-CONTENT-CHANGED)" : ""}.`,
+    };
+  } catch { return null; }
+}
 
 // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
 // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
@@ -35,14 +70,16 @@ export const dirtyNamesOf = (runner) => { const entries = dirtyEntriesRead(runne
 export function cleanTreeRouteOf({ runner, root, stateWriter, refuses, sign = null, then }) {
   const entries = dirtyEntriesRead(runner);
   const transientEntries = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)); const transient = transientEntries.map(({ path }) => path);
-  const dirtyEntries = entries.filter(({ path }) => !transient.includes(path)); const dirty = dirtyEntries.map(({ path }) => path);
-  if (dirty.length === 0 && transient.length === 0) return null;
+  const scaffoldEntries = entries.filter(({ untracked, path }) => untracked && !transient.includes(path) && PROTECTED_RUNTIME_SCAFFOLD_PATHS.has(path)); const scaffold = scaffoldEntries.map(({ path }) => path);
+  const dirtyEntries = entries.filter(({ path }) => !transient.includes(path) && !scaffold.includes(path)); const dirty = dirtyEntries.map(({ path }) => path);
+  if (dirty.length === 0 && transient.length === 0 && scaffold.length === 0) return null;
   const steps = [];
   if (transient.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own run files ${transient.join(", ")} are untracked records it writes itself and writes again (a proof-wait stop marker, an earlier Verify result): move exactly these out of the work tree (into scratch/, for example), never commit them`);
+  if (scaffold.length > 0) steps.push(`(${steps.length + 1}) the untracked onboarding/runtime scaffold file(s) ${scaffold.join(", ")} must NOT be moved or deleted (the guard blocks moving .claude/settings.json): commit them with \`git add -- ${scaffold.join(" ")}\` and \`git commit -m "chore(pipeline): commit onboarding scaffold" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)"\` (if Critic already reviewed this feature, run a quick Critic delta round afterwards because runtime config changes end carry-forward)`);
   if (dirty.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`);
   if (sign !== null) steps.push(`(${steps.length + 1}) ${sign} (the signature is made on the clean tree at the current HEAD: commit nothing between the signature and its command)`);
   steps.push(`(${steps.length + 1}) ${then}`);
-  const all = [...transientEntries, ...dirtyEntries];
+  const all = [...transientEntries, ...scaffoldEntries, ...dirtyEntries];
   return `the work tree has ${all.length} uncommitted path(s) (${named(all)}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
 }
 

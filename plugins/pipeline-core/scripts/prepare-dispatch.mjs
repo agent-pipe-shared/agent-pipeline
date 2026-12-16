@@ -22,7 +22,7 @@ import { criticRunnerFromEnv, isWslEnv } from "../lib/critic-route-assurance.mjs
 import { ANTIGRAVITY_NATIVE_MODELS, CLAUDE_FAMILY_ALIASES } from "../lib/dispatch-model-enforcement.mjs";
 import { aliasOfModel } from "../lib/dispatch-model-exception.mjs";
 import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
-import { browserVerifierUnobservedForFeature } from "../lib/finish-feature-close-messages.mjs";
+import { browserVerifierUnobservedForFeature, untrackedOnboardingScaffoldWarning } from "../lib/finish-feature-close-messages.mjs";
 const claudeAgentModel = (id) => (typeof id === "string" ? (aliasOfModel(id, CLAUDE_FAMILY_ALIASES) ?? id) : id);
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
@@ -552,6 +552,7 @@ export function prepareCriticDispatch(input, deps = {}) {
   if (readmeSkeletonOpen({ exists: (p) => exists(resolve(root, p)), readBytes: (p) => read(resolve(root, p)) })) {
     warnings.push({ code: "PREP-README-SKELETON-BEFORE-CRITIC", message: "README.md is still the seeded onboarding skeleton; editing root README.md after Critic ends Critic carry-forward (VEP-CVL-CARRY-CONTENT-CHANGED) and forces an extra delta round. Finalize and commit README.md before running Critic." });
   }
+  const scaffoldWarn = untrackedOnboardingScaffoldWarning({ root, runner: (exe, args) => run(exe, args) }); if (scaffoldWarn !== null) warnings.push(scaffoldWarn);
   let featureId = value.featureId ?? value.coordinatorOnly?.courseAdmission?.featureId ?? null;
   for (const rel of featureId === null ? ["project/pipeline-state.json", ".claude/pipeline-state.json"] : []) {
     try { const id = JSON.parse(read(resolve(root, rel), "utf8"))?.activeFeature?.id; if (typeof id === "string" && id !== "") { featureId = id; break; } } catch {}
