@@ -354,16 +354,21 @@ export function earlyOpenChecksAndBrowserStop({ root, featureId, runner, openChe
 const cleanCell = (value, fallback) => { const s = String(value ?? "").replace(/[\r\n\t|]+/gu, " ").replace(/\s+/gu, " ").trim(); return s === "" ? fallback : s; };
 /** Append one idempotent ledger row to telemetry/costs.md when the file exists and does not yet list this featureId. */
 function priorCloseTelemetrySums(content) {
-  let tokenRows = 0, sumIn = 0, sumOut = 0, sumCw = 0, sumCr = 0, sessionRows = 0, sumSessions = 0;
+  let tokenRows = 0, sumIn = 0, sumOut = 0, sumCw = 0, sumCr = 0, cwRows = 0, crRows = 0, sessionRows = 0, sumSessions = 0;
   for (const line of String(content ?? "").split(/\r?\n/u)) {
     if (!line.startsWith("|") || !line.includes("auto-recorded at local close") || line.includes("cumulative;")) continue;
     const cell = (line.split("|")[6] ?? "").trim();
-    const tm = /^in\s+(\d+)\s*\/\s*out\s+(\d+)\s*\/\s*cache-write\s+(\d+)\s*\/\s*cache-read\s+(\d+)$/u.exec(cell);
-    if (tm) { tokenRows += 1; sumIn += Number(tm[1]); sumOut += Number(tm[2]); sumCw += Number(tm[3]); sumCr += Number(tm[4]); continue; }
+    const tm = /^in\s+(\d+)\s*\/\s*out\s+(\d+)\s*\/\s*cache-write\s+(\d+|n\/a)\s*\/\s*cache-read\s+(\d+|n\/a)$/u.exec(cell);
+    if (tm) {
+      tokenRows += 1; sumIn += Number(tm[1]); sumOut += Number(tm[2]);
+      if (tm[3] !== "n/a") { cwRows += 1; sumCw += Number(tm[3]); }
+      if (tm[4] !== "n/a") { crRows += 1; sumCr += Number(tm[4]); }
+      continue;
+    }
     const sm = /^(\d+)\s+session\(s\)$/u.exec(cell);
     if (sm) { sessionRows += 1; sumSessions += Number(sm[1]); }
   }
-  return { tokenRows, sumIn, sumOut, sumCw, sumCr, sessionRows, sumSessions };
+  return { tokenRows, sumIn, sumOut, sumCw, sumCr, cwRows, crRows, sessionRows, sumSessions };
 }
 
 export function appendCloseTelemetryRow({ root, featureId, profile = null, criticStatus = null, telemetryRun = null, date = new Date().toISOString().slice(0, 10) } = {}) {
@@ -379,17 +384,24 @@ export function appendCloseTelemetryRow({ root, featureId, profile = null, criti
     let tokenSummary = "-";
     let note = "auto-recorded at local close";
     if (t !== null && t !== undefined && typeof t === "object") {
-      const nums = [t.input, t.output, t.cacheWrite, t.cacheRead].every((v) => typeof v === "number" && Number.isFinite(v));
-      if (prior.tokenRows > 0 && nums) {
-        if (t.input >= prior.sumIn && t.output >= prior.sumOut && t.cacheWrite >= prior.sumCw && t.cacheRead >= prior.sumCr) {
-          tokenSummary = `in ${t.input - prior.sumIn} / out ${t.output - prior.sumOut} / cache-write ${t.cacheWrite - prior.sumCw} / cache-read ${t.cacheRead - prior.sumCr}`;
+      const inOk = typeof t.input === "number" && Number.isFinite(t.input);
+      const outOk = typeof t.output === "number" && Number.isFinite(t.output);
+      const cwOk = typeof t.cacheWrite === "number" && Number.isFinite(t.cacheWrite);
+      const crOk = typeof t.cacheRead === "number" && Number.isFinite(t.cacheRead);
+      if (prior.tokenRows > 0 && inOk && outOk) {
+        const cwDelta = !cwOk || (prior.cwRows === 0 ? true : t.cacheWrite >= prior.sumCw);
+        const crDelta = !crOk || (prior.crRows === 0 ? true : t.cacheRead >= prior.sumCr);
+        if (t.input >= prior.sumIn && t.output >= prior.sumOut && cwDelta && crDelta) {
+          const cwVal = cwOk ? (prior.cwRows > 0 ? t.cacheWrite - prior.sumCw : t.cacheWrite) : "n/a";
+          const crVal = crOk ? (prior.crRows > 0 ? t.cacheRead - prior.sumCr : t.cacheRead) : "n/a";
+          tokenSummary = `in ${t.input - prior.sumIn} / out ${t.output - prior.sumOut} / cache-write ${cwVal} / cache-read ${crVal}`;
           note = "delta since prior close; auto-recorded at local close";
         } else {
-          tokenSummary = `in ${t.input} / out ${t.output} / cache-write ${t.cacheWrite} / cache-read ${t.cacheRead}`;
+          tokenSummary = `in ${t.input} / out ${t.output} / cache-write ${cwOk ? t.cacheWrite : "n/a"} / cache-read ${crOk ? t.cacheRead : "n/a"}`;
           note = "cumulative; auto-recorded at local close";
         }
       } else {
-        tokenSummary = `in ${t.input ?? "n/a"} / out ${t.output ?? "n/a"} / cache-write ${t.cacheWrite ?? "n/a"} / cache-read ${t.cacheRead ?? "n/a"}`;
+        tokenSummary = `in ${inOk ? t.input : "n/a"} / out ${outOk ? t.output : "n/a"} / cache-write ${cwOk ? t.cacheWrite : "n/a"} / cache-read ${crOk ? t.cacheRead : "n/a"}`;
       }
     } else if (typeof telemetryRun?.sessions === "number") {
       if (prior.sessionRows > 0) {

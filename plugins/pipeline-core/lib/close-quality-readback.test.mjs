@@ -959,6 +959,15 @@ test("C112 (AGY111-2/AGY111-3/AGY111-8): extraRigorEntries populates pre-close f
     assert.match(costs, /\| feat-1 \| feature \| - \| close \(reviewed\) \| in 100 \/ out 50 \/ cache-write 10 \/ cache-read 20 \| - \| - \| auto-recorded at local close \|/u);
     assert.match(costs, /\| feat-2 \| mini \| - \| close \(reviewed\) \| in 40 \/ out 25 \/ cache-write 5 \/ cache-read 10 \| - \| - \| delta since prior close; auto-recorded at local close \|/u);
     assert.match(costs, /\| feat-3 \| mini \| - \| close \(reviewed\) \| in 50 \/ out 10 \/ cache-write 0 \/ cache-read 0 \| - \| - \| cumulative; auto-recorded at local close \|/u);
+    // C114 P0-B: Antigravity/Gemini rows with cacheWrite: null ("n/a") still compute per-feature deltas across features.
+    writeFileSync(join(root, "telemetry/costs.md"), "| Date | Feature | Profile | Phase | Notes | Tokens | Cost | Currency | Remark |\n|---|---|---|---|---|---|---|---|---|\n");
+    appendCloseTelemetryRow({ root, featureId: "agy-1", profile: "feature", telemetryRun: { tokens: { input: 1000, output: 200, cacheWrite: null, cacheRead: 800 } }, date: "2026-12-16" });
+    appendCloseTelemetryRow({ root, featureId: "agy-2", profile: "mini", telemetryRun: { tokens: { input: 1120, output: 240, cacheWrite: null, cacheRead: 950 } }, date: "2026-12-16" });
+    appendCloseTelemetryRow({ root, featureId: "agy-3", profile: "mini", telemetryRun: { tokens: { input: 50, output: 10, cacheWrite: null, cacheRead: 20 } }, date: "2026-12-16" });
+    const agyCosts = readFileSync(join(root, "telemetry/costs.md"), "utf8");
+    assert.match(agyCosts, /\| agy-1 \| feature \| - \| close \(reviewed\) \| in 1000 \/ out 200 \/ cache-write n\/a \/ cache-read 800 \| - \| - \| auto-recorded at local close \|/u);
+    assert.match(agyCosts, /\| agy-2 \| mini \| - \| close \(reviewed\) \| in 120 \/ out 40 \/ cache-write n\/a \/ cache-read 150 \| - \| - \| delta since prior close; auto-recorded at local close \|/u);
+    assert.match(agyCosts, /\| agy-3 \| mini \| - \| close \(reviewed\) \| in 50 \/ out 10 \/ cache-write n\/a \/ cache-read 20 \| - \| - \| cumulative; auto-recorded at local close \|/u);
     const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
     git(["init", "-q"]); git(["config", "user.name", "T"]); git(["config", "user.email", "t@e.invalid"]);
     git(["add", "specs/feat-a/spec.md"]); git(["commit", "-qm", "docs: spec"]);
