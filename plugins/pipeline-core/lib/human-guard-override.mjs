@@ -116,6 +116,11 @@ export function executeOwnedHumanGuardLegacyAuthorityOperation(handle) {
   return data.operation();
 }
 
+function isCanonicalRequestRoot(value) {
+  return typeof value === "string" && value.length > 0 && !/[\0\r\n]/u.test(value)
+    && (isAbsolute(value) || /^[A-Za-z]:[\\/]/u.test(value));
+}
+
 function hgoSweepSelection(repository, nowMs) {
   const before = hgoAuthorityInventory(repository), paths = before.paths;
   if (before.groups.get("locks").length) fail("HGO-SWEEP-HELD", "override locks require their original owning settlement");
@@ -152,13 +157,13 @@ function hgoSweepSelection(repository, nowMs) {
     const digest = basename(row.path).slice(0, -5);
     const retired = hgoRetiredExpired(row, nowMs);
     if (retired) {
-      if (retired.root === repository.primaryRoot && sha(retired) === digest && !referenced.has(row.ref.path)
+      if (isCanonicalRequestRoot(retired.root) && sha(retired) === digest && !referenced.has(row.ref.path)
           && !capabilities.some(value => value.requestSha256 === digest && value.status === "armed")) eligible.push(row);
       continue;
     }
     const request = validatedRequest(paths, digest, JSON.parse(row.bytes.toString("utf8")));
     const expiry = Date.parse(request.expiresAt);
-    if (request.root !== repository.primaryRoot || !Number.isFinite(expiry)
+    if (!isCanonicalRequestRoot(request.root) || !Number.isFinite(expiry)
         || new Date(expiry).toISOString() !== request.expiresAt) fail("HGO-SWEEP-REQUEST", "request root or canonical expiry is invalid");
     const matching = capabilities.filter(value => value.requestSha256 === digest);
     if (referenced.has(row.ref.path) || matching.some(value => value.status === "armed")) continue;
@@ -234,12 +239,13 @@ function hgoSweepRequestsCore(rootDir) {
   const inputSha256 = sha({entry: "sweep-requests", nowMs, refs: selected.map(row => row.ref), before: before.memberships});
   return hgoPlanningPublication({repo, paths, entry: "sweep-requests", intendedPath: selected[0].path,
     additionalPaths: selected.slice(1).map(row => row.path), inputSha256}, () => {
-    for (const row of selected) {
-      const current = hgoAuthorityInventory(repository);
-      for (const [namespace, rows] of before.groups) {
-        const expected = rows.filter(item => !removedPaths.has(item.path)).map(item => item.fact);
-        if (canonical(current.groups.get(namespace).map(item => item.fact)) !== canonical(expected)) fail("HGO-SWEEP-CAS", "source inventory changed before request removal");
+    const preLoop = hgoAuthorityInventory(repository);
+    for (const [namespace, rows] of before.groups) {
+      if (canonical(preLoop.groups.get(namespace).map(item => item.fact)) !== canonical(rows.map(item => item.fact))) {
+        fail("HGO-SWEEP-CAS", "source inventory changed before request removal");
       }
+    }
+    for (const row of selected) {
       hgoSweepPhysicalUnlink(repository, row); removedPaths.add(row.path);
     }
     const current = hgoAuthorityInventory(repository);

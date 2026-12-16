@@ -15,7 +15,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1621,4 +1621,29 @@ test("G20-66: an unrelated commit between the write and the commit of the writer
   git("add", "writer-state.json");
   const { code, stderr } = commit(dir, "chore(pipeline): the writer output after an unrelated commit");
   assert.equal(code, 0, stderr);
+});
+
+test("C115: upgrading pre-commit hook via applyInstall prunes superseded verified runtime snapshots", () => {
+  const { dir } = freshRepo("c115-prune-snapshots");
+  const first = applyInstall({ rootDir: dir, ...PLUGIN_DIRS });
+  assert.equal(first.status, "installed");
+  const hookStateDir = join(dir, ".git", "agent-pipeline", "pre-commit-hook");
+  const activeRuntime = readdirSync(hookStateDir).filter((name) => /^runtime-[a-f0-9]{64}$/.test(name));
+  assert.equal(activeRuntime.length, 1);
+  // Seed a verified older runtime snapshot directly beside the active one.
+  const manifestBody = JSON.stringify({ schema: "pipeline.git-hook-runtime-snapshot.v1", inventory: [] }) + "\n";
+  const oldDigest = sha256Of(manifestBody);
+  const oldDir = join(hookStateDir, `runtime-${oldDigest}`);
+  mkdirSync(oldDir, { mode: 0o700 });
+  writeFileSync(join(oldDir, "snapshot.json"), manifestBody, { mode: 0o600 });
+  assert.equal(existsSync(oldDir), true);
+
+  const upgraded = applyInstall({ rootDir: dir, ...PLUGIN_DIRS });
+  assert.equal(upgraded.status, "installed");
+  assert.equal(existsSync(oldDir), false, "superseded verified runtime snapshot is pruned on upgrade");
+  assert.deepEqual(
+    readdirSync(hookStateDir).filter((name) => /^runtime-[a-f0-9]{64}$/.test(name)),
+    activeRuntime,
+    "active runtime snapshot stays intact",
+  );
 });

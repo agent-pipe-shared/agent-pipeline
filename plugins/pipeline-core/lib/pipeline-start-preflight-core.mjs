@@ -6,9 +6,11 @@
  * them without reaching into scripts/ (candidate 33 layer order); scripts/pipeline-start-preflight.mjs
  * imports and re-exports the same names.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { sweepHumanGuardOverrideRequestsAll } from "./human-guard-override.mjs";
 import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
+import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { parseYaml } from "./yaml-lite.mjs";
 import {
   bindScratchDescriptor,
@@ -343,6 +345,55 @@ export function observeCoordinatorModelDrift({ rootDir, runner, env = process.en
     source,
     message: `Notice: declared coordinator model (${declaredModel}, from ${source}) differs from observed session model (${observedModel}); host runtime does not enforce coordinator model routing automatically.`,
   };
+}
+
+export const HGO_REQUEST_SWEEP_SCHEMA = "pipeline.bootstrap-hgo-request-sweep.v1";
+export const HGO_BOOTSTRAP_SWEEP_THRESHOLD = 256;
+
+/**
+ * Fail-open bootstrap housekeeping for expired human-guard-override requests.
+ * Skips immediately with null when the store is absent or holds fewer than `threshold` files
+ * (zero overhead and zero envelope growth on ordinary repositories). When `>= threshold`,
+ * sweeps expired/consumed unreferenced requests via `sweepHumanGuardOverrideRequestsAll`.
+ */
+export function runBootstrapHgoRequestSweep({
+  rootDir = process.cwd(),
+  threshold = HGO_BOOTSTRAP_SWEEP_THRESHOLD,
+  deps = {},
+} = {}) {
+  let commonDir = typeof deps.commonDir === "string" && deps.commonDir !== "" ? deps.commonDir : null;
+  if (commonDir === null) {
+    try { commonDir = (deps.discoverRepositoryFn ?? discoverRepository)(rootDir)?.commonDir ?? null; }
+    catch { return null; }
+  }
+  if (!commonDir) return null;
+  const requestsDir = join(commonDir, "agent-pipeline", "human-guard-overrides", "requests");
+  let count = 0;
+  try {
+    if (!existsSync(requestsDir)) return null;
+    count = readdirSync(requestsDir).length;
+  } catch { return null; }
+  if (count < threshold) return null;
+  try {
+    const result = (deps.sweepAllFn ?? sweepHumanGuardOverrideRequestsAll)({ rootDir });
+    return {
+      schema: HGO_REQUEST_SWEEP_SCHEMA,
+      status: result.status,
+      removed: result.removed,
+      retained: result.retained,
+      remainingEligible: result.remainingEligible,
+      faults: [],
+    };
+  } catch (error) {
+    return {
+      schema: HGO_REQUEST_SWEEP_SCHEMA,
+      status: "unavailable",
+      removed: 0,
+      retained: count,
+      remainingEligible: null,
+      faults: [String(error?.code ?? "unknown")],
+    };
+  }
 }
 
 /**

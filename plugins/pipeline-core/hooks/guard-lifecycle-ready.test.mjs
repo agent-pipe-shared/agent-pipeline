@@ -3576,7 +3576,7 @@ test("signature mode's authorize-by-signature is admitted in exactly its printed
 const FITNESS_SCRIPT_17 = fileURLToPath(new URL("../scripts/architecture-fitness.mjs", import.meta.url));
 function assertGuardVerdict17(path, command, admitted) {
   assert.equal(isSanctionedLifecycleCommand(command, path), admitted, command);
-  const result = evaluateLifecycleReadyGuard(bash(command), { projectDir: path, requireProjectOnboardingReadyFn() { deny("runtime-attestation-required"); } });
+  const result = evaluateLifecycleReadyGuard(bash(command), { projectDir: path, requireProjectOnboardingReadyFn() { deny("runtime-attestation-required"); }, recordHumanGuardDenialFn: () => ({ status: "unavailable" }) });
   if (admitted) assert.deepEqual(result, { exitCode: 0, stderr: "" }, command);
   else assert.equal(result.exitCode, 2, command);
 }
@@ -3601,8 +3601,9 @@ test("17 emit-signature-digest and render-copy-safe are admitted in exactly thei
       `${copySafe} --activate`, `${copySafe} --plan-sha256 ${plan}`,
       `node '${HUMAN_OVERRIDE_SCRIPT}' render-copy-safe --repo /tmp/other --request-sha256 ${request}`,
       `node '${HUMAN_OVERRIDE_SCRIPT}' render-copy-safe --repo '${path}' --request-sha256 ${"a".repeat(63)}`,
-      // the arming and the chat-mode authorize are NOT widened by this: authorize-by-signature keeps its proof boundary
-      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}'`,
+      // the arming, chat-mode authorize, and attended repair-audit are NOT widened by this: authorize-by-signature keeps its proof boundary
+      // (C115 promoted closed-shape `sweep-requests --repo <root> [--all]` to a typed recovery for HGO-REQUEST-NAMESPACE-FULL.)
+      `node '${HUMAN_OVERRIDE_SCRIPT}' repair-audit --repo '${path}' --preimage-sha256 ${request} --activate`,
     ]) assertGuardVerdict17(path, command, false);
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
@@ -13610,6 +13611,7 @@ const RR_STATES = {
 function rrRunCommand(path, command, state) {
   return evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, {
     projectDir: path, runner: "claude", requireProjectOnboardingReadyFn: RR_STATES[state],
+    recordHumanGuardDenialFn: () => ({ status: "unavailable" }),
   });
 }
 function rrAdmitted(path) {
@@ -14973,4 +14975,41 @@ test("C109 (CX-3): consumer repos without harness/verify-suites.json admit commi
     assert.equal(c28DraftRun(path, "node --test tests/rules.test.mjs").exitCode, 2);
     assert.equal(c28DraftRun(path, "node --test tests/*.test.mjs").exitCode, 2);
   } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
+test("C115: guard-human-override.mjs sweep-requests is admitted in exact closed form and refuses foreign repos or extra flags", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
+    for (const cmd of [
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}'`,
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}' --all`,
+    ]) {
+      assertGuardVerdict17(path, cmd, true);
+      const readyHit = evaluateLifecycleReadyGuard(bash(cmd), {
+        projectDir: path,
+        runner: "claude",
+        requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }),
+        recordHumanGuardDenialFn: () => ({ status: "unavailable" }),
+      });
+      assert.equal(readyHit.exitCode, 0, `expected admitted in ready session: ${cmd} -> ${readyHit.stderr}`);
+    }
+    for (const bad of [
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --all --repo '${path}'`,
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}-other' --all`,
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}' --all --extra`,
+      `node '${HUMAN_OVERRIDE_SCRIPT}' sweep-requests --repo '${path}' --activate`,
+    ]) {
+      assertGuardVerdict17(path, bad, false);
+    }
+    // Win32 canonical root spelling parity for sweep-requests.
+    const root32 = "D:\\Dev\\Web\\Toolbox";
+    const verdict32 = (args) => sanctionedHumanOverrideArgs(canonicalRootSpelling(args, root32, "win32"), root32);
+    assert.equal(verdict32(["sweep-requests", "--repo", "D:/Dev/Web/Toolbox"]), true);
+    assert.equal(verdict32(["sweep-requests", "--repo", "d:\\dev\\web\\toolbox", "--all"]), true);
+    assert.equal(verdict32(["sweep-requests", "--repo", "D:/Dev/Web/Other", "--all"]), false);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
 });

@@ -1390,3 +1390,63 @@ test("AC-160: the namespace-full refusal names the one-shot sweep-requests --all
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C115: sweep-requests --all sweeps expired v3 and retired v2 requests from linked worktrees and Windows/POSIX paths, and still rejects malformed relative roots", () => {
+  const root = fixture();
+  const wtRoot = mkdtempSync(join(tmpdir(), "hgo-wt-"));
+  try {
+    rmSync(wtRoot, { recursive: true, force: true });
+    const addWt = spawnSync("git", ["worktree", "add", "--detach", wtRoot, "HEAD"], { cwd: root, encoding: "utf8" });
+    assert.equal(addWt.status, 0, addWt.stderr);
+    // Live primary request stays; expired v3 worktree request & expired v2 cross-OS/worktree requests must be swept.
+    const live = seedOverridableDenial(root, "C115 live primary\n");
+    const wtExpired = recordHumanGuardDenial({
+      rootDir: wtRoot, pluginRoot: PLUGIN_ROOT, toolName: "Write",
+      toolInput: { file_path: "wt-note.md", content: "C115 wt expired\n" },
+      denials: [{ guard: "guard-lifecycle-ready.mjs", reason: "GUARD-DEVPLAN-SHELL" }],
+      nowMs: Date.now() - 86400000, ttlMs: 60000,
+    });
+    assert.equal(wtExpired.status, "planned");
+    // Delete the worktree before sweeping to mirror real post-subagent lifecycle.
+    const rmWt = spawnSync("git", ["worktree", "remove", "--force", wtRoot], { cwd: root, encoding: "utf8" });
+    assert.equal(rmWt.status, 0, rmWt.stderr);
+    const dir = hgoRequestsDir(root);
+    const digest = (value) => createHash("sha256").update(canonical(value)).digest("hex");
+    const retiredWin = {
+      schema: "pipeline.human-guard-override-request.v2",
+      root: "C:\\Users\\po\\worktree-old",
+      commandClass: "retired-win-wt",
+      mode: "standard",
+      authorSourceRoot: null,
+      expiresAt: "2026-08-31T10:00:00.000Z",
+    };
+    const retiredWinSha = digest(retiredWin);
+    writeFileSync(join(dir, `${retiredWinSha}.json`), JSON.stringify(retiredWin), { mode: 0o600 });
+    const out = io();
+    assert.equal(main(["sweep-requests", "--repo", root, "--all"], out), 0, out.stderr);
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.status, "swept", out.stdout);
+    assert.equal(result.removed, 2, out.stdout);
+    assert.equal(result.retained, 1, out.stdout);
+    assert.deepEqual(readdirSync(dir), [`${live.requestSha256}.json`]);
+
+    // A malformed relative root in a v3 request still fails closed with HGO-SWEEP-REQUEST.
+    const rawLive = JSON.parse(readFileSync(join(dir, `${live.requestSha256}.json`), "utf8"));
+    const malformed = { ...rawLive, root: "relative/not-canonical", expiresAt: "2026-08-31T10:00:00.000Z" };
+    const malformedSha = digest(malformed);
+    writeFileSync(join(dir, `${malformedSha}.json`), JSON.stringify(malformed), { mode: 0o600 });
+    const bad = io();
+    assert.notEqual(main(["sweep-requests", "--repo", root, "--all"], bad), 0);
+    assert.match(bad.stderr, /HGO-SWEEP-REQUEST/u);
+  } finally {
+    rmSync(wtRoot, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C115: humanGuardRouteUnavailableReason surfaces the sweep-requests --all repair on HGO-REQUEST-NAMESPACE-FULL", () => {
+  const err = new HumanGuardOverrideError("HGO-REQUEST-NAMESPACE-FULL", "namespace holds 3072 requests");
+  const text = humanGuardRouteUnavailableReason("command", { error: err });
+  assert.match(text, /code=HGO-REQUEST-NAMESPACE-FULL/u);
+  assert.match(text, /Repair:.*sweep-requests --repo <absolute-root> --all/u);
+});

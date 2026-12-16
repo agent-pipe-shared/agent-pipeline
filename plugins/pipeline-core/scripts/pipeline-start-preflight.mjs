@@ -33,10 +33,9 @@ import { discoverRepository, inspectSignedDescriptorCustodyRepository } from "..
 import { WSL_FRESHNESS_BOUNDARY_ID } from "./ruleset-freshness.mjs";
 // The manifest-version resolver and the bootstrap scratch lifecycle live in a lib core so hooks import them without reaching into scripts/.
 // `export ... from` makes no local binding, so the two functions this file calls itself are imported separately.
-import { runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
+import { MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE, modelRoleBootstrapField, readActiveFeatureBootstrapSummary, runBootstrapHgoRequestSweep, runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
 import { resolveActiveRunner } from "../lib/pipeline-start-preflight-plugin-core.mjs";
 import { SCHEMA, observePipelineStartPreflight } from "../lib/pipeline-start-preflight-observe-core.mjs";
-import { MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE, modelRoleBootstrapField, readActiveFeatureBootstrapSummary } from "../lib/pipeline-start-preflight-core.mjs";
 export {
   observeDutyNotRuntimeLive,
   installedPipelineIdentity,
@@ -70,7 +69,7 @@ export {
   scopePreflightToRole,
   modelRoleBootstrapField,
 } from "../lib/pipeline-start-preflight-core.mjs";
-export { SCRATCH_LIFECYCLE_SCHEMA, resolvePluginManifestVersion, runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
+export { HGO_REQUEST_SWEEP_SCHEMA, SCRATCH_LIFECYCLE_SCHEMA, resolvePluginManifestVersion, runBootstrapHgoRequestSweep, runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
 
 /**
  * A lock's recorded version must equal `currentVersion` exactly. Fail-closed
@@ -639,6 +638,7 @@ export function main(options = {}) {
   if (result.statusScope !== "pipeline-governance-activation" && !isSubagentRole) {
     try { bootstrapHousekeeping.scratchLifecycle = runBootstrapScratchLifecycle(); } catch { /* non-gating */ }
     try { bootstrapHousekeeping.worktreeSweep = runBootstrapWorktreeSweep(); } catch { /* non-gating */ }
+    try { const hgoRequestSweep = runBootstrapHgoRequestSweep(); if (hgoRequestSweep !== null) bootstrapHousekeeping.hgoRequestSweep = hgoRequestSweep; } catch { /* non-gating */ }
   }
   let closeAndPushCapability;
   try {

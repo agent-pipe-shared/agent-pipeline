@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 // Source target: plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs
-import {closeSync,fsyncSync,lstatSync,mkdirSync,openSync,readdirSync,renameSync,rmdirSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
+import {closeSync,fsyncSync,lstatSync,mkdirSync,openSync,readdirSync,renameSync,rmSync,rmdirSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
 import {basename,dirname,join,relative,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {footprintFail,footprintFingerprint,footprintIdentity,footprintSha256,physicalFootprintPath,readPhysicalFootprint} from './git-hook-footprint.mjs';
@@ -138,3 +138,24 @@ function removeOwnedRuntimeTemp({state,temporary,owner:expectedOwner=null,allowL
 function writeSyncedFile(path,bytes){const fd=openSync(path,'wx',0o600);try{let offset=0;while(offset<bytes.length)offset+=writeSync(fd,bytes,offset,bytes.length-offset);try{fsyncSync(fd);}catch(e){if(['EPERM','EACCES','EINVAL','ENOTSUP'].includes(e.code))footprintFail('GHS-FILE-SYNC-UNAVAILABLE');throw e;}}finally{closeSync(fd);}}
 function syncFile(path){let fd;try{fd=openSync(path,process.platform==='win32'?'r+':'r');fsyncSync(fd);}catch(e){if(['EPERM','EACCES','EINVAL','ENOTSUP'].includes(e.code))footprintFail('GHS-FILE-SYNC-UNAVAILABLE');throw e;}finally{if(fd!==undefined)closeSync(fd);}}
 function syncDirectory(path){let fd;try{fd=openSync(path,'r');fsyncSync(fd);}catch(e){if(process.platform!=='win32'||!['EPERM','EINVAL','EISDIR','EACCES','ENOTSUP'].includes(e.code))throw e;}finally{if(fd!==undefined)closeSync(fd);}}
+const RUNTIME_SNAPSHOT_DIR=/^runtime-([a-f0-9]{64})$/;
+/** Best-effort bounded storage: remove superseded `runtime-<64-hex>` snapshots verified by their own `snapshot.json` digest. Never removes active/kept digests, symlinks, or foreign directories, and never throws on a single entry. */
+export function pruneSupersededGitHookRuntimeSnapshots({stateDir,keepManifestSha256,keepDigests=[]}={}){
+ const removed=[],retained=[];
+ let state;try{state=resolve(stateDir);if(!physicalFootprintPath(state,{missing:true,directory:true}))return {removed,retained};}catch{return {removed,retained};}
+ const keep=new Set([keepManifestSha256,...(Array.isArray(keepDigests)?keepDigests:[])].filter(d=>typeof d==='string'&&/^[a-f0-9]{64}$/.test(d)));
+ let names;try{names=readdirSync(state).sort();}catch{return {removed,retained};}
+ for(const name of names){
+  const match=RUNTIME_SNAPSHOT_DIR.exec(name);if(match===null)continue;
+  if(keep.has(match[1])){retained.push(name);continue;}
+  try{
+   const target=join(state,name),stat=lstatSync(target);
+   if(stat.isSymbolicLink()||!stat.isDirectory()){retained.push(name);continue;}
+   const manifest=readPhysicalFootprint(join(target,'snapshot.json'),{max:1048576,within:target});
+   if(!manifest||manifest.sha256!==match[1]){retained.push(name);continue;}
+   rmSync(target,{recursive:true,force:true,maxRetries:3});removed.push(name);
+  }catch{retained.push(name);}
+ }
+ try{syncDirectory(state);}catch{}
+ return {removed,retained};
+}

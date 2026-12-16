@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
+import { pruneSupersededGitHookRuntimeSnapshots, publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
 import { renderGitHookSnapshotAdmission } from "./git-hook-snapshot-admission.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { assessHookCurrentness, renderSnapshotStaleCheck } from "./hook-currentness.mjs";
@@ -494,6 +494,7 @@ export function applyInstall({ rootDir, pluginLibDir = DEFAULT_PLUGIN_LIB_DIR, o
     implSha256: sha256(implContent),
   };
   atomicWrite(markerPath(plan.commonDir), `${JSON.stringify(marker, null, 2)}\n`, 0o600);
+  try { pruneSupersededGitHookRuntimeSnapshots({ stateDir: snapshotState, keepManifestSha256: runtimeSnapshot.manifestSha256 }); } catch { /* best-effort; active install already succeeded */ }
   return {
     status: plan.status === "ready-to-upgrade" ? "upgraded" : "installed",
     hookPath: plan.hookPath,

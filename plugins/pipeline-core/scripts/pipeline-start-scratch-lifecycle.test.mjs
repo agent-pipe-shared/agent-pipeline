@@ -21,6 +21,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  HGO_REQUEST_SWEEP_SCHEMA,
+  runBootstrapHgoRequestSweep,
   runBootstrapScratchLifecycle,
   runBootstrapWorktreeSweep,
   SCRATCH_LIFECYCLE_SCHEMA,
@@ -440,4 +442,47 @@ test("runBootstrapWorktreeSweep declines a just-created registered worktree imme
   assert.deepEqual(result.faults, []);
   assert.equal(result.registeredWorktreeSweep.retiredCount, 0);
   assert.equal(existsSync(worktreePath), true, "a just-created registered worktree must survive the wired bootstrap sweep, before any commit");
+});
+
+test("C115: runBootstrapHgoRequestSweep skips below threshold, sweeps when at/above threshold, and stays fail-open", () => {
+  const root = freshRepo();
+  commitOne(root);
+  assert.equal(runBootstrapHgoRequestSweep({ rootDir: root, threshold: 2 }), null, "absent requests dir skips");
+  const reqDir = join(root, ".git", "agent-pipeline", "human-guard-overrides", "requests");
+  mkdirSync(reqDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(reqDir, `${"a".repeat(64)}.json`), "{}\n", { mode: 0o600 });
+  assert.equal(runBootstrapHgoRequestSweep({ rootDir: root, threshold: 2 }), null, "below threshold skips without invoking sweep");
+
+  writeFileSync(join(reqDir, `${"b".repeat(64)}.json`), "{}\n", { mode: 0o600 });
+  let called = 0;
+  const swept = runBootstrapHgoRequestSweep({
+    rootDir: root,
+    threshold: 2,
+    deps: {
+      sweepAllFn: () => {
+        called += 1;
+        return { status: "swept", runs: 1, removed: 2, retained: 0, remainingEligible: 0 };
+      },
+    },
+  });
+  assert.equal(called, 1);
+  assert.equal(swept?.schema, HGO_REQUEST_SWEEP_SCHEMA);
+  assert.equal(swept?.status, "swept");
+  assert.equal(swept?.removed, 2);
+  assert.deepEqual(swept?.faults, []);
+
+  const faulted = runBootstrapHgoRequestSweep({
+    rootDir: root,
+    threshold: 2,
+    deps: {
+      sweepAllFn: () => {
+        const err = new Error("simulated lock");
+        err.code = "HGO-SWEEP-HELD";
+        throw err;
+      },
+    },
+  });
+  assert.equal(faulted?.schema, HGO_REQUEST_SWEEP_SCHEMA);
+  assert.equal(faulted?.status, "unavailable");
+  assert.deepEqual(faulted?.faults, ["HGO-SWEEP-HELD"]);
 });

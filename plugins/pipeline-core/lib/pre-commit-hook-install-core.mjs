@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
+import { pruneSupersededGitHookRuntimeSnapshots, publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
 import { renderGitHookSnapshotAdmission } from "./git-hook-snapshot-admission.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { assessHookCurrentness, renderSnapshotStaleCheck } from "./hook-currentness.mjs";
@@ -879,6 +879,7 @@ export function applyInstall({ rootDir, pluginLibDir = DEFAULT_PLUGIN_LIB_DIR, p
     implSha256: sha256(implContent),
   };
   writeFileSync(markerPath(commonDir), `${JSON.stringify(marker, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  try { pruneSupersededGitHookRuntimeSnapshots({ stateDir: snapshotState, keepManifestSha256: runtimeSnapshot.manifestSha256 }); } catch { /* best-effort; active install already succeeded */ }
 
   return { status: "installed", hookPath, implPath: impl, markerPath: markerPath(commonDir) };
 }

@@ -5,12 +5,12 @@
 // removed before a test ends.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { inspectGitHookSourceSnapshot, publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
+import { inspectGitHookSourceSnapshot, pruneSupersededGitHookRuntimeSnapshots, publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
 
 const CATALOG = "protected-baseline.json";
 const REAL_CATALOG = readFileSync(join(import.meta.dirname, "..", CATALOG));
@@ -115,4 +115,29 @@ test("C76 CI-G9: an unavailable ACL verdict on the root is refused as GHS-MODE w
   assert.equal(caught?.code, "GHS-MODE");
   assert.ok(caught.message.includes("unavailable") && caught.message.includes("DACL observation"), caught.message);
   assert.ok(!caught.message.includes("someone") && !caught.message.includes("AppData"), caught.message);
+});
+
+test("C115: pruneSupersededGitHookRuntimeSnapshots removes verified old snapshots and retains active, foreign, and tampered directories", (t) => {
+  const f = fixture(t);
+  const first = publish(f);
+  writeFileSync(join(f.plugin, "hooks/h.mjs"), "export const h = 3;\n");
+  const second = publish(f);
+  assert.notEqual(second.manifestSha256, first.manifestSha256);
+
+  // Plant a foreign directory whose name matches runtime-<64-hex> but whose snapshot.json digest does NOT match.
+  const foreignName = `runtime-${"b".repeat(64)}`;
+  const foreignDir = join(f.state, foreignName);
+  mkdirSync(foreignDir, { mode: 0o700 });
+  writeFileSync(join(foreignDir, "snapshot.json"), "{\"foreign\":true}\n", { mode: 0o600 });
+
+  // Plant a non-matching sibling directory (must never be touched).
+  const siblingDir = join(f.state, "commit-scope");
+  mkdirSync(siblingDir, { mode: 0o700 });
+
+  const pruned = pruneSupersededGitHookRuntimeSnapshots({ stateDir: f.state, keepManifestSha256: second.manifestSha256 });
+  assert.deepEqual(pruned.removed, [`runtime-${first.manifestSha256}`]);
+  assert.equal(existsSync(first.root), false, "superseded verified snapshot is removed");
+  assert.equal(existsSync(second.root), true, "active snapshot is retained");
+  assert.equal(existsSync(foreignDir), true, "unverified/foreign directory is retained");
+  assert.equal(existsSync(siblingDir), true, "non-snapshot sibling directory is retained");
 });

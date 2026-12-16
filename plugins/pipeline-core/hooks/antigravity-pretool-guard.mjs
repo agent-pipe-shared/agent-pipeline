@@ -886,6 +886,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
             ...commandDisclosureFields(projectRoot, toolName, toolInput, command),
           };
         }
+        const namespaceFull = error?.code === "HGO-REQUEST-NAMESPACE-FULL";
         overrideGuidance = [
           "",
           ...(hostBoundary ? [WHO_ACTS_NEXT_EXTERNAL_OPERATOR] : []),
@@ -904,16 +905,18 @@ export async function runAntigravityPreToolGuard(rawInput) {
             }
             : {
               status: "effect-reconciliation-required",
-              code: "HGO-DECISION-RECORD-UNAVAILABLE",
+              code: namespaceFull ? "HGO-REQUEST-NAMESPACE-FULL" : "HGO-DECISION-RECORD-UNAVAILABLE",
               nextAction: {
                 kind: "typed-recovery",
                 action: {
                   executable: process.execPath,
-                  argv: [join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs"), "verify-audit", "--repo", projectRoot],
-                  mutation: false,
+                  argv: namespaceFull
+                    ? [join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs"), "sweep-requests", "--repo", projectRoot, "--all"]
+                    : [join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs"), "verify-audit", "--repo", projectRoot],
+                  mutation: namespaceFull,
                   requiresConfirmation: false,
                   executionBoundary: "local-process",
-                  expected: { schema: "pipeline.human-guard-override-audit-verification.v1", status: "valid" },
+                  expected: namespaceFull ? { status: "swept" } : { schema: "pipeline.human-guard-override-audit-verification.v1", status: "valid" },
                 },
                 after: "retry the identical original action to obtain a fresh bound plan",
               },

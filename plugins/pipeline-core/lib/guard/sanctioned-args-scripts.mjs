@@ -743,6 +743,10 @@ export function sanctionedHumanOverrideArgs(args, root) {
   if (args[0] === "verify-audit") {
     return args[1] === "--repo" && args[2] === root && args.length === 3;
   }
+  if (args[0] === "sweep-requests") {
+    return args[1] === "--repo" && args[2] === root
+      && (args.length === 3 || (args.length === 4 && args[3] === "--all"));
+  }
   // ADR-0059 Decision 4: `signature` mode's own decisive final step -- and, until this
   // branch existed, the one command in the family that every guard PRINTED as the next
   // step while the base check below refused it, because `args[0] === "authorize"` is a

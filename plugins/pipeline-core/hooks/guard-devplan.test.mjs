@@ -1329,7 +1329,7 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
       if (checkFilter !== "" && !id.includes(checkFilter)) return;
       if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
     };
-    const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+    const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }), recordHumanGuardDenialFn: () => ({ status: "unavailable" }) };
     const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
     const label = (args) => args.join(" ").replaceAll(dir, "<root>");
     const boundary = (args) => run("architecture-boundary-check.mjs", args);
@@ -1387,7 +1387,7 @@ for (const [lifecycle, state] of [["draft", UNAPPROVED_STATE], ["approved", APPR
   const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
   const run = (script, args) => [process.execPath, join(scriptsDir, script), ...args].map((value) => JSON.stringify(value)).join(" ");
   const prd = "specs/feature/prd.md";
-  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }), recordHumanGuardDenialFn: () => ({ status: "unavailable" }) };
   const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
   const label = (args) => args.join(" ").replaceAll(dir, "<root>");
   const verifyV = (id, ok, detail) => {

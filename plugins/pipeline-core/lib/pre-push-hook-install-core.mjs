@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "./entrypoint.mjs";
-import { publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
+import { pruneSupersededGitHookRuntimeSnapshots, publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
 import { renderGitHookSnapshotAdmission } from "./git-hook-snapshot-admission.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { assessHookCurrentness } from "./hook-currentness.mjs";
@@ -804,5 +804,6 @@ export function applyInstall({ rootDir, pluginLibDir = DEFAULT_PLUGIN_LIB_DIR, o
     return {status: "durability-unavailable", code: "PRE-PUSH-INSTALL-DURABILITY-UNAVAILABLE"};
   }
 
+  try { pruneSupersededGitHookRuntimeSnapshots({ stateDir: snapshotState, keepManifestSha256: runtimeSnapshot.manifestSha256 }); } catch { /* best-effort; active install already succeeded */ }
   return { status: "installed", hookPath, implPath: impl, markerPath: markerPath(commonDir) };
 }

@@ -415,7 +415,9 @@ export function humanGuardRouteUnavailableReason(subject, outcome = {}, options 
     const reason = `${headline}\nReason: planning the route failed with code=${code}.`;
     const recoveryLine = code === AUDIT_LOCK_AMBIGUOUS_CODE
       ? humanGuardAuditLockRecoveryLine(outcome.error, options)
-      : null;
+      : code === "HGO-REQUEST-NAMESPACE-FULL"
+        ? `Repair: ${HGO_SWEEP_REPAIR}`
+        : null;
     return recoveryLine === null ? reason : `${reason}\n${recoveryLine}`;
   }
   const planned = object(outcome) && object(outcome.planned) ? outcome.planned : {};
