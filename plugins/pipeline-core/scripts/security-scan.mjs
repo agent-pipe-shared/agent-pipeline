@@ -21,7 +21,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, packageSourcesInputFromFiles, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, dirtyWorkingTreeHint, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, packageSourcesInputFromFiles, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
 // C72 W2-SEC (C46) + C73 G10a: the v2 coverage lists and the one-line security status live in the support file (this file is at its line bound); they are the same exports as before.
@@ -752,6 +752,7 @@ export function printSummary(evidence, critical = false, exceptions = null) {
     console.log("destination: local-only");
     console.log("Security evidence for a local-only repository cannot be used for a push; configure a remote and rerun the scan.");
   }
+  const dirtyHint = dirtyWorkingTreeHint(evidence); if (dirtyHint !== null) console.log(dirtyHint);
   console.log(`\nVerdict: ${verdict}${policyNote} (thresholds: ${evidence.thresholds.block_on.join(", ")}) -> exit ${evidence.exitCode}`);
 }
 

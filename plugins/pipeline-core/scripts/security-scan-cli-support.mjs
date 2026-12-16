@@ -776,3 +776,9 @@ export function formatV2CoverageLines(verdictDoc) {
 
 /** C73 G7d: the one-line coverage text lives in lib/security-close-status.mjs (the close readback reads it there); the script keeps its export. */
 export { formatSecurityCoverageLine };
+
+/** C114 P2-1: actionable one-line hint when shared-tree security scan refuses a dirty tree, naming --scan-mode snapshot. */
+export function dirtyWorkingTreeHint(evidence) {
+  if (evidence?.candidate?.reason !== "working-tree-not-clean") return null;
+  return "Hint: working tree has uncommitted paths; for a read-only scan of committed HEAD without changing the tree, pass --scan-mode snapshot (e.g. --scan-mode snapshot --out-dir scratch/security-diag); for delivery evidence, commit or clean uncommitted paths first.";
+}

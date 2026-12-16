@@ -216,6 +216,9 @@ test("T32 pin 2 (GREEN today, guards the kept behaviour): shared-tree mode still
       scanners: [{ tool: "license-check", status: "ERROR", classification: "candidate_snapshot", reason: "working-tree-not-clean" }],
     });
     assert.equal(readFileSync(declaredPath(fx.rootDir), "utf8"), fx.dirtyBytes, "the refusal must leave the caller's dirty worktree untouched");
+    const { dirtyWorkingTreeHint } = await import("./security-scan-cli-support.mjs");
+    assert.match(dirtyWorkingTreeHint(evidence) ?? "", /--scan-mode snapshot/u);
+    assert.equal(dirtyWorkingTreeHint({ candidate: { reason: null } }), null);
   } finally {
     rmSync(fx.rootDir, { recursive: true, force: true });
   }
