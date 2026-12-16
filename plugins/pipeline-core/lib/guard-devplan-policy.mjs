@@ -456,10 +456,14 @@ function planProfileLockedToIntake(state, projectDir, readIntakeProfile) {
 export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state = null, projectDir = null, readIntakeProfile = defaultReadIntakeProfile } = {}) {
   const customExempt = Array.isArray(gate?.exemptPaths) ? gate.exemptPaths.filter((p) => typeof p === "string" && p !== "") : [];
   const betweenFeaturePrefixes = [...DEFAULT_EXEMPT_PREFIXES, ".agent-pipeline/", "telemetry/", ...customExempt];
+  // C114 P0-C: after onboarding finishes (at least one feature closed), architecture/ and project/ are no longer silently exempt between features (only project/push-threat-model.md stays editable between close and push).
+  const hasClosedFeature = Array.isArray(state?.closedFeatures) && state.closedFeatures.length > 0;
+  const postOnboardingBlockedScaffold = hasClosedFeature
+    && (normalizedPath.startsWith("architecture/") || (normalizedPath.startsWith("project/") && normalizedPath !== "project/push-threat-model.md"));
   if (normalizedPath === "history.md"
     || betweenFeaturePrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
     || isAllowedClaudeConfigPath(normalizedPath)
-    || isOnboardingScaffoldPath(normalizedPath)) return null;
+    || (!postOnboardingBlockedScaffold && isOnboardingScaffoldPath(normalizedPath))) return null;
   const blocking = gate?.mode !== "warn";
   const startFeature = `Start a feature or a \`mini\` first: \`${pipelineStateScriptRef()} set-feature --id <id> --plan-path specs/<id>/prd.md\`, then \`submit-plan --by <name> --profile mini\`.`;
   const locked = blocking && projectDir !== null && planProfileLockedToIntake(state, projectDir, readIntakeProfile);

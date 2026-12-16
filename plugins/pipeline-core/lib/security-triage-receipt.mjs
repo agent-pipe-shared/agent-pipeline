@@ -299,10 +299,27 @@ function groupLine({ finding, findings, members }) {
   if (members.length === 1) {
     if (finding === null) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
     const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/")) || "an unknown file";
-    const where = path.length > 60 ? `...${path.slice(-57)}` : path;
-    const loc = Number.isInteger(finding?.line) && finding.line >= 1 ? `${where}:${finding.line}` : where;
-    const rule = (oneLine(finding?.rule ?? "unknown rule") || "unknown rule").slice(0, 60);
-    return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}) ${rule} in ${loc}: ${oneLine(members[0].reason)}`);
+    let where = path.length > 60 ? `...${path.slice(-57)}` : path;
+    const lineSuffix = Number.isInteger(finding?.line) && finding.line >= 1 ? `:${finding.line}` : "";
+    const rawRule = oneLine(finding?.rule ?? "unknown rule") || "unknown rule";
+    let rule = rawRule.slice(0, 60);
+    const reason = oneLine(members[0].reason);
+    const basePrefix = `${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision})`;
+    const full = `${basePrefix} ${rule} in ${where}${lineSuffix}: ${reason}`;
+    if (full.length > MAX_CHECK_LINE) {
+      // C114 P1-D: preserve >= 48 chars of reason text when a long rule+path would otherwise truncate the reason down to a fragment.
+      const minReason = Math.min(reason.length, 52);
+      const rwBudget = MAX_CHECK_LINE - basePrefix.length - 7 - lineSuffix.length - minReason;
+      if (rwBudget >= 16 && rule.length + where.length > rwBudget) {
+        const ruleShort = rawRule.includes(".") ? rawRule.split(".").at(-1) : rawRule;
+        if (ruleShort.length < rule.length) rule = ruleShort.slice(0, 60);
+        const ruleAllow = Math.min(rule.length, Math.max(8, Math.floor(rwBudget * 0.55)));
+        if (rule.length > ruleAllow) rule = `${rule.slice(0, Math.max(5, ruleAllow - 3))}...`;
+        const whereAllow = Math.max(8, rwBudget - rule.length);
+        if (where.length > whereAllow) where = path.length > whereAllow ? `...${path.slice(-Math.max(1, whereAllow - 3))}` : path;
+      }
+    }
+    return clipLine(`${basePrefix} ${rule} in ${where}${lineSuffix}: ${reason}`);
   }
   const ids = members.map((entry) => entry.findingId).sort();
   const digest = idsDigest(ids);

@@ -1146,6 +1146,18 @@ test("C107-W2: detectSystemBrowserCandidates orders candidates and smoke wrapper
     assert.equal(sandboxFail.status, "failed");
     assert.match(sandboxFail.detail, /require_escalated/u);
     assert.match(readFileSync(join(root, "evidence/sandbox-smoke.md"), "utf8"), /require_escalated/u);
+
+    // C114 P0-E: actionable --smoke-dir hints on missing smoke-dir and missing entry with child build dir detection.
+    const missingDir = await bepModule.runSystemBrowserSmoke({ rootDir: root, smokeDir: "scratch/tmp", reportPath: "evidence/scratch-smoke.md" });
+    assert.equal(missingDir.status, "unavailable");
+    assert.equal(missingDir.code, "BEP-INPUT-INVALID");
+    assert.match(missingDir.detail, /never scratch\//u);
+    assert.match(missingDir.detail, /--smoke-dir dist --entry index\.html/u);
+
+    const missingEntry = await bepModule.runSystemBrowserSmoke({ rootDir: root, smokeDir: ".", entry: "index.html", reportPath: "evidence/root-smoke.md" });
+    assert.equal(missingEntry.status, "failed");
+    assert.equal(missingEntry.code, "BEP-ENTRY-NOT-FOUND");
+    assert.match(missingEntry.detail, /--smoke-dir dist --entry index\.html/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

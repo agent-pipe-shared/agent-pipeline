@@ -3088,3 +3088,29 @@ test("C104-S2 extractScriptSources ignores script tags inside HTML comments", ()
   const html = '<!-- <script src="ignored.js"></script> -->\n<!--\n<script src="ignored-multiline.js"></script>\n-->\n<script src="kept.js"></script>\n';
   assert.deepEqual(extractScriptSources(html), ["kept.js"]);
 });
+
+test("C114 P1-D: non-test files at 90%-100% of lineBound emit non-blocking lineBoundWarnings in check, CLI, and Verify adapter while test files and <=89% files stay silent", () => {
+  const root = fixture({
+    policy: { schema: BOUNDARY_POLICY_SCHEMA, lineBound: 100 },
+    files: {
+      "src/app/main.mjs": lines(92),
+      "src/app/main.test.mjs": lines(98),
+      "src/lib/x.mjs": lines(89),
+    },
+  });
+  const checked = checkArchitectureBoundaries({ rootDir: root });
+  assert.equal(checked.status, "pass");
+  assert.equal(exitCodeForBoundaryCheck(checked), 0);
+  assert.deepEqual(checked.lineBoundWarnings, [{ file: "src/app/main.mjs", module: "app", lines: 92, lineBound: 100, remaining: 8 }]);
+  const cli = spawnSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /warning \(approaching line bound\): src\/app\/main\.mjs has 92\/100 lines \(8 remaining/u);
+  assert.doesNotMatch(cli.stdout, /main\.test\.mjs/u);
+  const adapter = spawnSync(process.execPath, ["--input-type=module", "-e", `const check = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.exitCode = check.runConsumerVerifyCheck("architecture");`], { cwd: root, encoding: "utf8" });
+  assert.equal(adapter.status, 0, adapter.stderr);
+  assert.match(adapter.stderr, /warning \(approaching line bound\): src\/app\/main\.mjs has 92\/100 lines/u);
+
+  const quietRoot = fixture({ policy: { schema: BOUNDARY_POLICY_SCHEMA, lineBound: 100 }, files: { "src/app/main.mjs": lines(50), "src/lib/x.mjs": lines(10) } });
+  const quiet = checkArchitectureBoundaries({ rootDir: quietRoot });
+  assert.equal(Object.hasOwn(quiet, "lineBoundWarnings"), false, "no approaching files means no lineBoundWarnings key");
+});

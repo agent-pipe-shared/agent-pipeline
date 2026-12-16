@@ -472,3 +472,25 @@ test("C93-W2-3B GAP-9a: multi-finding dismissalCheckLines include sorted unique 
   assert.ok(longLine.length <= 200, `long line exceeded 200: ${longLine}`);
   assert.match(longLine, /\[ids [0-9a-f]{12}\]/u, `expected [ids <digest>] intact on long rule/path: ${longLine}`);
 });
+
+test("C114 P1-D: single-finding dismissalCheckLines compact long rule and path so at least 48 chars of reason remain visible within 200 chars", (t) => {
+  const longSingle = {
+    tool: "semgrep",
+    rule: "plugins.pipeline-core.security.semgrep.pipeline-default-hardcoded-credential-assignment",
+    severity: "high",
+    path: "specs/onboarding-322ed1235ef6/evidence/security-triage-receipts.json",
+    line: 12,
+  };
+  const root = projectOf(t, [longSingle]);
+  const [id] = idsOf([longSingle]);
+  const reason = "False positive: receipt stores rule metadata only, never a real secret value";
+  writeRows(root, [row(id, "accepted-with-reason", { reason })]);
+  const [line] = lib.dismissalCheckLines(root, T0);
+  assert.ok(line.length <= 200, `line exceeded 200 (${line.length}): ${line}`);
+  assert.ok(line.startsWith(`${lib.TRIAGE_DISMISSAL_PREFIX} ${id} (accepted-with-reason) `), line);
+  const colonIdx = line.indexOf(": ", line.indexOf(" in "));
+  assert.ok(colonIdx > 0, line);
+  const shownReason = line.slice(colonIdx + 2);
+  assert.ok(shownReason.length >= 48, `expected >= 48 chars of reason visible, got ${shownReason.length}: ${line}`);
+  assert.ok(shownReason.startsWith("False positive: receipt stores rule metadata"), line);
+});

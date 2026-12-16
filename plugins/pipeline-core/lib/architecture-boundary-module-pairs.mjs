@@ -150,3 +150,25 @@ export function designApprovalPolicyTarget(rootDir, planPath) {
   if (!present && modulePairs.length === 0) return { ok: true, target: null };
   return { ok: true, target: { path: BOUNDARY_POLICY_PATH, bytes: `${JSON.stringify(next, null, 2)}\n`, ...(present ? { preimageSha256: sha256(before) } : {}) } };
 }
+
+/** C114 P1-D: non-blocking early warning threshold (90% of policy lineBound) so approaching files surface before hitting the hard block. */
+export const LINE_BOUND_WARNING_RATIO = 0.9;
+
+export function collectLineBoundWarnings(rows, lineBound, ratio = LINE_BOUND_WARNING_RATIO) {
+  if (!Array.isArray(rows) || !Number.isInteger(lineBound) || lineBound < 1) return [];
+  const threshold = Math.ceil(lineBound * ratio);
+  return rows
+    .filter((row) => !row?.test && Number.isInteger(row?.lines) && row.lines >= threshold && row.lines <= lineBound)
+    .map((row) => ({ file: row.file, module: row.module ?? null, lines: row.lines, lineBound, remaining: lineBound - row.lines }))
+    .sort((a, b) => b.lines - a.lines || String(a.file).localeCompare(String(b.file)));
+}
+
+export const LINE_BOUND_WARNING_SHOWN = 5;
+
+export function lineBoundWarningLines(warnings, indent = "") {
+  const list = Array.isArray(warnings) ? warnings : [];
+  if (list.length === 0) return [];
+  const shown = list.slice(0, LINE_BOUND_WARNING_SHOWN).map((w) => `${indent}warning (approaching line bound): ${w.file} has ${w.lines}/${w.lineBound} lines (${w.remaining} remaining before over-line-bound block; consider splitting before next edit)`);
+  const more = list.length - shown.length;
+  return more > 0 ? [...shown, `${indent}... and ${more} more file${more === 1 ? "" : "s"} approaching the line bound`] : shown;
+}

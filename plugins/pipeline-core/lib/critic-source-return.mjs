@@ -15,8 +15,8 @@
  * `send_message` to its parent (hooks/antigravity-pretool-guard.mjs recognises the child; whether a stop event fires for an Antigravity child is not
  * measured and nothing is built on it). Imports only the packet read half and the schema checker.
  */
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
 import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
@@ -110,6 +110,10 @@ export function issueCriticSourceReturn({ commonDir, runner, input, nowMs = Date
     }
     const child = childDigest(input.agent_id);
     const result = issueForVerdict({ commonDir, runner, verdict, nowMs, child });
+    if (runner === "claude" && result.status === "issued" && typeof result.packetId === "string") {
+      const contamination = observeClaudeChildHostContamination(input);
+      if (contamination !== null) recordCriticHostContamination({ commonDir, packetId: result.packetId, ...contamination, nowMs });
+    }
     noteReturnProblem({ commonDir, runner, nowMs, child, result, text: returned });
     writeStopNote({ commonDir, runner, nowMs, agentType: input.agent_type, status: result.status,
       reason: result.status === "no-verdict" ? verdictProblemText(returned) : result.status === "contradictory-verdict" ? (String(result.reason ?? "").startsWith("pass: false") ? `its verdict contradicts itself (${result.reason})` : `its verdict contradicts its own pass: true (${result.reason})`) : null });
@@ -504,4 +508,138 @@ export function formatCriticObservedModelLine(observed) {
   const models = normalizeObservedModels(observed.models);
   if (models.length === 0) return null;
   return `- Host-transcript observed model: ${models.join(", ")} (${CRITIC_OBSERVED_MODELS_ASSURANCE})`;
+}
+
+// C114 P1-C: detect Claude Code host auto-injection of parent user turns (`attachment.forwardedIntent`) into Critic child transcripts.
+// Metadata-only (kind + attachment count, never prompt prose), bounded to the first 1 MiB prefix, symlink-rejected, never throws or blocks.
+export const CRITIC_HOST_CONTAMINATION_FILE = "host-contamination.json";
+export const CRITIC_HOST_CONTAMINATION_SCHEMA = "pipeline.critic-host-contamination.v1";
+export const CRITIC_HOST_CONTAMINATION_ASSURANCE = "host-transcript-observed; not provider-attested";
+const MAX_HOST_CONTAMINATION_PREFIX_BYTES = 1024 * 1024;
+const MAX_HOST_CONTAMINATION_FILE_BYTES = 16 * 1024;
+const HOST_CONTAMINATION_KIND_RE = /^[A-Za-z0-9._-]{1,40}$/u;
+
+function resolveClaudeChildTranscriptPath(input) {
+  if (input === null || typeof input !== "object") return null;
+  if (typeof input.agent_transcript_path === "string" && isAbsolute(input.agent_transcript_path) && input.agent_transcript_path.endsWith(".jsonl")) {
+    return { file: input.agent_transcript_path, expectedDir: null, expectedName: null };
+  }
+  const transcriptPath = input.transcript_path;
+  const agentId = input.agent_id;
+  if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath) || !transcriptPath.endsWith(".jsonl")) return null;
+  if (typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\") || agentId === "." || agentId === "..") return null;
+  const sessionDir = transcriptPath.slice(0, -".jsonl".length);
+  const name = `agent-${agentId}.jsonl`;
+  return { file: join(sessionDir, "subagents", name), expectedDir: sessionDir, expectedName: name };
+}
+
+/** Observe host-injected `forwardedIntent` parent attachments in a Claude Critic child transcript prefix (<= 1 MiB, no symlinks). Never throws. */
+export function observeClaudeChildHostContamination(input) {
+  const target = resolveClaudeChildTranscriptPath(input);
+  if (target === null) return null;
+  let fd;
+  try {
+    const info = lstatSync(target.file);
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    if (target.expectedDir !== null && realpathSync(target.file) !== join(realpathSync(target.expectedDir), "subagents", target.expectedName)) return null;
+    fd = openSync(target.file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size === 0) return null;
+    const cap = Math.min(opened.size, MAX_HOST_CONTAMINATION_PREFIX_BYTES);
+    const buffer = Buffer.allocUnsafe(cap);
+    let offset = 0;
+    while (offset < cap) {
+      const n = readSync(fd, buffer, offset, cap - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    if (offset === 0) return null;
+    let text = buffer.subarray(0, offset).toString("utf8");
+    if (opened.size > MAX_HOST_CONTAMINATION_PREFIX_BYTES) {
+      const lastNewline = text.lastIndexOf("\n");
+      text = lastNewline >= 0 ? text.slice(0, lastNewline) : "";
+    }
+    let count = 0;
+    for (const line of text.split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (trimmed === "" || !trimmed.includes("forwardedIntent")) continue;
+      try {
+        const record = JSON.parse(trimmed);
+        if (record?.type === "attachment" && record?.attachment?.forwardedIntent !== null && typeof record?.attachment?.forwardedIntent === "object") count += 1;
+      } catch { /* skip malformed JSONL line */ }
+    }
+    return count > 0 ? { kind: "forwardedIntent", count } : null;
+  } catch { return null; }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+}
+
+/** Read metadata-only host-contamination sidecar for a Critic packet, or null when absent/invalid. Never throws. */
+export function readCriticHostContamination({ controlRoot, commonDir, packetId } = {}) {
+  const packetDir = resolveObservedPacketDir({ controlRoot, commonDir, packetId });
+  if (packetDir === null) return null;
+  const target = join(packetDir, CRITIC_HOST_CONTAMINATION_FILE);
+  let fd;
+  try {
+    const info = lstatSync(target);
+    if (info.isSymbolicLink() || !info.isFile() || info.size === 0 || info.size > MAX_HOST_CONTAMINATION_FILE_BYTES) return null;
+    fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size === 0 || opened.size > MAX_HOST_CONTAMINATION_FILE_BYTES) return null;
+    const buffer = Buffer.allocUnsafe(opened.size);
+    let offset = 0;
+    while (offset < opened.size) {
+      const n = readSync(fd, buffer, offset, opened.size - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    const parsed = JSON.parse(buffer.subarray(0, offset).toString("utf8"));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema !== CRITIC_HOST_CONTAMINATION_SCHEMA || parsed.assurance !== CRITIC_HOST_CONTAMINATION_ASSURANCE) return null;
+    const kind = typeof parsed.kind === "string" && HOST_CONTAMINATION_KIND_RE.test(parsed.kind) ? parsed.kind : null;
+    const count = Number.isSafeInteger(parsed.count) && parsed.count > 0 ? parsed.count : 0;
+    if (kind === null || count === 0) return null;
+    return { schema: CRITIC_HOST_CONTAMINATION_SCHEMA, assurance: CRITIC_HOST_CONTAMINATION_ASSURANCE, kind, count };
+  } catch { return null; }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+}
+
+/** Persist metadata-only host-contamination sidecar `<packetDir>/host-contamination.json` (mode 0600). Never throws. */
+export function recordCriticHostContamination({ controlRoot, commonDir, packetId, kind = "forwardedIntent", count, nowMs = Date.now() } = {}) {
+  try {
+    const packetDir = resolveObservedPacketDir({ controlRoot, commonDir, packetId });
+    if (packetDir === null || !existsSync(packetDir)) return { status: "unavailable" };
+    if (typeof kind !== "string" || !HOST_CONTAMINATION_KIND_RE.test(kind) || !Number.isSafeInteger(count) || count <= 0) return { status: "empty" };
+    const existing = readCriticHostContamination({ controlRoot, commonDir, packetId });
+    const mergedCount = (existing?.count ?? 0) + count;
+    const payload = {
+      schema: CRITIC_HOST_CONTAMINATION_SCHEMA,
+      assurance: CRITIC_HOST_CONTAMINATION_ASSURANCE,
+      kind,
+      count: mergedCount,
+      observedAtMs: Number.isSafeInteger(nowMs) ? nowMs : Date.now(),
+    };
+    const target = join(packetDir, CRITIC_HOST_CONTAMINATION_FILE);
+    const body = canonicalJson(payload);
+    if (!existsSync(target)) {
+      const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { writeSync(fd, body); } finally { closeSync(fd); }
+    } else {
+      const info = lstatSync(target);
+      if (info.isSymbolicLink() || !info.isFile()) return { status: "unavailable" };
+      const tmp = join(packetDir, `${CRITIC_HOST_CONTAMINATION_FILE}.tmp-${process.pid}-${Number.isSafeInteger(nowMs) ? nowMs : Date.now()}`);
+      const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { writeSync(fd, body); } finally { closeSync(fd); }
+      renameSync(tmp, target);
+    }
+    if (process.platform !== "win32") chmodSync(target, 0o600);
+    return { status: "recorded", kind, count: mergedCount };
+  } catch { return { status: "unavailable" }; }
+}
+
+/** Render the Markdown report caveat line for a host-contamination sidecar, or null when absent/empty. Pure. */
+export function formatCriticHostContaminationLine(contamination) {
+  if (contamination === null || typeof contamination !== "object") return null;
+  const count = Number.isSafeInteger(contamination.count) && contamination.count > 0 ? contamination.count : 0;
+  if (count === 0) return null;
+  const kind = typeof contamination.kind === "string" && HOST_CONTAMINATION_KIND_RE.test(contamination.kind) ? contamination.kind : "forwardedIntent";
+  return `- Host context caveat: Claude host auto-injected parent user message(s) via ${kind} (${count} attachment(s); ${CRITIC_HOST_CONTAMINATION_ASSURANCE})`;
 }

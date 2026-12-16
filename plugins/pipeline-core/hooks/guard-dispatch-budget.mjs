@@ -159,7 +159,9 @@ function isClosingAct(input, rootDir, identity, dependencies = {}) {
     const filePath = writeTargetPath(input?.tool_input, toolName);
     if (filePath === "") return false;
     const rel = (isAbsolute(filePath) ? relative(rootDir, filePath) : filePath).replaceAll("\\", "/");
-    return DISPATCH_RECORD_PATTERN.test(rel) || (isCriticAgentType(agentType) && isOwnedCriticNotesTarget(input, rootDir, identity, dependencies));
+    return DISPATCH_RECORD_PATTERN.test(rel)
+      || (isCriticAgentType(agentType) && isOwnedCriticNotesTarget(input, rootDir, identity, dependencies))
+      || (isBrowserVerifierAgentType(agentType) && !writesOutsideBrowserVerifierReport(input, rootDir, identity, dependencies));
   }
   if (toolName === "Bash") {
     const command = input?.tool_input?.command ?? input?.tool_input?.CommandLine;

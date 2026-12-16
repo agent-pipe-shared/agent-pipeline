@@ -49,7 +49,7 @@ import { CONTRACT_BYPASS_BASELINE_PATH, evaluateContractBypassRatchet, readContr
 
 export const BOUNDARY_CHECK_SCHEMA = "pipeline.architecture-boundary-check.v1";
 // C72 W3-P2: the policy reader and the module-pair rule live in the library module (this file is at its line bound); the names stay exported from here.
-import { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, admittedModulePairs, defaultBoundaryPolicy, exactKeys, modulePairKey, nonEmpty, readBoundaryPolicy } from "../lib/architecture-boundary-module-pairs.mjs";
+import { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, admittedModulePairs, collectLineBoundWarnings, defaultBoundaryPolicy, exactKeys, lineBoundWarningLines, modulePairKey, nonEmpty, readBoundaryPolicy } from "../lib/architecture-boundary-module-pairs.mjs";
 export { BOUNDARY_POLICY_PATH, BOUNDARY_POLICY_SCHEMA, DEFAULT_LINE_BOUND, defaultBoundaryPolicy, readBoundaryPolicy };
 export const BOUNDARY_RULES = Object.freeze(["unowned-path", "ambiguous-ownership", "forbidden-dependency", "over-line-bound", "contract-bypass-growth"]);
 /** What a pass of this check does and does not say (Codex greenfield report): a green verdict must not read as "every dependency was seen". */
@@ -713,12 +713,14 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     ...unconfirmedEdgeOpenItems(sharedGlobals),
     ...(zeroEdgesDetail ? [{ kind: "unconfirmed-boundary-edge", edge: "zero-analyzed-edges", detail: zeroEdgesDetail, confirmedBy: UNCONFIRMED_EDGE_CONFIRMED_BY }] : []),
   ];
+  const lineBoundWarnings = collectLineBoundWarnings(rows.filter((row) => !isTestOrSupportFile(row.file)), policy.lineBound);
   return {
     ...base,
     status,
     ...(zeroEdges ? { edgeCoverage: "zero-edges-unverified" } : {}),
     ...(sharedGlobals.length ? { sharedGlobals } : {}),
     ...(openItems.length ? { openItems } : {}),
+    ...(lineBoundWarnings.length ? { lineBoundWarnings } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
     verdict: boundaryVerdictLabel(root, status, deps, unconfirmedOpen),
@@ -890,6 +892,7 @@ export function runConsumerVerifyCheck(check) {
   for (const line of contextSummaryLines(result.measurement?.context, "")) console.error(line);
   for (const line of result.errors ?? []) console.error(line);
   for (const line of sharedGlobalLines(result, "")) console.error(line);
+  for (const line of lineBoundWarningLines(result.lineBoundWarnings, "")) console.error(line);
   if (result.edgeCoverage === "zero-edges-unverified") {
     const activeModules = result.measurement.modules.filter((m) => m.sourceFiles > 0).length;
     console.error(`warning: 0 import/script edges analyzed across ${activeModules} modules; global/runtime wiring was NOT verified`);
@@ -967,6 +970,7 @@ function runCli(argv) {
     for (const line of result.errors ?? []) process.stdout.write(`  - ${line}\n`);
     if (result.reason) process.stdout.write(`  - ${result.reason}\n`);
     for (const line of sharedGlobalLines(result, "  ")) process.stdout.write(`${line}\n`);
+    for (const line of lineBoundWarningLines(result.lineBoundWarnings, "  ")) process.stdout.write(`${line}\n`);
     const text = [
       ...findingLines(result.violations, { indent: "  ", bullet: "- ", moreHint: "the full list is in --json" }),
       ...distributionLines(result.sizeDistribution, "  "),

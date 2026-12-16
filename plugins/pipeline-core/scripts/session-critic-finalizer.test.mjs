@@ -4985,3 +4985,57 @@ test("C112 (CX111-2a): issueCriticSourceReturn refuses non-split pass:false with
     assert.equal(good.status, "issued");
   } finally { cleanup(fx); }
 });
+
+test("C114 P1-C: Claude Critic forwardedIntent parent attachment is detected metadata-only into host-contamination.json and surfaced in journal report.md while clean transcripts stay silent", async () => {
+  const csr = await import("../lib/critic-source-return.mjs");
+  const { exportCriticRoundFromJournal } = await import("./session-critic-finalizer.mjs");
+  const fx = fixture();
+  const sessionRoot = mkdtempSync(join(tmpdir(), "c114-claude-contam-"));
+  try {
+    const req = cliBatchRequest(fx, { route: { ...cliBatchRequest(fx).route, runner: "claude", provider: "anthropic" } });
+    const requestPath = writeScratchRequest(fx, "contam-req.json", req);
+    assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", requestPath]).exitCode, 0);
+    const parentTranscript = join(sessionRoot, "sess-1.jsonl");
+    const subagentsDir = join(sessionRoot, "sess-1", "subagents");
+    mkdirSync(subagentsDir, { recursive: true });
+    const secretPrompt = "PRIVATE-PARENT-PROMPT-MUST-NOT-LEAK";
+    const childTranscript = join(subagentsDir, "agent-critic1.jsonl");
+    writeFileSync(childTranscript, [
+      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: secretPrompt, forwardedIntent: { lineage: "lin-1", source: "typed" } } }),
+      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: "second turn", forwardedIntent: { lineage: "lin-2", source: "typed" } } }),
+      JSON.stringify({ type: "user", message: { role: "user", content: "Briefing" } }),
+    ].join("\n") + "\n");
+    const issued = issueCriticSourceReturn({
+      commonDir: join(fx.root, ".git"),
+      runner: "claude",
+      input: stopInput(criticReturn(verdict()), { agent_id: "critic1", transcript_path: parentTranscript }),
+    });
+    assert.equal(issued.status, "issued");
+    const controlRoot = join(fx.root, ".git", "agent-pipeline", "critic-packets");
+    const sidecarPath = join(controlRoot, issued.packetId, csr.CRITIC_HOST_CONTAMINATION_FILE);
+    assert.equal(existsSync(sidecarPath), true, "host-contamination.json must be written");
+    const rawSidecar = readFileSync(sidecarPath, "utf8");
+    assert.equal(rawSidecar.includes(secretPrompt), false, "sidecar must be metadata-only and never leak parent prompt prose");
+    const parsed = csr.readCriticHostContamination({ controlRoot, packetId: issued.packetId });
+    assert.equal(parsed?.kind, "forwardedIntent");
+    assert.equal(parsed?.count, 2);
+    assert.equal(runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", requestPath]).exitCode, 0);
+    const outDir = `specs/feat-contam/evidence/critic/${issued.packetId}`;
+    const exported = exportCriticRoundFromJournal({ root: fx.root, packetId: issued.packetId, outDir });
+    assert.equal(exported.status, "exported");
+    const reportMd = readFileSync(join(fx.root, outDir, "report.md"), "utf8");
+    assert.match(reportMd, /^- Host context caveat: Claude host auto-injected parent user message\(s\) via forwardedIntent \(2 attachment\(s\);/mu);
+    assert.equal(reportMd.includes(secretPrompt), false, "report.md must never include parent prompt prose");
+
+    // Clean transcript without forwardedIntent stays silent (returns null) and symlink is rejected.
+    const cleanFile = join(subagentsDir, "agent-clean1.jsonl");
+    writeFileSync(cleanFile, `${JSON.stringify({ type: "user", message: { role: "user", content: "Clean briefing" } })}\n`);
+    assert.equal(csr.observeClaudeChildHostContamination({ agent_id: "clean1", transcript_path: parentTranscript }), null);
+    const symFile = join(subagentsDir, "agent-sym1.jsonl");
+    symlinkSync(childTranscript, symFile);
+    assert.equal(csr.observeClaudeChildHostContamination({ agent_id: "sym1", transcript_path: parentTranscript }), null, "symlinked child transcript must be rejected");
+  } finally {
+    cleanup(fx);
+    rmSync(sessionRoot, { recursive: true, force: true });
+  }
+});

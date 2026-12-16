@@ -1006,3 +1006,29 @@ test("C107-W3: mixed existing + missing plugin paths in rg report GUARD-READ-TAR
   assert.match(String(mixedOutside.stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
   assert.doesNotMatch(String(mixedOutside.stderr), /GUARD-READ-TARGET-MISSING/u);
 });
+
+test("C114 P1-A: git -C <in-root> cat-file (blob|-p) <rev:path|oid> | sha256sum/shasum -a 256 is admitted; outside -C, secret paths, and extra -C stay refused", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  for (const command of [
+    "git -C . cat-file blob HEAD:README.md | sha256sum",
+    `git -C ${project} cat-file blob ${C73_BLOB} | sha256sum`,
+    `git --no-pager -C ${project} cat-file -p HEAD:docs/a.md | sha256sum -`,
+    `git -C . cat-file -p ${C73_BLOB.slice(0, 7)} | shasum -a 256`,
+  ]) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
+      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
+    }
+  }
+  for (const command of [
+    "git -C /etc cat-file blob HEAD:README.md | sha256sum",
+    "git -C .. cat-file blob HEAD:README.md | sha256sum",
+    "git -C . cat-file blob HEAD:.env | sha256sum",
+    "git -C . -C . cat-file blob HEAD:README.md | sha256sum",
+    "git -C . cat-file blob HEAD:README.md | md5sum",
+  ]) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 2, `${state}: ${command} must stay refused`);
+    }
+  }
+});

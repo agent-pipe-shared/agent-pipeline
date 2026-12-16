@@ -11,12 +11,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { run } from "./pipeline-state.mjs";
+import { statePath } from "../lib/pipeline-state-core.mjs";
+import { sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import {
   PO_GATE_AUTHORITY_EVIDENCE_SCHEMA,
   PO_GATE_AUTHORITY_EVIDENCE_V2_SCHEMA,
@@ -223,4 +225,49 @@ test("C112 (CX111-5): approve-plan --enter-implementation suppresses stale Next 
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("./pipeline-state-c34-14.mjs", import.meta.url), "utf8");
   assert.match(src, /if \(!enterParsed\.enterImplementation\)/u);
+});
+
+test("C114 Wave 2b: set-phase --phase implementation prints Next (slicing) module-slice-proposal pointer for non-mini profiles and omits it for mini", () => {
+  for (const [profile, expectPointer] of [["feature", true], ["epic", true], ["mini", false]]) {
+    const dir = freshDir();
+    try {
+      const planPath = `.claude/plans/slicing-${profile}.md`;
+      authorPlanSources(dir, planPath);
+      const calibration = `${JSON.stringify({ project: "slicing-test", verify: "node --test", handover: "docs/state.md" }, null, 2)}\n`;
+      mkdirSync(join(dir, "project"), { recursive: true });
+      writeFileSync(join(dir, "project", "pipeline.json"), calibration, "utf8");
+      writeFileSync(join(dir, ".claude", "pipeline.json"), calibration, "utf8");
+      assert.equal(run(["set-feature", "--id", `slicing-${profile}`, "--plan-path", planPath], { dir, now: FIXED_NOW }), 0);
+      assert.equal(initializeLifecycleContinuity(dir, `slicing-${profile}`, planPath), 0);
+      const baseDeps = {
+        ...lifecycleDeps(dir, planPath),
+        architectureEntryReadiness: () => ({ status: "ready", artifacts: {} }),
+        toolchainPreflight: () => ({ results: [] }),
+      };
+      assert.equal(run(["submit-plan", "--by", "coordinator", "--profile", "mini"], baseDeps), 0);
+      assert.equal(run(["present-plan", "--by", "coordinator"], baseDeps), 0);
+      assert.equal(run(["approve-plan", "--by", "po-test"], baseDeps), 0);
+      if (profile !== "mini") {
+        const state = JSON.parse(readFileSync(statePath(dir), "utf8"));
+        state.planSubmission.profile = profile;
+        const subSha = sha256CanonicalJson(state.planSubmission);
+        state.planPresentation.submissionSha256 = subSha;
+        const { designApprovalBinding: _b, designApproval: _a, ...restApproval } = state.planApproval;
+        state.planApproval = { ...restApproval, schema: "pipeline.plan-approval.v5", submissionSha256: subSha, designAdvisorAdmissionSha256: A };
+        state.selectedProfile = profile;
+        writeFileSync(statePath(dir), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+      }
+      const entered = captureConsole(() => run(["set-phase", "--phase", "implementation"], baseDeps));
+      assert.equal(entered.value, 0, `${profile}: ${entered.text}`);
+      if (expectPointer) {
+        assert.match(entered.text, /^Next \(slicing\): run `node <plugin-root>\/scripts\/module-slice-proposal\.mjs --root <root>`/mu);
+        assert.match(entered.text, /prepare-dispatch\.mjs wave/u);
+        assert.match(entered.text, /goldfish-implementor/u);
+      } else {
+        assert.doesNotMatch(entered.text, /^Next \(slicing\):/mu);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

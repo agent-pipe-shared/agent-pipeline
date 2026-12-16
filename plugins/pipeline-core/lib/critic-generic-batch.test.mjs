@@ -18,7 +18,7 @@ import {readdirSync,readlinkSync,fsyncSync,renameSync} from "node:fs";
 import * as CGB from "./critic-generic-batch.mjs";
 import {releaseCriticPacket} from "./critic-packet-release.mjs";
 
-const completionCaseIds = Object.freeze(["CGB001", "CGB002", "CGB003", "CGB004", "CGB005", "CGB006", "CGB007", "CGB008", "CGB009", "CGB010", "CGB011", "CGB012", "CGB013", "CGB014", "CGB015", "CGB016", "CGB017", "CGB018", "CGB019", "CGB020", "CGB021", "CGB022", "CGB023", "CGB024", "CGB025", "CGB026", "CGB027", "CGB028", "CGB029", "CGB030", "CGB031", "CGB032", "CGB033", "CGB034", "CGB035", "CGB036", "CGB037", "CGB038", "CGB039", "CGB040", "CGB041"]);
+const completionCaseIds = Object.freeze(["CGB001", "CGB002", "CGB003", "CGB004", "CGB005", "CGB006", "CGB007", "CGB008", "CGB009", "CGB010", "CGB011", "CGB012", "CGB013", "CGB014", "CGB015", "CGB016", "CGB017", "CGB018", "CGB019", "CGB020", "CGB021", "CGB022", "CGB023", "CGB024", "CGB025", "CGB026", "CGB027", "CGB028", "CGB029", "CGB030", "CGB031", "CGB032", "CGB033", "CGB034", "CGB035", "CGB036", "CGB037", "CGB038", "CGB039", "CGB040", "CGB041", "CGB042"]);
 const completionCases = [];
 function test(name,run) { completionCases.push({id:completionCaseIds[completionCases.length],name,run}); }
 function unit(overrides = {}) {
@@ -917,5 +917,22 @@ test("C30F-G4B finalizer round 1 of a successor with the inherited base is consu
     const registration=JSON.parse(readFileSync(join(controlRoot,"generic-batches",batchId,"registration.json")));
     assert.equal(registration.declaredScope.reviewUnit.reference.commit,projection.source.reviewUnit.commit,"the registered review unit carries the declaration commit");
   }finally{rmSync(fx.root,{recursive:true,force:true});}
+});
+test("C114 P0-D main/master mainRef is accepted on primary feature/* and feat/* branches when mainRef resolves to a commit, and refused when absent or on an unrelated branch",()=>{
+  for(const branch of ["feature/caer-morvan","feat/wave-2"]){
+    const fx=fixture();try{
+      git(fx.root,["checkout","-q","-b",branch]);
+      const result=readCriticReviewUnit(unitInput(fx));
+      assert.equal(result.declaration.deliveryBoundary.mainRef,"refs/heads/main");
+    }finally{rmSync(fx.root,{recursive:true,force:true});}
+  }
+  const fxMissing=fixture({unitOverride:{deliveryBoundary:{mainRef:"refs/heads/master"}}});try{
+    git(fxMissing.root,["checkout","-q","-b","feature/no-master"]);
+    rejected(()=>readCriticReviewUnit(unitInput(fxMissing)),"CGB-MAIN-INTEGRATION");
+  }finally{rmSync(fxMissing.root,{recursive:true,force:true});}
+  const fxOther=fixture();try{
+    git(fxOther.root,["checkout","-q","-b","release/v1"]);
+    rejected(()=>readCriticReviewUnit(unitInput(fxOther)),"CGB-MAIN-INTEGRATION");
+  }finally{rmSync(fxOther.root,{recursive:true,force:true});}
 });
 registerTestCaseCompletion({cases:completionCases,fd:3,maxBytes:8192});

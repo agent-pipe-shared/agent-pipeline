@@ -472,18 +472,19 @@ function isGitBlobHashSink({ executable, argv }) {
   return executable === "shasum" && (argv.length === 2 || (argv.length === 3 && argv[2] === "-")) && argv[0] === "-a" && argv[1] === "256";
 }
 
-function isGitBlobHashPipeline(parsed, root) {
+function isGitBlobHashPipeline(parsed, root, extraRoots = BOUNDED_PIPELINE_ADDITIONAL_ROOTS) {
   if (parsed.dialect === "windows-readonly-pipeline" || parsed.redirects.length !== 0) return false;
   const [source, sink] = parsed.segments;
   if (source.executable !== "git" || !isGitBlobHashSink(sink)) return false;
-  const args = source.argv[0] === "--no-pager" ? source.argv.slice(1) : source.argv;
+  let args = source.argv[0] === "--no-pager" ? source.argv.slice(1) : source.argv, targetRoot = root;
+  if (args[0] === "-C") { targetRoot = resolveGitCPipelineTarget(args[1], root, extraRoots); if (targetRoot === null) return false; args = args.slice(2); if (args[0] === "--no-pager") args = args.slice(1); }
   return args.length === 3 && args[0] === "cat-file" && (args[1] === "blob" || args[1] === "-p")
-    && (GIT_BLOB_ID.test(args[2]) || isContainedGitObjectSpec(args[2], root));
+    && (GIT_BLOB_ID.test(args[2]) || isContainedGitObjectSpec(args[2], targetRoot));
 }
 
 export function isBoundedGitPipeline(parsed, root, extraRoots = BOUNDED_PIPELINE_ADDITIONAL_ROOTS) {
   if (parsed?.parseStatus === "accepted" && parsed.segments.length === 2 && parsed.operators.length === 1
-    && parsed.operators[0].operator === "|" && isGitBlobHashPipeline(parsed, root)) return true;
+    && parsed.operators[0].operator === "|" && isGitBlobHashPipeline(parsed, root, extraRoots)) return true;
   if (!parsed || parsed.parseStatus !== "accepted"
     || parsed.segments.length !== 2
     || parsed.operators.length !== 1

@@ -1893,3 +1893,19 @@ test("C112 (AGY111-5): push approval requests without featureId are skipped when
     assert.equal(plan.artifacts.find((a) => a.bundlePath === reqItems[0].bundlePath)?.sourcePath, "scratch/critical-push-request-2222222222222222.json");
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
+
+test("C114 QW-3: Auditor executive summary cross-references Open gaps when extraReadmeSection carries ## Open gaps and stays byte-unchanged otherwise", async () => {
+  const input = fixture();
+  try {
+    const plan = planWith(input, { candidate: CANDIDATE, proofs: [{ kind: "plan", proof: signedProof("4".repeat(64)) }] });
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-plain", plan });
+    const plainReadme = readFileSync(join(input.root, "bundle-plain", "README.md"), "utf8");
+    assert.match(plainReadme, /- \*\*Open evidence gaps:\*\* none\n/u);
+
+    const extra = "\n## Open gaps\n\n| Check | Scope | Status | Detail |\n| --- | --- | --- | --- |\n| browser-verification | browser | degraded | static fallback |\n";
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-gaps", plan, extraReadmeSection: extra });
+    const gapsReadme = readFileSync(join(input.root, "bundle-gaps", "README.md"), "utf8");
+    assert.match(gapsReadme, /- \*\*Open evidence gaps:\*\* none \(see "Open gaps" below for close quality\/runtime gaps\)\n/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle-gaps") })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});

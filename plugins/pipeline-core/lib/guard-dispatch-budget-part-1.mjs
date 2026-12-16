@@ -138,9 +138,9 @@ export function isCriticAgentType(agentType) {
 }
 
 function closingNotesClause(agentType) {
-  return isCriticAgentType(agentType)
-    ? ", (4) write your own scratch/dispatch/critic-<id>/critic-notes.md (that exact file name only)"
-    : "";
+  if (isCriticAgentType(agentType)) return ", (4) write your own scratch/dispatch/critic-<id>/critic-notes.md (that exact file name only)";
+  if (isBrowserVerifierAgentType(agentType)) return ", (4) write your briefed browser-verifier Report path";
+  return "";
 }
 
 /**

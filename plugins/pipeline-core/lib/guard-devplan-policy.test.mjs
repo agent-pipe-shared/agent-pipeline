@@ -414,3 +414,26 @@ test("PO 3A (T6): .claude/ write exemption is narrowed to the explicit allowlist
     rmSync(implRoot, { recursive: true, force: true });
   }
 });
+
+test("C114 P0-C: post-onboarding (closedFeatures non-empty) no-active-feature blocks architecture/* and project/* except project/push-threat-model.md, while pre-onboarding keeps them exempt", () => {
+  const preRoot = noFeatureFixture("blocking", { schema: "pipeline.state.v0", closedFeatures: [] });
+  const postRoot = noFeatureFixture("blocking", { schema: "pipeline.state.v0", closedFeatures: [{ id: "feat-1" }] });
+  const postWarn = noFeatureFixture("warn", { schema: "pipeline.state.v0", closedFeatures: [{ id: "feat-1" }] });
+  try {
+    for (const path of ["architecture/map/index.md", "architecture/boundary-policy.json", "project/pipeline.json", "project/security-triage-receipts.json"]) {
+      assert.equal(devPlanGateVerdict({ filePath: path, projectDir: preRoot }).verdict, "allow", `pre-onboarding exempt: ${path}`);
+      const blocked = devPlanGateVerdict({ filePath: path, projectDir: postRoot });
+      assert.equal(blocked.verdict, "block", `post-onboarding blocked: ${path}`);
+      assert.match(blocked.reason, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u, path);
+    }
+    assert.equal(devPlanGateVerdict({ filePath: "project/push-threat-model.md", projectDir: postRoot }).verdict, "allow", "push threat model stays writable for post-close push");
+    assert.equal(devPlanGateVerdict({ filePath: "docs/state.md", projectDir: postRoot }).verdict, "allow", "handover stays silent");
+    const warned = devPlanGateVerdict({ filePath: "architecture/map/index.md", projectDir: postWarn });
+    assert.equal(warned.verdict, "allow");
+    assert.equal(warned.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
+  } finally {
+    rmSync(preRoot, { recursive: true, force: true });
+    rmSync(postRoot, { recursive: true, force: true });
+    rmSync(postWarn, { recursive: true, force: true });
+  }
+});

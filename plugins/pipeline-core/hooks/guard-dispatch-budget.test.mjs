@@ -2855,3 +2855,26 @@ test("C81B-W1-CRITIC-LATENCY: Critic Write to owned .json verdict path allows em
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C114 P0-E: after working cap, browser-verifier Write/Edit to its briefed Report path is admitted as a closing act while reads and other write paths stay blocked", () => {
+  const files = {
+    [agentDefPath("browser-verifier")]: "---\nname: browser-verifier\nmodel: haiku\nmaxTurns: 20\ntools: Read\n---\nbody\n",
+    [BV_CHILD_TRANSCRIPT]: bvRow(bvBriefing()),
+  };
+  const steps = [
+    ...Array.from({ length: 5 }, () => bvCall("Read", { file_path: "/x" })),
+    bvCall("Read", { file_path: "/y" }),
+    bvCall("Write", { file_path: BV_REPORT, content: "# Report\n" }),
+    bvCall("Edit", { file_path: `${FAKE_ROOT}/${BV_REPORT}`, old_string: "Report", new_string: "Done" }),
+    bvCall("Write", { file_path: "evidence/other-report.md", content: "# Nope\n" }),
+  ];
+  const { results } = run({ rootDir: FAKE_ROOT, files, steps });
+  for (let i = 0; i < 5; i += 1) assert.equal(results[i].exitCode, 0, `work call ${i + 1}`);
+  assert.equal(results[5].exitCode, 2, "post-cap Read must stay blocked");
+  assert.match(results[5].stderr, /DISPATCH-BUDGET-EXHAUSTED/u);
+  assert.match(results[5].stderr, /briefed browser-verifier Report path/u);
+  assert.equal(results[6].exitCode, 0, `post-cap Write to briefed Report path must be admitted -- got: ${results[6].stderr}`);
+  assert.equal(results[7].exitCode, 0, `post-cap Edit to briefed Report path must be admitted -- got: ${results[7].stderr}`);
+  assert.equal(results[8].exitCode, 2, "post-cap Write to unbriefed path must stay blocked");
+  assert.match(results[8].stderr, /DISPATCH-BUDGET-BROWSER-VERIFIER-WRITE-CONFINED/u);
+});

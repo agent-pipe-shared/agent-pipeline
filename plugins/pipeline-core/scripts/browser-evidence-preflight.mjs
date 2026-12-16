@@ -436,7 +436,8 @@ function resolveSmokeDirectory(rootDir, smokeDir) {
   let statEntry = null;
   try { statEntry = lstatSync(candidateSmoke); } catch { statEntry = null; }
   if (statEntry === null) {
-    return { ok: false, error: unavailable("BEP-INPUT-INVALID", "smoke-dir does not exist", { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
+    const detected = detectBuiltEntryHint(physicalRoot, "index.html");
+    return { ok: false, error: unavailable("BEP-INPUT-INVALID", `smoke-dir does not exist (pass --smoke-dir <dir> pointing to the existing directory containing the built entry, e.g. '.' or 'dist', never scratch/).${detected}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }) };
   }
   let physicalSmoke;
   try {
@@ -554,12 +555,21 @@ function createIsolatedScratchProfile(physicalRoot, executable = null, deps = {}
   };
 }
 
+function detectBuiltEntryHint(physicalRoot, cleanEntry) {
+  if (existsSync(resolve(physicalRoot, cleanEntry))) return ` Found ${cleanEntry} at --root; pass --smoke-dir . (the directory containing the built entry, not scratch/).`;
+  try {
+    const child = readdirSync(physicalRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "scratch" && d.name !== "node_modules" && existsSync(resolve(physicalRoot, d.name, cleanEntry))).map((d) => d.name).sort()[0];
+    if (child) return ` Found ${child}/${cleanEntry}; pass --smoke-dir ${child} --entry ${cleanEntry} (the directory containing the built entry, not scratch/).`;
+  } catch { /* ignore */ }
+  return "";
+}
+
 function verifySmokeEntryExists(dirCheck, cleanEntry, smokeRel, deps = {}, exitCode = 2) {
   if (typeof deps.startServerFn === "function") return null;
   let entryIsFile = false;
   try { entryIsFile = statSync(resolve(dirCheck.physicalSmoke, cleanEntry)).isFile(); } catch {}
   if (entryIsFile) return null;
-  const rootHint = existsSync(resolve(dirCheck.physicalRoot, cleanEntry)) ? ` Found ${cleanEntry} at --root; pass --smoke-dir . (the directory containing the built entry, not scratch/).` : "";
+  const rootHint = detectBuiltEntryHint(dirCheck.physicalRoot, cleanEntry);
   return Object.freeze({ ...unavailable("BEP-ENTRY-NOT-FOUND", `Entry file "${cleanEntry}" was not found inside smoke-dir "${smokeRel}".${rootHint}`, { requiredEvidence: "browser-e2e", fallbackEvidence: null }), status: "failed", smokeDir: smokeRel, entry: cleanEntry, exitCode });
 }
 
