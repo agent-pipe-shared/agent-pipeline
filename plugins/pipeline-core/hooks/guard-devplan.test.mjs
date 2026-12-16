@@ -1347,10 +1347,19 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     const stateRun = (args) => run("pipeline-state.mjs", args);
     const notAWrite = (text) => !/shell write to a dev-plan-gated path|Why: implementation is written only once/u.test(text) && !/emit-signature-digest|authorize-by-signature/u.test(text);
     {
-      const printed = printedBy(stateRun(["inspect", "--root", dir]));
+      const allowedOwn = printedBy(stateRun(["inspect", "--root", dir]));
+      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --root <own-dir>` is admitted in draft (C115 F-12b)",
+        allowedOwn.exitCode === ALLOW && !String(allowedOwn.stderr).includes("GUARD-DEVPLAN"), String(allowedOwn.stderr).slice(0, 400));
+    }
+    {
+      const printed = printedBy(stateRun(["inspect", "--root", join(dir, "foreign")]));
       const text = String(printed.stderr);
-      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --root <dir>` is refused as a spelling and names `inspect` with no argument",
-        printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("not one of the admitted shapes") && /inspect` takes no argument/u.test(text) && /pipeline-state\.mjs inspect`/u.test(text) && notAWrite(text), text.slice(0, 400));
+      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --root <foreign>` is refused as a spelling and names the admitted inspect forms",
+        printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("not one of the admitted shapes") && /inspect` accepts only optional/u.test(text) && /pipeline-state\.mjs inspect \[--root/u.test(text) && notAWrite(text), text.slice(0, 400));
+      const bogus = printedBy(stateRun(["inspect", "--bogus"]));
+      const bogusText = String(bogus.stderr);
+      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --bogus` is refused as a spelling",
+        bogus.exitCode === BLOCK && bogusText.includes("GUARD-DEVPLAN-SHELL") && bogusText.includes("not one of the admitted shapes") && notAWrite(bogusText), bogusText.slice(0, 400));
     }
     {
       const printed = printedBy(stateRun(["approve-plan", "--by", "po", "--proof", "scratch/proof.json"]));

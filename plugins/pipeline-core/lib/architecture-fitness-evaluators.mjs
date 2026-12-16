@@ -462,7 +462,31 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
         const mod = resolveModuleForPath(owned, inventory);
         if (mod && touchedModules.has(mod.id)) touchedOwnedFiles.set(owned, mod.id);
       }
-      for (const filePath of allOwned) {
+      const touchedOwnedList = [...touchedOwnedFiles.entries()];
+      const bundleExcluded = new Set([...scannedSet, ...allOwned]);
+      const buildScripts = [];
+      const addBuildScript = (rel) => {
+        if (buildScripts.length >= 32 || bundleExcluded.has(rel) || !CLASS3_SCRIPT_EXTS.has(path.extname(rel))) return;
+        try {
+          const st = fs.lstatSync(path.join(rootDir, rel));
+          if (st.isFile() && !st.isSymbolicLink()) buildScripts.push(rel);
+        } catch { /* absent or unreadable */ }
+      };
+      for (const rootFile of ["build.mjs", "build.js", "build.cjs", "bundle.mjs", "bundle.js", "bundle.cjs"]) addBuildScript(rootFile);
+      for (const dirName of ["tools", "scripts", "build", "bin"]) {
+        const absDir = path.join(rootDir, dirName);
+        let entries;
+        try {
+          const st = fs.lstatSync(absDir);
+          if (!st.isDirectory() || st.isSymbolicLink()) continue;
+          entries = fs.readdirSync(absDir, { withFileTypes: true });
+        } catch { continue; }
+        for (const entry of entries) {
+          if (buildScripts.length >= 32) break;
+          if (entry.isFile() && !entry.isSymbolicLink()) addBuildScript(`${dirName}/${entry.name}`);
+        }
+      }
+      for (const filePath of [...allOwned, ...buildScripts.sort()]) {
         if (!CLASS3_SCRIPT_EXTS.has(path.extname(filePath)) || scannedSet.has(filePath)) continue;
         const callerMod = resolveModuleForPath(filePath, inventory);
         const fullPath = path.join(rootDir, filePath);
@@ -473,7 +497,12 @@ export function evaluateDependencyDirectionCycles({ rootDir = DEFAULT_ROOT, inve
           const clean = raw.replace(/\\/gu, "/").replace(/^\.\//u, "");
           if (touchedOwnedFiles.has(clean)) { matchedModules.add(touchedOwnedFiles.get(clean)); return; }
           const resolved = path.relative(rootDir, path.resolve(path.dirname(fullPath), raw)).replace(/\\/gu, "/");
-          if (touchedOwnedFiles.has(resolved)) matchedModules.add(touchedOwnedFiles.get(resolved));
+          if (touchedOwnedFiles.has(resolved)) { matchedModules.add(touchedOwnedFiles.get(resolved)); return; }
+          if (clean.includes("/")) {
+            for (const [owned, modId] of touchedOwnedList) {
+              if (owned.endsWith(`/${clean}`)) matchedModules.add(modId);
+            }
+          }
         };
         for (const m of content.matchAll(/["'`]([^"'`\r\n]{3,240})["'`]/gu)) {
           if (m[1].includes("/") || m[1].includes("\\")) tryRef(m[1]);

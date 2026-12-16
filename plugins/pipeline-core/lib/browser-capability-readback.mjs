@@ -299,12 +299,12 @@ const hostKeyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).
 
 /** One plain sentence for a state that is not ready: the cause, and the existing design-time declaration route. */
 function noticeFor(state, install = null, systemBrowserFallback = null) {
-  const route = `No browser (${CAUSE[state] ?? CAUSE.unknown}); declare fallback now, not at Verify: verifyImpact (browser-smoke), browser-evidence-preflight.mjs (--required-evidence/--fallback-evidence)`;
-  const sysNote = systemBrowserFallback?.available === true
-    ? `; system ${systemBrowserFallback.kind} fallback`
-    : "";
-  if (install === null) return `${route}${sysNote}.`;
-  return `${route}, or install via ${install.command} (${install.pinned ? "pinned" : "this project pins no Playwright version"}; shown, never run)${sysNote}.`;
+  const hasSys = systemBrowserFallback?.available === true;
+  const route = hasSys
+    ? `No Playwright (${CAUSE[state] ?? CAUSE.unknown}); ${systemBrowserFallback.kind} --system-browser-smoke; fallback now, not at Verify: verifyImpact (browser-smoke), browser-evidence-preflight.mjs (--required-evidence/--fallback-evidence)`
+    : `No browser (${CAUSE[state] ?? CAUSE.unknown}); declare fallback now, not at Verify: verifyImpact (browser-smoke), browser-evidence-preflight.mjs (--required-evidence/--fallback-evidence)`;
+  if (install === null) return `${route}.`;
+  return `${route}, or install via ${install.command} (${install.pinned ? "pinned" : "this project pins no Playwright version"}; shown, never run).`;
 }
 
 function shaped({ state, code, observedAt, hostKey, cached, install = null, systemBrowserFallback = null }) {

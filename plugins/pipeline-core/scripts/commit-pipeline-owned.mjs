@@ -29,7 +29,8 @@ import { sha256Canonical } from "../lib/review-economy.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { ACKNOWLEDGE_TRAILER, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
 
-const SCHEMA = "pipeline.commit-pipeline-owned.v1";
+export const COMMIT_PIPELINE_OWNED_SCHEMA = "pipeline.commit-pipeline-owned.v1";
+const SCHEMA = COMMIT_PIPELINE_OWNED_SCHEMA;
 const BODY = "chore(pipeline): commit the Pipeline's own state files\n\n"
   + "Committed by commit-pipeline-owned.mjs (PF-31/PF-36/PF-40): the governed slice queue,\n"
   + "and a tree guard-override audit log an older build left, are written by the Pipeline\n"

@@ -35,6 +35,7 @@ import { deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrail
 import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 import { CORRECTION_NOTICE_FROM_ROUND, correctionNoticeOnce } from "../lib/module-dispatch-scope.mjs";
+import { runPreparedScriptInProcess } from "./prepare-dispatch-inprocess.mjs";
 
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
 const HERE = import.meta.dirname;
@@ -79,7 +80,12 @@ export function defaultDeps(rootInput) {
   const root = resolve(rootInput);
   const git = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30000 });
   return {
-    run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
+    run: (script, args) => {
+      const inProcess = runPreparedScriptInProcess(script, args, root);
+      if (inProcess !== null) return inProcess;
+      const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 });
+      return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    },
     exists: (path) => existsSync(join(root, path)),
     priorRounds: (_root, featureId) => readPriorRounds(root, featureId),
     readText: (path) => readFileSync(join(root, path), "utf8"),

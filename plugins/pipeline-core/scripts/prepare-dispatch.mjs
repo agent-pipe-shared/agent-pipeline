@@ -32,6 +32,7 @@ import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/di
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
 import { closeCriticRound, lastJson, prepareCriticLabelEvidence, prepareCriticRound, stripVerifyProgressRaw } from "./critic-round-cli.mjs";
+import { runPreparedScriptInProcess } from "./prepare-dispatch-inprocess.mjs";
 export { canonicalRedEvidencePath, lastJson, stripVerifyProgressRaw };
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
@@ -132,7 +133,14 @@ function stopped(verb, step, value, fallback, extra = {}) {
   return outcome(verb, "stopped", { stop: { step, code, reason: step === "preflight" ? String(reason) : String(reason).slice(0, 1500), repair: value?.repair ?? `read the output of step ${step}, fix the cause and run the identical command again` }, ...extra });
 }
 
-const defaultRunner = (root) => (executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+const RESOLVED_HERE = resolve(HERE);
+const defaultRunner = (root) => (executable, argv) => {
+  if (executable === process.execPath && Array.isArray(argv) && typeof argv[0] === "string" && resolve(dirname(argv[0])) === RESOLVED_HERE) {
+    const inProcess = runPreparedScriptInProcess(basename(argv[0]), argv.slice(1), root);
+    if (inProcess !== null) return inProcess;
+  }
+  return spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+};
 const stepOf = (run) => (name, argv) => {
   const result = run(process.execPath, [scriptPath(name), ...argv]);
   return { exit: result.status ?? 1, value: lastJson(result.stdout) ?? lastJson(result.stderr), raw: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };

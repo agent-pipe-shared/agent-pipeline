@@ -322,12 +322,7 @@ Admits one generated Goldfish briefing (or a disjoint-scope parallel wave) on Co
 writes its pending SubagentStart state(s), and prints the exact spawn_agent arguments and wait contract.
 `;
 
-if (isDirectInvocation(import.meta.url)) {
-  const cliArgs = process.argv.slice(2);
-  if (cliArgs.length === 1 && (cliArgs[0] === "--help" || cliArgs[0] === "-h")) {
-    process.stdout.write(CODEX_PREPARE_HELP);
-    process.exit(0);
-  }
+export function runCodexNativeDispatchPrepareCli(cliArgs) {
   const request = argvRequest(cliArgs);
   const result = request === null
     ? rejected("CODEX-PREPARE-ARGUMENTS", "expected exactly: prepare --root <repository-root> --briefing scratch/<briefing>.md",
@@ -335,6 +330,16 @@ if (isDirectInvocation(import.meta.url)) {
     : request.mode === "wave"
       ? prepareCodexNativeDispatchWave({ root: request.root, briefings: request.briefings })
       : prepareCodexNativeDispatch({ ...request, waitForClaimMs: DEFAULT_WAIT_FOR_CLAIM_CLI_MS });
+  return { status: result.status === "rejected" ? 2 : 0, result };
+}
+
+if (isDirectInvocation(import.meta.url)) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && (cliArgs[0] === "--help" || cliArgs[0] === "-h")) {
+    process.stdout.write(CODEX_PREPARE_HELP);
+    process.exit(0);
+  }
+  const { status, result } = runCodexNativeDispatchPrepareCli(cliArgs);
   process.stdout.write(`${JSON.stringify(result)}\n`);
-  process.exit(result.status === "rejected" ? 2 : 0);
+  process.exit(status);
 }

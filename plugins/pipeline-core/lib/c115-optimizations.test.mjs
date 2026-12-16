@@ -34,6 +34,11 @@ import {
 import { buildMiniCriticWaiverDisposition } from "./close-critic-disposition.mjs";
 import { canonicalJson, describeMiniPlanApprovalRequest, MINI_PLAN_APPROVAL_REQUEST_SCHEMA } from "../scripts/po-human-approval-part-1.mjs";
 import { promoteRepositoryMode } from "../scripts/repository-mode-promote.mjs";
+import { INPROCESS_PREPARED_SCRIPTS, runPreparedScriptInProcess } from "../scripts/prepare-dispatch-inprocess.mjs";
+import { observeBrowserCapability } from "./browser-capability-readback.mjs";
+import { browserVerifyGapStop } from "./finish-feature-close-messages.mjs";
+import { renderGoldfishBriefing } from "./dispatch-briefing-build.mjs";
+import { evaluateDependencyDirectionCycles } from "./architecture-fitness-evaluators.mjs";
 
 const roots = [];
 test.after(() => { for (const dir of roots) rmSync(dir, { recursive: true, force: true }); });
@@ -412,4 +417,163 @@ test("C115 NEW-3/4/5 (AGY+Claude UX): delta-commit repair never chains with ';',
     assert.doesNotMatch(body, /module-slice-proposal\.mjs --root/u, `${rel} must not emit bare --root without --prd`);
     assert.match(body, /module-slice-proposal\.mjs --prd /u, `${rel} must include --prd`);
   }
+});
+
+test("C115 Driver 1 (Big-Driver Speedup): prepare-dispatch-inprocess matches CLI subprocess parity, isolates CLAUDE_PROJECT_DIR, and falls back safely", () => {
+  const { dir } = makeGitRepo("c115-driver1-inproc-");
+  const scriptsDir = fileURLToPath(new URL("../scripts", import.meta.url));
+  const cases = [
+    ["commit-pipeline-owned.mjs", ["--root", dir, "--agent", "--dry-run"]],
+    ["register-feature-package.mjs", ["--root", dir, "--add-diagnostic-evidence", "specs/demo/evidence/r1.json"]],
+    ["dispatch-briefing.mjs", ["probe", "--package", "scratch/missing.package.json", "--root", dir]],
+    ["critic-dispatch-preflight.mjs", ["--root", dir, "--bogus-flag"]],
+    ["critic-correction-input-bindings.mjs", ["derive", "--root", dir]],
+    ["codex-native-dispatch-prepare.mjs", ["prepare", "--root", dir]],
+  ];
+
+  // Fallback boundaries
+  assert.equal(INPROCESS_PREPARED_SCRIPTS.size, 7);
+  assert.equal(runPreparedScriptInProcess("unknown-script.mjs", ["--root", dir], dir), null);
+  assert.equal(runPreparedScriptInProcess("dispatch-briefing.mjs", ["--help"], dir), null);
+  assert.equal(runPreparedScriptInProcess("commit-pipeline-owned.mjs", ["--agent", "--dry-run"], dir), null, "missing --root falls back to subprocess");
+  assert.equal(runPreparedScriptInProcess("register-feature-package.mjs", ["--root", dir, "--commit"], dir), null, "--commit falls back to subprocess");
+
+  // Opt-out env flag forces fallback
+  const prevOptOut = process.env.PIPELINE_PREPARE_DISPATCH_SUBPROCESS;
+  process.env.PIPELINE_PREPARE_DISPATCH_SUBPROCESS = "1";
+  try {
+    assert.equal(runPreparedScriptInProcess("commit-pipeline-owned.mjs", ["--root", dir, "--agent", "--dry-run"], dir), null);
+  } finally {
+    if (prevOptOut === undefined) delete process.env.PIPELINE_PREPARE_DISPATCH_SUBPROCESS;
+    else process.env.PIPELINE_PREPARE_DISPATCH_SUBPROCESS = prevOptOut;
+  }
+
+  // Env isolation + byte/schema parity with real subprocess execution
+  const prevProjectDir = process.env.CLAUDE_PROJECT_DIR;
+  process.env.CLAUDE_PROJECT_DIR = "/sentinel-before";
+  try {
+    const tIn0 = performance.now();
+    const inResults = cases.map(([name, argv]) => runPreparedScriptInProcess(name, argv, dir));
+    const tInMs = performance.now() - tIn0;
+    assert.equal(process.env.CLAUDE_PROJECT_DIR, "/sentinel-before", "CLAUDE_PROJECT_DIR must be restored after in-process calls");
+
+    const tSub0 = performance.now();
+    const subResults = cases.map(([name, argv]) => {
+      const r = spawnSync(process.execPath, [join(scriptsDir, name), ...argv], {
+        cwd: dir, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+      });
+      return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    });
+    const tSubMs = performance.now() - tSub0;
+
+    for (let i = 0; i < cases.length; i += 1) {
+      const [name] = cases[i];
+      const a = inResults[i];
+      const b = subResults[i];
+      assert.ok(a !== null, `${name} should run in-process`);
+      assert.equal(a.status, b.status, `${name} exit code parity`);
+      assert.equal(a.stdout, b.stdout, `${name} stdout parity`);
+      assert.equal(a.stderr, b.stderr, `${name} stderr parity`);
+    }
+    assert.ok(tInMs < tSubMs, `in-process (${tInMs.toFixed(1)}ms) must be faster than subprocess (${tSubMs.toFixed(1)}ms)`);
+  } finally {
+    if (prevProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = prevProjectDir;
+  }
+});
+
+test("C115 Driver 2 (Browser Verifier UX): noticeFor distinguishes system browser fallback from No browser and ONESHOT-BROWSER-VERIFY-UNACCOUNTED names --system-browser-smoke", () => {
+  const { dir } = makeGitRepo("c115-driver2-browser-");
+  const common = join(dir, ".git");
+  const withSys = observeBrowserCapability({
+    rootDir: dir, runner: "antigravity", platform: "win32", release: "10.0.22631", nodeVersion: "v22.1.0",
+    probe: () => ({ status: "unavailable", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE" }),
+    now: () => "2026-12-16T20:00:00.000Z",
+    dependencies: { gitCommonDirFn: () => common, findSystemBrowserFn: () => ({ kind: "chrome", executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" }) },
+  });
+  assert.match(withSys.notice, /^No Playwright \(/u);
+  assert.match(withSys.notice, /chrome --system-browser-smoke/u);
+  assert.doesNotMatch(withSys.notice, /^No browser \(/u);
+
+  const withoutSys = observeBrowserCapability({
+    rootDir: dir, runner: "antigravity", platform: "win32", release: "10.0.22631", nodeVersion: "v22.1.0",
+    probe: () => ({ status: "unavailable", code: "BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE" }),
+    now: () => "2026-12-16T20:00:00.000Z",
+    dependencies: { gitCommonDirFn: () => common, probeSystemBrowser: false },
+  });
+  assert.match(withoutSys.notice, /^No browser \(/u);
+
+  // Verify ONESHOT-BROWSER-VERIFY-UNACCOUNTED repair mentions --system-browser-smoke
+  mkdirSync(join(dir, "specs", "ui-demo"), { recursive: true });
+  writeFileSync(join(dir, "specs", "ui-demo", "lifecycle.json"), JSON.stringify({ featureId: "ui-demo", state: "implementing" }));
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>Demo</title>\n");
+  spawnSync("git", ["-C", dir, "add", "specs/ui-demo/lifecycle.json", "index.html"], { encoding: "utf8" });
+  spawnSync("git", ["-C", dir, "commit", "-q", "-m", "add ui"], { encoding: "utf8" });
+  const stop = browserVerifyGapStop({
+    root: dir, featureId: "ui-demo", openChecks: [], browserOpen: { browserProduct: true, browserCapabilityState: "ready" },
+    rerunCommand: "node finish-feature.mjs --one-shot",
+    runner: (exe, args) => spawnSync(exe, ["-C", dir, ...args], { encoding: "utf8" }),
+  });
+  assert.equal(stop?.code, "ONESHOT-BROWSER-VERIFY-UNACCOUNTED");
+  assert.match(stop.repair, /--system-browser-smoke specs\/ui-demo\/evidence\/browser-smoke-report\.md/u);
+});
+
+test("C115 Driver 3 (Template Bloat): renderGoldfishBriefing inlines concise report sections so Goldfish need not read 68 KB goldfish-task.md", () => {
+  const pkg = {
+    id: "feat-1", item: "feat.1", agentType: "goldfish-implementor", modelId: "claude-sonnet-4-6",
+    check: "tests/a.test.mjs", title: "Demo slice", ac: "AC-1", goal: "Implement A",
+    paths: ["src/a.mjs", "tests/a.test.mjs"], context: ["specs/feat/spec.md"], targeted: ["node --test tests/a.test.mjs"],
+    runner: "claude",
+  };
+  const generated = {
+    block: "<!-- binding -->",
+    binding: { dispatchId: "feat-1", candidateCommit: "a".repeat(40), allowedPaths: ["src/a.mjs", "tests/a.test.mjs"], agentType: "goldfish-implementor", effort: "medium" },
+    skeleton: "### 6. Dispatch metadata\n\n- Worktree: {{WORKTREE}}.\n- Tool budget: 80.\n",
+  };
+  const rendered = renderGoldfishBriefing(pkg, generated, { path: "project/pipeline.json", project: "demo", handover: "docs/state.md", verify: "node --test" });
+  assert.match(rendered.text, /<= 40 lines with `Summary`, `Files changed`, `Checks \(RED->GREEN\)`, `Open risks` \(no need to read `goldfish-task\.md`/u);
+});
+
+test("C115 Driver 4 (Claude L2 Class-3 Classic-Script Bundler): evaluateDependencyDirectionCycles discovers unowned tools/build.mjs referencing classic-script modules while staying fail-closed", () => {
+  const { dir } = makeGitRepo("c115-driver4-class3-");
+  mkdirSync(join(dir, "src/core"), { recursive: true });
+  mkdirSync(join(dir, "src/storage"), { recursive: true });
+  mkdirSync(join(dir, "src/app"), { recursive: true });
+  mkdirSync(join(dir, "spiel/web"), { recursive: true });
+  mkdirSync(join(dir, "tools"), { recursive: true });
+  // Classic-script browser files (global CM.* namespace, zero ES import statements)
+  writeFileSync(join(dir, "src/core/core.js"), "window.CM = window.CM || {}; CM.core = { tick() {} };\n");
+  writeFileSync(join(dir, "src/storage/storage.js"), "CM.storage = { save() {} };\n");
+  writeFileSync(join(dir, "src/app/app.js"), "CM.app = { start() { CM.core.tick(); CM.storage.save(); } };\n");
+  writeFileSync(join(dir, "spiel/web/index.html"), "<!doctype html><html><body><script>/* inlined */</script></body></html>\n");
+  const inventory = [
+    { id: "core", ownedPaths: ["src/core/**"], allowedDependencies: [] },
+    { id: "storage", ownedPaths: ["src/storage/**"], allowedDependencies: ["core"] },
+    { id: "app", ownedPaths: ["src/app/**", "spiel/**"], allowedDependencies: ["core", "storage"] },
+  ];
+  const candidatePaths = ["src/core/core.js", "src/storage/storage.js", "src/app/app.js", "spiel/web/index.html"];
+
+  // Without tools/build.mjs: MUST stay fail-closed `unavailable`
+  const withoutBundler = evaluateDependencyDirectionCycles({ rootDir: dir, inventory, candidatePaths });
+  assert.equal(withoutBundler.outcome, "unavailable");
+
+  // With unowned tools/build.mjs referencing classic-script modules (including suffix paths like "core/core.js"): MUST pass
+  writeFileSync(join(dir, "tools/build.mjs"), `
+    import path from "node:path";
+    const FILES = ["core/core.js", "storage/storage.js", "app/app.js"];
+    export const full = FILES.map((f) => path.join("src", f));
+  `);
+  const withBundler = evaluateDependencyDirectionCycles({ rootDir: dir, inventory, candidatePaths });
+  assert.equal(withBundler.outcome, "pass");
+
+  // Cycle detection MUST still catch allowedDependencies cycles even when tools/build.mjs exists
+  const cyclicInventory = [
+    { id: "core", ownedPaths: ["src/core/**"], allowedDependencies: ["app"] },
+    { id: "storage", ownedPaths: ["src/storage/**"], allowedDependencies: ["core"] },
+    { id: "app", ownedPaths: ["src/app/**", "spiel/**"], allowedDependencies: ["core", "storage"] },
+  ];
+  const cyclic = evaluateDependencyDirectionCycles({ rootDir: dir, inventory: cyclicInventory, candidatePaths });
+  assert.equal(cyclic.outcome, "finding");
+  assert.ok(cyclic.violations.some((v) => v.ruleId === "dependency-cycle"));
 });

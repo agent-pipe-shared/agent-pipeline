@@ -9128,6 +9128,9 @@ test("DEVPLANSHELL-5: indirect script/package writes and the hook-disable settin
     const powershellInspect = `& '${onboardingNode}' '${stateScript}' inspect`;
     const powershellInspectResult = devPlanShellRun(path, powershellInspect, "PowerShell");
     assert.equal(powershellInspectResult.exitCode, 0, `${powershellInspect}: ${powershellInspectResult.stderr}`);
+    const powershellInspectOwnRoot = `& '${onboardingNode}' '${stateScript}' inspect --root '${path}'`;
+    const powershellInspectOwnRootResult = devPlanShellRun(path, powershellInspectOwnRoot, "PowerShell");
+    assert.equal(powershellInspectOwnRootResult.exitCode, 0, `${powershellInspectOwnRoot}: ${powershellInspectOwnRootResult.stderr}`);
     // Live Windows run: the bare spelling of the same call must pass as well, an email in an answer flag included.
     const bareConsent = `node '${onboardingScript}' intake-consent-apply --root '${path}' --granted --git-author-email 'ops@example.test' --activate`;
     const bareConsentResult = devPlanShellRun(path, bareConsent, "PowerShell");
@@ -9145,7 +9148,8 @@ test("DEVPLANSHELL-5: indirect script/package writes and the hook-disable settin
       `& '${onboardingNode}' '${onboardingScript}' intake-consent-apply --root '${path}' --granted --git-author-email $env:EMAIL --activate`,
       `& @node '${onboardingScript}' intake-consent-apply --root '${path}' --granted --git-author-email 'ops@example.test' --activate`,
       `& '${onboardingNode}' '${onboardingScript}' intake-consent-apply --root '${path}' --granted --git-author-email 'ops@example.test' --activate & Remove-Item game.js`,
-      `& '${onboardingNode}' '${stateScript}' inspect --root '${path}'`,
+      `& '${onboardingNode}' '${stateScript}' inspect --root '${join(path, "other")}'`,
+      `& '${onboardingNode}' '${stateScript}' inspect --bogus`,
     ]) assert.equal(devPlanShellRun(path, rejected, "PowerShell").exitCode, 2, rejected);
   } finally { rmSync(path, { recursive: true, force: true }); }
 });

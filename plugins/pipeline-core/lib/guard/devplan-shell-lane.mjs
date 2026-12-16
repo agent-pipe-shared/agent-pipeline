@@ -318,8 +318,8 @@ function scriptSpellingHint(words, invocation, root) {
   if (invocation?.script !== PIPELINE_STATE_SCRIPT) return null;
   const [verb, ...rest] = invocation.args;
   if (verb === "inspect" && rest.length > 0) {
-    return `\`pipeline-state.mjs inspect\` takes no argument (it reads the project from the current directory; \`${rest[0]}\` is not one of its flags): ${NOT_ADMITTED_SPELLING}. `
-      + "The admitted form, run from the project root: `node <plugin-root>/scripts/pipeline-state.mjs inspect`.";
+    return `\`pipeline-state.mjs inspect\` accepts only optional \`--root <this project root>\` and \`--full-output\` (\`${rest[0]}\` / this combination is not admitted): ${NOT_ADMITTED_SPELLING}. `
+      + "The admitted forms, run from the project root: `node <plugin-root>/scripts/pipeline-state.mjs inspect [--root <this project root>] [--full-output]`.";
   }
   if (verb === "approve-plan") {
     const unknown = rest.filter((word) => word.startsWith("--") && !APPROVE_PLAN_FLAGS.has(word));
