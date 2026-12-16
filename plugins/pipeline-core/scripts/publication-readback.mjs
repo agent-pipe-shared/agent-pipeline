@@ -37,7 +37,7 @@ function readHandoverRefreshHint(root) {
       stale: true,
       path: "docs/state.md",
       command: [process.execPath, pipelineState, "update-public-handover"],
-      nextStep: "docs/state.md still says `Push: not done`; run `pipeline-state.mjs update-public-handover` (or update docs/state.md in a follow-up handover commit) to refresh it.",
+      nextStep: "docs/state.md still says `Push: not done`; the private publication readback is already authoritative for this push (do NOT create an extra unpushed commit just to edit docs/state.md, which would make local HEAD ahead of the remote). Refresh docs/state.md via `pipeline-state.mjs update-public-handover` at the start of the next feature or follow-up handover commit.",
     };
   } catch {
     return null;

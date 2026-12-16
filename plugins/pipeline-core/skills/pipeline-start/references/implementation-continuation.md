@@ -26,6 +26,9 @@ When a ready wave has two or more independent slices on disjoint write scopes
 dispatch the ready wave in parallel worktrees on every runner that supports
 parallel subagents (Claude `Agent`, Codex `spawn_agent`, Antigravity
 `invoke_subagent` with `Workspace: "branch"`) rather than serializing them;
+before dispatching slice 1, verify `module-slice-proposal.mjs` / `slice-queue.mjs wave`
+keeps sibling domain slices on disjoint `writeScope` paths with `dependsOn`
+pointing only to the foundation slice so wave 2+ executes in parallel automatically;
 disjoint modular slices also keep split Critic reviews faster and within
 context budgets.
 On Codex, because `SubagentStart` carries no `tool_use_id`, launch a parallel wave via a staggered serial-launch handshake: prepare and spawn one sibling per handshake (confirming each child claims its pending dispatch before spawning the next) so all siblings execute concurrently without ambiguous-bind `EL-01` misclassifications.
