@@ -40,7 +40,7 @@ const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "
 export const CRITIC_ROUND_PREPARE_EXAMPLE = "node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --auto --model-id claude-sonnet-4-6";
 export const CRITIC_ROUND_HELP = `Usage:
   node <plugin-root>/scripts/critic-round-cli.mjs prepare --root <root> [--auto] [--spec <path>] [--base <ref>] [--candidate <full commit id>] --model-id <id> [--effort <effort>] [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--task-id <id>] [--evidence <path>]... [--allow-missing-verify] [--delta [--delta-input <path>] [--commit] [--confirm-full-round]] [--label <name> -- <check command>]
-  node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
+  node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder> [--message-file <path> (Codex only; omit on Claude/Antigravity)] [--allow-caller-authored-fallback] [--stage] [--release]
 
 --auto derives missing --spec, --base, --candidate, --task-id, existing Verify evidence paths, runner route defaults, and delta input shape from the active feature package.
 
@@ -473,7 +473,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }), ...(Array.isArray(prepared.warnings) && prepared.warnings.length > 0 ? { warnings: prepared.warnings } : {}),
     next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
       close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
-      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close. Finalize with close and commit the returned lineage paths BEFORE making any correction commit (prevents CCA-TRANSPORT-SOURCE-DRIFT).` } });
+      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close.${runner !== "codex" ? ` Omit --message-file on ${runner} (the runner hook captures the Critic verdict automatically).` : ""} Finalize with close and commit the returned lineage paths BEFORE making any correction commit (prevents CCA-TRANSPORT-SOURCE-DRIFT).` } });
 }
 
 const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,

@@ -357,6 +357,13 @@ const SECURITY_EVIDENCE_SCHEMAS = new Set(["pipeline.security-evidence.v0", "pip
 const AUTO_EVIDENCE_CAP = 8;
 const SECURITY_EVIDENCE_FILE_RE = /^security-(?:scan|triage).*\.json$/u;
 const EVIDENCE_ROOT_FILES = ["verify-latest.json", "full-test-suite.json"];
+const DEFAULT_AGY_CRITIC_MODEL = (() => {
+  try {
+    const v3 = JSON.parse(nodeFs.readFileSync(new URL("../config/runner-profiles-v3.json", import.meta.url), "utf8"));
+    const val = v3?.duties?.critic_normal?.antigravity?.selector?.value;
+    return typeof val === "string" && val.trim() !== "" ? val.trim() : "gemini-4-neon-high";
+  } catch { return "gemini-4-neon-high"; }
+})();
 const evidenceDocCommit = (doc) => doc?.candidate?.commit ?? doc?.input?.commit ?? doc?.candidateCommit ?? doc?.commit ?? null;
 const safeReadJson = (fs, filePath) => { try { return JSON.parse(String(fs.readFileSync(filePath, "utf8"))); } catch { return null; } };
 
@@ -513,7 +520,14 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
       out.effort = runner === "codex" ? "medium" : (out.delta === true ? "medium" : "high");
     }
     if (runner === "codex") out.agentType ??= "critic";
-    else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
+    else {
+      out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic";
+      if (runner === "antigravity" && out.modelId === undefined) {
+        const cfg = safeReadJson(fs, join(root, ".claude", "pipeline.json"));
+        const configured = cfg?.duties?.critic_normal?.antigravity?.selector?.value;
+        out.modelId = typeof configured === "string" && configured.trim() !== "" ? configured.trim() : DEFAULT_AGY_CRITIC_MODEL;
+      }
+    }
   }
   if (out.delta === true) {
     out.deltaInput ??= `scratch/critic-delta-${featureId ?? "round"}.json`;

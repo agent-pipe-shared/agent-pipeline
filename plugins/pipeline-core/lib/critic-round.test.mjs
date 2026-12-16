@@ -1736,6 +1736,8 @@ test("C110-AGY109-1: deriveAutoRoundInputs reads v2 candidate.commit lineage, pr
     assert.equal(r2Derived.base, r1);
     assert.equal(r2Derived.delta, true);
     assert.equal(r2Derived.effort, "medium");
+    assert.equal(r2Derived.modelId, "gemini-4-neon-high", "C114 P1-B: Antigravity --auto derives default critic_normal modelId when omitted");
+    assert.equal(mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2, modelId: "gemini-4-carbon-high" } }).modelId, "gemini-4-carbon-high", "explicit --model-id wins on Antigravity");
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(fx.root, r2Derived.deltaInput), "utf8")).pathInvariantMap), ["src/a.mjs"]);
     writeManifest([{ class: "candidate-evidence", path: "specs/feat-v2/evidence/critic-lineage-r1.json" }, { class: "candidate-evidence", path: "specs/feat-v2/evidence/critic-lineage-r2.json" }]);
     writeLin(2, r2);
