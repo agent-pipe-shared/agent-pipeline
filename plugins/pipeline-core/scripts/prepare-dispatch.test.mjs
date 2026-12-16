@@ -1077,6 +1077,10 @@ test("C68 D5 A1: every verb prints its JSON skeleton with --print-template (no -
   }
   const goldfish = runPrepareDispatch(["goldfish", "--print-template"], {}).template.skeleton;
   for (const key of ["id", "item", "agentType", "modelId", "check", "title", "ac", "goal", "paths", "context", "targeted"]) assert.ok(key in goldfish, `the package skeleton names ${key}`);
+  const goldfishNotes = runPrepareDispatch(["goldfish", "--print-template"], {}).template.notes.join("\n");
+  assert.match(goldfishNotes, /module-slice-proposal\.mjs/u);
+  assert.match(goldfishNotes, /goldfish-implementor/u);
+  assert.match(goldfishNotes, /prepare-dispatch\.mjs wave/u);
   const critic = runPrepareDispatch(["critic", "--print-template"], {}).template.skeleton;
   for (const flag of ["--root", "--spec", "--base", "--candidate"]) assert.ok(flag in critic, `the critic skeleton names ${flag}`);
   for (const [verb, refusal] of [["goldfish", runPrepareDispatch(["goldfish"], {})], ["critic", runPrepareDispatch(["critic", "--root", ROOT, "--bogus", "x"], {})], ["critic-fill", runPrepareDispatch(["critic-fill", "--root"], {})]]) {

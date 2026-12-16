@@ -119,7 +119,7 @@ function printTemplate(verb, round = null, deps = {}, runnerOverride = null) {
   const lines = PREPARE_DISPATCH_HELP.split("\n");
   const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${key} `));
   return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
-    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
+    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package", "slicing & tier: run module-slice-proposal.mjs --root <root> first; default agentType is goldfish-implementor (reserve goldfish-deep for justified design-latitude/test-suite/guardrail/class-high work); prepare independent sibling modules together via prepare-dispatch.mjs wave --dir scratch/<wave> or multiple --package flags and dispatch them in parallel"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
 }
 
 const lastJson = (text) => {
