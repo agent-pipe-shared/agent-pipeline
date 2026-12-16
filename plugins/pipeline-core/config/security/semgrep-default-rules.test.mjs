@@ -244,6 +244,28 @@ if (!binary) {
   const anchoredErrors = (anchoredParsed?.results ?? []).filter((r) => /pipeline-java-/u.test(r.check_id) && r.extra?.severity === "ERROR");
   record("language pack: a project under a directory named tests/ keeps every Java ERROR rule", new Set(anchoredErrors.map((r) => r.check_id.split(".").pop())).size === langIds.filter((id) => id.startsWith("pipeline-java-") && !id.endsWith("weak-crypto")).length, JSON.stringify(anchoredErrors.map((r) => r.check_id.split(".").pop())));
 
+  // Case 7 (C114 P0-A): pipeline-default-hardcoded-credential-assignment excludes pipeline-owned triage/backlog/evidence artifacts so quoting a finding never self-feeds, while product code still fires.
+  const triageRoot = join(scratch, "triage-self-feed");
+  for (const [rel, body] of [
+    ["project/security-triage-receipts.json", '{"receipts":[{"reason":"False positive on result.secret: \\"Geheimnis\\""}]}\n'],
+    ["backlog/items/2026-12-16-note.md", 'Quoted finding: `secret: "Geheimnis"`\n'],
+    ["audit-bundles/feat-a/README.md", 'Triage note: `secret: "Geheimnis"`\n'],
+    ["specs/feat-a/evidence/triage.json", '{"note":"secret: \\"Geheimnis\\""}\n'],
+    ["evidence/security-latest.json", '{"note":"secret: \\"Geheimnis\\""}\n'],
+    ["src/app.js", 'const secret = "Geheimnis";\n'],
+  ]) {
+    mkdirSync(dirname(join(triageRoot, rel)), { recursive: true });
+    writeFileSync(join(triageRoot, rel), body);
+  }
+  const triageRun = spawnSync(binary, ["scan", "--json", "--config", RULES_PATH, triageRoot], { cwd: triageRoot, encoding: "utf8", env, shell: false, maxBuffer: 64 * 1024 * 1024 });
+  let triageParsed = null;
+  try { triageParsed = JSON.parse(triageRun.stdout ?? ""); } catch { /* asserted below */ }
+  const triageHits = (triageParsed?.results ?? [])
+    .filter((r) => r.check_id.endsWith("pipeline-default-hardcoded-credential-assignment"))
+    .map((r) => r.path.replaceAll("\\", "/"));
+  record("C114 P0-A: hardcoded-credential-assignment excludes triage receipts, backlog, audit-bundles and evidence while still firing on src/app.js",
+    triageParsed !== null && triageHits.length === 1 && triageHits[0].endsWith("src/app.js"), JSON.stringify(triageHits));
+
   try { rmSync(scratch, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
 }
 

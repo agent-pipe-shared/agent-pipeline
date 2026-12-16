@@ -256,6 +256,13 @@ rules:
       category: security
       cwe: "CWE-798: Use of Hard-coded Credentials"
       confidence: LOW
+    paths:
+      exclude:
+        - "project/security-triage-receipts.json"
+        - "backlog/items/**"
+        - "audit-bundles/**"
+        - "specs/*/evidence/**"
+        - "evidence/**"
     patterns:
       - pattern-regex: '(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)["'']?\s*[:=]\s*["''][^"''\s$<>{}]{8,}["'']'
       - pattern-not-regex: '(?i)(changeme|example|placeholder|your[_-]|dummy|xxxx|process\.env|\*{3,})'
