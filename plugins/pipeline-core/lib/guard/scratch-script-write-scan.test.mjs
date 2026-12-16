@@ -360,3 +360,41 @@ test("C90-G2b: real fs.open / openSync / bare open write calls and fs.open outsi
   }
   assert.deepEqual(readsOf(`import fs from "node:fs";\nfs.open("/etc/passwd", "r", () => {});`), ["open /etc/passwd"]);
 });
+
+test("C115 F-05: computedKeyCall ignores regex literals, string/template text, and comments while still refusing real and adversarial computed-key calls", () => {
+  for (const safe of [
+    `import fs from "node:fs";\nconst re = /["']?(\\w+)/u;\nconsole.log(fs.readFileSync("docs/a.md", "utf8").match(re));`,
+    `import fs from "node:fs";\nconst re = /foo[bar](baz)/gu;\nconst r2 = /[a/b][c](d)/;\nconsole.log(fs.readFileSync("docs/a.md", "utf8"));`,
+    `import fs from "node:fs";\nconst s = "foo[bar](baz)";\nconst t = \`foo[bar](baz)\`;\n// fs[k]()\n/* fs[k]() */\nfs.readFileSync("docs/a.md", "utf8");`,
+  ]) {
+    assert.deepEqual(scan(safe), [], `must admit safe regex/string/comment with fs import: ${safe}`);
+  }
+  for (const unsafe of [
+    `import fs from "node:fs";\nfs[k]("src/a.js", "x");`,
+    `import fs from "node:fs";\nfs["write" + "FileSync"]("src/a.js", "x");`,
+    `import fs from "node:fs";\nfs?.[k]("src/a.js", "x");`,
+    `import fs from "node:fs";\nfs[k]?.("src/a.js", "x");`,
+    'import fs from "node:fs";\nconst s = `pre ${fs[k]("src/a.js", "x")}`;',
+    `import fs from "node:fs";\nconst x = a / b; fs[k]("src/a.js", "x"); const y = c / d;`,
+    `import fs from "node:fs";\nconst x = a++ / b; fs[k]("src/a.js", "x"); const y = c / d;`,
+    `import fs from "node:fs";\nconst x = (a) / b; fs[k]("src/a.js", "x"); const y = c / d;`,
+    `import fs from "node:fs";\nconst x = obj.return / b; fs[k]("src/a.js", "x"); const y = c / d;`,
+    `import fs from "node:fs";\nconst x = {} / 1; fs[k]("src/a.js", "x"); const y = 2 / 3;`,
+    `import fs from "node:fs";\nconst x = arr[fs[k]("src/a.js", "x")];`,
+    `import fs from "node:fs";\nfs[/]/ ? k : k]("src/a.js", "x");`,
+    `import fs from "node:fs";\nconst x = "unterminated`,
+    `import fs from "node:fs";\n/* unterminated`,
+  ]) {
+    assert.deepEqual(scan(unsafe), [UNRESOLVED_WRITE_PLACEHOLDER], `must still refuse computed-key/malformed: ${unsafe}`);
+  }
+});
+
+test("C115 F-11: scratchScriptWriteOutcome adds cp scratch/<src> <dst> hint when copyFile/cp targets a product path inside an active feature", () => {
+  const dir = project("f11-copy-hint", { state: FEATURE_STATE });
+  writeFileSync(join(dir, "scratch", "copy-art.mjs"), `import { copyFileSync } from "node:fs";\ncopyFileSync("scratch/hero.png", "src/app/art/hero.png");\n`);
+  const { block } = scratchScriptWriteOutcome("scratch/copy-art.mjs", dir);
+  assert.equal(block?.verdict, "block");
+  assert.match(block.reason, /cp scratch\/<src> <dst>/u);
+  const nonCopy = scratchScriptWriteOutcome("scratch/product.mjs", dir);
+  assert.doesNotMatch(nonCopy.block.reason, /cp scratch\/<src> <dst>/u);
+});

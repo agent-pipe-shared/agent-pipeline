@@ -6,8 +6,9 @@ import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
 import { admissionProgress } from "./admission-progress.mjs";
 import { withSessionAuthorityBoundary, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord } from "./session-authority-registry.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, relative } from "node:path";
 import { createAgyFamilyDispatchAuthorityProducerPort, readAgyIntegratedItemDelivery } from "./agy-session-dispatch.mjs";
 import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
@@ -372,15 +373,30 @@ export function isOwnedNativeGoldfishAuthorityProducerPort(port,{repository}={})
 export function inspectSourceOwnedNativeConfiguredRoute(input={}) {
   if(!exact(input,["root","pendingSha256"]))throw nativeManagedFault("native-configured-input");
   const {root,pendingSha256}=input;
-  const repository=inspectSignedDescriptorCustodyRepository(root),owner=nativeAuthorityOwner(repository);
-  return withSessionAuthorityBoundary({repository},boundary=>{
-    const read=nativeAuthorityScan(owner),entry=read.entries.find(row=>row.relativePath.startsWith("pending-")&&row.sourceFact.sha256===pendingSha256);
-    if(!entry||entry.value.runner!=="codex")throw nativeManagedFault("native-configured-pending-unowned");
-    const operation=[...owner.operations.values()].find(row=>row.pendingSha256===pendingSha256),current=nativeManagedCurrentOwner(repository);
-    if(!operation||nativeManagedDigest(operation.association)!==nativeManagedDigest(current.association))throw nativeManagedFault("native-configured-original-owner");
-    inspectSourceOwnedNativeDispatchPendingRecord({boundary,producerPort:createNativeGoldfishAuthorityProducerPort({repository}),operationHandle:operation.handle});
-    return recheckConfiguredNativeRoute(entry.value);
-  });
+  let rebinds=0;
+  return retryWhileSessionAuthorityLockHeld(entered=>{
+    for(;;){
+      const repository=inspectSignedDescriptorCustodyRepository(root),owner=nativeAuthorityOwner(repository);
+      try{
+        return withSessionAuthorityBoundary({repository},boundary=>{
+          entered.value=true;
+          const read=nativeAuthorityScan(owner),entry=read.entries.find(row=>row.relativePath.startsWith("pending-")&&row.sourceFact.sha256===pendingSha256);
+          if(!entry||entry.value.runner!=="codex")throw nativeManagedFault("native-configured-pending-unowned");
+          const operation=[...owner.operations.values()].find(row=>row.pendingSha256===pendingSha256),current=nativeManagedCurrentOwner(repository);
+          if(!operation||nativeManagedDigest(operation.association)!==nativeManagedDigest(current.association))throw nativeManagedFault("native-configured-original-owner");
+          inspectSourceOwnedNativeDispatchPendingRecord({boundary,producerPort:createNativeGoldfishAuthorityProducerPort({repository}),operationHandle:operation.handle});
+          return recheckConfiguredNativeRoute(entry.value);
+        });
+      }catch(error){
+        if(error?.reason!=="native-managed-repository-drift"||rebinds>=NATIVE_BOUNDARY_REBIND_LIMIT)throw error;
+        rebinds+=1;entered.value=false;
+        const fresh=inspectSignedDescriptorCustodyRepository(root);
+        let read;try{read=nativeAuthorityScan(nativeAuthorityOwner(fresh));}catch{continue;}
+        const entry=read.entries.find(row=>row.relativePath.startsWith("pending-")&&row.sourceFact.sha256===pendingSha256);
+        if(entry){const b=effectiveNativePendingState(read,entry).binding;if(nativeCommitAdvanceTouches(fresh.primaryRoot,b.candidateCommit,fresh.candidate?.commit,[...b.allowedPaths,...(b.itemDelivery?.checks??[]).flatMap(c=>[c.path,...c.dependencies])]))throw nativeManagedFault("native-concurrent-advance-touches-scope");}
+      }
+    }
+  },{budgetMs:nativeStopWaitBudgetMs(),retryBindingChange:true});
 }
 
 export function inspectSourceOwnedNativeConfiguredObservation({root,sessionId,toolUseId,model,effort,candidateCommit,candidateTree,role}={}) {
@@ -721,27 +737,53 @@ export function importGovernedHandoverQueue({root}={}) {
 
 export const governedCheckHandles=new WeakMap();
 
+// C115 (F-01): <=4 MiB uses inline git show; 4..64 MiB streams O_NOFOLLOW fd into SHA-256 + Git blob OID vs ls-tree.
+const ITEM_CHECK_INLINE_MAX_BYTES=4*1024*1024,ITEM_CHECK_SOURCE_MAX_BYTES=64*1024*1024,ITEM_CHECK_STREAM_CHUNK_BYTES=256*1024;
+function streamCheckSourceAndCompareBlob({fd,expectedSize,physical,commit,path}) {
+  const listed=spawnSync('git',['-C',physical,'ls-tree','-z',commit,'--',path],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']});
+  const [metaText,listedPath]=(listed.error||listed.status!==0?'':String(listed.stdout).split('\0')[0]).split('\t');
+  const meta=metaText?metaText.split(' '):null,expectedOid=meta?.[2]??'';
+  if(listedPath!==path||!meta||meta[1]!=='blob'||(meta[0]!=='100644'&&meta[0]!=='100755')||!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(expectedOid))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
+  const sized=spawnSync('git',['-C',physical,'cat-file','-s',`${commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']});
+  if(sized.error||sized.status!==0||Number(String(sized.stdout).trim())!==expectedSize)throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
+  const sha256=createHash('sha256'),gitHash=createHash(expectedOid.length===64?'sha256':'sha1').update(`blob ${expectedSize}\0`),chunk=Buffer.allocUnsafe(ITEM_CHECK_STREAM_CHUNK_BYTES);
+  let totalRead=0;
+  for(;;){const n=readSync(fd,chunk,0,chunk.length,totalRead);if(n===0)break;const s=n===chunk.length?chunk:chunk.subarray(0,n);sha256.update(s);gitHash.update(s);totalRead+=n;if(totalRead>expectedSize)throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});}
+  if(totalRead!==expectedSize)throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
+  if(gitHash.digest('hex')!==expectedOid)throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
+  return {sha256:sha256.digest('hex'),size:totalRead};
+}
+
 export function itemCheckSnapshot(root,itemDelivery,candidate) {
   const physical=realpathSync(resolve(root)),repository=inspectSignedDescriptorCustodyRepository(physical);
-  // C19J-W242: the candidate is HEAD, or a commit HEAD has since moved past (a sibling stop's host commit landed on top of it) whose tree it still names; the
-  // bytes of every check path are compared with that commit's own bytes below, so a later commit that touched one of them is still refused.
+  // C19J-W242: candidate is HEAD or an ancestor whose tree still matches; every check path is compared with that commit's bytes.
   const atHead=nativeManagedDigest(repository.candidate)===nativeManagedDigest(candidate);
   const behindHead=!atHead&&typeof candidate?.commit==='string'&&/^[0-9a-f]{40,64}$/u.test(candidate.commit)&&git(physical,['rev-parse','--verify',`${candidate.commit}^{tree}`])===candidate.tree
     &&spawnSync('git',['-C',physical,'merge-base','--is-ancestor',candidate.commit,repository.candidate.commit],{env:agyHostGitEnvironment(),shell:false,timeout:10000}).status===0;
   if(!(atHead||behindHead)||!validateItemDeliveryBriefing(itemDelivery).ok)throw nativeManagedFault('item-check-candidate-or-contract');
-  const paths=[...new Set(itemDelivery.checks.flatMap(check=>[check.path,...check.dependencies]))].sort();
+  const paths=[...new Set(itemDelivery.checks.flatMap(check=>[check.path,...check.dependencies]))].sort(),casKeys=['dev','ino','mode','size','mtimeMs','ctimeMs'];
   const files=paths.map(path=>{
     const absolute=resolve(physical,path);
     if(relative(physical,absolute).startsWith('..')||realpathSync(absolute)!==absolute)throw Object.assign(nativeManagedFault('item-check-path'),{checkPath:path});
     const before=lstatSync(absolute);
-    if(!before.isFile()||before.isSymbolicLink()||before.size>4*1024*1024)throw Object.assign(nativeManagedFault('item-check-source'),{checkPath:path});
+    if(!before.isFile()||before.isSymbolicLink()||before.size>ITEM_CHECK_SOURCE_MAX_BYTES)throw Object.assign(nativeManagedFault('item-check-source'),{checkPath:path});
     const fd=openSync(absolute,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
     try {
-      const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),now=lstatSync(absolute);
-      for(const key of ['dev','ino','mode','size','mtimeMs','ctimeMs'])if(opened[key]!==before[key]||after[key]!==opened[key]||now[key]!==opened[key])throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
-      const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:4*1024*1024});
-      if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
-      return {path,sha256:digest(bytes),size:bytes.length};
+      const opened=fstatSync(fd);
+      if(casKeys.some(k=>opened[k]!==before[k]))throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
+      let out;
+      if(opened.size<=ITEM_CHECK_INLINE_MAX_BYTES){
+        const bytes=readFileSync(fd),after=fstatSync(fd),now=lstatSync(absolute);
+        if(casKeys.some(k=>after[k]!==opened[k]||now[k]!==opened[k]))throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
+        const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:ITEM_CHECK_INLINE_MAX_BYTES});
+        if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
+        out={sha256:digest(bytes),size:bytes.length};
+      }else{
+        out=streamCheckSourceAndCompareBlob({fd,expectedSize:opened.size,physical,commit:candidate.commit,path});
+        const after=fstatSync(fd),now=lstatSync(absolute);
+        if(casKeys.some(k=>after[k]!==opened[k]||now[k]!==opened[k]))throw Object.assign(nativeManagedFault('item-check-source-cas'),{checkPath:path});
+      }
+      return {path,...out};
     }finally{closeSync(fd);}
   });
   return {repository,files,contractSha256:nativeManagedDigest(itemDelivery)};
@@ -758,7 +800,10 @@ function itemCheckCommittedFiles(root,itemDelivery,candidate) {
     const listed=spawnSync('git',['-C',physical,'ls-tree','-z',candidate.commit,'--',path],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:1024*1024});
     const meta=listed.error||listed.status!==0?null:String(listed.stdout).split('\0')[0].split('\t')[0].split(' ');
     if(!meta||meta[1]!=='blob'||(meta[0]!=='100644'&&meta[0]!=='100755'))return null;
-    const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:4*1024*1024});
+    const sized=spawnSync('git',['-C',physical,'cat-file','-s',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']});
+    const blobSize=sized.error||sized.status!==0?NaN:Number(String(sized.stdout).trim());
+    if(!Number.isSafeInteger(blobSize)||blobSize<0||blobSize>ITEM_CHECK_SOURCE_MAX_BYTES)return null;
+    const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:20000,maxBuffer:Math.max(ITEM_CHECK_INLINE_MAX_BYTES,blobSize+64*1024)});
     if(committed.error||committed.status!==0)return null;
     const bytes=Buffer.from(committed.stdout);
     files.push({path,sha256:digest(bytes),size:bytes.length});

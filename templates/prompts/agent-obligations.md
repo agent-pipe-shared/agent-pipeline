@@ -251,8 +251,12 @@ When the preflight readback declares `roleScope.testCommands.route` =
 submit EVERY DoD / targeted / quick check at that host boundary from the FIRST call:
 never sandbox first, and never probe both views to find out which one works. A
 sandbox-first attempt only buys a `spawnSync EPERM` at the default sandbox edge and
-spends a tool use from the budget that is also the stop condition. When the route is
-`default`, run the checks as briefed.
+spends a tool use from the budget that is also the stop condition. On Codex under
+`approval_policy: "on-request"`, host boundary means calling `exec_command` with
+`sandbox_permissions: "require_escalated"` and a one-line justification (for tests,
+`capture-evidence.mjs`, `browser-evidence-preflight.mjs`, loopback/Chromium, or git
+writes); if a sandboxed check hits `EPERM`, retry once escalated instead of stopping
+as blocked. When the route is `default`, run the checks as briefed.
 
 ## 8. Human-signed gates: prepare yourself, hand over only the sign-off
 
@@ -337,7 +341,9 @@ The argv shape and the required flags of the scripts used most. `--help` of the 
   (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.
 - **Edit and read routes.** Change files with the Edit or Write tool (on Codex code-mode, `functions.exec` with
   `tools.apply_patch` using repository-relative paths IS the native edit/write tool, and `tools.exec_command` is
-  the admitted read/test tool), never a heredoc append or a shell redirect.
+  the admitted read/test tool), never a heredoc append or a shell redirect. Inside a dispatched Goldfish,
+  copying generated static/binary assets from `scratch/` into an allowed path uses `cp scratch/<src> <dst>`,
+  not a scratch Node write script.
   Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).
 - **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,
   never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.

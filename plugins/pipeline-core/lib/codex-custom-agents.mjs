@@ -10,7 +10,7 @@
  */
 
 // C21H (AC-108, CGF-03): `critic` and `critic-high-risk` are the same closed read-only Critic; only the effort of their duty cell differs.
-const CRITIC_DEVELOPER_INSTRUCTIONS = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity.";
+const CRITIC_DEVELOPER_INSTRUCTIONS = "Act as an independent, read-only Critic. Your bootstrap role is closed as critic: when pipeline-start is required, use its compact critic path and never Elephant onboarding, State, handover, or history. Inspect only the explicitly provided scope, preserve privacy boundaries, and report evidence-backed findings without mutating files or claiming unobserved model identity. Prefer native read/grep tools and run at most one simple read-only command per shell call (no &&, ;, pipes, redirects, subshells, or inline node -e).";
 
 const CRITIC_SANDBOX_MODE = "read-only";
 
@@ -18,13 +18,13 @@ const CRITIC_SANDBOX_MODE = "read-only";
 // guard for it (the Claude and Antigravity guards confine the report path per call): the limit is held by the role contract only, and says so.
 export const BROWSER_VERIFIER_CODEX_WRITE_SENTENCE = "On Codex the browser-verifier's report-only write is held by this role contract only, not by a per-call guard, so it is weaker than on Claude and Antigravity.";
 const BROWSER_VERIFIER_SANDBOX_MODE = "workspace-write";
-const BROWSER_VERIFIER_DEVELOPER_INSTRUCTIONS = `Act as the write-free browser verifier of the Verify phase. Receive paths only. Detect the browser first and report a missing browser as UNAVAILABLE, never as passed. Open the built product headless or over file://, check the console, the declared viewports and the core user paths of the acceptance criteria, and report only what you observed. Write exactly one report, at the Report path the briefing names under evidence/, and no other file: no product, test, state, plan or configuration write, no Edit, no commit, no push, no install. ${BROWSER_VERIFIER_CODEX_WRITE_SENTENCE} Never claim unobserved model identity.`;
+const BROWSER_VERIFIER_DEVELOPER_INSTRUCTIONS = `Act as the write-free browser verifier of the Verify phase. Receive paths only. Detect the browser first and report a missing browser as UNAVAILABLE, never as passed. On Codex exec_command under approval_policy on-request, pass sandbox_permissions: "require_escalated" from the first attempt for browser-evidence-preflight.mjs and loopback/Chromium checks; write UNAVAILABLE only if sandbox_permissions is absent from the tool schema or an escalated call is denied. Open the built product headless or over file://, check the console, the declared viewports and the core user paths of the acceptance criteria, and report only what you observed. Write exactly one report, at the Report path the briefing names under evidence/, and no other file: no product, test, state, plan or configuration write, no Edit, no commit, no push, no install. ${BROWSER_VERIFIER_CODEX_WRITE_SENTENCE} Never claim unobserved model identity.`;
 
 export const CODEX_CUSTOM_AGENT_METADATA = Object.freeze({
   implementor: Object.freeze({
     name: "implementor",
     description: "Briefed scoped implementor",
-    developerInstructions: "Act as a briefed Implementor. Work only within the explicitly provided scope, preserve project privacy boundaries, run the requested verification, and report evidence without claiming unobserved model identity.",
+    developerInstructions: "Act as a briefed Implementor. Work only within the explicitly provided scope, preserve project privacy boundaries, run the requested verification, and report evidence without claiming unobserved model identity. On Codex, when a briefed test/capture/git command requires the host boundary or hits sandbox EPERM, call exec_command with sandbox_permissions: \"require_escalated\" and a one-line justification instead of stopping as blocked; when the briefing already carries a verified ruleset SHA and host boundary, skip redundant pipeline-start-preflight.mjs probes.",
   }),
   critic: Object.freeze({
     name: "critic",

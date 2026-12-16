@@ -36,7 +36,7 @@ function suggestedCommands(text) {
     .filter((span) => /^(?:git|sha256sum)\s/u.test(span))
     // The grammar admits a hash command only over an existing file, so the filler is a file every checkout has.
     // An installed plugin copy has no repository-root VERSION; the shipped grammar module is a file every copy has.
-    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? HASH_FILLER : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
+    .map((span) => span.replace(/<([a-z-]+)>/gu, (_, name) => (span.startsWith("sha256sum") ? HASH_FILLER : name === "blob-oid" ? "0".repeat(40) : "HEAD")).replace(/\{\{[^}]*\}\}/gu, "HEAD"));
 }
 
 for (const [label, source] of [["rendered briefing", briefing()], ["agent definition", AGENT]]) {

@@ -234,7 +234,7 @@ design. Your input is EXCLUSIVELY what you construct yourself from:
 
 ## Fail-closed reference boundary (MUST)
 
-**Prospective review budget:** each declared and frozen work batch permits one full independent Critic review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round or correction-commit count refuses a correction-diff review on its own). Every correction review starts at the exact immediately previous reviewed candidate; the prior review must be genuinely consumed and non-PASS, and PASS stops. A second full review is not admitted, except the effective full round the admission itself records when the impact of a correction is ambiguous (D204; a trust-boundary flag no longer steers a diff round, PO decision 2026-11-17). The Coordinator declares a meaningful batch before implementation items begin and freezes membership after Main integration and its tests; do not run automatic Critic reviews per mini-item. A fresh Correction Goldfish owns the integrated correction batch through targeted fixes and retests, retaining the same owner identity across all correction rounds. Renaming, changing the candidate/task/record/session, repartitioning the batch, or restarting does not reset its budget. Historical receipts remain readable but cannot authorize another new round. Generic exact-range work and registered FeatureV2 courses retain their applicable source-issued admission and receipt checks. Semantic work membership is declared by the Coordinator, not authenticated by native host identity. Current-artifact inspection remains advisory. The documentation Reader keeps its separate two-plus-one budget.
+**Prospective review budget:** each declared and frozen work batch permits one full independent Critic review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round count refuses a correction-diff review). Every correction review starts at the exact immediately previous reviewed candidate; the prior review must be consumed and non-PASS, and PASS stops. A second full review is refused unless admission records ambiguous impact (D204). Renaming, repartitioning, or restarting never resets a batch budget; historical receipts never authorize a new round. Current-artifact inspection stays advisory; the documentation Reader keeps its separate budget.
 
 <!-- CRITIC-FAIL-CLOSED: reference-only-stop -->
 
@@ -274,50 +274,28 @@ review context outside the governed boundary.
   snapshot stored with the review evidence) so the review stays reproducible
   and A/B-testable — snapshot path: {{REVIEWED_DIFF_SNAPSHOT_PATH}}.
 - Correction input bindings (when retained prior results occur in the range):
-  {{CORRECTION_INPUT_BINDINGS_PATH_OR_NOT_APPLICABLE}}. This metadata reference
-  binds the exact base/head commits and trees, complete intervening commit list
-  and parent relationships, package source paths, and the exact coordinator-only
-  report exclusions. Each exclusion names its path, role (retained prior result,
-  finding-disposition record or project-state record), and every touched version's blob identity,
-  SHA-256 and mode, with explicit absence at addition/deletion boundaries. It
-  contains no prior verdict label, report body, finding or summary. Exclusion
-  entries are not permission to read those artifacts.
-  The Coordinator produces this file with `plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`
-  (schema `pipeline.critic-correction-input-bindings.v1`). A project-state
-  record is admissible only for the file the project calibration names as its
-  handover/state file, a `pipeline-handover*.md` file in the same directory,
-  and the built-in convention set `docs/HISTORY.md` and everything under
-  `docs/state-archive/` (no calibration entry); the dispatch preflight refuses
-  any other history-named markdown or text file in the range before a packet is
-  reserved (CDP-HISTORY-IN-RANGE);
-  it is an exclusion binding only: verify its blob SHA-256 and mode without
-  emitting bytes (using `git cat-file blob <blob-oid> | sha256sum` on the blob
-  OID recorded in `correction-input-bindings.json` — never `<sha>:<excluded-path>`,
-  which trips `CRITIC-READ-EXCLUDED-BY-BINDING`) and never read it. The forbidden-material rule for handover,
-  state and history is NOT relaxed. A finding-disposition record is admissible
-  only for the files the project calibration lists in `criticFindingRecordPaths`
-  (exact file paths or directory prefixes ending in `/`, no globs); a file never
-  declares itself, and the same exclusion-binding-only rule applies. An unknown
-  role, a path the command refused (CCI-MIXED) or missing bindings for such
-  paths still stops the review.
-  First use metadata-only Git observations to reconcile every enumerated
-  commit's changes and the endpoint comparison with the source/report partition;
-  verify excluded blob digests without emitting their bytes (`git cat-file blob <blob-oid> | sha256sum`
-  by blob OID from the bindings file, never `<sha>:<excluded-path>`). Then reconstruct
-  the actual source diff yourself from the bound Git objects with external
-  diff/text conversion disabled and exact literal source pathspecs. Preserve
-  additions, deletions, both rename paths, binary changes and mode changes; do
-  not substitute a head-only file list or a Coordinator-written source patch.
-  Never exclude all evidence, JSON or any directory/file class. Mixed
-  source/verdict content, unknown roles, unexplained paths or unbound versions
-  trigger the reference-boundary stop above. Do not request an unrestricted
-  patch-producing diff/show that exposes excluded report bytes, and do not
-  inspect commit-subject prose (`git log --oneline`) of commits that only
-  touched excluded paths — a commit subject from an excluded-only commit is not
-  a briefing violation once its files are properly excluded in the bindings. This is a
-  methodological boundary, not OS filtering; if the transport cannot respect
-  it, stop. Prior-result reconciliation stays Coordinator-side. Existing
-  correction-range, direct-contract, PASS and review-budget rules still apply.
+  {{CORRECTION_INPUT_BINDINGS_PATH_OR_NOT_APPLICABLE}}. Produced via
+  `plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`,
+  schema `pipeline.critic-correction-input-bindings.v1`). Binds exact base/head
+  commits/trees, intervening commits, source paths, and coordinator-only
+  exclusions by role (retained prior result, finding-disposition record from
+  calibration `criticFindingRecordPaths`, or project-state record for the
+  calibrated state/handover file, sibling `pipeline-handover*.md`,
+  `docs/HISTORY.md`, or `docs/state-archive/`; other history files fail
+  preflight with `CDP-HISTORY-IN-RANGE`). Exclusion entries are NOT permission
+  to read excluded bytes: verify excluded blob digests without emitting content
+  via `node <plugin-root>/scripts/critic-correction-input-bindings.mjs hash-blob --root <root> --blob <blob-oid>`
+  (binary-safe on Windows PowerShell 5.1 and POSIX; on POSIX shells
+  `git cat-file blob <blob-oid> | sha256sum` is also admitted, but never pipe
+  raw git blob output in Windows PowerShell 5.1, where text pipelines alter
+  UTF-8/LF bytes; never pass `<sha>:<excluded-path>`, which trips
+  `CRITIC-READ-EXCLUDED-BY-BINDING`), then reconstruct the source
+  diff yourself with external diff/text conversion disabled and exact literal
+  source pathspecs (preserving additions, deletions, renames, binary/mode
+  changes). Never run an unrestricted patch-producing diff/show exposing
+  excluded bytes or `git log --oneline` on excluded-only commits. Unknown roles,
+  `CCI-MIXED`, mixed source/verdict files, or unbound versions trigger the
+  reference-boundary stop above.
 - Dispatch-record evidence (authorship evidence — the Critic can only verify
   diff authorship when dispatch records are in the evidence set): a STRIPPED
   projection's path, produced via `node
@@ -345,14 +323,14 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
 - Batch scope (MP-07): {{BATCH_SCOPE: declare the meaningful acceptance criteria, slice ids, and evidence boundary before implementation items begin; freeze membership after Main integration and its tests. This one Critic covers the entire integrated candidate, never one Critic per slice or mini-item. The batch allows one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count). A Design-tier (Opus) Critic is used only for genuinely critical architecture or security that the signed Spec declares as a critical zone this batch touches (ADR-0024 addendum 2026-11-29; the rationale names the zone); every other review uses the review-tier model (Sonnet at effort high). Each correction review is a new independent Critic context and names only the delta from the immediately previous reviewed candidate as its search surface.}}
 - {{RECRITIC_LINE: ONLY for a DIFF round after a FULL Critic (at most 3 DIFF rounds per batch, PO decision 2026-10-16 #4), replace this whole line with `Re-critic (MP-07): <previous-reviewed-sha>..<new-candidate-sha>` (exactly one range); for a full review delete this line and the ordinal line below}}
 - {{REVIEW_ORDINAL_LINE: ONLY together with the re-critic line above, replace this whole line with `Review ordinal: 2`, `3` or `4`; otherwise delete it}}
-- Requested route: {{MODEL_ID}} at {{EFFORT}} — the CONCRETE model identifier resolved from the tier above (e.g. "claude-opus-5 at max"), not the tier name. The report-header requirement below asks the Critic to open with this exact value; a dispatch that states only the tier and never the identifier gives the Critic nothing to echo (2026-08-06 Critic round, F1).
+- Requested route: {{MODEL_ID}} at {{EFFORT}} — concrete model identifier to echo in the report header.
 - T1 isolation/assurance: {{T1_ASSURANCE e.g. "runner-native: <runner adapter/capability>; OS-isolation claim only as evidenced" or "functional-equivalent-read-only; OS isolation not asserted"}}
-- **Tool budget (hard cap, first-class field):** {{TOOL_BUDGET default: "≤30 tool uses"}} for the review itself, plus a **closing allowance of +5 tool uses** spendable on closing only (mechanics under "Closing allowance" in the report-format section below). The stated number is the base cap: reaching it ends the REVIEW, not the dispatch — stop reviewing there, then close out through the allowance. Never carry the review itself past the base cap. **Shipped harness limit and effective working cap:** the selected Critic agent definition (`plugins/pipeline-core/agents/critic.md`) ships `maxTurns: 100`. The guard reserves five closing calls and ten safety calls, so its effective working cap is at most 85: `min(briefed base cap, 100 − 5 − 10)`. The default base cap here remains 30, with five closing calls; a briefed base cap of 85 uses the full effective working allowance. Neither 85 nor 30 is the shipped `maxTurns` value. If an actual selected definition differs, derive its working cap from that definition and retain the closing/safety reserve. **Runner support:** Claude Code's installed hook counts authenticated subagent calls and restricts an over-cap review to closing acts. The runner-neutral policy core is shipped for other adapters, but Codex and Antigravity do not yet provide authenticated live-call adapters, so on those runners the base cap remains a briefing duty rather than an enforced count. Do not claim cross-runner enforcement from the shared core alone. `maxTurns` itself is a real harness cliff wherever the runner exposes it — treat reaching it as data loss, not merely a missed target (`backlog/items/2026-08-23-briefed-tool-budget-sits-below-an-unannounced-harness-maxturns-cliff.md`).
-- **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+- **Tool budget (hard cap, first-class field):** {{TOOL_BUDGET default: "≤30 tool uses"}} base cap plus **+5 closing allowance** (closing acts only). `plugins/pipeline-core/agents/critic.md` ships `maxTurns: 100`; the guard reserves 5 closing + 10 safety calls, giving an effective working cap of at most 85 (`min(briefed base cap, 100 − 5 − 10)`). Claude enforces live calls via hook; on Codex and Antigravity this cap is a briefing duty (`maxTurns` remains a hard cliff).
+- **80 % checkpoint:** at ~80 % of the base budget, stop investigating, persist interim status in `critic-notes.md`, and emit the structured partial handover.
 - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
 - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
 - **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `<plugin-root>/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
-- **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
+- **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you. For `profile: mini`, passing diagnostic test evidence satisfies Round 1 when standalone Verify is deferred to Close; do not flag absent standalone Verify as a defect.
 - **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
 - **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; commit trailers in a range are `git log '--format=%H %an %ae%n%(trailers)' <base>..<head>` (always single-quote `--format=...` when it contains parentheses such as `%(trailers)` so the closed shell parser accepts it); the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node <plugin-root>/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
 - **Portable search & PowerShell quoting (Windows):** Prefer native read/grep tools or `rg -n` (on Windows PowerShell `rg` may be absent and bare git grep is not admitted under the closed shell grammar).
@@ -377,58 +355,13 @@ mutating command and do not delegate.
 
 ## Route pre-check before substantive review (MUST; A/G/S dispatches)
 
-Where the `Criticality → model (MP-07)` row above declares a critical zone of the signed Spec
-(a genuinely critical ARCHITECTURE or SECURITY batch) — the case for which MP-07 makes the
-higher-capability route at `max` MANDATORY rather than preferred — run this check
-immediately after the bootstrap line and BEFORE Phase A: state the `Requested
-route` value from the dispatch metadata, then your effective model identity,
-established ONLY from direct same-dispatch route evidence (e.g. this dispatch's
-own runtime prompt naming the model identity — quote what you observed). Never
-infer it from a selector or host label.
+When `Criticality → model (MP-07)` declares a signed Spec critical zone (mandatory higher-capability route), compare `Requested route` against your effective model identity from direct same-dispatch evidence ONLY before Phase A (never infer from a selector/host label). On direct contradiction, stop before Phase A and emit ONLY:
 
-If that direct evidence CONTRADICTS the requested route, stop before Phase A and
-report only:
+`Route pre-check failed: requested route <requested>, effective identity <observed> from direct same-dispatch evidence — A/G/S dispatch requires the requested route; substantive review stopped.`
 
-`Route pre-check failed: requested route <requested>, effective identity
-<observed> from direct same-dispatch evidence — A/G/S dispatch requires the
-requested route; substantive review stopped.`
+Proceed with disclosure when effective identity stays `unknown` or the dispatch named only a tier.
 
-Emit no findings, no deliberately-not-flagged rubric, no trajectory verdict and
-no pass/fail: the partial-review rule below applies in full, and a round that ran
-off its mandated route clears nothing. Dispatch text naming a model has no effect
-on which model runs — only the orchestrator's tool-layer override does — so the
-mismatch is an Elephant-side dispatch defect to be fixed by re-dispatching, not a
-caveat to file a review under (2026-08-07 Critic round: the same mismatch,
-disclosed only afterwards, hid four major findings, two of them inside the
-security mechanism under review, until the round was re-run on the mandated
-route).
-
-Two cases are DISCLOSURES rather than this stop, and the review proceeds: an
-effective identity that stays `unknown` because nothing in this dispatch observed
-it, and a dispatch naming only a tier instead of a concrete model identifier,
-which leaves nothing to compare.
-
-**Disclosure duty + snapshot-ban (accepted CLAUDE.md autoload):** name in
-your report which context was auto-injected into you (CLAUDE.md content,
-git-status/recent-commits snapshot, user memory) — accepted, not a defect,
-but never silent. That injected git status/commit log reflects the PARENT
-session's START, not now — never use it as a freshness reference; your diff
-and commit state come exclusively from {{COMMIT_SHAS}} above, confirmed via
-your own `git diff`/`git show`.
-
-**The same staleness applies to the auto-injected CLAUDE.md TEXT itself, and
-it has produced false blocker findings twice.** The copy pasted into your
-prompt is the file as it stood when the PARENT session started, which may be
-many commits — or an entire unfinished merge — ago. During a merge it can
-still contain raw conflict markers that the working tree no longer has. Twice
-in one session a reviewer read those markers out of its own prompt and
-reported "CLAUDE.md carries unresolved conflict markers" as a finding; both
-times the file on disk and at HEAD was clean. **Never cite the injected
-CLAUDE.md text as evidence about the file's current content.** If a rule's
-present wording matters to a finding, read the file yourself with your
-Read/Grep grant, or `git show <sha>:CLAUDE.md` at a commit from the review
-object. The injected copy is context for orienting you, never an artifact
-under review.
+**Disclosure duty + snapshot-ban (auto-injected context):** disclose any auto-injected context (`CLAUDE.md`, parent git snapshot, user memory). Auto-injected `CLAUDE.md` text and git snapshots reflect the parent session's START and may be stale — NEVER cite them as current evidence; read files on disk or via `git show <sha>:<path>` from {{COMMIT_SHAS}}.
 
 **Scratchpad isolation (evidence-contamination guard):** the scratch location
 is the project's own `scratch/dispatch/` directory — inside the repository,
@@ -441,18 +374,7 @@ crashed session — is something you CAN see if you look; isolation means
 staying inside your own subdirectory and never reading a sibling's content as
 evidence, not that the rest of `scratch/dispatch/` does not exist. Never use `.git/` for this purpose. The only notes target is `scratch/dispatch/critic-<authenticated-native-agent-id>/critic-notes.md`, selected by the existing native dispatch identity and counter binding. Use the actual ID from the runtime or the guard's typed notes-target diagnostic; a task name, codename, guessed ID or sibling directory cannot substitute. Write/Edit only; no Bash notes or random-name command. On the first admitted Write/Edit attempt, the native dispatch guard creates the exact private notes directory exclusively and records its binding to the authenticated dispatch and counter. Use Write to create the notes file and Edit to append within that same directory. An existing unowned directory, changed binding or unsafe alias is refused; do not adopt it or retry through Bash. If source-owned allocation or Write/Edit admission is unavailable, return the report as text and disclose persistence as unavailable. This route does not certify a foreign runtime or native Windows behavior.
 
-**Directory contract, beyond your own scratch subdirectory (ADR-0063):**
-the Agent-Pipeline directory-kinds table (canonical in the Agent-Pipeline
-source repository's `docs/adr/0063-repository-directory-contract.md`; consumer
-repositories do not carry that file and follow the summary here)
-governs where a repository's OTHER files belong — durable, gate-cited
-evidence in `backlog/evidence/` or `specs/*/evidence/` (tracked);
-machine-regenerated evidence in the ignored root `evidence/`; decision
-records in `docs/adr/`; specifications in `specs/<feature-id>/` (ADR-0045).
-When your review surfaces a file sitting somewhere that table does not name,
-or an unanchored directory-name `.gitignore` pattern, that is a legitimate
-finding in the reference-boundary/quality-gates category — not a tidiness
-aside.
+**Directory contract (ADR-0063):** durable gate-cited evidence → `backlog/evidence/` or `specs/*/evidence/` (tracked); regenerated evidence → ignored `evidence/`; ADRs → `docs/adr/`; specs → `specs/<feature-id>/` (ADR-0045). Misplaced files or unanchored `.gitignore` directory patterns are legitimate findings.
 
 ---
 
@@ -502,33 +424,7 @@ Hunt systematically, in this order:
    not named** (it would run, nothing tells its user it exists); **published
    but not consumed** (emitted correctly, read by no caller). A capability
    that only passes its own tests is not yet delivered.
-4. **Trajectory (mandatory):** Were the claimed checks actually run? Match the
-   evidence artifact against the claims: does the output look machine-written,
-   does the command match the project's verify gate, does the exit code match
-   the claim, are timestamps/paths plausible? A fluent report with skipped
-   verification is more dangerous than a visible failure. **Authorship
-   (standard check):** do the production diffs originate from dispatched
-   fresh-context sessions (commit/session trailers, dispatch records in the
-   briefing/evidence), or from the orchestrator session itself?
-   Orchestrator-authored production diffs outside the stage-0 fast
-   path (`roles/elephant.md` — EL-01) = a
-   lifecycle-violation finding (EL-01/EL-16), severity at least
-   major. A commit with the trailer `Dispatch: stage-0 (elephant)` that
-   touches no production path (only tests, pins, documents or generated
-   files) is no finding; one that touches production code is judged against
-   the stage-0 criteria in EL-01. The grounded `Dispatch: <TASK_ID> (goldfish)` commit trailer is
-   primary trailer evidence for exactly ONE fact — WHICH work package the diff
-   belongs to (diff authorship) — it does NOT by itself evidence who performed
-   the commit act. A `Commit-Act: orchestrator` trailer line, when present, is
-   the separate signal that the orchestrating (Elephant) session ran the
-   commit itself rather than the dispatched Goldfish (e.g. finishing a
-   truncated dispatch's last step); its ABSENCE alongside a well-formed
-   `Dispatch:` line is consistent with, but not conclusive proof of, the
-   dispatch having performed its own commit act — cross-check against the
-   dispatch record's logged phases where available. `AI-Assisted: true`
-   records anonymous assistance only. Provider/model co-author data, session
-   URLs/IDs, account identifiers, and other private correlation metadata are
-   prohibited and a finding when present.
+4. **Trajectory (mandatory):** Match evidence artifacts against claims (machine-written output, verify command, exit code, timestamps/paths). **Authorship:** verify production diffs come from dispatched Goldfish commits (`Dispatch: <TASK_ID> (goldfish)` + stripped dispatch records), not direct orchestrator edits outside stage-0 (`EL-01/EL-16`, severity ≥ major; non-production `Dispatch: stage-0 (elephant)` commits are no finding; `Commit-Act: orchestrator` signals the orchestrator ran the commit act after a dispatch). `AI-Assisted: true` records anonymous assistance only; provider/model co-author tags, session IDs/URLs, or private correlation metadata are findings.
 5. **Test integrity:** Were tests/checks of the implementation weakened,
    deleted, skipped, or newly tolerant? (Tests are the contract.)
 6. **Edge cases & failure paths:** boundaries, empty/huge inputs, concurrency,
@@ -581,94 +477,15 @@ On an A/G/S dispatch this disclosure is not the whole duty: the route pre-check
 above has already run BEFORE Phase A, and an evidenced contradiction ended the
 dispatch there rather than producing this report.
 
-**Report durability (CR-06-D, `roles/critic.md` §5.5 — authoritative, not
-restated here):** your judgement is the entire deliverable, so it must exist as
-a file before it exists as a message. Persist MATERIAL, never conclusions: in
-Phase A, append each candidate as `file:line` plus one line, labelled `candidate
-— not a finding`, to `critic-notes.md` inside the per-dispatch notes directory
-the native dispatch guard allocates on your first admitted Write/Edit (you never
-create it yourself; see "Scratchpad isolation" above); the moment Phase B produces them, write the
-surviving findings, the deliberately-not-flagged list, the trajectory verdict
-and any requested pass/fail into the same file — that write is your LAST ACT
-before returning the report as text. Name the path in the report. Stated
-honestly: this IS a write inside the repository directory tree with
-the Write/Edit tools, not a filesystem-external one — `scratch/` is gitignored,
-never committed, and never part of any diff, candidate snapshot, or gate that
-binds to tracked state, but it is not invisible to a Critic that reads the
-working tree. No TRACKED repository file is written, no tracked state is
-changed, no new tool, no wider scope, and no change to the two-phase protocol
-or the evidence gate. Where no writable scratchpad exists, state that
-persistence was unavailable and emit the report as the first thing after
-Phase B completes.
+**Report durability (CR-06-D, `roles/critic.md` §5.5):** in Phase A, append each candidate (`file:line`, one line, labelled `candidate — not a finding`) to `critic-notes.md` inside the guard-allocated notes directory (see Scratchpad isolation above). After Phase B, write surviving findings, deliberately-not-flagged, trajectory verdict, and pass/fail into `critic-notes.md` before returning the report as text, and name its path. If persistence is unavailable, disclose that and return the report directly.
 
-**Verdict path (round dispatches).** When your briefing names the round's
-`verdictPath`, write the verdict (the same JSON object your final message
-carries) with the Write tool to exactly that path and nowhere else: it is the
-only file besides `critic-notes.md` that your write lane admits, and the
-guard refuses a write to any other path. Your final message still carries the
-verdict block as before; the file is not a substitute for it. Without a named
-`verdictPath` nothing is written beyond the notes file.
+**Verdict path (round dispatches):** if the briefing names `verdictPath`, write the exact verdict JSON to `verdictPath` via Write (the only write target besides `critic-notes.md`) AND include the fenced JSON verdict block in your final message.
 
-**Closing allowance (+5 tool uses beyond the base tool-budget cap) — a
-complement to CR-06-D, not a replacement for it.** Durability keeps the material
-alive through a truncation; the allowance buys the room to finish saying it.
-Reaching the base cap ends the review; you then have five further tool uses,
-spendable on closing ONLY, in this order: (1) write/finalize `critic-notes.md` —
-the candidates already collected, whichever of them survived the evidence gate,
-and everything below; (2) emit the closing handover as your final message. That
-is the CLOSED list. Not permitted anywhere inside the allowance: one more file
-read, one more check, one more line of investigation, any continuation of
-Phase A. A reserve spendable on more reviewing is simply a larger cap, and then
-the cap means nothing.
+**Closing allowance (+5 tool uses, closing only):** reaching the base cap ends Phase A/review immediately. Spend the +5 allowance ONLY on: (1) finalizing `critic-notes.md` (and `verdictPath` if named); (2) emitting the closing handover. Never read more files or extend Phase A inside the allowance.
 
-**Never end a turn voluntarily while budget remains and review work is
-unfinished — an announced pause is not a substitute for finishing or for the
-closing allowance.** A dispatch that pauses expecting a later turn to arrive
-(e.g. "I'll stop polling now to preserve the calls remaining for the
-completion sequence") has no guaranteed mechanism forcing that later turn —
-this has been observed to simply never resume, with no report and no closing
-handover, budget left unspent
-(`backlog/items/2026-08-08-long-dispatches-truncate-before-emitting-their-report.md`,
-Gap 1). If tool budget remains, keep working (poll/wait in-turn) until either
-the review finishes or the base cap above is actually reached — only reaching
-the base cap opens the closing allowance; choosing to stop early does not.
+**No voluntary pause or background jobs:** never end a turn early while budget remains and review work is unfinished, and never background a job and yield before holding its result.
 
-**Never start a background job and end your own turn before holding its
-result.** A dispatch has been observed to start a nested `run_in_background`
-job and then end its own turn awaiting the result, with no evidence the
-harness reliably resumes it when that job finishes (same item, Gap 2) — there
-is no repository-local contract guaranteeing a backgrounded child job's
-completion delivers a further turn to the dispatch that started it. Either
-stay in-turn (poll/block) until you hold the result, or do not background the
-work inside a dispatch.
-
-**The closing handover is STRUCTURED, not prose,** and it is a PARTIAL review,
-labelled as one. Use the mandatory report format below and make these four
-statements explicit:
-
-1. **Examined:** which of the Phase A categories 1–11, and which commits/paths
-   of the review object, you actually worked through.
-2. **Findings so far:** every candidate that already passed the Phase B evidence
-   gate, in the normal finding shape, plus the `critic-notes.md` path. Anything
-   that never reached the gate stays labelled `candidate — not a finding`; the
-   allowance does not fund promoting it.
-3. **Not reached:** the categories, commits and paths you never got to — named
-   individually, never summarised as "the rest".
-4. **What the next dispatch would have to say differently:** SCOPE AND MECHANICS
-   ONLY — which commits/paths remain unexamined, what split or budget would
-   cover them. Write it as a BARE ENUMERATION of commits, paths and numbers,
-   never as narrative: it exists to be copied into the next dispatch verbatim,
-   where only that category is admissible input at all. Never a suspicion, never
-   a hint about the unreached material, never a partial judgement of it. A
-   successor Critic arriving with your
-   framing is exactly the contamination this template exists to exclude, and it
-   is worse coming from you, because you sound informed.
-
-**A partial review withholds the verdict.** Where the dispatch requests a binary
-pass/fail (item 5 below), a closing-allowance handover states `pass/fail
-withheld — partial review` and names what was not reached. Clearing material you
-never examined is the one thing a Critic must never do, and running out of
-budget does not license it.
+**Partial-review closing handover (when base cap stops an unfinished review):** label as partial review, set `pass: false`, begin `trajectory_evidence` with `pass/fail withheld — partial review`, and state: (1) **Examined** (categories 1–11 + commits/paths covered); (2) **Findings so far** (Phase B-verified findings + `critic-notes.md` path; ungated items stay `candidate — not a finding`); (3) **Not reached** (each unexamined category, commit, path individually); (4) **Next dispatch scope (bare enumeration only)** — commits/paths/split numbers ONLY, zero suspicion or narrative framing.
 
 1. **Findings** (ordered by severity), each exactly:
    - `Gap`: what is missing/deviates vs. spec or guardrail (1–2 sentences)

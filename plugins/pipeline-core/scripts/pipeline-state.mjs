@@ -470,12 +470,13 @@ function writeDesignWorkflowApprovalRequest(dir, request) {
   } catch { return { ok: false, code: "DWP-REQUEST-WRITE" }; }
 }
 function runStateSource(argv = process.argv.slice(2), deps = {}) {
-  const dir = deps.dir ?? projectDir();
-  const now = deps.now ?? (() => new Date().toISOString());
-  const gitHead = deps.gitHead ?? defaultGitHead;
-  const gitCandidate = deps.gitCandidate ?? defaultGitCandidate;
-  const poGateAuthority = deps.poGateAuthority ?? ((request) => checkPoGateAuthority(request, deps));
-  const [sub, ...rest] = argv;
+  const [sub, ...rest] = argv, now = deps.now ?? (() => new Date().toISOString()), gitHead = deps.gitHead ?? defaultGitHead, gitCandidate = deps.gitCandidate ?? defaultGitCandidate;
+  const poGateAuthority = deps.poGateAuthority ?? ((request) => checkPoGateAuthority(request, deps)); let dir = deps.dir ?? projectDir();
+  if (sub === "inspect") for (let i = 0, seenRoot = false, seenFull = false; i < rest.length; i += 1) {
+    if (rest[i] === "--full-output" && !seenFull) { seenFull = true; continue; }
+    if (rest[i] === "--root" && !seenRoot && typeof rest[i + 1] === "string" && !isBlank(rest[i + 1]) && !rest[i + 1].startsWith("--")) { seenRoot = true; dir = resolve(rest[++i]); continue; }
+    console.error(`Error: inspect accepts only optional --root <dir> and --full-output (invalid "${rest[i]}").`); return 2;
+  }
   const flags = parseFlags(rest);
   if (sub === "retire-enrollment" || sub === "activate-enrollment") return runEnrollmentRetirement(sub, rest);
   if (sub === "inspect-enrollment-retirement") {

@@ -369,7 +369,7 @@ export function multiModuleSliceBundleWarnings(root, pkg, deps = {}) {
   }
   if (independent.length < 2) return [];
   const names = independent.map((s) => s.moduleId ?? s.id);
-  return [{ code: "DBG-MULTI-MODULE-SLICE-BUNDLE", modules: names, message: `this package creates files across ${names.length} mutually independent governed modules (${names.join(", ")}) in one serial dispatch; repair: run \`node <plugin-root>/scripts/module-slice-proposal.mjs --root <root>\`, split each independent module into its own package (default \`goldfish-implementor\` with \`"module": "<id>"\`), prepare them together via \`prepare-dispatch.mjs wave --dir scratch/<wave>\` (or multiple \`--package\` flags), and dispatch them in parallel` }];
+  return [{ code: "DBG-MULTI-MODULE-SLICE-BUNDLE", modules: names, message: `this package creates files across ${names.length} mutually independent governed modules (${names.join(", ")}) in one serial dispatch; repair: run \`node <plugin-root>/scripts/module-slice-proposal.mjs --prd <plan path> --root <root>\`, split each independent module into its own package (default \`goldfish-implementor\` with \`"module": "<id>"\`), prepare them together via \`prepare-dispatch.mjs wave --dir scratch/<wave>\` (or multiple \`--package\` flags), and dispatch them in parallel` }];
 }
 
 /** The D196 (R4) estimate warnings of build, as a pure function of the package and the binding's tool budget. */

@@ -374,7 +374,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     return values[name];
   });
   const miniNote = isMiniActiveProfile(root)
-    ? "Profile mini (M1): direct Elephant implementation commits without Goldfish slices are permitted; evaluate code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation."
+    ? "Profile mini (M1): direct Elephant implementation commits without Goldfish slices are permitted; evaluate code, spec, security, and test defects and MUST NOT flag direct Elephant authorship itself as an EL-01 violation. Passing diagnostic test evidence satisfies Round 1 when standalone Verify is deferred to Close; do not flag absent standalone Verify as a defect."
     : null;
   const backfillHead = backfill !== null && typeof backfill.headCommit === "string" && /^[a-f0-9]{40,64}$/u.test(backfill.headCommit)
     ? shortId(backfill.headCommit)

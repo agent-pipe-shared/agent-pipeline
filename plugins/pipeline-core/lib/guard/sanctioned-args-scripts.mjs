@@ -426,8 +426,13 @@ function designReviewReceiptPath(value, root) {
 }
 
 export function sanctionedPipelineStateArgs(args, root) {
-  // `inspect` reads the current working tree and admits at most optional `--full-output`.
-  if (args[0] === "inspect") return args.length === 1 || (args.length === 2 && args[1] === "--full-output");
+  // `inspect` reads the current working tree (or exact `--root <root>` / `--root .`) and admits optional `--full-output`.
+  if (args[0] === "inspect") {
+    return matchFlagSpec(args.slice(1), {
+      optional: { "--full-output": true },
+      optionalValue: { "--root": (value) => value === root || sameNativePath(value, root) || (value === "." && resolve(root, value) === resolve(root) && isRealpathedWithinBoundary(resolve(root, value), root)) },
+    });
+  }
   // D64: `--help`, `-h` and `help` only print the command list (pipeline-state.mjs "--help" case) and write nothing.
   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") return args.length === 1;
   // Closed canonical enrollment routes; the writer owns all CAS, consent and lock checks.

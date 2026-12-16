@@ -326,4 +326,21 @@ test("C80-W4-4B D1: triageOnlyReuseAncestor reuses non-security suites with decl
   });
   assert.deepEqual(strict.reusable, []);
   assert.deepEqual(strict.reasons, [{ suite: "configured-verify", code: "declared-input-drift", dependency: null }]);
+
+  // (d) C115 F-06: multi-hop array triageOnlyReuseAncestor + policySha256List reuses configured-verify while baseline-manifest & baseline-security re-run
+  const hop1 = { commit: "7".repeat(40), tree: "8".repeat(40), policySha256: "f".repeat(64) };
+  const hop2 = { commit: ancestorCandidate.commit, tree: ancestorCandidate.tree, policySha256: "f".repeat(64), policySha256List: ["f".repeat(64), ancestorPolicy] };
+  const manifestHead = suite("baseline-manifest", { inputs: headInputs("baseline-manifest") });
+  const manifestReceipt = sealVerifySuiteReceipt({ runId: "verify-prev", candidate: ancestorCandidate, suite: "baseline-manifest", implementationSha256: A, inputs: ancestorInputs("baseline-manifest"), environmentContractSha256: B, policySha256: ancestorPolicy, status: "completed", exitCode: 0, log: log("baseline-manifest"), startedAt: "2026-12-06T00:00:00.000Z", completedAt: "2026-12-06T00:00:01.000Z" });
+  const multiHop = planVerifyResume({
+    runId: "verify-next",
+    candidate: headCandidate,
+    suites: [prodHead, secHead, manifestHead],
+    receipts: { "configured-verify": prodReceipt, "baseline-security": secReceipt, "baseline-manifest": manifestReceipt },
+    logs: { "configured-verify": log("configured-verify"), "baseline-security": log("baseline-security"), "baseline-manifest": log("baseline-manifest") },
+    policySha256: headPolicy,
+    triageOnlyReuseAncestor: [hop1, hop2],
+  });
+  assert.deepEqual(multiHop.reusable, ["configured-verify"]);
+  assert.deepEqual(multiHop.rerun, ["baseline-manifest", "baseline-security"]);
 });

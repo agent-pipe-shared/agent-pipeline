@@ -1740,3 +1740,47 @@ test("C112 (AGY111-7): resolveTriageOnlyReuseAncestor accepts pure close-metadat
     assert.equal(resolveTriageOnlyReuseAncestor(root, git(root, ["rev-parse", "HEAD"])), null);
   });
 });
+
+test("C115 (F-06): multi-hop close-metadata reuse covers .claude/pipeline-state.json + follow-up commits in candidate & push modes, while product edits and standalone release always rerun", async () => {
+  const { resolveTriageOnlyReuseAncestors } = await import("./verify-evidence-producer.mjs");
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    const candidateCommit = git(root, ["rev-parse", "HEAD"]);
+    const first = await produceVerifyEvidence({ rootDir: root, mode: "candidate", reuseProduct: true });
+    assert.equal(first.evidence.steps.find((s) => s.name === "configured-verify").reused, false);
+    // Hop 1: close commit touching .claude/pipeline-state.json + specs evidence + audit-bundles
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(root, "specs/feat-b/evidence"), { recursive: true });
+    mkdirSync(join(root, "audit-bundles/feat-b/c1"), { recursive: true });
+    writeFileSync(join(root, ".claude/pipeline-state.json"), '{"schema":"pipeline.state.v0","closedFeatures":[]}\n');
+    writeFileSync(join(root, "specs/feat-b/evidence/tracked-close.json"), "{}\n");
+    writeFileSync(join(root, "audit-bundles/feat-b/c1/README.md"), "# Close bundle\n");
+    commitAll(root, "chore(close): close feature-b");
+    const closeCommit = git(root, ["rev-parse", "HEAD"]);
+    const frozenVerify = await produceVerifyEvidence({ rootDir: root, mode: "candidate", reuseProduct: true });
+    assert.ok(reusedStepNames(frozenVerify).includes("configured-verify"), `candidate-frozen must reuse configured-verify across .claude/pipeline-state.json close commit: ${reusedStepNames(frozenVerify)}`);
+    for (const name of ["baseline-manifest", "baseline-security"]) assert.ok(!reusedStepNames(frozenVerify).includes(name), `${name} must re-run fresh`);
+    // Hop 2: follow-up evidence commit -> push mode --reuse-product reuses across 2 hops
+    writeFileSync(join(root, "specs/feat-b/evidence/final-verify.json"), '{"ok":true}\n');
+    commitAll(root, "chore(close): follow-up evidence");
+    const followUpCommit = git(root, ["rev-parse", "HEAD"]);
+    const chain = resolveTriageOnlyReuseAncestors(root, followUpCommit, null, 4);
+    assert.deepEqual(chain.map((a) => a.commit), [closeCommit, candidateCommit]);
+    const pushVerify = await produceVerifyEvidence({ rootDir: root, mode: "push", reuseProduct: true });
+    assert.ok(reusedStepNames(pushVerify).includes("configured-verify"), `push --reuse-product must reuse across 2 metadata hops: ${reusedStepNames(pushVerify)}`);
+    for (const name of ["baseline-manifest", "baseline-security"]) assert.ok(!reusedStepNames(pushVerify).includes(name), `${name} must re-run fresh in push mode`);
+    // Standalone release without a Critic packet still fails closed at Critic admission
+    await assert.rejects(
+      () => produceVerifyEvidence({ rootDir: root, mode: "release", reuseProduct: true }),
+      (error) => error instanceof VerifyEvidenceError && error.code === "VEP-CRITIC-REQUIRED",
+    );
+    // --no-reuse always reruns configured-verify even on an unchanged metadata-only chain
+    const noReuse = await produceVerifyEvidence({ rootDir: root, mode: "push", reuseProduct: true, reuseReceipts: false });
+    assert.ok(!reusedStepNames(noReuse).includes("configured-verify"), "--no-reuse must rerun configured-verify");
+    // Any 1-byte product change breaks the chain and reruns configured-verify
+    writeFileSync(join(root, "README.md"), "1-byte product change\n");
+    commitAll(root, "feat: product edit");
+    assert.deepEqual(resolveTriageOnlyReuseAncestors(root, git(root, ["rev-parse", "HEAD"]), null, 4), []);
+    const afterEdit = await produceVerifyEvidence({ rootDir: root, mode: "push", reuseProduct: true });
+    assert.ok(!reusedStepNames(afterEdit).includes("configured-verify"), "product edit must invalidate reuse");
+  });
+});

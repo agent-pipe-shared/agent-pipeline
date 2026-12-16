@@ -705,7 +705,7 @@ export function executeGovernedItemDeliveryChecks({root,itemDelivery,candidate,b
       verdict:results.every(row=>row.status===0&&!row.signal&&!row.error)?'passed':'failed'};
     const handle=Object.freeze({});governedCheckHandles.set(handle,{root:before.repository.primaryRoot,evidence});
     return {status:'observed',code:evidence.verdict==='passed'?'SQ-TARGETED-CHECKS-PASSED':'SQ-TARGETED-CHECKS-FAILED',handle,evidence:structuredClone(evidence)};
-  }catch(error){return {status:'refused',code:error.code??'SQ-TARGETED-CHECKS-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.repair==='string'?{repair:error.repair}:{})};}
+  }catch(error){return {status:'refused',code:error.code??'SQ-TARGETED-CHECKS-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.checkPath==='string'?{checkPath:error.checkPath}:{}),...(typeof error.repair==='string'?{repair:error.repair}:{})};}
 }
 
 function nativeItemRecheckPlan({repository,boundary,pendingSha256}) {

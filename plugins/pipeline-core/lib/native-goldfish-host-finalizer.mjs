@@ -760,8 +760,13 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   // PostToolUse-shaped selector, so it is handed exactly the identifiers of the launching call and nothing else.
   const attemptInput = state.completionRoute === NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE && input.hook_event_name === "SubagentStop"
     ? { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: state.sessionId, tool_use_id: state.toolUseId } : input;
-  try { observedAttempt = (dependencies.inspectAttempt ?? inspectNativeGoldfishDispatchAttempt)({ repoRoot: physical, runner, input: attemptInput }); }
-  catch (error) { return failAt("attempt-inspection", error, "NGHF-ATTEMPT-ADMISSION"); }
+  try {
+    // C115 (F-04): retry attempt-inspection on sibling lock/HEAD-binding/repository-drift only while scope is untouched.
+    let driftRetries = 0;
+    observedAttempt = waitForHolder(() => {
+      for (;;) { try { return (dependencies.inspectAttempt ?? inspectNativeGoldfishDispatchAttempt)({ repoRoot: physical, runner, input: attemptInput }); } catch (err) { if (err?.reason !== "native-managed-repository-drift" || driftRetries >= 4 || !advanceLeavesScopeAlone()) throw err; driftRetries += 1; } }
+    }, { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), retryBindingChange: advanceLeavesScopeAlone });
+  } catch (error) { return failAt("attempt-inspection", error, "NGHF-ATTEMPT-ADMISSION"); }
 
   // C18-1C: a registry lock held by a live sibling stop is waited for (bounded, injectable clock) before the typed refusal.
   const lockClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, lockStartedMs = lockClock();

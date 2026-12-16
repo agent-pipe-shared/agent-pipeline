@@ -316,27 +316,152 @@ export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
 // (a dispatch table) is not touched. The scan stays static and bounded: it does not run the script.
 const DYNAMIC_CODE = /(?<![\w$.])eval\s*\(|(?<![\w$])new\s+Function\s*\(|(?<![\w$.])Function\s*\(|(?<![\w$])(?:runInThisContext|runInNewContext|runInContext|compileFunction)\s*\(/u;
 const FS_REACHABLE = /['"`](?:node:)?fs(?:\/promises)?['"`]|(?<![\w$])(?:import|require)\s*\(\s*(?!['"`])|(?<![\w$])process\s*\.\s*(?:binding|getBuiltinModule)\s*\(/u;
-const COMPUTED_KEY_OPEN = /(?<![\w$])[A-Za-z_$][\w$.]*\s*\[/gu;
-function computedKeyCall(text) {
-  for (const match of text.matchAll(COMPUTED_KEY_OPEN)) {
-    const open = match.index + match[0].length - 1;
-    let depth = 0;
-    for (let at = open; at < text.length && at - open < MAX_ARG_SPAN; at += 1) {
-      const ch = text[at];
-      if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return true; }
-      else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return true; }
-      else if (ch === "[") depth += 1;
-      else if (ch === "]") {
-        depth -= 1;
-        if (depth > 0) continue;
-        const key = text.slice(open + 1, at).trim();
-        const literal = /^(?:(["'`])[^"'`\\$]*\1|\d+)$/u.test(key);
-        if (!literal && /^\s*\(/u.test(text.slice(at + 1, at + 40))) return true;
-        break;
-      }
+// C115 F-05: lexical scan for computed-key calls skips comments, string/template static text, and regex literals
+// (tracking expression-prefix vs value position so division `a / b` never masks a following `fs[k]()`), while still
+// recursing into template `${...}` expressions and failing closed on unterminated strings, block comments, or brackets.
+const EXPR_PREFIX_KEYWORDS = new Set([
+  "return", "throw", "case", "in", "instanceof", "typeof", "void", "delete",
+  "yield", "await", "of", "new", "do", "else", "export", "default", "const", "let", "var", "function", "class",
+]);
+function skipRegexLiteral(text, index) {
+  let inClass = false;
+  for (let at = index + 1; at < text.length; at += 1) {
+    const ch = text[at];
+    if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") return -1;
+    if (ch === "\\") {
+      if (at + 1 >= text.length || text[at + 1] === "\n" || text[at + 1] === "\r") return -1;
+      at += 1;
+    } else if (ch === "[" && !inClass) inClass = true;
+    else if (ch === "]" && inClass) inClass = false;
+    else if (ch === "/" && !inClass) {
+      let end = at;
+      while (end + 1 < text.length && /[a-z]/iu.test(text[end + 1])) end += 1;
+      return end;
     }
   }
-  return false;
+  return -1;
+}
+function findMatchingBracket(text, open) {
+  let depth = 0;
+  let prev = "expr-prefix";
+  for (let at = open; at < text.length && at - open < MAX_ARG_SPAN; at += 1) {
+    const ch = text[at];
+    if (/\s/u.test(ch)) continue;
+    if (ch === "/" && text[at + 1] === "/") { const nl = text.indexOf("\n", at + 2); at = nl < 0 ? text.length : nl; continue; }
+    if (ch === "/" && text[at + 1] === "*") { const close = text.indexOf("*/", at + 2); if (close < 0) return -1; at = close + 1; continue; }
+    if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return -1; prev = "value"; continue; }
+    if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return -1; prev = "value"; continue; }
+    if (ch === "/" && prev === "expr-prefix") {
+      const close = skipRegexLiteral(text, at);
+      if (close >= 0) { at = close; prev = "value"; continue; }
+      prev = "expr-prefix"; continue;
+    }
+    if (ch === "[") { depth += 1; prev = "expr-prefix"; continue; }
+    if (ch === "]") { depth -= 1; if (depth === 0) return at; prev = "value"; continue; }
+    if (ch === ")") { prev = "value"; continue; }
+    if (ch === ".") { prev = "dot"; continue; }
+    if ((ch === "+" && text[at + 1] === "+") || (ch === "-" && text[at + 1] === "-")) { at += 1; prev = "value"; continue; }
+    if (/[A-Za-z_$]/u.test(ch)) {
+      let cur = at + 1;
+      while (cur < text.length && /[\w$]/u.test(text[cur])) cur += 1;
+      const word = text.slice(at, cur);
+      prev = prev !== "dot" && EXPR_PREFIX_KEYWORDS.has(word) ? "expr-prefix" : "value";
+      at = cur - 1; continue;
+    }
+    if (/\d/u.test(ch)) {
+      let cur = at + 1;
+      while (cur < text.length && /[\w.]/u.test(text[cur])) cur += 1;
+      prev = "value"; at = cur - 1; continue;
+    }
+    prev = "expr-prefix";
+  }
+  return -1;
+}
+function scanComputedKeyCode(text, start, end, stopAtBrace = false) {
+  let prev = "expr-prefix";
+  let braceDepth = 0;
+  for (let at = start; at < end; at += 1) {
+    const ch = text[at];
+    if (/\s/u.test(ch)) continue;
+    if (ch === "/" && text[at + 1] === "/") {
+      const nl = text.indexOf("\n", at + 2);
+      at = nl < 0 || nl >= end ? end : nl;
+      continue;
+    }
+    if (ch === "/" && text[at + 1] === "*") {
+      const close = text.indexOf("*/", at + 2);
+      if (close < 0 || close + 1 >= end) return { hit: true, end };
+      at = close + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const close = skipQuoted(text, at);
+      if (close < 0 || close >= end) return { hit: true, end };
+      at = close; prev = "value"; continue;
+    }
+    if (ch === "`") {
+      let cur = at + 1;
+      let closed = false;
+      while (cur < end) {
+        if (text[cur] === "\\") { cur += 2; continue; }
+        if (text[cur] === "`") { closed = true; break; }
+        if (text[cur] === "$" && text[cur + 1] === "{") {
+          const inner = scanComputedKeyCode(text, cur + 2, end, true);
+          if (inner.hit || inner.end < 0) return { hit: true, end };
+          cur = inner.end + 1; continue;
+        }
+        cur += 1;
+      }
+      if (!closed) return { hit: true, end };
+      at = cur; prev = "value"; continue;
+    }
+    if (ch === "/" && prev === "expr-prefix") {
+      const close = skipRegexLiteral(text, at);
+      if (close >= 0 && close < end) { at = close; prev = "value"; continue; }
+      prev = "expr-prefix"; continue;
+    }
+    if (ch === "{") { braceDepth += 1; prev = "expr-prefix"; continue; }
+    if (ch === "}") {
+      if (stopAtBrace && braceDepth === 0) return { hit: false, end: at };
+      if (braceDepth > 0) braceDepth -= 1;
+      prev = "value"; continue;
+    }
+    if (ch === "[") {
+      if (prev === "value" || prev === "chain") {
+        const close = findMatchingBracket(text, at);
+        if (close < 0) return { hit: true, end };
+        const key = text.slice(at + 1, close).trim();
+        const literal = /^(?:(["'`])[^"'`\\$]*\1|\d+)$/u.test(key);
+        if (!literal && /^\s*(?:\?\.\s*)?\(/u.test(text.slice(close + 1, close + 40))) return { hit: true, end };
+      }
+      prev = "expr-prefix"; continue;
+    }
+    if (ch === "]" || ch === ")") { prev = "value"; continue; }
+    if (ch === "?" && text[at + 1] === "." && !/\d/u.test(text[at + 2] ?? "")) {
+      at += 1; prev = "chain"; continue;
+    }
+    if (ch === ".") { prev = "dot"; continue; }
+    if ((ch === "+" && text[at + 1] === "+") || (ch === "-" && text[at + 1] === "-")) {
+      at += 1; prev = "value"; continue;
+    }
+    if (/[A-Za-z_$]/u.test(ch)) {
+      let cur = at + 1;
+      while (cur < end && /[\w$]/u.test(text[cur])) cur += 1;
+      const word = text.slice(at, cur);
+      prev = prev !== "dot" && prev !== "chain" && EXPR_PREFIX_KEYWORDS.has(word) ? "expr-prefix" : "value";
+      at = cur - 1; continue;
+    }
+    if (/\d/u.test(ch)) {
+      let cur = at + 1;
+      while (cur < end && /[\w.]/u.test(text[cur])) cur += 1;
+      prev = "value"; at = cur - 1; continue;
+    }
+    prev = "expr-prefix";
+  }
+  return { hit: false, end: stopAtBrace ? -1 : end };
+}
+function computedKeyCall(text) {
+  return scanComputedKeyCode(text, 0, text.length, false).hit;
 }
 function unscannableCallSurface(text) {
   if (DYNAMIC_CODE.test(text)) return "it builds code from a string (eval, Function or a vm compile)";
@@ -473,13 +598,16 @@ export function scratchScriptWriteOutcome(scriptRel, root) {
   if (gateState.feature !== null && gateState.gate.mode !== "warn") {
     const product = found.candidates.filter((candidate) => noActiveFeatureProductEditAdvisory(candidate, candidate.toLowerCase(), gateState.gate) !== null);
     if (product.length === 0) return none;
+    const copyHint = found.notes.some((entry) => /^(?:copyFile|cp) writes "/u.test(entry))
+      ? " (Inside an authorized Goldfish dispatch, copy generated binary/static assets directly with `cp scratch/<src> <dst>` rather than a `node scratch/<name>.mjs` copy script.)"
+      : "";
     return {
       block: {
         verdict: "block",
         reason: [
           `${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: ${note}`,
           `Feature "${gateState.feature}" is active, and \`node scratch/<name>.mjs\` is admitted for scratch/ output only (ADR-0119 addendum 2026-11-29). Product code is written by a dispatched Goldfish, not by a script the orchestrator runs.`,
-          "Route: build the briefing with `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>` and dispatch it, or make the script write only literal paths under scratch/ (a target or call the scan cannot read, such as a path built from base64 or a computed key, is refused as unscannable).",
+          `Route: build the briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>\` and dispatch it, or make the script write only literal paths under scratch/ (a target or call the scan cannot read, such as a path built from base64 or a computed key, is refused as unscannable).${copyHint}`,
         ].join("\n"),
         feature: gateState.feature,
         candidate: product[0],

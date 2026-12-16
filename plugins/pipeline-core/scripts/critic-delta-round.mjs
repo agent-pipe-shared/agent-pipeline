@@ -240,7 +240,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
       return [
         `git worktree add --detach ${checkout} ${sha}`,
         `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${useBase ? ` --base ${useBase}` : ""} -- ${diagnosticCommand.join(" ")}`,
-        `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
+        `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove --force ${checkout}, then run this command again: it resumes at the registration`,
       ];
     };
     if ((candidate === null || base === null) && typeof d.pickCandidate === "function") {

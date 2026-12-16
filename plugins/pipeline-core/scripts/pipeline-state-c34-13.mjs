@@ -566,7 +566,8 @@ export function handleStateVerb_2(sCtx) {
       // Live Codex run on 20j: docs/state.md was committed after the briefing was built, HEAD moved and the worker stopped.
       console.log("Before building a dispatch briefing, commit everything of this entry, docs/state.md included: the briefing binds HEAD, and a later commit stops the worker.");
       const implProfile = written.transition.state?.planSubmission?.profile ?? written.transition.state?.selectedProfile ?? null;
-      if (implProfile !== "mini") console.log("Next (slicing): run `node <plugin-root>/scripts/module-slice-proposal.mjs --root <root>` before building the first briefing; after the vertical slice lands, prepare independent sibling modules together via `prepare-dispatch.mjs wave` (default `goldfish-implementor`) and dispatch them in parallel.");
+      const implPrd = written.transition.state?.activeFeature?.planPath ?? written.transition.state?.planSubmission?.planPath ?? "<plan path>";
+      if (implProfile !== "mini") console.log(`Next (slicing): run \`node <plugin-root>/scripts/module-slice-proposal.mjs --prd ${implPrd} --root <root>\` before building the first briefing; after the vertical slice lands, prepare independent sibling modules together via \`prepare-dispatch.mjs wave\` (default \`goldfish-implementor\`) and dispatch them in parallel.`);
       const decisionSummary = summarizePlanningDecisionApplicability(architecture.artifacts?.decisionApplicability);
       if (decisionSummary !== null) console.log(`Architecture decisions: ${JSON.stringify(decisionSummary)}`);
       return 0;

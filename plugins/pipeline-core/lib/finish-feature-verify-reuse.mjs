@@ -192,6 +192,31 @@ export function criticCourseRangeGap({ root, featureId, candidateHead, deps = {}
 }
 
 /**
+ * C115 (F-06): true ONLY when the Verify run that just completed on `verifyPath` executed a non-reused
+ * passing `baseline-security` step at exact `headCommit`/`headTree`, AND all four `evidence/security-latest*`
+ * artifacts exist on disk with `exitCode === 0`, non-blocking v2 verdict (`planFault !== true`), and exact
+ * `headCommit`/`headTree` bindings. Allows skipping a redundant back-to-back `security-scan.mjs` snapshot
+ * without weakening any check or altering warn-mode / ungated / mock-runner behavior.
+ */
+export function hasFreshGreenBaselineSecurity({ root, verifyPath, headCommit, headTree } = {}) {
+  if (typeof root !== "string" || typeof verifyPath !== "string" || !HEX40.test(headCommit ?? "") || !HEX40.test(headTree ?? "")) return false;
+  try {
+    const verify = JSON.parse(readFileSync(resolve(root, verifyPath), "utf8"));
+    if (verify?.schema !== "pipeline.verify-evidence.v0" || verify.exitCode !== 0 || verify.commit !== headCommit || verify.tree !== headTree) return false;
+    const secStep = Array.isArray(verify.steps) ? verify.steps.find((step) => step?.name === "baseline-security") : null;
+    if (!secStep || secStep.exitCode !== 0 || secStep.reused === true) return false;
+    for (const rel of ["evidence/security-latest.json", "evidence/security-latest.v2.json", "evidence/security-latest.v2.verdict.json", "evidence/security-latest.diagnostics.json"]) {
+      if (!existsSync(resolve(root, rel))) return false;
+    }
+    const latest = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.json"), "utf8"));
+    if (latest?.exitCode !== 0 || latest?.candidate?.commit !== headCommit || latest?.candidate?.tree !== headTree) return false;
+    const verdict = JSON.parse(readFileSync(resolve(root, "evidence/security-latest.v2.verdict.json"), "utf8"));
+    if (verdict?.input?.commit !== headCommit || verdict?.input?.tree !== headTree || verdict?.verdict?.blocking !== false || verdict?.planFault === true) return false;
+    return true;
+  } catch { return false; }
+}
+
+/**
  * C95-3: best-effort push-ready Verify (and Security snapshot when followUp committed) at closed-local when autoCommit=true.
  * Never throws and never fails closed-local.
  */
@@ -215,7 +240,11 @@ export function refreshPushEvidenceAtClosedLocal({ runner, root, closedFeatureId
       return { status: "unavailable", reason: reason.slice(0, 300) };
     }
     if (followUpStatus === "committed") {
-      try { runner(process.execPath, [securityScan, "--root", root, "--scan-mode", "snapshot"]); } catch { /* best-effort snapshot refresh */ }
+      const headCommit = String(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).stdout ?? "").trim();
+      const headTree = String(spawnSync("git", ["-C", root, "rev-parse", "HEAD^{tree}"], { encoding: "utf8", shell: false, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).stdout ?? "").trim();
+      if (!hasFreshGreenBaselineSecurity({ root, verifyPath: "evidence/verify-latest.json", headCommit, headTree })) {
+        try { runner(process.execPath, [securityScan, "--root", root, "--scan-mode", "snapshot"]); } catch { /* best-effort snapshot refresh */ }
+      }
     }
     if (Array.isArray(stages)) stages.push("push-evidence-auto-refreshed");
     return { status: "ready", mode, out: "evidence/verify-latest.json" };

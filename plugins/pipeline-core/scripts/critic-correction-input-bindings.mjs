@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 // critic-correction-input-bindings.mjs derive --root ROOT --base COMMIT --head COMMIT --out scratch/FILE
-// Writes the correction-input bindings document of a Critic range once (no overwrite) and prints a one-line JSON result.
+// critic-correction-input-bindings.mjs hash-blob --root ROOT --blob OID
+// Writes the correction-input bindings document of a Critic range once (no overwrite), or hashes one git blob
+// binary-safely without emitting its bytes (Windows PowerShell 5.1 / POSIX parity), and prints one JSON line.
 // Exit 0 on success; a typed refusal prints {schema, code, detail} on one line and exits 2.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -14,13 +18,13 @@ import {
 } from "../lib/critic-correction-input-bindings.mjs";
 
 export const CRITIC_CORRECTION_INPUT_BINDINGS_REFUSAL_SCHEMA = "pipeline.critic-correction-input-bindings-refusal.v1";
-const USAGE = "Usage: critic-correction-input-bindings.mjs derive --root ROOT --base COMMIT --head COMMIT --out scratch/FILE";
+export const CRITIC_BLOB_HASH_SCHEMA = "pipeline.critic-blob-hash.v1";
+const USAGE = "Usage: critic-correction-input-bindings.mjs derive --root ROOT --base COMMIT --head COMMIT --out scratch/FILE | hash-blob --root ROOT --blob OID";
+const BLOB_OID = /^[0-9a-f]{40,64}$/u;
 const refuse = (code, detail) => { throw new CriticCorrectionInputBindingsError(code, detail); };
 
-function parseArgs(argv) {
-  if (argv[0] !== "derive") refuse("CCI-USAGE", USAGE);
+function parseFlags(argv, keys) {
   const options = {};
-  const keys = { "--root": "root", "--base": "base", "--head": "head", "--out": "out" };
   for (let i = 1; i < argv.length; i += 2) {
     const key = keys[argv[i]];
     if (key === undefined || argv[i + 1] === undefined || Object.hasOwn(options, key)) refuse("CCI-USAGE", USAGE);
@@ -28,6 +32,35 @@ function parseArgs(argv) {
   }
   for (const key of Object.values(keys)) if (typeof options[key] !== "string" || options[key] === "") refuse("CCI-USAGE", USAGE);
   return options;
+}
+
+function parseArgs(argv) {
+  if (argv[0] === "derive") {
+    return { verb: "derive", ...parseFlags(argv, { "--root": "root", "--base": "base", "--head": "head", "--out": "out" }) };
+  }
+  if (argv[0] === "hash-blob") {
+    const opts = parseFlags(argv, { "--root": "root", "--blob": "blob" });
+    if (!BLOB_OID.test(opts.blob)) refuse("CCI-BLOB", "the --blob argument must be a full 40- or 64-hex git blob object id");
+    return { verb: "hash-blob", ...opts };
+  }
+  refuse("CCI-USAGE", USAGE);
+}
+
+function hashGitBlob({ root, blob }) {
+  const typeCheck = spawnSync("git", ["-C", root, "cat-file", "-t", blob], {
+    encoding: "utf8", shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000,
+  });
+  if (typeCheck.status !== 0 || String(typeCheck.stdout ?? "").trim() !== "blob") {
+    refuse("CCI-BLOB", `object ${blob} is not a readable git blob in ${root}`);
+  }
+  const read = spawnSync("git", ["-C", root, "cat-file", "blob", blob], {
+    encoding: null, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 15_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (read.status !== 0 || !Buffer.isBuffer(read.stdout)) {
+    refuse("CCI-BLOB", `could not read raw bytes of git blob ${blob}`);
+  }
+  const sha256 = createHash("sha256").update(read.stdout).digest("hex");
+  return { schema: CRITIC_BLOB_HASH_SCHEMA, blob, sha256, bytes: read.stdout.length };
 }
 
 function outTarget(root, out) {
@@ -49,6 +82,7 @@ function outTarget(root, out) {
 
 export function runCriticCorrectionInputBindingsCli(argv) {
   const options = parseArgs(argv);
+  if (options.verb === "hash-blob") return hashGitBlob(options);
   const target = outTarget(options.root, options.out);
   const document = deriveCriticCorrectionInputBindings({ repoRoot: options.root, base: options.base, head: options.head });
   mkdirSync(dirname(target), { recursive: true });

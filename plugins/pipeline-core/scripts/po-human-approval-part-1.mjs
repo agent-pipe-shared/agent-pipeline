@@ -72,7 +72,7 @@ export function describeBootstrapAcknowledgementRequest(record, intentSha256) {
   };
 }
 
-export function describeMiniPlanApprovalRequest(record, intentSha256) {
+export function describeMiniPlanApprovalRequest(record, intentSha256, language = "en") {
   const action = record?.action;
   const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -85,17 +85,19 @@ export function describeMiniPlanApprovalRequest(record, intentSha256) {
     || !exactKeys(action.prd, ["path", "sha256"]) || !exactKeys(action.spec, ["path", "sha256"])
     || !sha(action.prd.sha256) || !sha(action.spec.sha256)
     || createHash("sha256").update(canonicalJson(action), "utf8").digest("hex") !== intentSha256) return null;
+  const de = /^de(?:[-_]|$)/iu.test(String(language ?? ""));
+  const t = (english, german) => (de ? german : english);
   return {
     resolved: true,
     lines: [
-      "action: approve the submitted mini-profile plan for implementation",
-      `repository root: ${action.root}`,
-      `feature id: ${action.featureId}`,
-      "profile: mini (no design-review or advisor receipt required)",
-      `submission sha256: ${action.submissionSha256}`,
+      t("action: approve the submitted mini-profile plan for implementation", "Aktion: den eingereichten Mini-Profil-Plan für die Umsetzung freigeben"),
+      `${t("repository root", "Repository-Verzeichnis")}: ${action.root}`,
+      `${t("feature id", "Feature-ID")}: ${action.featureId}`,
+      t("profile: mini (no design-review or advisor receipt required)", "Profil: mini (kein Design-Review- oder Advisor-Beleg erforderlich)"),
+      `${t("submission sha256", "Einreichungs-SHA256")}: ${action.submissionSha256}`,
       `PRD: ${action.prd.path} (sha256 ${action.prd.sha256})`,
-      `specification: ${action.spec.path} (sha256 ${action.spec.sha256})`,
-      "decision: approve this exact mini-profile PRD and specification for implementation",
+      `${t("specification", "Spezifikation")}: ${action.spec.path} (sha256 ${action.spec.sha256})`,
+      t("decision: approve this exact mini-profile PRD and specification for implementation", "Entscheidung: exakt dieses Mini-Profil-PRD und diese Spezifikation für die Umsetzung freigeben"),
     ],
   };
 }

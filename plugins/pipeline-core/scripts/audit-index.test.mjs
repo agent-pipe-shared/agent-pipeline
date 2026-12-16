@@ -175,13 +175,35 @@ test("collect: the last closed feature is collected from its closedFeatures entr
   assert.equal(index.complete, true);
 });
 
-test("collect: a closed feature that is not the last closed one, or an unknown one, stays not-active; a missing sibling file is a named step", () => {
-  const { root, state } = featureFixture();
+test("collect: an earlier closed feature is collectable (with default forCommit), unknown stays not-active, and a missing sibling file is a named step", () => {
+  const { root, state, put } = featureFixture();
   const closed = closedStateOf(state);
-  for (const featureId of ["older", "nobody"]) {
-    const index = auditModule.collectAuditIndex({ rootDir: root, featureId, state: closed, commit: COMMIT });
-    assert.ok(index.missingSteps.some((m) => m.step === "feature" && m.reason === "not-active"), featureId);
-  }
+  const unknown = auditModule.collectAuditIndex({ rootDir: root, featureId: "nobody", state: closed, commit: COMMIT });
+  assert.ok(unknown.missingSteps.some((m) => m.step === "feature" && m.reason === "not-active"), "nobody");
+
+  // Earlier closed feature ("older") is found in closedFeatures rather than refused as not-active, and defaults commit from forCommit.
+  const olderMissing = auditModule.collectAuditIndex({ rootDir: root, featureId: "older", state: closed });
+  assert.ok(!olderMissing.missingSteps.some((m) => m.step === "feature" && m.reason === "not-active"), "older is collectable");
+  assert.deepEqual(olderMissing.commit, { sha: COMMIT, status: "present" });
+  const olderVerifySha = put("evidence/verify-older.json", JSON.stringify({ schema: "pipeline.verify-evidence.v0", exitCode: 0 }));
+  put("specs/older/plan.md", "# Older PRD\n");
+  put("specs/older/spec.md", "# Older Spec\n");
+  put("specs/older/result.md", "# Older Result\n");
+  put("specs/older/lifecycle.json", JSON.stringify({ artifacts: [{ class: "candidate-evidence", path: "evidence/verify-older.json", sha256: olderVerifySha }] }));
+  put("specs/older/evidence/close-quality-snapshot.json", JSON.stringify({ criticStatus: "skipped-mini-low-risk" }));
+  const olderMiniComplete = auditModule.collectAuditIndex({ rootDir: root, featureId: "older", state: closed });
+  assert.equal(olderMiniComplete.complete, true, JSON.stringify(olderMiniComplete.missingSteps));
+  assert.deepEqual(olderMiniComplete.commit, { sha: COMMIT, status: "present" });
+  assert.ok(!olderMiniComplete.missingSteps.some((m) => m.step === "dispatch-records"), "mini direct-implementation feature does not require slice-queue.json");
+  // Non-mini closed feature without slice-queue.json still reports dispatch-records=no-delivery-course.
+  rmSync(join(root, "specs/older/evidence/close-quality-snapshot.json"));
+  const olderNonMini = auditModule.collectAuditIndex({ rootDir: root, featureId: "older", state: closed });
+  assert.ok(olderNonMini.missingSteps.some((m) => m.step === "dispatch-records" && m.reason === "no-delivery-course"), JSON.stringify(olderNonMini.missingSteps));
+
+  // Explicit malformed --commit still refuses rather than falling back to forCommit.
+  const badCommit = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: "HEAD" });
+  assert.deepEqual(badCommit.commit, { sha: null, status: "refused" });
+
   rmSync(join(root, "specs/feat/spec.md"));
   rmSync(join(root, "specs/feat/result.md"));
   const partial = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: COMMIT });

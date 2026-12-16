@@ -166,12 +166,16 @@ function firstDrift(suite, receipt, context) {
   if (receipt.exitCode !== 0) return "not-successful";
   if (receipt.suite !== suite.id) return "suite-identity-drift";
   if (receipt.implementationSha256 !== suite.implementationSha256) return "suite-implementation-drift";
-  const ancestor = context.triageOnlyReuseAncestor;
-  const ancestorMatch = ancestor !== null && typeof ancestor === "object"
-    && suite.id !== "baseline-security"
-    && OID.test(ancestor.commit ?? "") && OID.test(ancestor.tree ?? "")
-    && receipt.candidate?.commit === ancestor.commit
-    && receipt.candidate?.tree === ancestor.tree;
+  const ancestorList = Array.isArray(context.triageOnlyReuseAncestor)
+    ? context.triageOnlyReuseAncestor
+    : (context.triageOnlyReuseAncestor !== null && typeof context.triageOnlyReuseAncestor === "object" ? [context.triageOnlyReuseAncestor] : []);
+  const ancestor = suite.id === "baseline-security" || suite.id === "baseline-manifest"
+    ? null
+    : (ancestorList.find((entry) => entry !== null && typeof entry === "object"
+        && OID.test(entry.commit ?? "") && OID.test(entry.tree ?? "")
+        && receipt.candidate?.commit === entry.commit
+        && receipt.candidate?.tree === entry.tree) ?? null);
+  const ancestorMatch = ancestor !== null;
   let effectiveInputs = suite.inputs;
   if (ancestorMatch && digestJson(receipt.inputs) !== digestJson(suite.inputs)) {
     const currentTreeSha = createHash("sha256").update(context.candidate.tree).digest("hex");
@@ -186,8 +190,11 @@ function firstDrift(suite, receipt, context) {
   if (digestJson(receipt.inputs) !== digestJson(effectiveInputs)) return "declared-input-drift";
   if (receipt.environmentContractSha256 !== suite.environmentContractSha256) return "environment-contract-drift";
   if (!ancestorMatch && (isTierARegistration(suite) || !context.allowCrossCandidateReuse) && (receipt.candidate.commit !== context.candidate.commit || receipt.candidate.tree !== context.candidate.tree)) return "candidate-drift";
-  const policyMatch = receipt.policySha256 === context.policySha256
-    || (ancestorMatch && typeof ancestor.policySha256 === "string" && ancestor.policySha256.length > 0 && receipt.policySha256 === ancestor.policySha256);
+  const ancestorPolicies = !ancestorMatch ? [] : [
+    ...(typeof ancestor.policySha256 === "string" && ancestor.policySha256.length > 0 ? [ancestor.policySha256] : []),
+    ...(Array.isArray(ancestor.policySha256List) ? ancestor.policySha256List.filter((v) => typeof v === "string" && v.length > 0) : []),
+  ];
+  const policyMatch = receipt.policySha256 === context.policySha256 || ancestorPolicies.includes(receipt.policySha256);
   if (!policyMatch) return "verify-policy-drift";
   const requiredCompletion = suite.caseCompletion ?? null;
   if (requiredCompletion !== null) {

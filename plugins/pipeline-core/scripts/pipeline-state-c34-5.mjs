@@ -72,7 +72,9 @@ export function inspectPushApproval(state, readHead) {
   if (!head?.ok || typeof head.commit !== "string" || !/^[0-9a-f]{40,64}$/u.test(head.commit)) {
     return { present: true, relevance: "head-unavailable" };
   }
-  return { present: true, relevance: approval.forCommit === head.commit ? "candidate-match" : "stale-candidate" };
+  const matchesHead = approval.forCommit === head.commit
+    || (typeof approval.deliveryTip === "string" && /^[0-9a-f]{40,64}$/u.test(approval.deliveryTip) && approval.deliveryTip === head.commit);
+  return { present: true, relevance: matchesHead ? "candidate-match" : "stale-candidate" };
 }
 
 // The global selector is deliberately weaker only when its exact committed source

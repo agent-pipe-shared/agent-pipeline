@@ -299,24 +299,30 @@ export function createFeatureAcceptanceRequest({ featureId, candidate, criticCou
 // C75 AB (V2): the card line that says who decides the dismissed findings listed among the open checks: the agent only proposed them (derived from the signed open checks alone, so no request digest changes).
 const DISMISSAL_DECISION_LINE = Object.freeze({ en: "signing decides the dismissed security findings listed above: the agent only proposed them", de: "Mit der Signatur entscheiden Sie über die oben genannten zurückgestellten Sicherheitsbefunde: der Agent hat sie nur vorgeschlagen" });
 /** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
-export function describeFeatureAcceptanceRequest(record, intentSha256) {
+export function describeFeatureAcceptanceRequest(record, intentSha256, language = "en") {
   if (!(exact(record, REQUEST_KEYS) || exact(record, REQUEST_KEYS_WITH_DISPOSITION)) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
   const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote, criticDisposition: record.criticDisposition });
   if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
+  const de = /^de(?:[-_]|$)/iu.test(String(language ?? ""));
+  const t = (english, german) => (de ? german : english);
   return {
     resolved: true,
     lines: [
-      "action: accept this feature package as the product owner (product acceptance at a feature close)",
-      `feature: ${record.featureId}`,
-      `candidate commit: ${record.candidate.commit}`,
-      `candidate tree: ${record.candidate.tree}`,
-      record.criticCourseKey === null ? "Critic course: not bound (no Critic course key was available at the close)" : `Critic course: ${record.criticCourseKey}`,
-      ...criticDispositionLines(record.criticDisposition),
-      "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
-      ...record.openChecks.map((check) => `open check: ${check}`),
-      ...(record.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [DISMISSAL_DECISION_LINE.en] : []),
-      record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
-      "this accepts ONLY this feature at this candidate; the open checks above stay open; it approves no push, publication or release",
+      t("action: accept this feature package as the product owner (product acceptance at a feature close)", "Aktion: dieses Feature-Paket als Product Owner abnehmen (Produktabnahme beim Feature-Abschluss)"),
+      `${t("feature", "Feature")}: ${record.featureId}`,
+      `${t("candidate commit", "Kandidat Commit")}: ${record.candidate.commit}`,
+      `${t("candidate tree", "Kandidat Tree")}: ${record.candidate.tree}`,
+      record.criticCourseKey === null
+        ? t("Critic course: not bound (no Critic course key was available at the close)", "Critic-Verlauf: nicht gebunden (beim Abschluss lag kein Critic-Verlaufsschlüssel vor)")
+        : `${t("Critic course", "Critic-Verlauf")}: ${record.criticCourseKey}`,
+      ...criticDispositionLines(record.criticDisposition, de ? "de" : "en"),
+      t("the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)", "der Abschluss hat den Kandidaten-Verify vor der Frage ausgeführt und er war grün (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht)"),
+      ...record.openChecks.map((check) => `${t("open check", "offene Prüfung")}: ${check}`),
+      ...(record.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [de ? DISMISSAL_DECISION_LINE.de : DISMISSAL_DECISION_LINE.en] : []),
+      record.startedNote === null
+        ? t("how it was really started: no note was given", "wie es wirklich gestartet wurde: keine Notiz angegeben")
+        : `${t("how it was really started (the agent's note)", "wie es wirklich gestartet wurde (Notiz des Agenten)")}: ${record.startedNote}`,
+      t("this accepts ONLY this feature at this candidate; the open checks above stay open; it approves no push, publication or release", "dies nimmt NUR dieses Feature bei diesem Kandidaten ab; die offenen Prüfungen oben bleiben offen; es gibt keinen Push, keine Veröffentlichung und kein Release frei"),
     ],
   };
 }
@@ -414,7 +420,7 @@ export function describeMergedAcceptanceRequest(record, intentSha256) {
     t(`what to test - acceptance criteria (spec sha256 ${a.criteria.specSha256}):`, `Was zu testen ist - Abnahmekriterien (Spec sha256 ${a.criteria.specSha256}):`), ...a.criteria.rows.map((row) => `  ${row.id}: ${row.text}`),
     ...a.openChecks.map((check) => t(`what to test - open check: ${check}`, `Was zu testen ist - offene Prüfung: ${check}`)),
     ...(a.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [t(DISMISSAL_DECISION_LINE.en, DISMISSAL_DECISION_LINE.de)] : []),
-    ...criticDispositionLines(a.criticDisposition),
+    ...criticDispositionLines(a.criticDisposition, record.language),
     t(`the candidate Verify (a statement of the close; the proof does not bind the Verify result): ${a.verified}`, `Kandidaten-Verify (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht): ${a.verified}`),
     t(`push target: remote ${record.subject.remote}, destination ${record.subject.destination}; threat model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`, `Push-Ziel: Remote ${record.subject.remote}, Ziel ${record.subject.destination}; Threat-Model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`),
     t(`the push permission is valid until: ${record.action.expiresAt}`, `Die Push-Freigabe gilt bis: ${record.action.expiresAt}`),

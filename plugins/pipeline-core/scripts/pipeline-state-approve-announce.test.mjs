@@ -260,7 +260,7 @@ test("C114 Wave 2b: set-phase --phase implementation prints Next (slicing) modul
       const entered = captureConsole(() => run(["set-phase", "--phase", "implementation"], baseDeps));
       assert.equal(entered.value, 0, `${profile}: ${entered.text}`);
       if (expectPointer) {
-        assert.match(entered.text, /^Next \(slicing\): run `node <plugin-root>\/scripts\/module-slice-proposal\.mjs --root <root>`/mu);
+        assert.match(entered.text, new RegExp(`^Next \\(slicing\\): run \`node <plugin-root>/scripts/module-slice-proposal\\.mjs --prd ${planPath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} --root <root>\``, "mu"));
         assert.match(entered.text, /prepare-dispatch\.mjs wave/u);
         assert.match(entered.text, /goldfish-implementor/u);
       } else {

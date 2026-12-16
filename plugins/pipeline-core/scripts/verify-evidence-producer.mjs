@@ -251,7 +251,7 @@ function resolveCommit(root, ref) {
 }
 
 function selectionInputs(root, mode, base, candidateCommit) {
-  const baseCommit = resolveCommit(root, base) ?? (mode === "release" ? null : resolveCommit(root, "HEAD^1"));
+  const baseCommit = resolveCommit(root, base) ?? (mode === "release" ? null : resolveCommit(root, `${candidateCommit}^1`));
   if (baseCommit === null) return { baseCommit, changedPaths: null, forceFullReason: null };
   if (baseCommit === candidateCommit) return { baseCommit, changedPaths: null, forceFullReason: "invalid-base" };
   try { git(root, ["merge-base", "--is-ancestor", baseCommit, candidateCommit]); }
@@ -558,6 +558,7 @@ const CLOSE_METADATA_REUSE_SPEC_RE = /^specs\/[a-z][a-z0-9-]{2,63}\/(?:evidence\
 function isTriageOrCloseMetadataPath(p) {
   return p === "project/security-triage-receipts.json"
     || p === "project/pipeline-state.json"
+    || p === ".claude/pipeline-state.json"
     || p === "docs/state.md"
     || p === "telemetry/costs.md"
     || p.startsWith("backlog/")
@@ -565,17 +566,28 @@ function isTriageOrCloseMetadataPath(p) {
     || CLOSE_METADATA_REUSE_SPEC_RE.test(p);
 }
 
-export function resolveTriageOnlyReuseAncestor(root, startedCommit, policySha256ForCommit) {
-  try {
-    const parentCommit = git(root, ["rev-parse", "--verify", `${startedCommit}~1`]);
-    const changed = git(root, ["diff", "--name-only", "-z", `${parentCommit}..${startedCommit}`, "--"]).split("\0").filter(Boolean);
-    if (changed.length === 0 || !changed.every(isTriageOrCloseMetadataPath)) return null;
-    const parentTree = git(root, ["rev-parse", "--verify", `${parentCommit}^{tree}`]);
-    const parentPolicySha256 = typeof policySha256ForCommit === "function" ? policySha256ForCommit(parentCommit) : null;
-    return { commit: parentCommit, tree: parentTree, policySha256: parentPolicySha256 };
-  } catch {
-    return null;
+export function resolveTriageOnlyReuseAncestors(root, startedCommit, policySha256ForCommit, maxHops = 4) {
+  const ancestors = [];
+  let cursor = startedCommit;
+  const boundedHops = Number.isInteger(maxHops) && maxHops > 0 ? Math.min(maxHops, 8) : 4;
+  for (let hop = 0; hop < boundedHops; hop += 1) {
+    try {
+      const parentCommit = git(root, ["rev-parse", "--verify", `${cursor}~1`]);
+      const changed = git(root, ["diff", "--name-only", "-z", `${parentCommit}..${cursor}`, "--"]).split("\0").filter(Boolean);
+      if (changed.length === 0 || !changed.every(isTriageOrCloseMetadataPath)) break;
+      const parentTree = git(root, ["rev-parse", "--verify", `${parentCommit}^{tree}`]);
+      const rawPolicy = typeof policySha256ForCommit === "function" ? policySha256ForCommit(parentCommit) : null;
+      const policySha256List = Array.isArray(rawPolicy) ? [...new Set(rawPolicy.filter((v) => typeof v === "string" && v.length > 0))] : [];
+      const policySha256 = typeof rawPolicy === "string" ? rawPolicy : (policySha256List[0] ?? null);
+      ancestors.push({ commit: parentCommit, tree: parentTree, policySha256, ...(policySha256List.length > 1 ? { policySha256List } : {}) });
+      cursor = parentCommit;
+    } catch { break; }
   }
+  return ancestors;
+}
+
+export function resolveTriageOnlyReuseAncestor(root, startedCommit, policySha256ForCommit) {
+  return resolveTriageOnlyReuseAncestors(root, startedCommit, policySha256ForCommit, 1)[0] ?? null;
 }
 
 /**
@@ -701,13 +713,41 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   file ??= assertConsumerVerifyAdapter(root);
   policyInputs ??= consumerVerifyPolicy(root);
   const attempt = randomBytes(16).toString("hex");
-  const { selection, suites } = planVerifyRegistration({ root, mode, base, commit: started.commit, configuration, file, attempt, reuseProductSuite: reuseProduct === true && reuseReceipts === true && mode !== "release" });
-  const triageOnlyReuseAncestor = reuseProduct === true && reuseReceipts === true && mode === "candidate"
-    ? resolveTriageOnlyReuseAncestor(root, started.commit, (parentCommit) => {
-        const parentBase = base ?? resolveCommit(root, `${parentCommit}^1`);
-        const parentPlanned = planVerifyRegistration({ root, mode, base: parentBase, commit: parentCommit, configuration, file, attempt, reuseProductSuite: true });
-        return verifyRunPolicySha256(verifyRunPolicyInputs(policyInputs, parentPlanned.selection));
-      })
+  const allowProductReuse = reuseProduct === true && reuseReceipts === true
+    && (mode === "candidate" || mode === "push" || (mode === "release" && criticEvidenceFeatureId !== null));
+  const { selection, suites } = planVerifyRegistration({ root, mode, base, commit: started.commit, configuration, file, attempt, reuseProductSuite: allowProductReuse });
+  const policyInputsForCommit = (targetCommit) => {
+    if (targetCommit === started.commit || !Array.isArray(policyInputs?.authorityInputs)) return policyInputs;
+    const blobAt = (rel) => {
+      const out = spawnSync("git", ["-C", root, "cat-file", "blob", `${targetCommit}:${rel}`], { shell: false, windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+      return out.status === 0 && Buffer.isBuffer(out.stdout) ? createHash("sha256").update(out.stdout).digest("hex") : null;
+    };
+    return {
+      ...policyInputs,
+      authorityInputs: policyInputs.authorityInputs.map((entry) => {
+        if (entry?.kind !== "state") return entry;
+        const proj = blobAt("project/pipeline-state.json");
+        if (proj !== null) return { ...entry, path: "project/pipeline-state.json", sha256: proj };
+        const claude = blobAt(".claude/pipeline-state.json");
+        if (claude !== null) return { ...entry, path: ".claude/pipeline-state.json", sha256: claude };
+        return { ...entry, sha256: null };
+      }),
+    };
+  };
+  const policyListForCommit = (targetCommit) => {
+    const targetBase = base ?? resolveCommit(root, `${targetCommit}^1`);
+    const targetPolicyInputs = policyInputsForCommit(targetCommit);
+    const modes = mode === "candidate" ? ["candidate"] : [mode, "candidate"];
+    return [...new Set(modes.map((m) => {
+      const planned = planVerifyRegistration({ root, mode: m, base: targetBase, commit: targetCommit, configuration, file, attempt, reuseProductSuite: true });
+      return verifyRunPolicySha256(verifyRunPolicyInputs(targetPolicyInputs, planned.selection));
+    }))];
+  };
+  const triageOnlyReuseAncestor = allowProductReuse
+    ? [
+        ...(mode !== "candidate" ? [{ commit: started.commit, tree: started.tree, policySha256: policyListForCommit(started.commit)[1] ?? null, policySha256List: policyListForCommit(started.commit) }] : []),
+        ...resolveTriageOnlyReuseAncestors(root, started.commit, policyListForCommit, 4),
+      ]
     : null;
   // ALFRED-RDY-20261005 (PO decision "Readiness root fix", 2026-10-05): this producer is a tool run,
   // not a session. It records its cleanup duty in a private Verify run record (PID + process start

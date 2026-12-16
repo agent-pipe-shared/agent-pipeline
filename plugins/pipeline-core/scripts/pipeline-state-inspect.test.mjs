@@ -446,6 +446,18 @@ test("inspect classifies prior push approval without disclosing proof or destina
 
   const matching = invoke(root, ["inspect"], { gitHead: () => ({ ok: true, commit: "a".repeat(40) }) });
   assert.deepEqual(JSON.parse(matching.out).pushApproval, { present: true, relevance: "candidate-match" });
+  state.pushApproval.lastApproved.deliveryTip = "c".repeat(40);
+  writeFileSync(stateFile, JSON.stringify(state, null, 2) + "\n");
+  const matchingDeliveryTip = invoke(root, ["inspect"], { gitHead: () => ({ ok: true, commit: "c".repeat(40) }) });
+  assert.deepEqual(JSON.parse(matchingDeliveryTip.out).pushApproval, { present: true, relevance: "candidate-match" });
+  const staleDeliveryTip = invoke(root, ["inspect"], { gitHead: () => ({ ok: true, commit: "d".repeat(40) }) });
+  assert.deepEqual(JSON.parse(staleDeliveryTip.out).pushApproval, { present: true, relevance: "stale-candidate" });
+  state.pushApproval.lastApproved.deliveryTip = "not-an-oid";
+  writeFileSync(stateFile, JSON.stringify(state, null, 2) + "\n");
+  const badDeliveryTip = invoke(root, ["inspect"], { gitHead: () => ({ ok: true, commit: "d".repeat(40) }) });
+  assert.deepEqual(JSON.parse(badDeliveryTip.out).pushApproval, { present: true, relevance: "stale-candidate" });
+  delete state.pushApproval.lastApproved.deliveryTip;
+  writeFileSync(stateFile, JSON.stringify(state, null, 2) + "\n");
   const unavailable = invoke(root, ["inspect"], { gitHead: () => ({ ok: false }) });
   assert.deepEqual(JSON.parse(unavailable.out).pushApproval, { present: true, relevance: "head-unavailable" });
   state.pushApproval.lastApproved.forCommit = "not-an-oid";
@@ -905,5 +917,49 @@ test('GF16-35: Vertical-Slice-Gate (DBG-VERTICAL-SLICE-FIRST) is documented iden
     assert.match(text, /Vertical-Slice-Gate/iu, `${label} must name Vertical-Slice-Gate`);
     assert.match(text, /not a (?:separate )?(?:human )?PO (?:approval )?gate/iu, `${label} must clarify it is not a PO gate`);
     assert.match(text, /Claude.*Codex.*Antigravity|all runners/iu, `${label} must align semantics across runners`);
+  }
+});
+
+test('C115 F-12b: pipeline-state inspect admits optional --root <root|.> and --full-output in guard and CLI, refusing foreign/malformed flags', async () => {
+  const { sanctionedPipelineStateArgs } = await import('../lib/guard/sanctioned-args-scripts.mjs');
+  const root = approvedFixture('inspect-root-flag', 'node --test');
+  const otherCwd = freshRoot('inspect-other-cwd');
+  for (const okArgs of [
+    ['inspect'],
+    ['inspect', '--full-output'],
+    ['inspect', '--root', root],
+    ['inspect', '--root', '.'],
+    ['inspect', '--root', root, '--full-output'],
+    ['inspect', '--full-output', '--root', root],
+  ]) {
+    assert.equal(sanctionedPipelineStateArgs(okArgs, root), true, `guard must admit: ${okArgs.join(' ')}`);
+  }
+  for (const badArgs of [
+    ['inspect', '--root', otherCwd],
+    ['inspect', '--root'],
+    ['inspect', '--root', '--full-output'],
+    ['inspect', '--root', root, '--root', root],
+    ['inspect', '--full-output', '--full-output'],
+    ['inspect', '--unknown'],
+  ]) {
+    assert.equal(sanctionedPipelineStateArgs(badArgs, root), false, `guard must refuse: ${badArgs.join(' ')}`);
+  }
+  const readyArch = { architectureEntryReadiness: () => ({ status: 'ready' }) };
+  const fromOtherCwd = invoke(otherCwd, ['inspect', '--root', root], readyArch);
+  assert.equal(fromOtherCwd.status, 0, fromOtherCwd.err);
+  assert.equal(JSON.parse(fromOtherCwd.out).activeFeature?.id, 'widget');
+  const withFull = invoke(otherCwd, ['inspect', '--full-output', '--root', root], readyArch);
+  assert.equal(withFull.status, 0, withFull.err);
+  assert.equal(JSON.parse(withFull.out).activeFeature?.id, 'widget');
+  for (const badCli of [
+    ['inspect', '--root'],
+    ['inspect', '--root', '--full-output', root],
+    ['inspect', '--root', ''],
+    ['inspect', '--root', root, '--root', root],
+    ['inspect', '--full-output', '--full-output'],
+    ['inspect', '--bogus'],
+  ]) {
+    const res = invoke(root, badCli, readyArch);
+    assert.equal(res.status, 2, `CLI must refuse: ${badCli.join(' ')}`);
   }
 });

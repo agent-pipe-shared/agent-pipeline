@@ -404,8 +404,12 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("submit EVERY DoD / targeted / quick check at that host boundary from the FIRST call:");
   put("never sandbox first, and never probe both views to find out which one works. A");
   put("sandbox-first attempt only buys a `spawnSync EPERM` at the default sandbox edge and");
-  put("spends a tool use from the budget that is also the stop condition. When the route is");
-  put("`default`, run the checks as briefed.");
+  put("spends a tool use from the budget that is also the stop condition. On Codex under");
+  put("`approval_policy: \"on-request\"`, host boundary means calling `exec_command` with");
+  put("`sandbox_permissions: \"require_escalated\"` and a one-line justification (for tests,");
+  put("`capture-evidence.mjs`, `browser-evidence-preflight.mjs`, loopback/Chromium, or git");
+  put("writes); if a sandboxed check hits `EPERM`, retry once escalated instead of stopping");
+  put("as blocked. When the route is `default`, run the checks as briefed.");
   put();
 
   put("## 8. Human-signed gates: prepare yourself, hand over only the sign-off");
@@ -482,7 +486,9 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.");
   put("- **Edit and read routes.** Change files with the Edit or Write tool (on Codex code-mode, `functions.exec` with");
   put("  `tools.apply_patch` using repository-relative paths IS the native edit/write tool, and `tools.exec_command` is");
-  put("  the admitted read/test tool), never a heredoc append or a shell redirect.");
+  put("  the admitted read/test tool), never a heredoc append or a shell redirect. Inside a dispatched Goldfish,");
+  put("  copying generated static/binary assets from `scratch/` into an allowed path uses `cp scratch/<src> <dst>`,");
+  put("  not a scratch Node write script.");
   put("  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).");
   put("- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,");
   put("  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.");

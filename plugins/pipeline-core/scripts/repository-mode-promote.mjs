@@ -20,7 +20,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, basename } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority-read.mjs";
@@ -112,8 +112,11 @@ export function promoteRepositoryMode({ root, to } = {}, deps = {}) {
     const current = readTwin(root, entry.twin.rel);
     if (current.unsafe || current.absent || !current.bytes.equals(entry.after)) return refuse("RMP-WRITE-FAILED", { fields: { file: entry.twin.rel, written, detail: "readback-mismatch" } });
   }
+  const threatModelStep = existsSync(join(root, "project", "push-threat-model.md"))
+    ? ""
+    : "then materialize and commit project/push-threat-model.md via `node <plugin-root>/scripts/pipeline-state.mjs materialize-push-threat-model` (fill in its answers and commit it before running Verify/security-scan); ";
   return { schema: SCHEMA, status: "promoted", repositoryMode: "remote-tracked", written, paths: pathsToCommit(root, present.map((twin) => twin.rel)),
-    next: "stage exactly these paths with git add -- <paths> and commit them as their own commit with agent trailers (--trailer \"AI-Assisted: true\" --trailer \"Dispatch: stage-0 (elephant)\", or git commit -F scratch/<msg>.txt); the pre-commit hook admits this one-token change without a signature; then run security-scan.mjs --root <repo> and push-init.mjs --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch> (push-init prints any verify-evidence-producer.mjs --mode release refresh if needed)" };
+    next: `stage exactly these paths with git add -- <paths> and commit them as their own commit with agent trailers (--trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)", or git commit -F scratch/<msg>.txt); the pre-commit hook admits this one-token change without a signature; ${threatModelStep}then run security-scan.mjs --root <repo> and push-init.mjs --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch> (push-init prints any verify-evidence-producer.mjs --mode release refresh if needed)` };
 }
 
 function parseArgs(argv) {

@@ -107,9 +107,12 @@ export function selectModelRoleForTask({ rootDir, runner, taskRoute,
   // Codex greenfield 2026-11-08: the refusal named no valid route, so the agent guessed. The admitted task routes of this runner come with it.
   if (!cell || cell.state === "unavailable") {
     const availableTaskRoutes = Object.entries(registry.duties ?? {}).filter(([, cells]) => cells?.[runner] && cells[runner].state !== "unavailable").map(([duty]) => `duty.${duty}`).sort();
-    // C72 W1-I (C13): the refusal says which route to use instead (the profile and fallback routes of the same runner stay admitted).
+    // C72 W1-I (C13) + C115 (AGY114): the refusal says which route to use instead, and explains Antigravity Critic session-model inheritance.
+    const agyCriticHint = runner === "antigravity" && (taskRoute === "duty.critic_normal" || taskRoute === "duty.critic_high_risk")
+      ? "; Antigravity Critics inherit the session model — pass your concrete session model id directly to prepare-dispatch.mjs --model-id"
+      : "";
     return { ...fail("MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE"), availableTaskRoutes,
-      nextAction: `task route ${String(taskRoute)} is not available for ${runner}; ${availableTaskRoutes.length ? `available now: ${availableTaskRoutes.join(", ")}` : "no duty route is available for this runner"} (profile.<name>.<effort> routes of the registry are admitted too)` };
+      nextAction: `task route ${String(taskRoute)} is not available for ${runner}; ${availableTaskRoutes.length ? `available now: ${availableTaskRoutes.join(", ")}` : "no duty route is available for this runner"} (profile.<name>.<effort> routes of the registry are admitted too)${agyCriticHint}` };
   }
   // V3 is the authorized non-blocking fallback. Return its exact selector and
   // effort with every optional-selection failure so dispatch construction can

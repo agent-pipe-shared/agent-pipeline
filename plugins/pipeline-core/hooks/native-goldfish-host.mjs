@@ -292,7 +292,17 @@ export function nativeGoldfishHookMessage(result, { stopFailure = null, waitComm
 function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null) {
   if (!result || result.status === "not-applicable" || result.status === "agent-bound") return null;
   if (result.status === "authored-commit-recorded") {
-    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${result.delivery.checkStatus?.verdict??"unqualified"}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}${Array.isArray(result.followUps)&&result.followUps.length>0?` The return named ${result.followUps.length} follow-up${result.followUps.length===1?"":"s"} outside its scope (wait-host-commit.mjs lists them).`:""}`;
+    const cs = result.delivery?.checkStatus ?? null;
+    let checkDetail = "";
+    if (cs?.status === "refused") {
+      const reason = typeof cs.reason === "string" && cs.reason !== "" ? cs.reason : (typeof cs.code === "string" ? cs.code : "refused");
+      const onPath = typeof cs.checkPath === "string" && cs.checkPath !== "" ? ` on ${cs.checkPath}` : "";
+      checkDetail = ` (${reason}${onPath})`;
+    } else if (cs?.verdict === "failed" && Array.isArray(cs.evidence?.results)) {
+      const bad = cs.evidence.results.filter((r) => r?.status !== 0 || r?.signal || r?.error).slice(0, 3).map((r) => `${r.id ?? r.path ?? "check"} exit ${r.status ?? r.error ?? r.signal ?? "failed"}`);
+      if (bad.length > 0) checkDetail = ` (${bad.join(", ")})`;
+    }
+    return `Goldfish host commit verified: ${result.commit}; v4 dispatch record: ${result.record?.target ?? "written"}.${result.delivery?` Item checks ${cs?.verdict??"unqualified"}${checkDetail}; Main integration ${result.integration?.status??"pending"} (${result.integration?.code??"held"}).`:""}${Array.isArray(result.followUps)&&result.followUps.length>0?` The return named ${result.followUps.length} follow-up${result.followUps.length===1?"":"s"} outside its scope (wait-host-commit.mjs lists them).`:""}`;
   }
   if (result.status === "awaiting-subagent-stop") {
     // The SubagentStop completion route is registered and this launch is its pending state: nothing is committed yet.

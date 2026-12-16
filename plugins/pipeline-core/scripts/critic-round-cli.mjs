@@ -51,6 +51,57 @@ Example (explicit):
   node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --spec specs/feat-x/spec.md --base <base-sha> --candidate <head-sha> --task-id feat-x-r1 --evidence specs/feat-x/evidence/verify.json --model-id claude-sonnet-4-6 --effort high --route-id session-critic --adapter session-functional-equivalent --provider anthropic
 `;
 
+const isVerifyProgressObj = (value) => value !== null && typeof value === "object" && value.schema === "pipeline.verify-progress.v1";
+
+/** Extracts the last non-progress JSON object printed by a child step (supports multi-line JSON and skips `pipeline.verify-progress.v1` NDJSON events). */
+export const lastJson = (text) => {
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return isVerifyProgressObj(parsed) ? null : parsed;
+  } catch { /* a step may print lines before its result */ }
+  const lines = trimmed.split(/\r?\n/u);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(lines[i]);
+      if (!isVerifyProgressObj(parsed)) return parsed;
+    } catch { /* may be multi-line JSON */ }
+    try {
+      const parsed = JSON.parse(lines.slice(i).join("\n"));
+      if (!isVerifyProgressObj(parsed)) return parsed;
+    } catch { /* scan upward */ }
+  }
+  return null;
+};
+
+/** C115 (AGY114): strip non-failing `pipeline.verify-progress.v1` lines from child raw output so `PREP-VERIFY-FAILED` surfaces the failing suite and stderr instead of truncating inside `started` events. */
+export const stripVerifyProgressRaw = (raw) => {
+  const text = String(raw ?? "").trim();
+  if (text === "" || !text.includes('"pipeline.verify-progress.v1"')) return text;
+  const kept = [];
+  const failedSuites = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("{") && trimmed.includes('"pipeline.verify-progress.v1"')) {
+      try {
+        const ev = JSON.parse(trimmed);
+        if (isVerifyProgressObj(ev)) {
+          if (ev.state === "failed" || ev.state === "error" || (typeof ev.exitCode === "number" && ev.exitCode !== 0)) {
+            failedSuites.push(`${ev.suite ?? "suite"} (${ev.state ?? `exit ${ev.exitCode}`})`);
+          }
+          continue;
+        }
+      } catch { /* fall through and keep */ }
+    }
+    if (trimmed !== "") kept.push(line);
+  }
+  const summary = failedSuites.length > 0 ? `Failed verify suite(s): ${failedSuites.join(", ")}. ` : "";
+  const body = kept.join("\n").trim();
+  return `${summary}${body}`.trim() || text;
+};
+
 /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
 const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, readdirSync: deps.readdir ?? nodeFs.readdirSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
 const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
@@ -68,7 +119,7 @@ function validatePrepareFlags(options, runner, host) {
   if (!["claude", "codex", "antigravity"].includes(runner)) return argumentRefusal(host, "prepare", `the runner cannot be told from the environment (got ${runner}); run this verb inside a Claude, Codex or Antigravity session`);
   const missing = [["--model-id", modelId], ["--effort", effort], ...(runner === "codex" ? [["--agent-type", agentType]] : [["--route-id", routeId], ["--adapter", adapter], ["--provider", provider]])].filter(([, value]) => value === undefined).map(([flag]) => flag);
   if (missing.length > 0) return argumentRefusal(host, "prepare", `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} required on ${runner}`);
-  if (!CRITIC_FILL_VOCABULARY.MODEL_ID(modelId)) return argumentRefusal(host, "prepare", "--model-id takes one concrete model id (letters, digits, dot, underscore and hyphen), never the word inherit");
+  if (!CRITIC_FILL_VOCABULARY.MODEL_ID(modelId)) return argumentRefusal(host, "prepare", "--model-id takes one concrete model id (letters, digits, dot, underscore and hyphen), never the word inherit (on Antigravity, pass your own concrete session model id, e.g. gemini-4-neon-medium)");
   if (!CRITIC_FILL_VOCABULARY.EFFORT(effort)) return argumentRefusal(host, "prepare", "--effort takes one of low, medium, high, xhigh, max");
   if (sessionLabel !== undefined && !LABEL.test(sessionLabel)) return argumentRefusal(host, "prepare", "--session-label takes lower-case letters, digits, dot, underscore and hyphen");
   if (agentType !== undefined && (runner !== "codex" || !AGENT_TYPES.includes(agentType))) return argumentRefusal(host, "prepare", `--agent-type is the Codex spawn_agent type, one of ${AGENT_TYPES.join(", ")}`);
@@ -265,7 +316,7 @@ function deltaRound(options, deps, host) {
     const step = String(answer.step ?? "delta-round");
     const next = Array.isArray(answer.next) ? answer.next.map(String) : [];
     return { refusal: host.stopped(VERB, "delta-round", { code: typeof answer.code === "string" ? answer.code : `PREP-DELTA-${step.toUpperCase()}`, reason: String(answer.detail ?? `the delta round stopped at step ${step}`).slice(0, 1500),
-      repair: next.length > 0 ? next.join("; ") : "fix the cause named above and run the identical command again" }, "PREP-DELTA-ROUND-FAILED",
+      repair: next.length > 0 ? (next.length === 1 ? next[0] : `run each step of delta.next in order as its own shell call (never chain with ';'): ${next.map((stepCmd, idx) => `(${idx + 1}) ${stepCmd}`).join(" -> ")}`) : "fix the cause named above and run the identical command again" }, "PREP-DELTA-ROUND-FAILED",
       { delta: { step, ...(answer.commitStep === undefined ? {} : { commitStep: answer.commitStep }), ...(answer.missing === undefined ? {} : { missing: answer.missing }), next, ...(answer.convergenceNotice === undefined ? {} : { convergenceNotice: answer.convergenceNotice }) } }) };
   }
   const carried = launchFlags(answer.launch);
@@ -312,10 +363,22 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   if (options.auto === true) {
     const hadExplicitTaskId = options.taskId !== undefined;
+    const hadExplicitEvidence = Array.isArray(options.evidence) && options.evidence.length > 0;
+    const autoSpawn = deps.runCommand ?? nodeSpawn;
     options = deriveAutoRoundInputs({
-      root, options, runner, fs: fsOf(deps), spawn: deps.runCommand ?? nodeSpawn,
+      root, options, runner, fs: fsOf(deps), spawn: autoSpawn,
       resolveDeltaCandidate: ({ featureId, head }) => (deps.exists === undefined && deps.readFile === undefined ? criticDeltaCandidate({ root, featureId, head })?.candidate ?? null : null),
     });
+    // C115 (F-10a): auto-derived untracked evidence (e.g. root evidence/verify-latest.json) must not trip CBB-EVIDENCE-UNTRACKED; explicit --evidence still fails closed.
+    if (!hadExplicitEvidence && Array.isArray(options.evidence) && options.evidence.length > 0
+      && typeof options.candidate === "string" && options.candidate !== ""
+      && autoSpawn("git", ["-C", root, "cat-file", "-e", `${options.candidate}^{commit}`], { encoding: "utf8", shell: false, timeout: 5000 })?.status === 0) {
+      options = {
+        ...options,
+        evidence: options.evidence.filter((rel) => typeof rel === "string"
+          && autoSpawn("git", ["-C", root, "cat-file", "-e", `${options.candidate}:${rel}`], { encoding: "utf8", shell: false, timeout: 5000 })?.status === 0),
+      };
+    }
     if (!hadExplicitTaskId && typeof options.taskId === "string" && options.taskId !== "") {
       // Only pass --task-id to preflight if a real dispatch record exists; otherwise fill request.taskId before admit.
       const evDir = join(root, "evidence");

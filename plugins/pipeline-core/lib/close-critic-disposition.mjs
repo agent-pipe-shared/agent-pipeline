@@ -112,9 +112,21 @@ export function sameCriticDisposition(a, b) {
 }
 
 /** The lines the signer reads in the signing terminal (empty for no disposition). */
-export function criticDispositionLines(value) {
+export function criticDispositionLines(value, language = "en") {
+  const de = /^de(?:[-_]|$)/iu.test(String(language ?? ""));
   if (isMiniCriticWaiverDisposition(value)) {
     const extra = value.totalTriggeredPaths - value.triggeredPaths.length;
+    if (de) {
+      const pathsDe = value.triggeredPaths.length === 0 ? "keine aufgezeichnet" : `${value.triggeredPaths.join(", ")}${extra > 0 ? ` und ${extra} weitere` : ""}`;
+      return [
+        "Critic: DURCH PO VERZICHTET (Mini-Profil — es lief kein unabhängiges Critic-Review)",
+        `Grund für Critic-Verzicht: ${value.reason}`,
+        `Ausgelöste Bereiche: ${value.triggers.join(", ")}`,
+        `Ausgelöste Pfade (${value.totalTriggeredPaths}): ${pathsDe}`,
+        "Deterministische Prüfungen bleiben verpflichtend: Kandidaten-Verify, Security-Scan, SBOM",
+        "Mit dieser Abnahme-Signatur verzichten Sie bewusst auf ein unabhängiges Critic-Review für dieses Mini-Feature",
+      ];
+    }
     const pathsText = value.triggeredPaths.length === 0
       ? "none recorded"
       : `${value.triggeredPaths.join(", ")}${extra > 0 ? ` and ${extra} more` : ""}`;
@@ -128,6 +140,19 @@ export function criticDispositionLines(value) {
     ];
   }
   if (!isReducedAssuranceDisposition(value)) return [];
+  if (de) {
+    const reasonDe = value.reason === "no-source-return"
+      ? "kein vom Host ausgestellter Source-Return, das Urteil stammt vom aufrufenden Agenten und trägt keine Unabhängigkeits-Bestätigung"
+      : "die Runde lief nur anweisungsgeschützt, ohne bestätigte Read-Only-Sandbox oder Modellkennung";
+    return [
+      `Critic-Runde: ${value.packetId}`,
+      `Critic-Route: ${value.route} (Unabhängigkeit ${value.independence})`,
+      `Critic-Zusicherung ist vermindert, weil: ${reasonDe}`,
+      `Critic-Review bestanden: ${value.reviewPass ? "ja" : "nein"}`,
+      `Offene Critic-Befunde: ${value.openFindings}`,
+      "Mit dieser Abnahme-Signatur akzeptieren Sie diese Critic-Zusicherung bewusst; keine separate Kenntnisnahme nötig",
+    ];
+  }
   return [`Critic round: ${value.packetId}`, `Critic route: ${value.route} (independence ${value.independence})`, `Critic assurance is reduced because: ${CRITIC_DISPOSITION_REASONS[value.reason]}`,
     `Critic review passed: ${value.reviewPass ? "yes" : "no"}`, `Critic open findings: ${value.openFindings}`, "signing this acceptance consciously accepts that Critic disposition; no separate acknowledgement is asked"];
 }

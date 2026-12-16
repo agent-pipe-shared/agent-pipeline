@@ -655,7 +655,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
         record = describeBootstrapAcknowledgementRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the bootstrap acknowledgement request does not bind its exact action and intent digest"; break;
       case MINI_PLAN_APPROVAL_REQUEST_SCHEMA:
-        record = describeMiniPlanApprovalRequest(scratchRequestRecord, intentSha256);
+        record = describeMiniPlanApprovalRequest(scratchRequestRecord, intentSha256, humanFacingLanguage);
         invalidRequest = "the mini-plan approval request does not bind its exact submission, PRD, spec and intent digest"; break;
       case PORTABLE_AGY_AUTHORSHIP_REQUEST_SCHEMA:
         record = portableAgyAuthorship = describePortableAgyAuthorshipRequest(scratchRequestRecord, intentSha256);
@@ -679,7 +679,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
         record = describeSbomOverrideRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the SBOM override request does not bind its exact feature, findings, candidate and intent digest"; break;
       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
-        record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
+        record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256, humanFacingLanguage);
         invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
       case MERGED_ACCEPTANCE_REQUEST_SCHEMA: // C70 Z: the merged acceptance-and-push request, shown whole with the purpose line first
         record = describeMergedAcceptanceRequest(scratchRequestRecord, intentSha256);

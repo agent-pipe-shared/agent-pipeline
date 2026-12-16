@@ -31,8 +31,8 @@ import { buildDesignReviewBriefing, checkUnboundAdrDraftsBeforeReview, discoverB
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
-import { closeCriticRound, prepareCriticLabelEvidence, prepareCriticRound } from "./critic-round-cli.mjs";
-export { canonicalRedEvidencePath };
+import { closeCriticRound, lastJson, prepareCriticLabelEvidence, prepareCriticRound, stripVerifyProgressRaw } from "./critic-round-cli.mjs";
+export { canonicalRedEvidencePath, lastJson, stripVerifyProgressRaw };
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -119,17 +119,8 @@ function printTemplate(verb, round = null, deps = {}, runnerOverride = null) {
   const lines = PREPARE_DISPATCH_HELP.split("\n");
   const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${key} `));
   return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
-    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package", "slicing & tier: run module-slice-proposal.mjs --root <root> first; default agentType is goldfish-implementor (reserve goldfish-deep for justified design-latitude/test-suite/guardrail/class-high work); prepare independent sibling modules together via prepare-dispatch.mjs wave --dir scratch/<wave> or multiple --package flags and dispatch them in parallel"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
+    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package", "slicing & tier: run module-slice-proposal.mjs --prd <plan path> --root <root> first; default agentType is goldfish-implementor (reserve goldfish-deep for justified design-latitude/test-suite/guardrail/class-high work); prepare independent sibling modules together via prepare-dispatch.mjs wave --dir scratch/<wave> or multiple --package flags and dispatch them in parallel"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
 }
-
-const lastJson = (text) => {
-  const trimmed = String(text ?? "").trim();
-  if (trimmed === "") return null;
-  try { return JSON.parse(trimmed); } catch { /* a step may print lines before its result */ }
-  const line = trimmed.split(/\r?\n/u).reverse().find((entry) => entry.startsWith("{"));
-  if (line === undefined) return null;
-  try { return JSON.parse(line); } catch { return null; }
-};
 
 function outcome(verb, status, fields) { return Object.freeze({ schema: DISPATCH_PREPARATION_SCHEMA, verb, status, ...fields }); }
 
@@ -147,7 +138,7 @@ const stepOf = (run) => (name, argv) => {
   return { exit: result.status ?? 1, value: lastJson(result.stdout) ?? lastJson(result.stderr), raw: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 };
 // A step that gives a code but no words still has to show what it printed: the repair points at this output.
-const asReason = (step) => (step.value?.reason ?? step.value?.message ?? step.value?.error ? step.value : { ...(step.value ?? {}), reason: step.raw === "" ? undefined : step.raw });
+const asReason = (step) => (step.value?.reason ?? step.value?.message ?? step.value?.error ? step.value : { ...(step.value ?? {}), reason: step.raw === "" ? undefined : stripVerifyProgressRaw(step.raw) });
 
 function readPackage(root, packagePath, deps) {
   try { const parsed = JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")); return parsed !== null && typeof parsed === "object" ? parsed : {}; } catch { return {}; }

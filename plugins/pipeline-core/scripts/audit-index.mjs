@@ -148,6 +148,26 @@ function readCourseJson(rootDir, directory) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+function findClosedFeatureEntry(state, featureId) {
+  if (!Array.isArray(state?.closedFeatures)) return null;
+  for (let index = state.closedFeatures.length - 1; index >= 0; index -= 1) {
+    const entry = state.closedFeatures[index];
+    if (isObject(entry) && entry.id === featureId && isRepoPath(entry.planPath)) return entry;
+  }
+  return null;
+}
+
+function isMiniDirectFeature({ rootDir, featureId, state, closed, closedEntry, planDirectory }) {
+  if (!closed && state?.planSubmission?.profile === "mini") return true;
+  if (closed && closedEntry?.profile === "mini") return true;
+  if (Array.isArray(state?.rigorHistory) && state.rigorHistory.some((entry) => isObject(entry) && entry.featureId === featureId && (entry.retainedProfile === "mini" || entry.requestedProfile === "mini"))) return true;
+  const snapshot = readSmallJson(rootDir, `${planDirectory}evidence/close-quality-snapshot.json`);
+  if (snapshot.status === "present" && isObject(snapshot.value) && ["skipped-mini-low-risk", "waived-by-po-mini"].includes(snapshot.value.criticStatus)) return true;
+  const pkg = readSmallJson(rootDir, `${planDirectory}lifecycle.json`);
+  if (pkg.status === "present" && Array.isArray(pkg.value?.artifacts) && pkg.value.artifacts.some((a) => isObject(a) && typeof a.path === "string" && /(?:^|\/)mini-plan-approval-[a-f0-9]+\.json$/u.test(a.path))) return true;
+  return false;
+}
+
 /**
  * Gathers a feature's own records into `buildAuditIndex` inputs (read-only, no git): the PRD, Spec and Result the State
  * binds, the plan approval's PRD/Spec digests, the dispatch records of the feature's delivery course, the Critic receipt
@@ -159,13 +179,14 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
   const gates = [];
   const missing = [];
   let feature = isObject(state) ? state.activeFeature : null;
-  // C68 D6 (R10): the close clears the active feature and its plan authority, so after the close the feature was never collectable. The LAST closed
-  // feature (its closedFeatures entry names the plan path) is collected from that entry and the files next to its plan; the approval digests the
-  // close cleared are not re-asserted (its plan and spec entries carry the file digests only).
+  // C68 D6 / C115 F-03: the close clears the active feature and its plan authority, so closed features (newest-first in
+  // closedFeatures) are collected from their closedFeatures entry and the files next to their plan; the approval digests
+  // the close cleared are not re-asserted (their plan and spec entries carry the file digests only).
   let closed = false;
+  let closedEntry = null;
   if (!isObject(feature) || feature.id !== featureId) {
-    const last = Array.isArray(state?.closedFeatures) ? state.closedFeatures.at(-1) : null;
-    if (isObject(last) && last.id === featureId && isRepoPath(last.planPath)) { feature = { id: last.id, planPath: last.planPath }; closed = true; }
+    const matched = findClosedFeatureEntry(state, featureId);
+    if (matched !== null) { feature = { id: matched.id, planPath: matched.planPath }; closed = true; closedEntry = matched; }
     else {
       missing.push({ step: "feature", reason: "not-active" });
       return { sources, gates, missing };
@@ -202,7 +223,11 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
     // AC-108: read through the shared reader (working copy under the Git common directory, else the handover copy). `sources` keeps the tracked
     // handover path: its digest in the index is the digest of that file, which equals the course read here once push-prepare exported it.
     const course = readCourseJson(rootDir, directory);
-    if (course.status === "missing") missing.push({ step: "dispatch-records", reason: "no-delivery-course" });
+    if (course.status === "missing") {
+      if (!isMiniDirectFeature({ rootDir, featureId, state, closed, closedEntry, planDirectory })) {
+        missing.push({ step: "dispatch-records", reason: "no-delivery-course" });
+      }
+    }
     else if (course.status !== "present" || !Array.isArray(course.value?.slices)) missing.push({ step: "dispatch-records", reason: "delivery-course-unreadable" });
     else if (course.value.feature !== featureId) missing.push({ step: "dispatch-records", reason: "delivery-course-foreign" });
     else {
@@ -270,7 +295,13 @@ export function buildAuditManifest(index) {
 /** Collect the feature's records, build the index and attach the sanitized manifest. Never throws for a missing source. */
 export function collectAuditIndex({ rootDir, featureId, state, commit } = {}) {
   const inputs = collectAuditIndexInputs({ rootDir, featureId, state });
-  const index = buildAuditIndex({ rootDir, sources: inputs.sources, gates: inputs.gates, commit, missing: inputs.missing });
+  let effectiveCommit = commit;
+  if (effectiveCommit === undefined || effectiveCommit === null) {
+    const activeMatch = isObject(state?.activeFeature) && state.activeFeature.id === featureId;
+    const closedMatch = activeMatch ? null : findClosedFeatureEntry(state, featureId);
+    if (typeof closedMatch?.forCommit === "string" && COMMIT_RE.test(closedMatch.forCommit)) effectiveCommit = closedMatch.forCommit;
+  }
+  const index = buildAuditIndex({ rootDir, sources: inputs.sources, gates: inputs.gates, commit: effectiveCommit, missing: inputs.missing });
   return { ...index, manifest: buildAuditManifest(index) };
 }
 
