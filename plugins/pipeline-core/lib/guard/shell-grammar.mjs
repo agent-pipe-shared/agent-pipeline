@@ -676,7 +676,7 @@ export function isReadOnlyDiagnosticCommand(command, root, extraRoots = []) {
     if (parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows))) {
       const withoutNull = { ...parsed, redirects: [] };
       const isBlobHash = parsed.segments[0]?.executable === "git"
-        && ["cat-file"].includes(parsed.segments[0]?.argv?.[0] === "--no-pager" ? parsed.segments[0]?.argv?.[1] : parsed.segments[0]?.argv?.[0])
+        && parsed.segments[0]?.argv?.includes("cat-file")
         && ["sha256sum", "shasum"].includes(parsed.segments[1]?.executable);
       if (!isBlobHash && (isBoundedReadOnlyPipeline(withoutNull, root, pipelineRoots)
         || isBoundedGrepPipeline(withoutNull, root, pipelineRoots)

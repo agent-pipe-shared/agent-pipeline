@@ -1008,7 +1008,7 @@ test("C107-W3: mixed existing + missing plugin paths in rg report GUARD-READ-TAR
 });
 
 test("C114 P1-A: git -C <in-root> cat-file (blob|-p) <rev:path|oid> | sha256sum/shasum -a 256 is admitted; outside -C, secret paths, and extra -C stay refused", async (t) => {
-  const project = governedProject(t, C73_FILES);
+  const project = governedProject(t, { ...C73_FILES, ".git/config": "[core]\n" });
   for (const command of [
     "git -C . cat-file blob HEAD:README.md | sha256sum",
     `git -C ${project} cat-file blob ${C73_BLOB} | sha256sum`,
@@ -1026,6 +1026,7 @@ test("C114 P1-A: git -C <in-root> cat-file (blob|-p) <rev:path|oid> | sha256sum/
     "git -C . cat-file blob HEAD:.env | sha256sum",
     "git -C . -C . cat-file blob HEAD:README.md | sha256sum",
     "git -C . cat-file blob HEAD:README.md | md5sum",
+    "git -C . cat-file blob HEAD:README.md | sha256sum 2>/dev/null",
   ]) {
     for (const [state, result] of await guardBoth(project, command)) {
       assert.equal(result.exitCode, 2, `${state}: ${command} must stay refused`);
