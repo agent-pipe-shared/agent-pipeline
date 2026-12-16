@@ -193,4 +193,37 @@ test("DBG-DEEP-TIER-UNJUSTIFIED: a goldfish-deep package without a reserved clas
   }
   assert.deepEqual(deepTierWarnings({ agentType: "goldfish-implementor", modelWhy: "" }), []);
   assert.deepEqual(deepTierWarnings({ agentType: "goldfish-mechanic" }), []);
+  // C114 Wave 2b: namespaced pipeline-core:goldfish-deep must not bypass DBG-DEEP-TIER-UNJUSTIFIED.
+  const namespaced = deepTierWarnings({ agentType: "pipeline-core:goldfish-deep" });
+  assert.equal(namespaced.length, 1);
+  assert.equal(namespaced[0].code, "DBG-DEEP-TIER-UNJUSTIFIED");
+  assert.deepEqual(deepTierWarnings({ agentType: "pipeline-core:goldfish-deep", modelWhy: "design latitude: custom renderer" }), []);
+  assert.deepEqual(deepTierWarnings({ agentType: "pipeline-core:goldfish-implementor" }), []);
+});
+
+test("C114 Wave 2b: multiModuleSliceBundleWarnings warns when post-foundation package creates files across 2+ independent sibling modules, while vertical slice and dependent modules stay silent", async () => {
+  const { multiModuleSliceBundleWarnings } = await import("../scripts/dispatch-briefing.mjs");
+  const modules = [
+    { id: "engine", ownedPaths: ["src/engine/**"], allowedDependencies: [] },
+    { id: "clues", ownedPaths: ["src/clues/**"], allowedDependencies: ["engine"] },
+    { id: "rings", ownedPaths: ["src/rings/**"], allowedDependencies: ["engine"] },
+    { id: "battle", ownedPaths: ["src/battle/**"], allowedDependencies: ["engine"] },
+    { id: "app", ownedPaths: ["src/app/**"], allowedDependencies: ["engine", "clues", "rings", "battle"] },
+  ];
+  const deps = { readPrdModules: () => ({ ok: true, modules }), integratedSliceIds: () => ["s1-foundation"] };
+  const bundled = multiModuleSliceBundleWarnings("/fake", { newFiles: ["src/clues/index.mjs", "src/rings/index.mjs", "src/battle/index.mjs"] }, deps);
+  assert.equal(bundled.length, 1);
+  assert.equal(bundled[0].code, "DBG-MULTI-MODULE-SLICE-BUNDLE");
+  assert.deepEqual(bundled[0].modules, ["battle", "clues", "rings"]);
+  assert.match(bundled[0].message, /module-slice-proposal\.mjs/u);
+  assert.match(bundled[0].message, /prepare-dispatch\.mjs wave/u);
+
+  // Initial vertical slice (nothing integrated yet) stays silent.
+  assert.deepEqual(multiModuleSliceBundleWarnings("/fake", { newFiles: ["src/clues/index.mjs", "src/rings/index.mjs"] }, { ...deps, integratedSliceIds: () => [] }), []);
+  // Dependent modules (clues -> app) are not mutually independent siblings: stay silent.
+  assert.deepEqual(multiModuleSliceBundleWarnings("/fake", { newFiles: ["src/clues/index.mjs", "src/app/main.mjs"] }, deps), []);
+  // Existing-file Critic fix slice (no newFiles) stays silent.
+  assert.deepEqual(multiModuleSliceBundleWarnings("/fake", { paths: ["src/clues/index.mjs", "src/rings/index.mjs"] }, deps), []);
+  // Properly module-scoped package stays silent.
+  assert.deepEqual(multiModuleSliceBundleWarnings("/fake", { module: "clues", newFiles: ["src/clues/a.mjs", "src/clues/b.mjs"] }, deps), []);
 });
