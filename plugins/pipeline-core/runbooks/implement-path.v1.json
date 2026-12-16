@@ -228,7 +228,7 @@
       "producer": "the governed template file project/push-threat-model.md",
       "humanGate": false,
       "next": [],
-      "commit": "commit project/push-threat-model.md with the Close commit",
+      "commit": "commit project/push-threat-model.md immediately after materializing (or via commit-pipeline-owned.mjs --agent) before finish-feature --one-shot, which requires a clean tree before Verify",
       "catalogue": {
         "script": "pipeline-state.mjs",
         "verb": "materialize-push-threat-model",

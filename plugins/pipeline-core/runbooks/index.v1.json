@@ -23,7 +23,7 @@
       "pathId": "implement",
       "path": "plugins/pipeline-core/runbooks/implement-path.v1.json",
       "schema": "pipeline.runbook.v1",
-      "sha256": "b7e0341b6c0b26493488b4dca895bba566509ad6102b17f486eabcfd05e54cd4"
+      "sha256": "7b517c40399d7b01bf801622185f5d51d26c680a895fa8b388d1f2d0c75c5f7f"
     },
     {
       "pathId": "critic",

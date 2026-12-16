@@ -191,7 +191,7 @@ function implementSteps() {
     scriptStep({
       id: "materialize-push-threat-model", script: STATE, verb: "materialize-push-threat-model", closed: true, argv: ["materialize-push-threat-model"],
       needs: ["the push gate needs a push threat model and project/push-threat-model.md is absent (inspect offers this step then)"],
-      producer: "the governed template file project/push-threat-model.md", commit: "commit project/push-threat-model.md with the Close commit", next: [],
+      producer: "the governed template file project/push-threat-model.md", commit: "commit project/push-threat-model.md immediately after materializing (or via commit-pipeline-owned.mjs --agent) before finish-feature --one-shot, which requires a clean tree before Verify", next: [],
     }),
   ];
 }
