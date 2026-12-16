@@ -3093,7 +3093,7 @@ test("C114 P1-D: non-test files at 90%-100% of lineBound emit non-blocking lineB
   const root = fixture({
     policy: { schema: BOUNDARY_POLICY_SCHEMA, lineBound: 100 },
     files: {
-      "src/app/main.mjs": lines(92),
+      "src/app/main.mjs": `import "../lib/x.mjs";\n${lines(91)}`,
       "src/app/main.test.mjs": lines(98),
       "src/lib/x.mjs": lines(89),
     },
