@@ -624,10 +624,10 @@ test("functional roles cover every registered task route without inferring them 
     "unavailable Agy routes stay visible but cannot demand a bootstrap model selection");
   assert.equal(result.unavailableTaskRoutes.some((route) => route.taskRoute === "duty.critic_high_risk"
     && route.runner === "antigravity"), true);
-  // QG-04 restated (C108, PO decision 2026-12-14 Option A): duty.mechanic.codex moved from high to medium alongside duty.read.codex,
-  // so both Codex efficient duties now share the single (codex, efficient, medium) configured route (was 2: medium + high).
+  // QG-04 restated (C113, PO decision 2026-12-16 Option B): duty.mechanic.codex restored to high while duty.read.codex stays medium,
+  // so Codex efficient duties again span two configured routes: (codex, efficient, high) and (codex, efficient, medium).
   assert.equal(result.configuredRoutes.filter((route) =>
-    route.runner === "codex" && route.role === "efficient").length, 1);
+    route.runner === "codex" && route.role === "efficient").length, 2);
 });
 
 test("functional route source fails closed on a conflicting or extra route cell", () => {

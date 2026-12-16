@@ -447,6 +447,7 @@ manualCheck("GDW12 C66-WP6 the spawn message is the full briefing by default and
   assert.equal(on.json.briefingSha256, digest, "the prepared answer records the briefing digest");
   const message = on.json.spawn_agent.message;
   assert.ok(message.length < 400, `the pointer message is short (${message.length} characters)`);
+  assert.ok(message.includes("no low max_output_tokens cap"), `the pointer message forbids low max_output_tokens truncation: ${message}`);
   assert.ok(message.includes(`pipeline-briefing-file: scratch/briefing-prep.md sha256=${digest}`), "the message names the file and its digest");
   assert.ok(message.includes("<!-- pipeline-briefing-generator:v1 sha256="), "the message keeps the generator marker line");
   assert.ok(!message.includes("NATIVE HOST-COMMIT RULE"), "the briefing body does not travel through the model");

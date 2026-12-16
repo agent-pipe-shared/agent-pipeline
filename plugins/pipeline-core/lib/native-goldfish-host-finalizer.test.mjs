@@ -1824,6 +1824,23 @@ const cases = [
   } },
   testFirstCase("NGHF90", "AGY18-P1-4: greenfield ERR_MODULE_NOT_FOUND / Cannot find module is attested, not red-harness-error", { testFirst: TF_BLOCK,
     plant: "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/repo/src/new.mjs'\n", expected: "attested" }),
+  { id: "NGHF91", name: "C113: Codex SubagentStop checkpoint (outcome checkpoint, changedPaths []) settles as checkpoint-recorded with no stop-failure, wait-host-commit returns checkpoint, and a later succeeded stop still commits", run: () => fixture((ctx) => {
+    const { root, commonDir, binding, dependencies, facts } = ctx;
+    const checkpointText = finalText(binding, { outcome: "checkpoint", report: "Continuation card: stopped before edits.", changedPaths: [] });
+    const run = spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(checkpointText) });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /NGHF-CHECKPOINT-RESERVATION-LIVE/u);
+    assert.deepEqual(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")), [], "a Codex checkpoint writes no stop-failure record");
+    const epoch = new Date(0).toISOString();
+    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: binding.dispatchId, after: epoch }), checkpointText);
+    assert.equal(facts.commits, 0, "a checkpoint commits nothing");
+    let t = 0;
+    const waited = waitForHostCommit({ root, dispatch: binding.dispatchId, after: epoch, timeoutSeconds: 1 }, { commonDir, now: () => t, pause: (ms) => { t += ms; } });
+    assert.equal(waited.exitCode, 0, JSON.stringify(waited));
+    assert.equal(waited.result.status, "checkpoint", JSON.stringify(waited.result));
+    const done = finalizeNativeGoldfishHostReturn({ runner: "codex", root, input: codexStop(finalText(binding)) }, dependencies);
+    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
+  }, "codex", 2) },
 ];
 
 const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

@@ -110,11 +110,11 @@ const cases = [
       // project keeps its own value; this pin is the seed a new project starts from.
       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
       "deep.antigravity": "gemini-4-neon-high / high",
-      // QG-04 restated (C108, PO decision 2026-12-14 Option A): Codex implement and mechanic defaults move from high to medium
-      // for parity with Claude sonnet / medium (Run 103 Codex Goldfish median 7.4 min vs Claude 1.3 min; Critic routes unchanged).
-      "implement.codex": "gpt-6-luna / medium", "implement.claude": "sonnet / medium",
+      // QG-04 restated (C113, PO decision 2026-12-16 Option B): restore Codex implement and mechanic defaults from medium to high
+      // after Codex CLI 0.178.0 gpt-6-luna/medium collapsed to 0-16 reasoning tokens/call (0/5 Goldfish dispatches in C112).
+      "implement.codex": "gpt-6-luna / high", "implement.claude": "sonnet / medium",
       "implement.antigravity": "gemini-4-hydrogen-high / high",
-      "mechanic.codex": "gpt-6-luna / medium", "mechanic.claude": "haiku / high",
+      "mechanic.codex": "gpt-6-luna / high", "mechanic.claude": "haiku / high",
       "mechanic.antigravity": "gemini-4-hydrogen-low / low", // G20-43: mechanic = the low variant of the implement family
       "readiness.codex": "gpt-6-luna / high", "readiness.claude": "sonnet / high",
       "readiness.antigravity": "gemini-4-neon-high / high",

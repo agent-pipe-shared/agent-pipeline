@@ -5,7 +5,7 @@ autonomy:
   branch_model: "feature-branch"
   push_policy: "gated"
   wip_limit: 3
-core_registry_sha256: "81d7dd7a7709d79d7745ede3858f02d4cd2f6b2c74397c46ae65a7760f224a4f"
+core_registry_sha256: "201ac99295a961954c47dc13683b69d71fae419a9272e164401694ced650f52c"
 critic_export:
   mode: "allowlisted"
   rules:
@@ -187,7 +187,7 @@ routing:
         state: "default"
         unavailable: "defer"
       codex:
-        effort: "medium"
+        effort: "high"
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
@@ -212,7 +212,7 @@ routing:
         state: "opt-in"
         unavailable: "defer"
       codex:
-        effort: "medium"
+        effort: "high"
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"

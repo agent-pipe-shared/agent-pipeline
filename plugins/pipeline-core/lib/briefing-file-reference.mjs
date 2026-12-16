@@ -117,7 +117,7 @@ export function loadReferencedBriefing({ root, prompt, subagentType, readFile = 
 export const CODEX_POINTER_RECORD_SUBDIRS = Object.freeze(["agent-pipeline", "run", "codex-briefing-by-reference"]);
 
 /** C66 WP-6: the one fixed sentence that follows the two pointer lines in a Codex spawn message. */
-export const CODEX_POINTER_SENTENCE = "Read that file now and follow it as your whole briefing.";
+export const CODEX_POINTER_SENTENCE = "Read that file in full (no low max_output_tokens cap) and execute the whole briefed task in this turn.";
 
 /**
  * C66 WP-6: the Codex spawn message by reference (marker line, pointer line, the fixed sentence), or null when the text carries no generator marker

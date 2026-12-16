@@ -248,8 +248,8 @@ function jsonFailureDetail(text, error) {
 }
 
 /** Validate one JSON final result (plain, or in one fence around the whole message); prose, any other fencing and duplicate keys fail closed. */
-// D31: `allowCheckpoint` is opt-in. Only the SubagentStop route passes it, because a budget stop settles there without
-// a commit; every other route (foreground PostToolUse, Codex) keeps admitting a success only.
+// D31/C113: `allowCheckpoint` is opt-in. SubagentStop routes (Claude and Codex) pass it, because a checkpoint settles
+// there without a commit and keeps the reservation live; foreground PostToolUse keeps admitting a success only.
 export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = false } = {}) {
   if (typeof text !== "string" || text.length === 0 || Buffer.byteLength(text, "utf8") > 2 * 1024 * 1024
     || !binding || !ID.test(binding.dispatchId ?? "") || !OID.test(binding.candidateCommit ?? "")) return fail("NGHR-FINAL-INPUT");
@@ -324,7 +324,10 @@ export function observeCodexGoldfishReturn(input, pending) {
     || input.agent_type !== (pending.binding.adapterVersion === 2 ? pending.binding.nativeAgentType : pending.binding.agentType)
     || typeof input.model !== "string" || input.model !== pending.binding.model
     || typeof input.last_assistant_message !== "string") return fail("NGHR-CODEX-CORRELATION");
-  const final = validateNativeGoldfishFinal(input.last_assistant_message, { binding: pending.binding });
+  // C113 (Codex SubagentStop parity with Claude SubagentStop): a valid checkpoint contract (outcome: "checkpoint",
+  // changedPaths: [] or scoped) settles as checkpoint-recorded (NGHF-CHECKPOINT-RESERVATION-LIVE) with no stop-failure
+  // diagnostic, keeping the reservation live for continuation or explicit cancellation.
+  const final = validateNativeGoldfishFinal(input.last_assistant_message, { binding: pending.binding, allowCheckpoint: true });
   return final.ok ? { ...final, runner: "codex", assurance: "host-observed-subagent-start-stop-and-session-route" } : final;
 }
 

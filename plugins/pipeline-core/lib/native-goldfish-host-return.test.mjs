@@ -102,6 +102,16 @@ const cases = [
     assert.equal(observeCodexGoldfishReturn({ ...input, agent_type: "critic" }, codexPending).ok, false);
     assert.equal(observeCodexGoldfishReturn({ ...input, model: "other-model" }, codexPending).ok, false);
     assert.equal(observeCodexGoldfishReturn({ ...input, last_assistant_message: "partial" }, codexPending).ok, false);
+    // C113: Codex SubagentStop admits typed checkpoint returns (matching Claude SubagentStop), while still rejecting invalid outcomes and followUps on checkpoint.
+    const checkpointEmpty = JSON.stringify({ ...final, outcome: "checkpoint", report: "Stopped before edits; continuation card follows.", changedPaths: [] });
+    const observedCheckpoint = observeCodexGoldfishReturn({ ...input, last_assistant_message: checkpointEmpty }, codexPending);
+    assert.equal(observedCheckpoint.ok, true, observedCheckpoint.code);
+    assert.equal(observedCheckpoint.final.outcome, "checkpoint");
+    assert.deepEqual(observedCheckpoint.final.changedPaths, []);
+    const checkpointWithFollowUps = JSON.stringify({ ...final, outcome: "checkpoint", report: "Checkpoint.", changedPaths: [], followUps: ["note"] });
+    assert.equal(observeCodexGoldfishReturn({ ...input, last_assistant_message: checkpointWithFollowUps }, codexPending).code, "NGHR-FINAL-SHAPE");
+    const badOutcome = JSON.stringify({ ...final, outcome: "blocked", report: "Blocked.", changedPaths: [] });
+    assert.equal(observeCodexGoldfishReturn({ ...input, last_assistant_message: badOutcome }, codexPending).code, "NGHR-FINAL-SHAPE");
   }],
   ["NGHR06 item delivery briefing admits .test.js check files next to .test.mjs and .test.cjs, nothing else", () => {
     const locator = { schema: "pipeline.critic-criterion-locator.v1", sourcePath: "specs/unit/spec.md", sourceSha256: "a".repeat(64),
@@ -119,7 +129,7 @@ const cases = [
     assert.equal(admitted.ok, true, admitted.code);
     assert.equal(admitted.final.outcome, "checkpoint");
     assert.equal(admitted.final.reportSha256, SHA("Budget stop; continuation card follows."));
-    // The default route (foreground PostToolUse, Codex) still admits only a success.
+    // The default route (foreground PostToolUse) still admits only a success.
     assert.equal(validateNativeGoldfishFinal(checkpointText, { binding }).code, "NGHR-FINAL-SHAPE");
     // Every other field is bound exactly as for a success.
     for (const change of [{ dispatchId: "OTHER" }, { candidateCommit: "d".repeat(40) }, { changedPaths: ["outside.txt"] }, { extra: true }])
