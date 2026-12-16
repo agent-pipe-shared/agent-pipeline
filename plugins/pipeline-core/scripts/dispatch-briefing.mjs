@@ -325,8 +325,51 @@ function claudeCallWarnings(pkg) {
 const DEEP_TIER_RESERVED_CLASSES = /design[ -]latitude|test[ -]suite|verify[ -]authorship|authors? (?:a |the )?(?:new )?(?:test|verify)|(?:guardrail|hook|canon)s?[ /,-]*(?:\w+[ /,-]+){0,3}authorship|class[ -]high|high[ -]risk/iu;
 /** Warning only, never a refusal: a goldfish-deep package whose model rationale (`modelWhy`) names none of the reserved classes. */
 export function deepTierWarnings(pkg) {
-  if (pkg?.agentType !== "goldfish-deep" || DEEP_TIER_RESERVED_CLASSES.test(String(pkg.modelWhy ?? ""))) return [];
+  const bareType = typeof pkg?.agentType === "string" && pkg.agentType.startsWith("pipeline-core:")
+    ? pkg.agentType.slice("pipeline-core:".length) : pkg?.agentType;
+  if (bareType !== "goldfish-deep" || DEEP_TIER_RESERVED_CLASSES.test(String(pkg?.modelWhy ?? ""))) return [];
   return [{ code: "DBG-DEEP-TIER-UNJUSTIFIED", message: "the package asks for goldfish-deep and its modelWhy names none of the reserved classes (design latitude, authoring a new test suite or the verify, authoring guardrail / hook / canon text, class-high risk); the default is goldfish-implementor; repair: switch agentType to goldfish-implementor, or name the reserved class in modelWhy" }];
+}
+
+/** C114 Wave 2b: warn when a post-foundation non-module package creates files across 2+ independent sibling modules instead of fanning out a parallel wave. */
+export function multiModuleSliceBundleWarnings(root, pkg, deps = {}) {
+  if (!pkg || pkg.module !== undefined || pkg.parallelCorrection === true) return [];
+  const created = Array.isArray(pkg.newFiles) ? pkg.newFiles.filter((p) => typeof p === "string" && p !== "") : [];
+  if (created.length < 2) return [];
+  let read;
+  try { read = (deps.readPrdModules ?? readPrdModules)(root, pkg.modulePlan); } catch { return []; }
+  if (!read?.ok || !Array.isArray(read.modules) || read.modules.length < 2) return [];
+  let integrated = [];
+  try { const ids = (deps.integratedSliceIds ?? defaultIntegratedSliceIds)(root); if (Array.isArray(ids) || ids instanceof Set) integrated = [...ids]; } catch { integrated = []; }
+  if (integrated.length === 0) return [];
+  const proposal = proposeSlicesFromModules(read.modules);
+  if (!proposal?.ok || !Array.isArray(proposal.slices) || proposal.slices.length < 2) return [];
+  const touched = proposal.slices.filter((slice) => Array.isArray(slice.writeScope) && scopesOverlap(created, slice.writeScope));
+  if (touched.length < 2) return [];
+  const byId = new Map(proposal.slices.map((s) => [s.id, s]));
+  const dependsOn = (fromId, targetId) => {
+    const seen = new Set(), queue = [...(byId.get(fromId)?.dependsOn ?? [])];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur === targetId) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      for (const next of byId.get(cur)?.dependsOn ?? []) queue.push(next);
+    }
+    return false;
+  };
+  const independent = [];
+  for (let i = 0; i < touched.length; i += 1) {
+    for (let j = i + 1; j < touched.length; j += 1) {
+      if (!dependsOn(touched[i].id, touched[j].id) && !dependsOn(touched[j].id, touched[i].id)) {
+        if (!independent.includes(touched[i])) independent.push(touched[i]);
+        if (!independent.includes(touched[j])) independent.push(touched[j]);
+      }
+    }
+  }
+  if (independent.length < 2) return [];
+  const names = independent.map((s) => s.moduleId ?? s.id);
+  return [{ code: "DBG-MULTI-MODULE-SLICE-BUNDLE", modules: names, message: `this package creates files across ${names.length} mutually independent governed modules (${names.join(", ")}) in one serial dispatch; repair: run \`node <plugin-root>/scripts/module-slice-proposal.mjs --root <root>\`, split each independent module into its own package (default \`goldfish-implementor\` with \`"module": "<id>"\`), prepare them together via \`prepare-dispatch.mjs wave --dir scratch/<wave>\` (or multiple \`--package\` flags), and dispatch them in parallel` }];
 }
 
 /** The D196 (R4) estimate warnings of build, as a pure function of the package and the binding's tool budget. */
@@ -431,7 +474,7 @@ export function buildDispatchBriefing(options, deps = {}) {
   };
   return {
     schema: BRIEFING_BUILD_SCHEMA, ok: true, dispatchId: pkg.id, path: options.out ?? null,
-    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
+    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...multiModuleSliceBundleWarnings(root, pkg, deps), ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
   };
 }
 
@@ -524,7 +567,7 @@ export function probeDispatchReadiness(options, deps = {}) {
     else {
       const budget = skeletonToolBudget(generated.skeleton);
       try { decision = budgetDecision(pkg, budget); } catch (error) { failWith("tool-budget", error); }
-      warnings = [...moduleWarnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
+      warnings = [...moduleWarnings, ...multiModuleSliceBundleWarnings(root, pkg, deps), ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
       if (decision !== null && calibration !== null && findings.length === 0) {
         try { renderGoldfishBriefing(pkg, generated, calibration, decision); } catch (error) { failWith("render", error); }
       } else if (findings.length > 0 || decision === null || calibration === null) skipped.push("render");
