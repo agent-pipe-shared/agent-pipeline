@@ -352,7 +352,12 @@ function obligationsPathFor(root, deps) {
   } catch { return null; }
 }
 
-const CODEX_APPLY_PATCH_RULE = 'Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).\nCodex sandbox rule: run node --test, capture-evidence.mjs, and browser-evidence-preflight.mjs with sandbox_permissions: "require_escalated" on the first attempt (the restricted sandbox blocks nested spawnSync and 127.0.0.1 loopback sockets with EPERM).';
+const CODEX_APPLY_PATCH_RULE = [
+  'Codex apply_patch rule: ALWAYS use repository-relative paths (e.g. src/app.mjs, tests/app.test.mjs) in apply_patch headers, NEVER absolute host paths (/home/..., C:\\...).',
+  'Codex sandbox rule: run node --test, capture-evidence.mjs, and browser-evidence-preflight.mjs with sandbox_permissions: "require_escalated" on the first attempt (the restricted sandbox blocks nested spawnSync and 127.0.0.1 loopback sockets with EPERM).',
+  'Codex tool-surface rule: in Codex code-mode, functions.exec with tools.apply_patch IS the native file write/edit tool (not a forbidden shell write) and tools.exec_command is the approved read/test tool; omit small max_output_tokens caps when reading this briefing or agent-obligations.md so nothing truncates.',
+  'Codex execution-turn rule: this dispatch is already authorized; do NOT stop or emit outcome "checkpoint" merely after reading files or completing bootstrap — finish test-first RED, implementation, GREEN checks, and the final "succeeded" JSON return in this same turn.',
+].join("\n");
 const GENERATOR_MARKER_RE = /\n(<!-- pipeline-briefing-generator:v1 sha256=[a-f0-9]{64} -->\n)$/u;
 
 function withCodexApplyPatchRule(rendered) {
@@ -413,6 +418,9 @@ export function buildDispatchBriefing(options, deps = {}) {
     waitNote: "Pass timeout_ms: 240000 when waiting on spawned Codex agents to avoid short-timeout wait polling loops.",
     prepare: options.out === undefined ? "write the briefing with --out scratch/<briefing>.md first, then run node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md"
       : `node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing ${options.out}`,
+    ...(options.out === undefined ? {} : {
+      prepareByReference: `PIPELINE_CODEX_BRIEFING_BY_REFERENCE=supported node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing ${options.out}`,
+    }),
     message: "the spawn_agent.message that the prepare command prints, verbatim; call spawn_agent only after prepare exited 0 with status prepared",
   };
   const dispatchCall = base === null ? codexCall : {

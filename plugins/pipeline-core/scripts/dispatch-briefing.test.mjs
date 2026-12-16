@@ -5022,6 +5022,36 @@ test("C112 (CL111-7): follow-on features treat already-delivered inherited depen
   assert.equal(pendingBlock.code, "DBG-MODULE-NOT-RUNNABLE");
 });
 
+test("C113 (Codex 0.178 readiness): Codex Goldfish briefing clarifies code-mode tools.apply_patch/exec_command, forbids early checkpoint after bootstrap/reads, exposes prepareByReference with --out, and mirrors in agent-obligations.md", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const route = await codexRouteOf("duty.implement");
+  const codex = packageFixture({ runner: "codex", modelId: route.selector.value });
+  const inlineBuilt = runDispatchBriefing(codex.argv, depsOf(codex.fx));
+  assert.equal(inlineBuilt.ok, true, JSON.stringify(inlineBuilt).slice(0, 400));
+  assert.match(inlineBuilt.text, /Codex tool-surface rule: in Codex code-mode, functions\.exec with tools\.apply_patch IS the native file write\/edit tool[\s\S]*max_output_tokens/u);
+  assert.match(inlineBuilt.text, /Codex execution-turn rule: this dispatch is already authorized; do NOT stop or emit outcome "checkpoint" merely after reading files or completing bootstrap/u);
+  assert.deepEqual(verifyGeneratedBriefing(inlineBuilt.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
+  assert.equal(inlineBuilt.dispatchCall.prepareByReference, undefined, "inline build without --out omits prepareByReference");
+
+  const withOut = runDispatchBriefing([...codex.argv, "--out", "scratch/briefing-c113.md"], depsOf(codex.fx));
+  assert.equal(withOut.ok, true, JSON.stringify(withOut).slice(0, 400));
+  assert.equal(
+    withOut.dispatchCall.prepareByReference,
+    "PIPELINE_CODEX_BRIEFING_BY_REFERENCE=supported node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/briefing-c113.md",
+  );
+
+  const claude = packageFixture({ runner: "claude" });
+  const claudeBuilt = runDispatchBriefing(claude.argv, depsOf(claude.fx));
+  assert.equal(claudeBuilt.text.includes("Codex tool-surface rule:"), false);
+  assert.equal(claudeBuilt.text.includes("Codex execution-turn rule:"), false);
+
+  const obVendored = readFileSync(new URL("../templates/prompts/agent-obligations.md", import.meta.url), "utf8");
+  const obCanonical = readFileSync(new URL("../../../templates/prompts/agent-obligations.md", import.meta.url), "utf8");
+  assert.equal(obVendored, obCanonical);
+  assert.match(obVendored, /functions\.exec` with[\s\S]*tools\.apply_patch` using repository-relative paths IS the native edit\/write tool/u);
+});
+
 
 
 
