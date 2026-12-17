@@ -557,7 +557,7 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
       const planHint = /^(?:design|mini-plan)-approval-proof-/u.test(basename(proof))
         ? " Note: pipeline-state.mjs approve-plan takes --design-approval-request <requestPath> or --mini-plan-approval-request <requestPath> (not --approval-proof)."
         : "";
-      return { status: "proof-present", proofPath: proof, ...waited(), pasteBack: false, poStatusNotice: "Signature received and verified; continuing automatically.", next: `${baseNext}${planHint}` };
+      return { status: "proof-present", signed: true, proofPresent: true, proofPath: proof, ...waited(), pasteBack: false, poStatusNotice: "Signature received and verified; continuing automatically.", next: `${baseNext}${planHint}` };
     }
     if (now() >= deadline) break;
     pause(Math.min(500, Math.max(1, deadline - now())));
@@ -573,8 +573,8 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
     // C73 S3-A (Claude greenfield 2026-11-30): the default wait is 570 s (cap 600) and ended while the PO was still signing; every printed wait command carries its seconds explicitly, so the default is not what a run uses and is left as it is.
     // The result instead carries the signing command and this identical wait as ONE block, for the agent whose PO asks where the command is (AGY: it was collapsed above a background wait) or who must show it again; the silent default stays.
     const pair = awaitSignatureFields({ root, proofPath: proof, seconds: timeoutSeconds, subjectSha256 }).signAndWaitPair;
-    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`, signAndWaitPair: pair,
-      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message. ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view (for example on Codex, where final_answer folds earlier commentary), show the verbatim signing command from signAndWaitPair in your final visible message without starting a second wait.` };
+    return { status: "awaiting-signature", signed: false, proofPresent: false, code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait — NOT signed yet`, signAndWaitPair: pair,
+      repair: `NOT SIGNED YET (signed=false, proofPresent=false): do NOT proceed as signed and do NOT rerun the recording step until the proof exists. The PO already has the one signing command (${handed}); do not repeat it and post no status message. ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view (for example on Codex, where final_answer folds earlier commentary), show the verbatim signing command from signAndWaitPair in your final visible message without starting a second wait.` };
   }
   if (last.state === "stale") {
     return { status: "refused", code: "PROOF-WAIT-STALE", proofPath: proof, ...waited(), reason: `a signed proof sits at ${proof} but it is an older signature's mirror, not one for the expected subject (${last.reason})`,

@@ -64,15 +64,36 @@ export function minorsFromOpenChecks({ featureId, checks }) {
   return [...seen.values()];
 }
 
+function evidencePathOf(entry) {
+  const raw = typeof entry?.evidence === "string" ? entry.evidence.trim() : "";
+  if (raw === "") return null;
+  const normalized = raw.replace(/\\/gu, "/");
+  const token = normalized.split(/[\s,;()]+/u)[0] ?? "";
+  const stripped = token.replace(/^`+|`+$/gu, "").replace(/:[0-9]+(?:-[0-9]+)?$/u, "").replace(/^\.\//u, "");
+  return stripped.includes("/") || /\.[A-Za-z0-9]{1,8}$/u.test(stripped) ? stripped : null;
+}
+
 /**
- * C73 G3 (AG3): the finding ids a REVIEWED round of the retained Critic course (oldest first; verdict `no-findings` or `findings`) marked `fixed`. The lineage marks a carried finding fixed only on a later round that passed,
- * so this is the Critic's own resolution, not a guess; a failed or pending round, `withdrawn`, `open` and anything unreadable resolve nothing. A docs-only passing delta also marks findings fixed (the lineage does not tell).
+ * C73 G3 (AG3) + C116 P0-3: the finding ids a REVIEWED round of the retained Critic course (oldest first; verdict `no-findings` or `findings`) marked `fixed`.
+ * On a passing DELTA round (`request.mode === "delta"` with `diff.changedPaths`), only minors whose cited evidence path was actually touched in that delta round
+ * (or minors with no file citation) are reconciled as fixed; untouched minors from earlier rounds remain open so they are never silently lost across rounds.
  */
-export function resolvedMinorIdsOf(history) {
+export function resolvedMinorIdsOf(history, entries = null) {
   const ids = new Set();
+  const entryById = Array.isArray(entries) ? new Map(entries.map((entry) => [entry?.id, entry])) : null;
   for (const record of Array.isArray(history) ? history : []) {
     if (!["no-findings", "findings"].includes(record?.verdict?.status) || !Array.isArray(record?.findings)) continue;
-    for (const finding of record.findings) if (finding?.status === "fixed" && typeof finding.id === "string") ids.add(finding.id);
+    const isDelta = record?.request?.mode === "delta" && Array.isArray(record?.diff?.changedPaths);
+    const deltaPaths = isDelta ? new Set(record.diff.changedPaths.map((p) => String(p).replace(/\\/gu, "/").replace(/^\.\//u, ""))) : null;
+    for (const finding of record.findings) {
+      if (finding?.status !== "fixed" || typeof finding.id !== "string") continue;
+      if (isDelta && entryById !== null) {
+        const entry = entryById.get(finding.id);
+        const cited = evidencePathOf(entry);
+        if (cited !== null && !deltaPaths.has(cited)) continue;
+      }
+      ids.add(finding.id);
+    }
   }
   return ids;
 }

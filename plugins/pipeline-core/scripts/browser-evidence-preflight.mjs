@@ -199,8 +199,11 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   const preflightSystemFallback = systemBrowserFallback.available === true
     ? Object.freeze({ ...systemBrowserFallback, wrapperCommand })
     : systemBrowserFallback;
+  const isWin32Preflight = (deps.platform ?? process.platform) === "win32";
   const systemFallbackSentence = systemBrowserFallback.available
-    ? ` System ${systemBrowserFallback.kind} headless fallback available; preferred shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` in PowerShell 5; direct fallback command: ${systemBrowserFallback.command}).`
+    ? (isWin32Preflight
+      ? ` System ${systemBrowserFallback.kind} headless fallback available; preferred shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` or raw chrome.exe in PowerShell 5).`
+      : ` System ${systemBrowserFallback.kind} headless fallback available; preferred shell-free wrapper: ${wrapperCommand} (never run \`& <browser>\` in PowerShell 5; direct fallback command: ${systemBrowserFallback.command}).`)
     : systemBrowserFallback.note ? ` ${systemBrowserFallback.note}.` : "";
   if (fallbackEvidence !== null) {
     return Object.freeze({

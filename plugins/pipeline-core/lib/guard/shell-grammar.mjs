@@ -6,7 +6,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeInRootGlobOperand, isSafeScratchLsGlobOperand, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
-import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
+import { isRealpathedWithinBoundary, outsideRootGitTargetIndex, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
 import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs,isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 import { STAT_METADATA_FORMATS, isChainEligibleSegment, isNullDeviceOutputRedirect, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
@@ -383,7 +383,7 @@ export function qp4OperandResolvesOutsideRoot(parsed, root) {
     // whatever file it lands on (C23 AC-108).
     if (/(^|[\\/])\.\.([\\/]|$)/u.test(token)) return true;
     // C75 AE (V12): an outside operand the passive read policy admits (D96: an ordinary, existing file) is not what a refusal is about; the flag or spelling is, and it gets that label.
-    if (executable !== "git" && !/[$`*?\[\]{}]/u.test(token) && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true })) return false;
+    if (executable !== "git" && executable !== "git.exe" && !/[$`*?\[\]{}]/u.test(token) && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true })) return false;
     return !(existsSync(candidate) && BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some((approved) => isRealpathedWithinBoundary(candidate, approved)));
   });
 }
@@ -691,7 +691,8 @@ export function isReadOnlyDiagnosticCommand(command, root, extraRoots = []) {
 }
 
 export function isRejectedReadFamilyCommand(command, root) {
-  const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
+  const normCmd = typeof command === "string" ? win32QuotedDrivePathCommand(command, "win32").replace(/(^|\s)([A-Za-z]:(?:\\[A-Za-z0-9._ -]+)+)(?=\s|$)/gu, (_m, l, p) => `${l}${p.replaceAll("\\", "/")}`) : command;
+  const parsed = parseGuardCommand(normCmd, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
   const windows = parsed.dialect === "windows-direct";
   const redirectsAllowed = parsed.redirects.length === 0
     || (parsed.redirects.length <= 2 && parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows)));
@@ -717,11 +718,9 @@ export function isRejectedReadFamilyCommand(command, root) {
   }
   // C72 W3-G2 (C30): a read-only git verb aimed at ANOTHER repository (`-C <outside>`) that the read grammar did not admit is a rejected READ, decided by the read-scope
   // lane; without this it fell through to the lifecycle tail. A `-C` target inside the project keeps the lanes that decide it today.
-  if (name === "git") {
-    const cIndex = argv.indexOf("-C");
-    const target = cIndex >= 0 ? argv[cIndex + 1] : undefined;
-    const candidate = typeof target === "string" ? rawReadCandidatePath(target, root) : null;
-    if (candidate !== null && !pathInside(resolve(root), resolve(candidate)) && isReadOnlyGitVerbCommand(argv, cIndex)) return true;
+  if (name === "git" || name === "git.exe") {
+    const hit = outsideRootGitTargetIndex(argv, root);
+    if (hit !== null && (!hit.isC || isReadOnlyGitVerbCommand(argv, hit.index))) return true;
   }
   if (name === "git" && argv[0] === "diff"
     && argv.some((arg) => arg === "--output" || arg.startsWith("--output=")

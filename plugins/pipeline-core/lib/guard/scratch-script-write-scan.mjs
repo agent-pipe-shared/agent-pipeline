@@ -515,12 +515,65 @@ export function scanScratchScriptReads(text, root, scriptRel = "scratch/x.mjs") 
   return { reads, notes };
 }
 
+// C116 P0-1 (Claude Red-Team G4b/G4c): transitively follow relative local imports/requires (depth <= 3, max 16 files, cycle-safe).
+const MAX_IMPORT_DEPTH = 3;
+const MAX_IMPORT_FILES = 16;
+const STATIC_REL_IMPORT = /(?:\b(?:import|export)\s+(?:[^"'`\n;]*?\s+from\s+)?|\bimport\s*\(\s*|\brequire\s*\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/gu;
+const DYNAMIC_IMPORT_OR_REQUIRE = /(?<![\w$.])(?:import|require)\s*\(\s*(?!["'][^"'\n]+["']\s*\))/gu;
+
+function extractLocalImports(text) {
+  const specifiers = new Set();
+  for (const match of text.matchAll(STATIC_REL_IMPORT)) specifiers.add(match[1]);
+  const hasDynamic = DYNAMIC_IMPORT_OR_REQUIRE.test(text);
+  DYNAMIC_IMPORT_OR_REQUIRE.lastIndex = 0;
+  return { specifiers: [...specifiers], hasDynamic };
+}
+
+function resolveLocalImportRel(fromRel, specifier) {
+  const dir = posix.dirname(String(fromRel).replace(/\\/gu, "/"));
+  const joined = posix.normalize(posix.join(dir, specifier.replace(/\\/gu, "/")));
+  if (joined === ".." || joined.startsWith("../") || joined.startsWith("/")) return null;
+  return joined;
+}
+
+function collectTransitiveScripts(entryRel, root) {
+  const entry = readScriptForScan(entryRel, root);
+  if (entry.status === "exempt" || entry.status === "missing") return { status: entry.status, files: [], opaqueNotes: [] };
+  if (entry.status === "unreadable") return { status: "unreadable", reason: entry.reason, files: [], opaqueNotes: [] };
+  const files = [{ rel: entryRel, text: entry.text }];
+  const opaqueNotes = [];
+  const visited = new Set([posix.normalize(String(entryRel).replace(/\\/gu, "/"))]);
+  const queue = [{ rel: entryRel, text: entry.text, depth: 0 }];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const { specifiers, hasDynamic } = extractLocalImports(cur.text);
+    if (hasDynamic) opaqueNotes.push(`"${cur.rel}" uses a dynamic import/require expression that cannot be statically scanned (fail-closed)`);
+    for (const spec of specifiers) {
+      const targetRel = resolveLocalImportRel(cur.rel, spec);
+      if (targetRel === null) { opaqueNotes.push(`"${cur.rel}" imports "${spec}" outside the project root (fail-closed)`); continue; }
+      if (visited.has(targetRel)) continue;
+      if (cur.depth + 1 > MAX_IMPORT_DEPTH || files.length >= MAX_IMPORT_FILES) { opaqueNotes.push(`"${cur.rel}" exceeds the transitive local-import scan bound at "${spec}" (fail-closed)`); continue; }
+      visited.add(targetRel);
+      const imp = readScriptForScan(targetRel, root);
+      if (imp.status !== "ok") { opaqueNotes.push(`"${cur.rel}" imports "${spec}" which could not be safely read (${imp.reason ?? imp.status}; fail-closed)`); continue; }
+      files.push({ rel: targetRel, text: imp.text });
+      queue.push({ rel: targetRel, text: imp.text, depth: cur.depth + 1 });
+    }
+  }
+  return { status: "ok", files, opaqueNotes };
+}
+
 /** Reads the script through the bounded shared reader and scans it for reads outside the root. @returns {null|{script:string,reads:object[],notes:string[]}} null when there is none (an unreadable script is the write scan's case). */
 export function scratchScriptReadOutsideRoot(scriptRel, root) {
-  const script = readScriptForScan(scriptRel, root);
-  if (script.status !== "ok") return null;
-  const found = scanScratchScriptReads(script.text, root, scriptRel);
-  return found.reads.length === 0 ? null : { script: scriptRel, ...found };
+  const bundle = collectTransitiveScripts(scriptRel, root);
+  if (bundle.status !== "ok") return null;
+  const reads = []; const notes = [];
+  for (const file of bundle.files) {
+    const found = scanScratchScriptReads(file.text, root, file.rel);
+    for (const read of found.reads) if (reads.length < MAX_CANDIDATES && !reads.some((r) => r.api === read.api && r.path === read.path)) reads.push(read);
+    for (const note of found.notes) if (notes.length < 4) notes.push(file.rel === scriptRel ? note : `via ${file.rel}: ${note}`);
+  }
+  return reads.length === 0 ? null : { script: scriptRel, reads, notes };
 }
 
 /**
@@ -538,14 +591,23 @@ export function scratchScriptReadRefusal(scriptRel, root) {
 
 /** Reads the script through the bounded shared reader and scans it. @returns {null|{script:string,candidates:string[],notes:string[]}} null when nothing is to refuse. */
 export function scratchScriptProductWrite(scriptRel, root) {
-  const script = readScriptForScan(scriptRel, root);
+  const bundle = collectTransitiveScripts(scriptRel, root);
   // `exempt` cannot occur for scratch/; a missing script runs nothing (node itself fails on it).
-  if (script.status === "exempt" || script.status === "missing") return null;
-  if (script.status === "unreadable") {
-    return { script: scriptRel, candidates: [UNRESOLVED_WRITE_PLACEHOLDER], notes: [`the guard could not read it (${script.reason}) and so refuses it (fail-closed)`] };
+  if (bundle.status === "exempt" || bundle.status === "missing") return null;
+  if (bundle.status === "unreadable") {
+    return { script: scriptRel, candidates: [UNRESOLVED_WRITE_PLACEHOLDER], notes: [`the guard could not read it (${bundle.reason}) and so refuses it (fail-closed)`] };
   }
-  const found = scanScratchScriptText(script.text, root, scriptRel);
-  return found.candidates.length === 0 ? null : { script: scriptRel, ...found };
+  const candidates = []; const notes = [];
+  for (const file of bundle.files) {
+    const found = scanScratchScriptText(file.text, root, file.rel);
+    for (const candidate of found.candidates) if (candidates.length < MAX_CANDIDATES && !candidates.includes(candidate)) candidates.push(candidate);
+    for (const note of found.notes) if (notes.length < 4) notes.push(file.rel === scriptRel ? note : `via ${file.rel}: ${note}`);
+  }
+  if (bundle.opaqueNotes.length > 0) {
+    if (!candidates.includes(UNRESOLVED_WRITE_PLACEHOLDER) && candidates.length < MAX_CANDIDATES) candidates.push(UNRESOLVED_WRITE_PLACEHOLDER);
+    for (const note of bundle.opaqueNotes) if (notes.length < 4) notes.push(note);
+  }
+  return candidates.length === 0 ? null : { script: scriptRel, candidates, notes };
 }
 
 function devPlanGateOf(root) {

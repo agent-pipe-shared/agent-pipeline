@@ -682,6 +682,23 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
     ? "README.md exists in this repository and is omitted from paths while user-facing criteria are planned; update README.md (or add it to paths) before Critic/Close if user-facing behavior changes (non-blocking)."
     : undefined;
 
+  let rigorDisagreementWarning;
+  try {
+    const stateCheck = readState(root);
+    const history = Array.isArray(stateCheck?.state?.rigorHistory) ? stateCheck.state.rigorHistory : [];
+    const matching = history.filter((entry) => (entry?.body?.featureId ?? entry?.featureId) === input.featureId);
+    const latest = matching.length > 0 ? (matching[matching.length - 1]?.body ?? matching[matching.length - 1]) : null;
+    const dis = latest?.observation?.disagreement ?? latest?.disagreement ?? null;
+    if (dis !== null && typeof dis === "object" && dis.agrees === false && typeof dis.selected === "string" && typeof dis.derived === "string") {
+      rigorDisagreementWarning = {
+        code: "MINI-RIGOR-DISAGREEMENT",
+        selected: dis.selected,
+        derived: dis.derived,
+        message: `Selected profile "${dis.selected}" is below the derived minimum rigor "${dis.derived}" (recorded in rigorHistory; report-only). Disclose this to the PO before signing and confirm whether to proceed under "${dis.selected}" or upgrade to "${dis.derived}".`,
+      };
+    }
+  } catch { rigorDisagreementWarning = undefined; }
+
   return {
     ok: true,
     payload: {
@@ -700,6 +717,7 @@ export function runPrepareMiniPlan({ dir, by, inputPath, deps = {}, runSubcomman
       approveCommand,
       nextStep,
       ...(readmeAdvisory === undefined ? {} : { readmeAdvisory }),
+      ...(rigorDisagreementWarning === undefined ? {} : { rigorDisagreementWarning }),
     },
   };
 }

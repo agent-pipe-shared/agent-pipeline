@@ -50,11 +50,14 @@ export function readHeldVerify(root, verifyPath) {
 
 // C66 WP-9 (S7 A/B, S6 B): ONE candidate Verify per candidate inside a close. The private Critic/Verify receipt of the packet is the anchor, never the file in the work tree; the earlier evidence is kept only when every check below holds,
 // and any difference runs the producer as before and names the reason.
-export function decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, readLifecycleFn = readCriticVerifyLifecycle }) {
+export function decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, miniLowRiskSkip = false, readLifecycleFn = readCriticVerifyLifecycle }) {
   const no = (reason, detail = null) => ({ reused: false, reason, detail }); const earlier = heldVerify?.evidence; const tree = rawGit(["rev-parse", "HEAD^{tree}"]);
   if (heldVerify === null) return no("no-earlier-verify-evidence"); if (!stages.includes("discard-own-leftovers")) return no("tree-not-rolled-back");
   if (earlier === null || typeof earlier !== "object") return no("earlier-verify-unreadable"); if (earlier.schema !== "pipeline.verify-evidence.v0" || earlier.exitCode !== 0) return no("earlier-verify-not-passing");
   if (tree === null || earlier.candidate?.commit !== candidateHead || earlier.candidate?.tree !== tree) return no("candidate-changed");
+  if (miniLowRiskSkip === true && (packet === null || packet === undefined)) {
+    return { reused: true, reason: null, detail: "mini-low-risk-same-candidate", lifecycleFile: null };
+  }
   const lifecycleFile = lifecycleFileOf({ common, packet }); if (lifecycleFile === null) return no("private-receipt-missing");
   try {
     const read = readLifecycleFn({ repoRoot: root, gitCommonDir: common(), id: lifecycleFile.slice(0, -5), candidate: { commit: candidateHead, tree }, evidencePath: verifyPath, evidence: earlier });

@@ -273,16 +273,18 @@ export function mergeQualityGaps(base, extra) {
 
 export const CRITIC_MINORS_DISCLOSURE_PREFIX = "Critic minor findings (carried to backlog): ";
 
-export function criticMinorsDisclosureLine({ standing = null, packet = null, residualAccepted = false } = {}) {
-  const minors = Number(standing?.minors);
-  if (standing?.status !== "passed" || !(minors > 0) || residualAccepted === true) return null;
+export function criticMinorsDisclosureLine({ standing = null, packet = null, residualAccepted = false, totalOpenMinors = null } = {}) {
+  const standingMinors = Number(standing?.minors);
+  const minors = Number.isFinite(totalOpenMinors) && totalOpenMinors > (Number.isFinite(standingMinors) ? standingMinors : 0) ? totalOpenMinors : standingMinors;
+  if (standing?.status !== "passed" || !(minors > 0) || (residualAccepted === true && !(Number.isFinite(totalOpenMinors) && totalOpenMinors > (Number.isFinite(standingMinors) ? standingMinors : 0)))) return null;
   const round = typeof packet === "string" && packet !== "" ? ` from passed Critic round ${packet}` : "";
-  return `${CRITIC_MINORS_DISCLOSURE_PREFIX}${minors} open minor(s)${round} (carried to docs/state.md and backlog/items/)`;
+  const across = Number.isFinite(totalOpenMinors) && totalOpenMinors > (Number.isFinite(standingMinors) ? standingMinors : 0) ? " (accumulated across Critic rounds)" : "";
+  return `${CRITIC_MINORS_DISCLOSURE_PREFIX}${minors} open minor(s)${round}${across} (carried to docs/state.md and backlog/items/)`;
 }
 
-export function standingAcceptanceChecks({ standing = null, packet = null, residualAccepted = false } = {}) {
+export function standingAcceptanceChecks({ standing = null, packet = null, residualAccepted = false, totalOpenMinors = null } = {}) {
   const earlierAccepted = (Array.isArray(standing?.settled) ? standing.settled : []).map((finding) => `earlier Critic ${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (round ${finding.originPacketId})` : ""} is not corrected; the PO accepted it as uncorrectable`);
-  const minorDisclosure = criticMinorsDisclosureLine({ standing, packet, residualAccepted });
+  const minorDisclosure = criticMinorsDisclosureLine({ standing, packet, residualAccepted, totalOpenMinors });
   return { checks: [...earlierAccepted, ...(minorDisclosure === null ? [] : [minorDisclosure])], minorDisclosure };
 }
 
@@ -308,8 +310,10 @@ function isHistorylessGreenfieldUnavailable(o) {
   return o.classId === 9 && o.propertyId === "profile-drift" && o.evidence?.source === "approved-design-package";
 }
 
-export function readArchitectureFitnessGaps({ state = null, featureId = null } = {}) {
-  const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
+export function readArchitectureFitnessGaps({ state = null, featureId = null, extraRigorEntries = [] } = {}) {
+  const base = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
+  const history = Array.isArray(extraRigorEntries) && extraRigorEntries.length > 0 && !base.some((e) => (e?.body ?? e)?.featureId === featureId && Array.isArray((e?.body ?? e)?.fitnessProjection?.outcomes))
+    ? [...base, ...extraRigorEntries] : base;
   const entries = history.filter((entry) => {
     const body = entry?.body ?? entry;
     return body?.featureId === featureId && Array.isArray(body?.fitnessProjection?.outcomes);

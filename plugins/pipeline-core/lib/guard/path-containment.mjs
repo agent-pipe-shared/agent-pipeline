@@ -165,7 +165,27 @@ export function isRealpathedWithinBoundary(resolved, boundary, dependencies = {}
 export function rawReadCandidatePath(value, root) {
   if (typeof value !== "string" || value === "" || value.startsWith("-")) return null;
   if (value.startsWith("~")) return `${sep}${value}`;
-  return isAbsolute(value) ? value : `${root}${sep}${value}`;
+  const winDriveOrUnc = /^[A-Za-z]:[\\/]|^\\\\/u.test(value);
+  return isAbsolute(value) || winDriveOrUnc ? value : `${root}${sep}${value}`;
+}
+
+/** C116 P0-2 (AGY Win G-6): find any -C / --git-dir / --work-tree target outside root (handles win32 drive paths). */
+export function outsideRootGitTargetIndex(argv, root) {
+  const rootResolved = resolve(root);
+  const rootSlashed = rootResolved.replace(/\\/gu, "/").toLowerCase();
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i];
+    let target = null; let isC = false;
+    if (tok === "-C") { target = argv[i + 1]; isC = true; }
+    else if (tok === "--git-dir" || tok === "--work-tree") target = argv[i + 1];
+    else if (tok.startsWith("--git-dir=") || tok.startsWith("--work-tree=")) target = tok.slice(tok.indexOf("=") + 1);
+    if (typeof target !== "string" || target === "") continue;
+    const candidate = rawReadCandidatePath(target, root);
+    const winOtherDrive = /^[A-Za-z]:[\\/]|^\\\\/u.test(target) && !rootSlashed.startsWith(target.replace(/\\/gu, "/").slice(0, 3).toLowerCase());
+    if (candidate !== null && (winOtherDrive || !pathInside(rootResolved, resolve(candidate)))) return { index: i, isC };
+    if (isC || tok === "--git-dir" || tok === "--work-tree") i += 1;
+  }
+  return null;
 }
 
 export function pipelineSourceRoot(root, exists = existsSync) {

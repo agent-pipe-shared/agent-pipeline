@@ -198,11 +198,27 @@ export function openMinorEntriesOfEveryRound({ root, evidenceDir, featureId, bou
  */
 export function reconciledMinorsOfEveryRound({ candidateCommit, resolveFn = resolveRetainedCriticCourseRecords, ...round }) {
   let history = []; try { history = resolveFn({ repoRoot: round.root, featureId: round.featureId, candidateCommit }).history; } catch { history = []; }
-  return reconcileMinors(openMinorEntriesOfEveryRound(round), resolvedMinorIdsOf(history));
+  const entries = openMinorEntriesOfEveryRound(round);
+  return reconcileMinors(entries, resolvedMinorIdsOf(history, entries));
 }
 /** The handover entries and one backlog item per finding id (idempotent: an existing item is skipped by writeMinorBacklogItems). */
 export function recordEveryRoundMinors({ root, handoverPath, entries }) {
   recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
   for (const reportPath of [...new Set(entries.map((entry) => entry.reportPath))]) writeMinorBacklogItems({ root, entries: entries.filter((entry) => entry.reportPath === reportPath).map(({ reportPath: ignored, ...entry }) => entry), reportPath });
+}
+export function accumulatedOpenMinorsCount({ root, evidenceDir, featureId, packet, readResult, controlRoot, candidateCommit, resolveFn }) {
+  try {
+    const acc = reconciledMinorsOfEveryRound({ root, evidenceDir, featureId, bound: packet, readResult, controlRoot, candidateCommit, ...(resolveFn === undefined ? {} : { resolveFn }) });
+    return acc.open.length > 0 ? acc.open.length : null;
+  } catch { return null; }
+}
+export function clearUntrackedClosedResumeHint(root, runner, stages) {
+  try {
+    const hintAbs = resolve(root, "project/resume-hint.json");
+    if (!existsSync(hintAbs)) return false;
+    const hintStatus = runner("git", ["status", "--porcelain=v1", "--untracked-files=all", "--", "project/resume-hint.json"]);
+    if (hintStatus?.status !== 0 || !String(hintStatus.stdout ?? "").trim().startsWith("??")) return false;
+    rmSync(hintAbs, { force: true }); stages.push("clear-closed-resume-hint"); return true;
+  } catch { return false; }
 }
 export { readmeSkeletonOpen } from "./close-quality-readback.mjs";
