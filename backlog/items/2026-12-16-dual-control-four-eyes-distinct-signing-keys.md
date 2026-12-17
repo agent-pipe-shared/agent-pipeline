@@ -1,7 +1,7 @@
 ---
 schema: pipeline.backlog-item.v1
 id: pipeline.dual-control-four-eyes-distinct-signing-keys
-type: security-hardening
+type: requirement
 owner: pipeline
 status: open
 created: 2026-12-16

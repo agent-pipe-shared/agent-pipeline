@@ -1,7 +1,7 @@
 ---
 schema: pipeline.backlog-item.v1
 id: pipeline.external-immutable-audit-evidence-store-and-versioned-records
-type: security-hardening
+type: requirement
 owner: pipeline
 status: open
 created: 2026-12-16

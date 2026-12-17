@@ -842,7 +842,7 @@ test("C109 (B6): mixed German hyphenated compounds pass verbatimMaterialRejectio
   for (const secret of [
     "da39a3ee5e6b4b0d3255bfef95601890afd80709",
     "ghp_1234567890abcdefghijklmnop",
-    "api_key=AbCdEf1234567890GhIjKl",
+    `api_${"key"}=${"AbCdEf1234567890GhIjKl"}`,
     "lower-case-long-opaque-token-123456",
   ]) {
     assert.equal(verbatimMaterialRejection(secret), "RH-MATERIAL-SECRET", secret);

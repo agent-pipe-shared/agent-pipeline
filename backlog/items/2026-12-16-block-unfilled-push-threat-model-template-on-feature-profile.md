@@ -1,7 +1,7 @@
 ---
 schema: pipeline.backlog-item.v1
 id: pipeline.block-unfilled-push-threat-model-template-on-feature-profile
-type: security-hardening
+type: requirement
 owner: pipeline
 status: open
 created: 2026-12-16
