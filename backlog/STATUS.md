@@ -146,6 +146,7 @@
 | pipeline.authority-signing-terminal-contract | closed | workflow-improvement | pipeline | — | 2026-08-06 | — | — |
 | pipeline.authorship-and-test-first-are-only-self-attested | open | workflow-improvement | pipeline | batman | 2026-11-10 | — | — |
 | pipeline.auto-install-pre-push-hook-with-the-plugin | open | workflow-improvement | pipeline | batman | 2026-10-08 | 2026-10-31 | — |
+| pipeline.auto-proof-wait-and-readonly-scratch-harness-mode | open | workflow-improvement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.automate-critic-course-and-gate-registrations | open | workflow-improvement | pipeline | batman | 2026-10-31 | — | — |
 | pipeline.b3-inventory-missed-agent-facing-documents-under-docs-deploy | closed | defect | pipeline | — | 2026-08-08 | 2026-09-07 | — |
 | pipeline.backlog-closure-metadata-missing-across-historical-items | closed | defect | pipeline | — | 2026-08-19 | — | — |
@@ -161,6 +162,7 @@
 | pipeline.baseline-only-verify-needs-an-actionable-release-recovery | closed | workflow-improvement | pipeline | nova-b | 2026-09-13 | — | Nova B — the intentionally permitted baseline-only verify state becomes expensive when it is discovered late at push time and a runner cannot discover the exact recovery through its normal driver. |
 | pipeline.benchmark-fixture-digest-binding-does-not-cover-executed-workload-code | closed | workflow-improvement | pipeline | — | 2026-08-11 | 2026-08-25 | — |
 | pipeline.blind-session-zero-followable-steps-on-push-path | closed | defect | pipeline | nova-a | 2026-08-28 | — | NOW / Nova A — measured, not argued: a fresh session gets 15 chained commands on the onboarding path and 0 on the feature/push path. PO 2026-08-28: the paths must be tested without the Pipeline's context knowledge, because a greenfield session does not have it. |
+| pipeline.block-unfilled-push-threat-model-template-on-feature-profile | open | requirement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.blocking-push-gate-has-no-terminal-exception-boundary | closed | defect | pipeline | — | 2026-08-08 | 2026-08-15 | — |
 | pipeline.bootstrap-and-kickoff-teach-their-own-constraints-only-by-live-rejection | open | defect | pipeline | nightwing | 2026-08-09 | 2026-08-16 | — |
 | pipeline.bootstrap-bind-plan-reference-claims-signature-is-plan-approval | open | workflow-improvement | pipeline | none | 2026-10-18 | — | — |
@@ -182,6 +184,7 @@
 | pipeline.budget-checkpoint-fires-below-the-briefed-cap | closed | defect | pipeline | alfred | 2026-10-05 | — | — |
 | pipeline.budget-exhaustion-is-a-checkpoint-the-elephant-answers-not-a-failed-stop | closed | defect | pipeline | alfred | 2026-10-27 | — | — |
 | pipeline.budget-guard-test-suite-silent-pass | closed | defect | pipeline | nova-b | 2026-09-06 | — | Nova B -- guard-dispatch-budget.test.mjs imports its module at the test file's own module scope. If that guard's entrypoint gate ever regresses to an unconditional top-level body, the import calls process.exit at module-evaluation time and node --test reports the whole file as ONE PASSING TEST with no assertion having run. The sibling suite guard-dispatch.test.mjs had the identical shape and it was removed in e4aeb8fe; this one was on that package's no-go list and was carried forward in a commit message body, which is not a tracked mitigation. |
+| pipeline.builtin-cdp-browser-driver-without-playwright | open | workflow-improvement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.calibration-twins-should-have-one-canonical-writer-and-a-derived-copy | closed | workflow-improvement | pipeline | nova-b | 2026-09-13 | — | Nova B — two tracked calibration authorities multiply review/signature work and make a small configuration repair look like two unrelated protected changes. |
 | pipeline.candidate-22-open-follow-ups | closed | defect | pipeline | alfred | 2026-11-09 | — | — |
 | pipeline.candidate-assurance-matrix-strict-regulated-and-gitlab-mr | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
@@ -379,6 +382,7 @@
 | pipeline.draft-phase-blocks-commit-and-unstage-of-po-concept-files | open | defect | pipeline | none | 2026-10-18 | — | — |
 | pipeline.draft-phase-guard-blocks-mandatory-bootstrap-preflight | closed | defect | pipeline | alfred | 2026-10-03 | — | — |
 | pipeline.dual-channel-publication | deferred | workflow-improvement | pipeline | — | 2026-07-19 | — | Sentinel recovery baseline; deferred per PO triage 2026-08-23. |
+| pipeline.dual-control-four-eyes-distinct-signing-keys | open | requirement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.early-dispatches-are-layer-packages-not-vertical-slices | closed | workflow-improvement | pipeline | alfred | 2026-11-13 | — | — |
 | pipeline.el-01-has-no-in-session-tripwire | closed | defect | pipeline | — | 2026-08-08 | 2026-09-07 | — |
 | pipeline.elephant-authored-production-diff-closed-its-own-gating-criterion | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
@@ -407,6 +411,7 @@
 | pipeline.expires-at-rejects-a-non-round-trip-timestamp-and-the-doc-says-otherwise | closed | defect | pipeline | alfred | 2026-08-27 | — | — |
 | pipeline.explicit-final-acceptance-gate | closed | workflow-improvement | pipeline | — | 2026-08-18 | — | — |
 | pipeline.external-attestation-and-ticket-binding | open | workflow-improvement | pipeline | none | 2026-12-15 | — | — |
+| pipeline.external-immutable-audit-evidence-store-and-versioned-records | open | requirement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.external-public-json-cross-drive-windows-paths-are-not-recognized-as-outside-the-project-root | closed | defect | pipeline | — | 2026-08-17 | — | — |
 | pipeline.external-reference-adapter-has-no-typed-response-to-an-unreachable-external-system | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
 | pipeline.fanout-ledger-spawns-powershell-on-every-stop-on-windows | closed | defect | pipeline | alfred | 2026-10-06 | — | — |
@@ -713,6 +718,7 @@
 | pipeline.opus-critic-only-batched-for-architecture-and-security | closed | requirement | pipeline | alfred | 2026-10-09 | — | — |
 | pipeline.orchestrator-added-file-undisclosed-in-dispatch-commit | closed | defect | pipeline | nova-b | 2026-09-06 | — | Nova B -- a commit carrying a Dispatch: trailer can legitimately contain files the dispatch did not write (an EL-01-permitted orchestrator append, e.g. a governance registry line added at commit time). The dispatch record's changedFiles then under-reports the commit's file set, and there is no field in which the orchestrator's own addition can be disclosed. A Critic comparing git show --stat against the record sees an unexplained discrepancy and must reason its way to the benign reading. |
 | pipeline.orchestrator-authored-production-commits-have-no-deterministic-control | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
+| pipeline.os-container-isolation-and-uniform-read-scope-enforcement | open | requirement | pipeline | none | 2026-12-16 | — | — |
 | pipeline.osv-findings-have-no-reviewed-waiver-route | open | workflow-improvement | pipeline | batman | 2026-10-29 | — | — |
 | pipeline.outside-root-read-label-skips-option-value-file-tokens | closed | defect | pipeline | alfred | 2026-10-05 | — | — |
 | pipeline.outside-root-read-scope-denies-ls-and-rg-o-on-po-named-folders | open | defect | pipeline | none | 2026-10-18 | — | — |
@@ -1120,7 +1126,7 @@
 
 ## Counts
 
-- open: 183
+- open: 189
 - in_progress: 0
 - closed: 914
 - rejected: 3
