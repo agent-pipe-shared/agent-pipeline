@@ -20,7 +20,7 @@ acceptance request names it (round, route, reason, open findings) and signing th
 request accepts it. A Critic child binds its verdict to the parent conversation id the
 host observed: a `send_message` verdict whose Recipient differs is refused with
 `CRITIC-RETURN-RECIPIENT-MISMATCH` and the observed id, so send the same message again
-with that exact Recipient; nothing is recorded for the refused send.
+with that exact Recipient (copy the exact parent conversation UUID verbatim from the briefing or refusal — never truncate or retype it; returning the verdict as the Critic's final reply text avoids `send_message` recipient typos altogether); nothing is recorded for the refused send.
 
 Before invocation, read back the active feature and its approved Result,
 the exact Critic/Verify lifecycle receipt ID, the architecture-impact

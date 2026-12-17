@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 /** CLI wrapper for 1-command mini-profile express plan preparation (ADR-0130 D3). */
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { runPrepareMiniPlan } from "../lib/mini-express-plan.mjs";
@@ -46,7 +47,11 @@ export function main(argv = process.argv.slice(2)) {
     console.error(`Error: prepare-mini-plan refused (MINI-PLAN-ARGS-INVALID). ${USAGE}`);
     return 2;
   }
-  const dir = parsed.value.root ? resolve(parsed.value.root) : projectDir();
+  const dir = (() => {
+    if (!parsed.value.root) return projectDir();
+    const abs = resolve(parsed.value.root);
+    try { return (realpathSync.native ?? realpathSync)(abs); } catch { return abs; }
+  })();
   const res = runPrepareMiniPlan({
     dir,
     by: parsed.value.by,

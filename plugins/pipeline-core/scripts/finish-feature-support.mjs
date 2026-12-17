@@ -988,7 +988,7 @@ export function previewPreCloseRigorEntries(root, state, featureId) {
     if (typeof root !== "string" || root === "" || typeof featureId !== "string" || featureId === "") return [];
     const history = Array.isArray(state?.rigorHistory) ? state.rigorHistory : [];
     if (history.some((e) => e?.body?.featureId === featureId && e.body.fitnessProjection != null)) return [];
-    const entry = collectRigorJournalEntry({ rootDir: root, state, boundary: "pre-close", selectedProfile: state?.planSubmission?.profile ?? "feature" });
+    const entry = collectRigorJournalEntry({ rootDir: root, state, boundary: "pre-close", selectedProfile: state?.planSubmission?.profile ?? "feature", observedAt: new Date().toISOString() });
     return entry?.body?.fitnessProjection != null ? [entry] : [];
   } catch { return []; }
 }

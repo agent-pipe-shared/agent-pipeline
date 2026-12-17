@@ -403,12 +403,28 @@ function containedRelativeGlob(value) {
   // reach a hidden or escaping part.
   if (typeof value === "string" && value.startsWith("./")) value = value.slice(2);
   let plain = value;
+  // C117: also admit one leading directory brace group (`{specs,docs}/**/*.md`) when every branch is a plain safe directory name and the remainder still passes the exact extension/containment checks below.
+  if (typeof plain === "string") {
+    const leadDirBrace = /^\{([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)+)\}\/(.+)$/u.exec(plain);
+    if (leadDirBrace !== null) {
+      const dirs = leadDirBrace[1].split(",");
+      if (dirs.length <= 12) plain = `${dirs[0]}/${leadDirBrace[2]}`;
+    }
+  }
   if (typeof value === "string") {
     const braced = GLOB_LISTING_BRACE_RE.exec(value);
     if (braced !== null) {
       const alternatives = braced[2].split(",");
       if (!alternatives.every(globExtensionAdmitted)) return false;
       plain = `${braced[1]}.${alternatives[0]}`;
+    }
+  }
+  if (typeof plain === "string") {
+    const bracedAfterLead = GLOB_LISTING_BRACE_RE.exec(plain);
+    if (bracedAfterLead !== null) {
+      const alternatives = bracedAfterLead[2].split(",");
+      if (!alternatives.every(globExtensionAdmitted)) return false;
+      plain = `${bracedAfterLead[1]}.${alternatives[0]}`;
     }
   }
   if (typeof plain !== "string" || plain === "" || /[\0$`\[\]{}\\]/u.test(plain)
